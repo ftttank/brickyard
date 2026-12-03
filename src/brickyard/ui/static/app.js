@@ -1,0 +1,2184 @@
+/* brickyard console: a view over the family's files. All state comes from GET /api/state;
+   every button is one POST that writes through the existing modules. No framework, no CDN. */
+'use strict';
+
+const POLL_MS = 1000;   // R1220: cheap since the poll is a 304 while nothing changed
+const ATTACH_POLL_MS = 2000;
+const $ = (sel, el = document) => el.querySelector(sel);
+const S = { state: null, now: Date.now() / 1000, sig: {}, attachInst: null, attachSig: '', flash: null, busy: false,
+  steps: {}, openSteps: new Set(), openAudit: new Set(), openMsgs: new Set(), openCards: new Set(), more: { done: [] } };
+
+// ------------------------------------------------------------------ utils
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+function ticks(s) {   // `code` spans in server text (already escaped first)
+  return esc(s).replace(/`([^`]+)`/g, '<code>$1</code>');
+}
+// Agent text (results, notes, questions, replies) is markdown: render pipe tables, **bold** and `code` (board R198).
+// Everything is escaped first; only tags made here are inserted. Other lines stay as text (pre-wrap keeps breaks).
+function mdInline(s) {
+  return cardLinks(ticks(s).replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>'));
+}
+// R4160: a card id in agent text (R477, N479 … same set as board.ITEM_ID_RE) opens that card in the card drawer:
+// a notice's "see R477" reaches a card the Tasks column does not list (one an agent posted to itself). Runs on
+// escaped html; not after '/', '#', '=', '.', '-' or a word char, so ids inside urls and file names stay text.
+const CARD_ID = /(?<![\w/#=.\-])(?<!\]\()([RDCPNI]\d+)\b/g;   // not a markdown link's target either
+function cardLinks(html) {
+  return html.replace(CARD_ID, '<a class="cardref" href="#$1" data-card="$1">$1</a>');
+}
+function idsText(s) { return cardLinks(esc(s)); }   // a plain line (a title) with its card ids linked
+// R6841: a result names other cards by id only ("R6228 … R6694 confirms …"), which reads as nothing to a user who
+// does not remember them. refTitles() puts the named card's title next to its linked id: R6694「turnaudit …」, cut
+// to REF_W columns (a CJK char = 2), the whole title in the hover, a click opens the card like the id does. Once
+// per id per result; not for the result's own card (`self`; false = no titles at all: text from another board);
+// not inside `code` or a ``` block. Titles come from GET /api/titles (any card of this board, archived ones too;
+// /api/state lists only the user's tasks): an id not asked yet is asked in one batch, and the page redraws when
+// the answer holds a title. '' = the board has no such card: the id stays as it is.
+const REF = { titles: new Map(), want: new Set(), timer: 0 };
+const REF_W = 32, REF_BATCH = 300;
+const REF_A = /``<code>[\s\S]*?<\/code>``|<code>[\s\S]*?<\/code>|<a class="cardref" href="#([RDCPNI]\d+)" data-card="\1">\1<\/a>/g;
+function refClip(t) {
+  let w = 0, n = 0;
+  for (const ch of t) {
+    w += ch.codePointAt(0) > 0x2e7f ? 2 : 1;
+    if (w > REF_W) return t.slice(0, n).trimEnd() + '…';
+    n += ch.length;
+  }
+  return t;
+}
+function refTitles(html, self) {
+  if (self === false) return html;
+  const seen = new Set();
+  return html.replace(REF_A, (m, id) => {
+    if (!id || id === self || seen.has(id)) return m;   // no id = a code span: left as it is
+    const t = REF.titles.get(id);
+    if (t === undefined) { REF.want.add(id); if (!REF.timer) REF.timer = setTimeout(refFetch, 30); }
+    if (!t) return m;
+    seen.add(id);
+    return m + `<a class="cardref reftitle" href="#${id}" data-card="${id}" title="${esc(t)}">「${esc(refClip(t))}」</a>`;
+  });
+}
+async function refFetch() {
+  REF.timer = 0;
+  const ids = [...REF.want].slice(0, REF_BATCH);
+  ids.forEach(i => REF.want.delete(i));
+  if (REF.want.size) REF.timer = setTimeout(refFetch, 30);
+  let got;
+  try { got = (await api('/api/titles?ids=' + ids.join(','))).titles || {}; } catch (e) { return; }   // asked again on a later draw
+  ids.forEach(i => REF.titles.set(i, got[i] || ''));
+  if (!Object.keys(got).length || !S.state) return;
+  S.sig = {}; render();                                     // every column again, now with the titles
+  if (!$('#card').hidden) { S.cardSig = ''; loadCard(); }
+}
+function mdCells(line) {
+  let s = line.trim();
+  if (s.startsWith('|')) s = s.slice(1);
+  if (s.endsWith('|') && !s.endsWith('\\|')) s = s.slice(0, -1);
+  return s.split(/(?<!\\)\|/).map(c => c.trim().replace(/\\\|/g, '|'));
+}
+function md(s) {
+  const lines = String(s == null ? '' : s).split('\n'), out = [];
+  const quoted = l => /^\s*>\s?/.test(l);
+  const strip = l => l.replace(/^\s*>\s?/, '');
+  const isRow = l => /^\s*\|.*\|\s*$/.test(l);
+  const isSep = l => /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(l);
+  let text = [];
+  const flush = () => { if (text.length) { out.push(mdInline(text.join('\n'))); text = []; } };
+  for (let i = 0; i < lines.length; i++) {
+    const q = quoted(lines[i]), cur = q ? strip(lines[i]) : lines[i], nxt = lines[i + 1];
+    if (isRow(cur) && nxt != null && quoted(nxt) === q && isSep(q ? strip(nxt) : nxt)) {
+      const head = mdCells(cur), rows = [];
+      let j = i + 2;
+      while (j < lines.length && quoted(lines[j]) === q && isRow(q ? strip(lines[j]) : lines[j])) {
+        rows.push(mdCells(q ? strip(lines[j]) : lines[j])); j++;
+      }
+      if (text.length && text[text.length - 1] === '') text.pop();   // the table is a block: no blank line before it
+      flush();
+      const tr = (cells, tag) => '<tr>' + cells.map(c => `<${tag}>${mdInline(c)}</${tag}>`).join('') + '</tr>';
+      out.push(`<div class="mdt${q ? ' quoted' : ''}"><table><thead>${tr(head, 'th')}</thead><tbody>` +
+        rows.map(r => tr(r, 'td')).join('') + '</tbody></table></div>');
+      i = j - 1;
+      if (lines[j] === '') i = j;                                      // and none after it
+      continue;
+    }
+    text.push(lines[i]);
+  }
+  flush();
+  return out.join('');
+}
+// R1690: a whole markdown document (wiki.md): headings, lists, quotes, fenced code, rules, paragraphs (md()
+// above, so tables too) and http(s) links. Escaped first like md(); only tags made here are inserted.
+function mdLinks(html) {
+  return html.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
+    .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, '<span title="$2">$1</span>');
+}
+function mdDoc(s) {
+  const lines = String(s == null ? '' : s).replace(/\r\n?/g, '\n').split('\n'), out = [];
+  let para = [], list = null, code = null, quote = null;
+  const flushPara = () => { if (para.length) { out.push(`<div class="mdp">${mdLinks(md(para.join('\n')))}</div>`); para = []; } };
+  const flushList = () => { if (list) { out.push(`<${list.tag}>${list.items.map(i => `<li>${mdLinks(mdInline(i))}</li>`).join('')}</${list.tag}>`); list = null; } };
+  const flushQuote = () => { if (quote) { out.push(`<blockquote>${mdDoc(quote.join('\n'))}</blockquote>`); quote = null; } };
+  const flush = () => { flushPara(); flushList(); flushQuote(); };
+  for (const l of lines) {
+    let m;
+    if (code) { if (/^\s*```/.test(l)) { out.push(`<pre><code>${esc(code.join('\n'))}</code></pre>`); code = null; } else code.push(l); continue; }
+    if (/^\s*```/.test(l)) { flush(); code = []; continue; }
+    if ((m = /^\s*>\s?(.*)$/.exec(l))) { flushPara(); flushList(); (quote = quote || []).push(m[1]); continue; }
+    flushQuote();
+    if ((m = /^(#{1,6})\s+(.*?)\s*#*\s*$/.exec(l))) { flush(); out.push(`<h${m[1].length}>${mdLinks(mdInline(m[2]))}</h${m[1].length}>`); continue; }
+    if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(l)) { flush(); out.push('<hr>'); continue; }
+    if ((m = /^\s*([-*+]|\d+[.)])\s+(.*)$/.exec(l))) {
+      flushPara();
+      const tag = /\d/.test(m[1]) ? 'ol' : 'ul';
+      if (!list || list.tag !== tag) { flushList(); list = { tag, items: [] }; }
+      list.items.push(m[2]); continue;
+    }
+    if (list && /^\s+\S/.test(l)) { list.items[list.items.length - 1] += ' ' + l.trim(); continue; }
+    if (!l.trim()) { flush(); continue; }
+    flushList(); para.push(l);
+  }
+  if (code) out.push(`<pre><code>${esc(code.join('\n'))}</code></pre>`);
+  flush();
+  return out.join('');
+}
+// R1739: a result's 'knowledge: <entry>' / 'knowledge: none' line is the done/wait checker's receipt (R1025), not
+// news for the user: hide it when showing a result (the stored result keeps it). Same line shape as board.KNOWLEDGE_RE.
+const KN_LINE = /^[\s>*#\-]*(knowledge|知识)\s*[:：]\s*\S/i;
+// R6802: a result is handed in as fields (`ab done --result --sources --changes --recheck --knowledge`); the board
+// stores the answer with the record fields in `[details]` … `[/details]` blocks under it (board_text.compose_fields;
+// a result of several rounds has one block per round). resParts -> [the answer, the records]: the user reads the
+// answer, the records sit folded under it.
+// R7964 (the user): the `basis:` field (R7936, stored first in each block, may run over several lines up to the
+// next field label) is taken out of the records into its own fold, one paragraph per round -> [answer, records, basis].
+const REC_FIELD = /^(basis|sources|changes|recheck|knowledge)\s*:/;
+function resParts(s) {
+  const rec = [], ans = [], basis = [];
+  let inside = false, inBasis = false;
+  for (const l of String(s == null ? '' : s).replace(/\r\n?/g, '\n').split('\n')) {
+    if (/^\[details\]\s*$/.test(l)) { inside = true; inBasis = false; continue; }
+    if (inside && /^\[\/details\]\s*$/.test(l)) { inside = false; inBasis = false; continue; }
+    if (!inside) { if (!KN_LINE.test(l)) ans.push(l); continue; }
+    const f = REC_FIELD.exec(l);
+    if (f) inBasis = f[1] === 'basis';
+    if (!inBasis) rec.push(l);
+    else if (f) basis.push(l.replace(REC_FIELD, '').trim());
+    else basis[basis.length - 1] += '\n' + l;
+  }
+  const trim = x => x.replace(/\s+$/, '');
+  return [trim(ans.join('\n').replace(/\n{3,}/g, '\n\n')), trim(rec.join('\n')),
+          basis.map(trim).filter(Boolean).join('\n\n')];
+}
+// self = the id of the card whose result this is (R6841, refTitles): titles go beside ids in the answer only, the
+// folded records keep plain linked ids.
+function resRec(rec) {
+  return rec ? `<details class="resrec"><summary>details</summary><div class="note">${md(rec)}</div></details>` : '';
+}
+function resBasis(basis) {
+  return basis ? `<details class="resbasis"><summary>basis</summary><div class="note">${md(basis)}</div></details>` : '';
+}
+function resMd(s, self) {
+  const [ans, rec, basis] = resParts(s);
+  return refTitles(md(ans), self) + resBasis(basis) + resRec(rec);
+}
+// R6927 (the user, R6957 A): a result with a one-line conclusion (`ab done --conclusion`, which heads the stored
+// text) shows that line; the rest opens on a click. No conclusion (older results, your own answers): whole.
+// R7056/R7061 A: `more` holds the answer text only; the records' `details` sits beside it, not inside it.
+function resShort(s, self, concl) {
+  if (!concl) return resMd(s, self);
+  let rest = String(s == null ? '' : s).replace(/\r\n?/g, '\n').trim();
+  if (rest.startsWith(concl)) rest = rest.slice(concl.length).trim();
+  const [ans, rec, basis] = resParts(rest);
+  return refTitles(md(concl), self) + resBasis(basis)
+    + (ans ?`<details class="resrest"><summary>more</summary>${refTitles(md(ans), self)}</details>` : '')
+    + resRec(rec);
+}
+function ageText(t) {
+  let s = Math.max(0, Math.round(S.now - t));
+  if (s < 60) return s + 's';
+  if (s < 3600) return Math.floor(s / 60) + 'm';
+  if (s < 86400) { const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60); return h + 'h' + (m && h < 10 ? String(m).padStart(2, '0') + 'm' : ''); }
+  return Math.floor(s / 86400) + 'd';
+}
+// R1236: the numbers that move with the clock have their own logic. /api/state carries timestamps only (no
+// "seconds since / until now"), so it stays the same, and a 304, while nothing really changed. Each such
+// number is drawn as <span data-tk="kind" data-t="timestamp">, and tick() rewrites those spans once a second
+// from the page's own clock: no poll result and no redraw of a column is needed for a number to move.
+// Kinds: ago = time since t ('12s', '5m', '2h05m', '3d'), for = time since t as a duration ('12m'),
+// left = time until t ('4h00m', 'expired'), due = 'in 12m' / 'passed'. New clock number: tk(), not S.now.
+const TK = {
+  ago: ageText, for: t => dur(S.now - t), left: t => dur(t - S.now),
+  due: t => t - S.now > 0 ? 'in ' + dur(t - S.now) : 'passed',
+};
+function tk(kind, t) { return t == null ? '—' : `<span data-tk="${kind}" data-t="${Number(t)}">${TK[kind](Number(t))}</span>`; }
+function age(t) { return tk('ago', t); }
+function tick() {
+  if (!S.state) return;
+  S.now = S.state.now + (Date.now() - S.nowAt) / 1000;
+  document.querySelectorAll('[data-tk]').forEach(el => {
+    const fn = TK[el.dataset.tk]; if (!fn) return;
+    const s = fn(Number(el.dataset.t)), n = el.firstChild;
+    if (el.textContent === s) return;
+    if (n && n.nodeType === 3 && !n.nextSibling) n.nodeValue = s; else el.textContent = s;   // same text node: a selection stays
+  });
+}
+function dur(s) { if (s == null) return '—'; s = Math.round(s); if (s < 0) return 'expired'; if (s < 3600) return Math.floor(s / 60) + 'm'; return Math.floor(s / 3600) + 'h' + String(Math.floor((s % 3600) / 60)).padStart(2, '0') + 'm'; }
+function usd(x) { return x == null ? '—' : '$' + Number(x).toFixed(2); }
+function pct(x) { return x == null ? '—' : Math.round(x) + '%'; }
+function badge(text, cls) { return `<span class="badge b-${esc(cls || text)}">${esc(text)}</span>`; }
+function toast(msg, err) {
+  const t = $('#toast'); t.textContent = msg; t.className = 'show' + (err ? ' err' : '');
+  clearTimeout(toast._t); toast._t = setTimeout(() => { t.className = ''; }, err ? 6000 : 2600);
+}
+// Enter submits, Shift+Enter is a newline; Enter while an IME is composing (Chinese, Japanese …) only picks
+// the candidate. keyCode 229 covers browsers that fire keydown before compositionstart.
+function isSubmitKey(e) {
+  return e.key === 'Enter' && !e.shiftKey && !e.altKey && !e.isComposing && e.keyCode !== 229;
+}
+function store(k, v) { try { if (v === undefined) return JSON.parse(localStorage.getItem('ab.' + k)); localStorage.setItem('ab.' + k, JSON.stringify(v)); } catch (e) { return null; } }
+
+// R1537: which board family this tab shows (?family=<name> in the page URL; none = the console's own).
+const FAMILY = new URLSearchParams(location.search).get('family') || '';
+function famPath(path) {
+  return FAMILY ? path + (path.includes('?') ? '&' : '?') + 'family=' + encodeURIComponent(FAMILY) : path;
+}
+async function api(path, body) {
+  const opt = body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-AB-UI': '1' }, body: JSON.stringify(body) };
+  S.inflight = (S.inflight || 0) + 1;   // R1816: no self-reload while an action is on its way
+  let r;
+  try { r = await fetch(famPath(path), opt); } finally { S.inflight--; }
+  let data = null;
+  try { data = await r.json(); } catch (e) { data = { error: 'bad response (' + r.status + ')' }; }
+  if (!r.ok) throw new Error(data && data.error || ('HTTP ' + r.status));
+  return data;
+}
+async function act(path, body, okMsg) {
+  try {
+    const res = await api(path, body);
+    if (okMsg) { const m = typeof okMsg === 'function' ? okMsg(res) : okMsg; if (m) toast(m); }
+    await refresh(true);
+    return res;
+  } catch (e) { toast(e.message, true); return null; }
+}
+// R2717: a record of what sent a post / answer / attach turn, sent along as `trigger` and kept on the board event
+// (ab show: "trigger: …"; task card meta: "sent by …"). Only a record: nothing here decides whether to send.
+// how = enter | click | submit; for an Enter that clicks a button (Quote / answer boxes) the click carries the
+// Enter's record (TRIG.key, set just before btn.click()). ms_* = ms since the last IME compositionend / input
+// event / page load; composer_age_ms = since the New task box was opened.
+const TRIG = { load: Date.now(), compEnd: 0, input: 0, key: null };
+document.addEventListener('compositionend', () => { TRIG.compEnd = Date.now(); }, true);
+['input', 'keydown', 'paste', 'drop'].forEach(ev => document.addEventListener(ev, () => { TRIG.input = Date.now(); }, true));
+function sendTrigger(e, how, extra) {
+  const now = Date.now(), t = { how: how || (e && e.type === 'keydown' ? 'enter' : e && e.type) || 'unknown' };
+  if (e) {
+    t.isTrusted = !!e.isTrusted;
+    if (e.type === 'keydown') Object.assign(t, { key: e.key, repeat: !!e.repeat, isComposing: !!e.isComposing, keyCode: e.keyCode });
+    if (e.type === 'click') t.detail = e.detail;   // 0 = not a pointer click (keyboard on the button, or btn.click())
+  }
+  Object.assign(t, {
+    ms_since_compositionend: TRIG.compEnd ? now - TRIG.compEnd : -1, ms_since_last_input: TRIG.input ? now - TRIG.input : -1,
+    ms_since_page_load: now - TRIG.load, visibility: document.visibilityState, hasFocus: document.hasFocus(),
+  }, extra || {});
+  return t;
+}
+// the click a keydown Enter caused through btn.click(): -> the Enter's own record (with the click's isTrusted)
+function clickTrigger(e) {
+  const k = TRIG.key; TRIG.key = null;
+  if (k && Date.now() - k.at < 1000) { const t = Object.assign({}, k.t, { via_click: true }); return t; }
+  return sendTrigger(e, 'click');
+}
+// the task card meta: " · sent by enter (untrusted, repeat, 40ms after IME end)"; the full record on hover
+function trigTxt(tr) {
+  if (!tr || !tr.how) return '';
+  const f = [];
+  if (tr.isTrusted === false) f.push('untrusted');
+  if (tr.repeat) f.push('key repeat');
+  if (tr.via_click) f.push('via button');
+  if (tr.ms_since_compositionend >= 0 && tr.ms_since_compositionend < 2000) f.push(`${tr.ms_since_compositionend}ms after IME end`);
+  if (tr.visibility && tr.visibility !== 'visible') f.push(tr.visibility);
+  if (tr.hasFocus === false) f.push('window unfocused');
+  const all = Object.entries(tr).map(([k, v]) => `${k}=${v}`).join(' ');
+  return ` · <span title="${esc(all)}">sent by ${esc(tr.how)}${f.length ? ' (' + esc(f.join(', ')) + ')' : ''}</span>`;
+}
+
+// R1220: a redraw patches the nodes that differ (idiomorph) and leaves the rest in place, so a text selection,
+// a half-made click, focus and the caret survive it. This replaced swapping innerHTML plus the holds that
+// kept a column from redrawing while the user typed, selected or held a button in it (R1431, R1209).
+// Not changed by a patch: a <details> the user opened (its `open` is never removed), and a node marked
+// data-keep (filled by other code: #power). Without the library (the node test harness) it swaps innerHTML.
+// R6533: ignoreActiveValue only while a form field has focus: idiomorph skips the focused node's children, so
+// a just-clicked button (focused) kept its old text ("Expand" after it expanded the card) until focus moved.
+const MORPH = { morphStyle: 'innerHTML', ignoreActiveValue: true, callbacks: {
+  beforeAttributeUpdated: (name, node, how) => !(name === 'open' && how === 'remove' && node.tagName === 'DETAILS'),
+  beforeNodeMorphed: (old) => !(old.dataset && old.dataset.keep),
+} };
+function morph(el, html) {
+  if (typeof Idiomorph === 'undefined') { el.innerHTML = html; return; }
+  const f = document.activeElement, field = !!f && /^(INPUT|TEXTAREA|SELECT)$/.test(f.tagName);
+  Idiomorph.morph(el, html, { ...MORPH, ignoreActiveValue: field });
+}
+// A column: also keep what the user typed or picked in its [data-k] fields (the html never carries it), and
+// focus + caret when the focused field itself had to be re-created (a card that moved).
+function rerender(el, html) {
+  const vals = {}; let focus = null, a = 0, b = 0;
+  el.querySelectorAll('[data-k]').forEach(f => { vals[f.dataset.k] = f.value; });
+  const ae = document.activeElement;
+  if (ae && el.contains(ae) && ae.dataset && ae.dataset.k) { focus = ae.dataset.k; a = ae.selectionStart; b = ae.selectionEnd; }
+  const picked = [...el.querySelectorAll('input[data-row]:checked')].map(x => [x.name, x.value]);   // per-row choices
+  morph(el, html);
+  picked.forEach(([n, v]) => { const x = el.querySelector(`input[name="${CSS.escape(n)}"][value="${CSS.escape(v)}"]`); if (x) x.checked = true; });
+  el.querySelectorAll('[data-k]').forEach(f => {
+    if (f.tagName !== 'DETAILS' && vals[f.dataset.k] != null && f.value !== vals[f.dataset.k]) f.value = vals[f.dataset.k];
+  });
+  if (focus) {
+    const f = el.querySelector(`[data-k="${CSS.escape(focus)}"]`);
+    if (f && f !== document.activeElement) { f.focus(); try { f.setSelectionRange(a, b); } catch (e) { } }
+  }
+}
+
+// R1431: the one hold left. An IME's uncommitted pinyin lives in the focused field's composition, not in
+// .value; a patch does not touch that field, but a card that changes place is re-inserted and that drops
+// the composition. So a column is not redrawn while a composition is open in it (until the word is
+// committed; the next poll catches up, its sig was not stored).
+let composing = false;
+document.addEventListener('compositionstart', () => { composing = true; });
+document.addEventListener('compositionend', () => { composing = false; });
+function composingIn(el) { return !!(composing && el && el.contains(document.activeElement)); }
+
+// ------------------------------------------------------------------ polling
+// R1220: the poll is conditional. The server answers If-None-Match with 304 while the state is the same
+// (ui/server.py state_reply); then nothing is redrawn (the clock numbers move by tick(), R1236). A forced
+// refresh (after the user's own action) sends no etag, so the server rebuilds.
+async function fetchState(force) {
+  const r = await fetch(famPath('/api/state'), !force && S.etag ? { headers: { 'If-None-Match': S.etag } } : {});
+  if (r.status === 304) return null;
+  let data = null;
+  try { data = await r.json(); } catch (e) { data = { error: 'bad response (' + r.status + ')' }; }
+  if (!r.ok) throw new Error(data && data.error || ('HTTP ' + r.status));
+  S.etag = r.headers.get('ETag');
+  return data;
+}
+async function refresh(force) {
+  if (S.busy && !force) return;
+  S.busy = true;
+  try {
+    const st = await fetchState(force);
+    if (!st) $('#hstat').innerHTML = '';   // 304: the same state
+    else {
+      S.state = st; S.now = st.now; S.nowAt = Date.now();
+      liveState(st);
+      render(force);
+      tick();   // what render() left alone (an unchanged column, the attach log) gets the new clock too
+    }
+    S.lost = false;
+    maybeReload();
+  } catch (e) {
+    // R1816: no answer at all (fetch rejects with a TypeError) while this console had stale code = the daemon is
+    // restarting it; the 1s poll keeps trying, so it reconnects by itself
+    const gone = e instanceof TypeError;
+    S.lost = gone;
+    $('#hstat').innerHTML = !gone ? `${badge('error', 'error')} ${esc(e.message)}`
+      : S.stale ? `${badge('restarting', 'running')} the console is restarting on new code; reconnecting…`
+      : `${badge('offline', 'error')} cannot reach the console; reconnecting…`;
+  } finally { S.busy = false; }
+}
+
+// ------------------------------------------------------------------ live update (R1816)
+// /api/state carries `console: {boot, ui, stale}` (ui/server.py BOOT). ui = hash of the page files: a merge
+// into the checkout the console runs from changes it, and the page reloads itself once the user is idle
+// (reloadHold), after saving what is typed in the page's fields (saveDrafts; restoreDrafts puts it back).
+// Until then the header says a new version waits, with a Reload now button.
+const IDLE_MS = 15000;   // no typing for this long = idle
+let lastInput = 0;
+['input', 'keydown', 'compositionstart', 'paste', 'drop'].forEach(ev => document.addEventListener(ev, () => { lastInput = Date.now(); }, true));
+function liveState(st) {
+  const c = st.console || {};
+  if (S.boot && c.boot && c.boot !== S.boot && !c.stale) toast('Console restarted');
+  S.boot = c.boot || S.boot; S.stale = !!c.stale;
+  if (!S.ui) S.ui = c.ui;
+  else if (c.ui && c.ui !== S.ui) S.newUi = c.ui;
+}
+// -> why a reload must wait ('' = go): typing / an IME composition, an action in flight, an open dialog or the
+// settings drawer, images attached to a new task or a quote (kept in memory only)
+function reloadHold() {
+  if (composing || Date.now() - lastInput < IDLE_MS) return 'you are typing';
+  if (S.inflight) return 'an action is running';
+  if (document.querySelector('dialog[open]')) return 'a dialog is open';
+  if (!$('#settings').hidden) return 'settings are open';
+  if ([...document.querySelectorAll('#composers > *')].some(c => c._images && c._images.length) ||
+      Object.values(quoteImages).some(l => l && l.length)) return 'images are attached';
+  return '';
+}
+function maybeReload() {
+  if (!S.newUi) return;
+  const why = reloadHold();
+  if (!why) return reloadNow();
+  $('#hstat').innerHTML = `${badge('new version', 'waiting')} reloads when idle (${esc(why)}) <button id="btn-reload" class="small">Reload now</button>`;
+}
+function reloadNow() { saveDrafts(); location.reload(); }
+function saveDrafts() {
+  const d = {}, open = [];
+  document.querySelectorAll('[data-k]').forEach(f => {
+    if (f.tagName === 'DETAILS') { if (f.open) open.push(f.dataset.k); } else if (f.value) d[f.dataset.k] = f.value;
+  });
+  const ae = document.activeElement;
+  store('reload', { t: Date.now(), d, open, cards: [...S.openCards], attach: $('#attach-text').value,
+    focus: ae && ae.dataset && ae.dataset.k || null, scroll: [scrollX, scrollY] });
+}
+function restoreDrafts() {
+  const r = store('reload');
+  if (!r) return;
+  try { localStorage.removeItem('ab.reload'); } catch (e) { }
+  if (Date.now() - (r.t || 0) > 10 * 60 * 1000) return;   // an old leftover, not this reload
+  if ((r.cards || []).length) { (r.cards || []).forEach(id => S.openCards.add(id)); render(true); }
+  document.querySelectorAll('[data-k]').forEach(f => {
+    const k = f.dataset.k;
+    if (f.tagName === 'DETAILS') { if ((r.open || []).includes(k)) f.open = true; }
+    else if (r.d && r.d[k] != null && !f.value) f.value = r.d[k];
+  });
+  if (r.attach && !$('#attach-text').value) $('#attach-text').value = r.attach;
+  if (r.focus) { const f = document.querySelector(`[data-k="${CSS.escape(r.focus)}"]`); if (f) f.focus(); }
+  if (r.scroll) scrollTo(r.scroll[0], r.scroll[1]);
+}
+document.addEventListener('click', e => { if (e.target && e.target.id === 'btn-reload') reloadNow(); });
+// R1537: one console for every board family next to this one; picking one reloads the page on ?family=.
+// R3277: a custom dropdown instead of a native <select>: each row shows a power dot (running / paused /
+// terminated / not started), the name, the state in words and a Needs-you pill; the Manage actions moved
+// behind a small gear button next to it.
+const FAM_POWER = { running: 'Running', paused: 'Paused', terminated: 'Terminated', never_ticked: 'Not started' };
+// R3296: the state word is gone (the dot says it; the word stays as the dot's tooltip), and the gear menu
+// is gone: New / Rename / Delete are three small icon buttons right next to the picker.
+const FAM_ICONS = {
+  add: '<svg class="pi" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><rect x="7" y="2.5" width="2" height="11" rx="1"/><rect x="2.5" y="7" width="11" height="2" rx="1"/></svg>',
+  rename: '<svg class="pi" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M11.3 1.9a1.3 1.3 0 0 1 1.8 0l1 1a1.3 1.3 0 0 1 0 1.8L5.6 13.2 2 14l.8-3.6zM3.9 11l-.4 1.5 1.5-.4z"/></svg>',
+  remove: '<svg class="pi" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M6 1.5h4l.5 1H14v1.5H2V2.5h3.5zM3 5h10l-.8 9.1a1 1 0 0 1-1 .9H4.8a1 1 0 0 1-1-.9zm3 2v6h1.2V7zm2.8 0v6H10V7z"/></svg>',
+};
+function famRow(f) {
+  const pw = f.power || 'unknown';
+  const ny = f.needs_you == null ? '<span class="fam-ny muted" title="Counting…">…</span>'
+    : `<span class="fam-ny${f.needs_you ? ' hot' : ''}" title="Needs you">${f.needs_you}</span>`;
+  const word = FAM_POWER[f.power] || '';
+  return `<span class="fam-dot ${esc(pw)}"${word ? ` title="${esc(word)}" aria-label="${esc(word)}"` : ''}></span>` +
+    `<span class="fam-name">${esc(f.name)}</span>${ny}`;
+}
+function famMenusClose(except) {
+  ['#family-menu'].forEach(s => { const m = $(s); if (m && m !== except) m.hidden = true; });
+}
+function renderFamilies(st) {
+  const fams = st.families || [];
+  const el = $('#family');
+  const sig = JSON.stringify([st.family, fams.map(f => [f.name, f.home, f.current, f.needs_you, f.power])]);
+  if (el.dataset.sig === sig) return;
+  el.dataset.sig = sig;
+  if (!fams.length) { el.textContent = st.family; return; }
+  const cur = fams.find(f => f.current) || fams[0];
+  const open = $('#family-menu') && !$('#family-menu').hidden;   // a poll redraw keeps an open list open
+  // R563: manage = new family, rename / delete the one shown (not the console's home)
+  const lock = cur.home ? ' disabled title="This console runs from this family; it cannot be renamed or deleted here"' : '';
+  el.innerHTML =
+    `<button id="family-pick" class="fam-btn" aria-haspopup="listbox" title="Board family: ${esc(FAM_POWER[cur.power] || '')}">` +
+    `${famRow(cur)}<span class="fam-caret">▾</span></button>` +
+    `<div id="family-menu" class="fam-menu" role="listbox"${open ? '' : ' hidden'}>` + fams.map(f =>
+      `<button class="fam-item${f.current ? ' current' : ''}" role="option" data-fam="${esc(f.home ? '' : f.name)}"` +
+      `${f.current ? ' aria-selected="true"' : ''}>${famRow(f)}</button>`).join('') + `</div>` +
+    `<span id="family-manage" class="fam-ops">` +
+    `<button class="power-btn fam-op" data-famop="add" aria-label="New family" title="New family…">${FAM_ICONS.add}</button>` +
+    `<button class="power-btn fam-op" data-famop="rename"${lock || ` title="Rename ${esc(cur.name)}…"`} aria-label="Rename ${esc(cur.name)}">${FAM_ICONS.rename}</button>` +
+    `<button class="power-btn fam-op" data-famop="remove"${lock || ` title="Delete ${esc(cur.name)}…"`} aria-label="Delete ${esc(cur.name)}">${FAM_ICONS.remove}</button></span>`;
+  $('#family-pick').addEventListener('click', e => {
+    e.stopPropagation(); const m = $('#family-menu'); famMenusClose(m); m.hidden = !m.hidden;
+  });
+  el.querySelectorAll('[data-fam]').forEach(b => b.addEventListener('click', () => {
+    famMenusClose(); if (!b.classList.contains('current')) gotoFamily(b.dataset.fam);
+  }));
+  el.querySelectorAll('[data-famop]').forEach(b => b.addEventListener('click', () => {
+    famMenusClose(); familyAction(b.dataset.famop, cur);
+  }));
+}
+document.addEventListener('click', e => { if (!e.target.closest || !e.target.closest('#family')) famMenusClose(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') famMenusClose(); });
+function gotoFamily(name) {
+  const u = new URL(location.href);
+  if (name) u.searchParams.set('family', name); else u.searchParams.delete('family');
+  location.href = u.toString();
+}
+// R563: add / rename / delete a plan family (POST /api/family; the server refuses a family that is still running).
+async function familyPost(body) {
+  try { return await api('/api/family', body); } catch (e) { toast(e.message, true); return null; }
+}
+async function familyAction(op, cur) {
+  if (op === 'add') { $('#fam-name').value = ''; $('#fam-goal').value = ''; $('#fam-dlg').showModal(); $('#fam-name').focus(); return; }
+  if (op === 'rename') {
+    const nw = (prompt(`Rename the plan family "${cur.name}" to:\n(its folder and its workload are renamed; it must be terminated and have no open tasks)`, cur.name) || '').trim();
+    if (!nw || nw === cur.name) return;
+    const r = await familyPost({ op, name: cur.name, new: nw });
+    if (r) gotoFamily(r.name);
+    return;
+  }
+  if (op === 'remove') {
+    if (!confirm(`Delete the plan family "${cur.name}"?\nIts folder is moved to _trash next to it (move it back to restore). Its policy.json section is removed too (a copy is kept in that _trash folder), and so are its clean, merged worktrees and its watchdog task. It must be terminated first.`)) return;
+    const r = await familyPost({ op, name: cur.name });
+    if (r) { alert(r.message); gotoFamily(''); }
+  }
+}
+// R2267/R2286 (plan A): the family power buttons — pause / terminate / start-or-resume.
+// R2359: rendered at the right end of the Daemon card's title row (renderSessions puts the #power
+// container there), no longer in the header. Enabled/disabled and the start button's text follow
+// st.power.state (views.power_state).
+// R2359: proper inline SVG icons (currentColor, viewBox 0 0 16 16) instead of unicode characters.
+const POWER_ICONS = {
+  pause: '<svg class="pi" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><rect x="4" y="3" width="3" height="10" rx="1"/><rect x="9" y="3" width="3" height="10" rx="1"/></svg>',
+  terminate: '<svg class="pi" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><rect x="3.5" y="3.5" width="9" height="9" rx="1.5"/></svg>',
+  start: '<svg class="pi" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><polygon points="4,3 13,8 4,13"/></svg>',
+};
+function renderPower(st) {
+  const p = st.power || {};
+  const el = $('#power');
+  if (!el) return;
+  const sig = JSON.stringify([p.state, p.can_pause, p.can_terminate, p.can_start, p.start_label]);
+  if (el.dataset.sig === sig) return;
+  el.dataset.sig = sig;
+  if (!p.state) { el.innerHTML = ''; return; }
+  const dis = v => v ? '' : ' disabled';
+  const startLabel = p.start_label || 'Start';
+  // R2345/R2359: compact SVG icon buttons on the right — pause / terminate / start. aria-label keeps the text.
+  el.innerHTML =
+    `<button class="power-btn" data-pause="1"${dis(p.can_pause)} aria-label="Pause" title="Pause this family">${POWER_ICONS.pause}</button>` +
+    `<button class="power-btn" data-terminate="1"${dis(p.can_terminate)} aria-label="Terminate" title="Terminate this family's daemon">${POWER_ICONS.terminate}</button>` +
+    `<button class="power-btn" data-start="1"${dis(p.can_start)} aria-label="${esc(startLabel)}" title="${esc(startLabel)} this family's daemon">${POWER_ICONS.start}</button>`;
+}
+function render(force) {
+  const st = S.state;
+  document.title = `${st.family} · brickyard`;
+  renderFamilies(st);
+  header(st);
+  const parts = {
+    tasks: () => renderTasks(st), waiting: () => renderWaiting(st), sessions: () => renderSessions(st),
+  };
+  for (const [k, fn] of Object.entries(parts)) {
+    const sig = JSON.stringify(k === 'tasks' ? [st.tasks, S.filter] : k === 'waiting' ? st.waiting : [st.sessions, st.gateway, st.mcp]);
+    if (!force && composingIn($('#' + k))) continue;   // R1431: not under an open IME composition
+    if (force || sig !== S.sig[k]) { S.sig[k] = sig; fn(); }
+  }
+  // R2359: the #power container lives in the Daemon card's head (rendered by renderSessions),
+  // so fill it after the sessions column is rendered. A redraw leaves it alone (data-keep, R1220);
+  // renderPower refills it when the power state changes or the node is new.
+  renderPower(st);
+  attachOptions(st);
+  manualBar(st);
+  if (!$('#card').hidden && Date.now() - (S.cardAt || 0) > 5000) loadCard();   // R4160: an open card follows the board (≤ every 5 s)
+  if (S.flash) { const c = document.getElementById('task-' + S.flash); if (c) { c.classList.add('flash'); c.scrollIntoView({ block: 'nearest' }); } S.flash = null; }
+}
+
+// R2105: the daemon status that used to be the top line lives in the Daemon card only (it repeated it);
+// the header keeps the family name, the buttons, and an 'offline' note when the console cannot reach its server
+function header(st) {
+  $('#hstat').innerHTML = '';
+  const n = st.waiting.count;
+  const wc = $('#wait-count'); wc.textContent = n; wc.className = 'pill' + (n ? ' hot' : '');
+}
+// the Daemon card's status lines that are not in its key/value row: alarms, merges, restarts
+function daemonExtras(st) {
+  const d = st.sessions.daemon;
+  const bits = [];
+  // R464: no tick for more than stale_s (3m) = the daemon is down or stuck
+  // R46: terminated on purpose is not an error: a plain badge, no red
+  if (d.terminated) bits.push(badge('terminated', 'idle'));
+  else if (!d.last_tick) bits.push(badge('never ticked', 'error'));
+  else if (d.late) bits.push(badge('daemon down?', 'error'));
+  // R1575: a turn hit the plan usage limit: no start or turn until the window resets
+  if (d.plan_limit) bits.push(`${badge('plan limit', 'error')} resumes <b>${new Date(d.plan_limit.until * 1000).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'})}</b>`);
+  // R610: a merge in flight / why a stale console or daemon has not restarted yet (else it looks stuck)
+  const mg = d.merging || [];
+  if (mg.length) bits.push(`${badge('merging', 'running')} <b>${esc(mg[0].branch || '')}</b>${mg.length > 1 ? ` +${mg.length - 1} more` : ''} ${mg[0].since ? tk('for', mg[0].since) : ''}`);
+  for (const [p, why] of Object.entries(d.restart_why || {})) if (why) bits.push(`${p} restart: ${esc(why)}`);
+  if (d.merge_round) bits.push(`merge round: ${esc(d.merge_round)}`);   // R837: merge_cadence rounds
+  // R747: of the tasks waiting with a commit, how many are on master already and how many still wait for the merge
+  const mc = {};
+  for (const t of (st.tasks && st.tasks.tasks) || []) if (t.waiting && t.waiting.merge) mc[t.waiting.merge] = (mc[t.waiting.merge] || 0) + 1;
+  const mbits = Object.keys(MERGE_LABEL).filter(k => mc[k]).map(k => `${MERGE_LABEL[k][0]} <b>${mc[k]}</b>`);
+  if (mbits.length) bits.push(`in Waiting: ${mbits.join(' · ')}`);
+  return bits.length ? `<div class="kv">${bits.map(b => `<span>${b}</span>`).join('')}</div>` : '';
+}
+
+// ------------------------------------------------------------------ tasks column
+const TASK_BUCKETS = {   // value: [label, empty text]; order and meaning match views.BUCKETS
+  // R2063: needs_you also holds finished cards whose result is unread (the card's 'unread' badge marks those)
+  // R2085: in the order a task goes through; R2086: Queued / Working / Waiting are one In progress bucket,
+  // the card's stage badge (queued / working / waiting) tells which
+  in_progress: ['In progress', 'Nothing queued, being worked on or waiting.'],
+  needs_you: ['Needs you', 'Nothing to answer or read.'], done: ['Done', 'Nothing read yet.'],
+};
+// a saved filter from before a bucket went away still works: R2063 unread -> needs_you, R2064 cancelled -> done,
+// R2086 queued / working / waiting -> in_progress
+const OLD_BUCKETS = { unread: 'needs_you', cancelled: 'done', queued: 'in_progress', working: 'in_progress', waiting: 'in_progress' };
+// R747: where a waiting task's commit stands (views.merge_status): [label, badge class, tooltip]
+const MERGE_LABEL = {
+  merged: ['merged', 'active', 'on master, loads at the next restart'], merging: ['merging', 'waiting', 'in this merge batch; goes into master once the full suite passes'],
+  queued: ['queued to merge', 'question', 'not on master yet: the merge queue takes it once its instance is idle'], missing: ['not merged', 'error', 'not on master, and no rewritten or redone commit found'],
+};
+function mergeBadge(m) {
+  const l = MERGE_LABEL[m];
+  return l ? `<span title="${esc(l[2])}">${badge(l[0], l[1])}</span>` : 'commit';
+}
+// R635: the filter is multi-select: S.filter is a list of buckets, shown is their union
+function loadFilter() {
+  const v = store('filter');
+  const want = (Array.isArray(v) ? v : [v]).map(b => OLD_BUCKETS[b] || b)
+    .filter((b, i, a) => b in TASK_BUCKETS && a.indexOf(b) === i);   // an old single value still works
+  S.filter = want.length ? want : ['needs_you'];
+}
+function renderFilter(counts) {
+  const sel = Object.keys(TASK_BUCKETS).filter(b => S.filter.includes(b));   // keep bucket order
+  const n = sel.reduce((s, b) => s + (counts[b] || 0), 0);
+  $('#task-filter > summary').innerHTML = (sel.length === Object.keys(TASK_BUCKETS).length ? 'All' :
+    sel.length > 2 ? `${esc(TASK_BUCKETS[sel[0]][0])} +${sel.length - 1}` : sel.map(b => esc(TASK_BUCKETS[b][0])).join(' + ')) + ` (${n})`;
+  $('#task-filter .msel-menu').innerHTML = Object.entries(TASK_BUCKETS).map(([b, [label]]) =>
+    `<label><input type="checkbox" value="${b}"${S.filter.includes(b) ? ' checked' : ''}> ${esc(label)} <span class="n">${counts[b] || 0}</span></label>`).join('');
+  // R2084: the two pick-all / pick-needs-you shortcut buttons under the boxes are gone; tick the boxes instead
+}
+function setFilter(list) {
+  S.filter = list.length ? list : ['needs_you'];   // never empty: an empty column looks broken
+  store('filter', S.filter); render(true);
+}
+function renderTasks(st) {
+  // R596 / R611: disjoint buckets the server assigns (views.task_bucket)
+  // R1036: the server sends Done / Cancelled one page at a time; older pages the user loaded live in S.more
+  const base = st.tasks.tasks, seen = new Set(base.map(t => t.id));
+  const extra = FOLDED_BUCKETS.flatMap(b => S.more[b].filter(t => !seen.has(t.id) && t.bucket === b));
+  const list = base.concat(extra).filter(t => S.filter.includes(t.bucket));
+  const counts = st.tasks.counts || {};
+  renderFilter(counts);
+  const empty = S.filter.length === 1 ? (TASK_BUCKETS[S.filter[0]] || [])[1] || '' : 'Nothing in the picked groups.';
+  const more = FOLDED_BUCKETS.filter(b => S.filter.includes(b)).map(b => {
+    const left = Math.max(0, (counts[b] || 0) - list.filter(t => t.bucket === b).length);
+    return left ? `<button class="small ghost more" data-more="${b}">More ${esc(TASK_BUCKETS[b][0])} (${left} left)</button>` : '';
+  }).join('');
+  const html = (list.map(taskCard).join('') ||
+    `<div class="empty">${empty} Press <b>+ New task</b> to add one.</div>`) + more;
+  rerender($('#tasks'), html);
+  drawAllQuoteChips();   // R2855: redraw Quote image chips from quoteImages (the re-render dropped the old nodes)
+}
+async function loadMore(b) {
+  // offset = the first page the poll carries + every page loaded since; a card that moved pages in between is
+  // dropped as a duplicate here and in renderTasks
+  const shown = new Set(S.state.tasks.tasks.map(t => t.id).concat(S.more[b].map(t => t.id)));
+  const limit = S.state.tasks.limit || 30;
+  S.moreOff = S.moreOff || { done: 0 };
+  try {
+    const r = await api(`/api/tasks?page=${encodeURIComponent(b)}&offset=${limit + S.moreOff[b]}&limit=${limit}`);
+    S.moreOff[b] += r.tasks.length;
+    S.more[b] = S.more[b].concat(r.tasks.filter(t => !shown.has(t.id)));
+  } catch (e) { toast(`Could not load more: ${e.message}`, true); }
+  renderTasks(S.state);
+}
+// R904: finished-and-read cards (Done / Cancelled) are one line until you open them: rendering every one of them
+// in full (thread, quote box) on each poll made the column lag once Done was ticked
+const FOLDED_BUCKETS = ['done'];   // R2064: read cancelled cards fold into Done too
+// R2537: a sub-item's completion status -> badge label + css class (b-<class>)
+const SUB_LBL = { done: 'done', cancelled: 'cancelled', working: 'working', queued: 'queued', waiting: 'waiting', needs_you: 'needs you' };
+const SUB_CLS = { done: 'done', cancelled: 'cancelled', working: 'running', queued: 'open', waiting: 'waiting', needs_you: 'question' };
+function subBadge(status) { return badge(SUB_LBL[status] || status, SUB_CLS[status]); }
+function taskCard(t) {
+  // you answered a question on it and the asker has not acted on the answer yet: still open from your side (R202)
+  const fu = t.followups || [];
+  const subLive = t.state === 'done' && t.progress && t.progress.live.length;   // R1987: done only once its follow-ups are
+  const state = t.unrouted ? 'unrouted' : (fu.length && (t.state === 'done' || t.state === 'cancelled')) ? 'open' : subLive ? 'working' : t.waiting ? 'waiting' : t.stage === 'queued' ? 'queued' : t.state;
+  // R2086: in the merged In progress bucket this badge is what tells queued / working / waiting apart
+  // R2323: a card waiting only on acceptance data (count: gate) is delivered, not stuck
+  const stateBadge = state === 'queued' ? badge('queued', 'open')
+    : (state === 'waiting' && t.waiting.verifying) ? badge('delivered · verifying', 'done') : badge(state);
+  // R5379/R5407: every card has the toggle and starts folded in every column; S.openCards = the ones you unfolded
+  const opened = S.openCards.has(t.id);
+  const tog = `<button class="small ghost" data-expand="${esc(t.id)}">${opened ? 'Collapse' : 'Expand'}</button>`;
+  const head = `<div class="head"><span class="title">${esc(t.title)}</span>${modifyBadge(t)}${stateBadge}${t.unread ? badge('unread', 'question') : ''}<span class="id">${esc(t.id)}${!opened ? ' · ' + age(t.t) + ' ago' : ''}</span>${tog}</div>`;
+  if (!opened) return `<div class="card task folded" id="task-${esc(t.id)}">${head}</div>`;
+  const out = [`<div class="card task${t.unread ? ' unread' : ''}" id="task-${esc(t.id)}">`, head];
+  const routeTxt = t.unrouted ? `<b>unrouted</b>: ${ticks(t.route.reason)}` :
+    `→ <b>${esc(t.to)}</b> · ${esc(t.route.how)}: ${ticks(t.route.reason)}`;
+  out.push(`<div class="meta">${routeTxt} · ${age(t.t)} ago${t.type ? ' · #' + esc(t.type) : ''}${t.model ? ' · ' + esc(t.model) : ''}${t.effort ? ' · effort ' + esc(t.effort) : ''}${trigTxt(t.trigger)}</div>`);
+  // R1987: one line for the sub-items (children / follow-ups); you deal with this card only
+  const pg = t.progress;
+  if (pg && pg.total) {
+    // R2537: list every sub-item with its completion badge, not just the live ones, so done / working /
+    // needs-you / waiting each shows at a glance; the count is the one-line summary
+    // R2917: each id jumps to where that sub-item sits in the timeline below (thread entry / question box)
+    const rows = (pg.items || []).map(s => `<a href="#sub-${esc(t.id)}-${esc(s.id)}"><b>${esc(s.id)}</b></a> ${subBadge(s.status)}`).join(' · ');
+    out.push(`<div class="meta progress">subtasks ${pg.done}/${pg.total} done${rows ? ' · ' + rows : ''}</div>`);
+  }
+  if (fu.length) out.push(`<div class="meta">${badge('follow-up', 'claimed')} you answered ${fu.map(f => `<b>${esc(f.id)}</b>`).join(', ')}; waiting for <b>${esc(fu[0].from)}</b> to act on it</div>`);
+  if (t.quoted && t.quoted.length) out.push(quotedHtml(t));
+  else if (t.text && t.text.trim() !== t.title.trim()) {
+    out.push(`<details data-k="txt-${esc(t.id)}"><summary>full text</summary><div class="text">${md(t.text)}</div></details>`);
+  }
+  if (t.unrouted) {
+    const cands = t.route.candidates || [];
+    out.push(`<div class="choices">${cands.map(c => `<button class="small" data-route="${esc(t.id)}" data-to="${esc(c)}">→ ${esc(c)}</button>`).join('')}</div>`);
+  }
+  if (t.queue) out.push(queueLine(t.queue));
+  if (t.claim) {
+    const c = t.claim;
+    out.push(`<div class="meta">${badge('working', 'running')} <b>${esc(c.instance_name || c.instance)}</b>` +
+      // R7702: 'idle' here read as "waiting for you" while it worked through its own background jobs
+      `${c.bg && c.bg.live && c.status_state === 'idle' ? ' · ' + bgLine(c.bg) : c.status_state ? ' · ' + esc(c.status_state) : ''}${c.context_pct != null ? ' · ctx ' + pct(c.context_pct) : ''}` +
+      ` · since ${age(c.since)} · lease ${tk('left', c.lease_until)}${c.status_note ? ' · “' + esc(c.status_note) + '”' : ''}</div>`);
+    if (c.eta) out.push(`<div class="meta">${etaLine(c.eta)}</div>`);
+  }
+  // not live yet (board R300): handed on, half done, or merged and waiting for a restart
+  if (t.waiting) {
+    const w = t.waiting;
+    const wHead = w.verifying ? `${badge('verifying', 'done')} <b>code delivered · collecting acceptance data</b>`
+      : `${badge('waiting', 'question')} <b>not live yet</b>`;
+    // R2353: when a merges:/count: wait goes back to open by itself, or that nothing will release it
+    const wDl = w.deadline_at != null ? ` · back to open ${tk('due', w.deadline_at)} if unmet`
+      : w.no_deadline ? ' · <b>no deadline</b>' : '';
+    out.push(`<div class="waitbox">${wHead} · since ${age(w.since)} ago${wDl}` +
+      `${w.commit ? ' · ' + mergeBadge(w.merge) + ' <code>' + esc(w.commit) + '</code>' : ''}` +
+      `<ul>${w.pending.map(p => `<li>waiting on ${esc(p.text)}${p.progress ? ` <b>(${esc(p.progress)})</b>` : ''}${p.why ? ` <span class="why">· ${esc(p.why)}</span>` : ''}</li>`).join('') || '<li>nothing pending; settles on the next board write</li>'}</ul>` +
+      // R579: the commit it waits for never reached master (and no rebased / redone copy of it was found)
+      ((w.missing || []).length ? `<div class="err"><b>Awaited commit ${w.missing.map(s => `<code>${esc(s)}</code>`).join(', ')} is not on master</b>: not merged, and no rewritten or redone commit found; this item will not go live by itself</div>` : '') +
+      `</div>`);   // the result once live is the wait bubble in the thread (R654)
+  }
+  // R2917: sub-items (children, questions to you) sit in the thread at the time they were posted (views.task_thread
+  // who=child / who=question), so the card reads oldest to newest; no separate "handed on" list above it
+  out.push(threadHtml(t));
+  // a done task shows its result in the thread (done / wait bubble); fall back to the item's result otherwise
+  const shown = (t.thread || []).some(x => x.kind === 'done' || x.kind === 'wait');
+  if (t.state === 'done' && !shown) out.push(`<div class="result">${resMd(t.result || '(done, no result text)', t.id)}</div>`);
+  if (t.state === 'cancelled') out.push(`<div class="result cancelled">cancelled${t.result ? ': ' + esc(t.result) : ''}</div>`);
+  if (t.commits && t.commits.length) {   // R2917: bookkeeping, at the bottom
+    // R2953: one row per commit in the card's own font (was a bare <pre>: the browser's default monospace at another
+    // size). A line is gittrack.describe's "<repo>  <sha10>  <subject>": only the sha is code, the repo goes last.
+    const cRow = l => {
+      const [repo, sha, ...rest] = String(l).split('  ');
+      return rest.length ? `<li><code>${esc(sha)}</code> ${esc(rest.join('  '))} <span class="why">· ${esc(repo)}</span></li>` : `<li>${esc(l)}</li>`;
+    };
+    out.push(`<details data-k="commits-${esc(t.id)}"><summary>commits (${t.commits.length})</summary><ul class="children">${t.commits.map(cRow).join('')}</ul></details>`);
+  }
+  if ((t.state === 'open' || t.state === 'claimed') && !t.waiting) {
+    out.push(`<div class="row"><span class="grow"></span><button class="ghost small" data-cancel="${esc(t.id)}">Cancel task</button></div>`);
+  }
+  // R771: a task waiting to go live (ab wait) already has its result: it can be quoted too
+  if (t.state === 'done' || t.state === 'cancelled' || t.waiting) out.push(followUp(t));
+  out.push('</div>');
+  return out.join('');
+}
+// R654: the task's rounds as a conversation (views.task_thread). Your notes start a new round and sit on the
+// right; the instance's notes / wait / result on the left; bookkeeping (claim, lease renewals, read, ...) is one
+// gray line per run. Earlier rounds fold so the latest one is what you see.
+function msgHtml(x, t, qmap) {
+  if (x.who === 'system') return `<div class="msg sys">${age(x.t)} ago · ${esc(x.text)}</div>`;
+  if (x.who === 'question') return qmap[x.id] ? `<div id="sub-${esc(t.id)}-${esc(x.id)}">${questionBox(qmap[x.id], 'tq')}</div>` : '';
+  if (x.who === 'child') {
+    // R2917 (was the "handed on / split into" list, R654/R2282): one line where the sub-item was posted, its result
+    // folded under it; a question to you that has no question box here says "asked you" / "your answer"
+    const c = (t.children || []).find(k => k.id === x.id);
+    if (!c) return '';
+    // R4121 (user, R4123): the recheck card the board posted (R3464): its conclusion, at the time it came in, open
+    if (c.recheck && c.result) {
+      return `<div class="msg agent res child" id="sub-${esc(t.id)}-${esc(c.id)}"><div class="who">recheck conclusion <b>${esc(c.id)}</b> ${subBadge(c.status)} · ${age(x.t)} ago</div>` +
+        `<div class="body">${resShort(c.result, c.id, c.conclusion)}</div></div>`;
+    }
+    return `<div class="msg agent child" id="sub-${esc(t.id)}-${esc(c.id)}"><div class="who">${c.asks_user ? badge('asked you', 'question') + ' ' : ''}handed on <b>${cardLinks(esc(c.id))}</b> → ${esc(c.to)} ${subBadge(c.status)} ${idsText(c.title)} · ${age(x.t)} ago${c.eta ? ' ' + etaLine(c.eta) : ''}</div>` +
+      // R6927: a sub-card's conclusion stands on its own line, the rest of its result folded under it
+      (c.conclusion && !c.cancelled_by ? `<div class="body">${resShort(c.result || '', c.id, c.conclusion)}</div>`
+        : c.result ? `<details data-k="cres-${esc(t.id)}-${esc(c.id)}"><summary>${c.cancelled_by ? `cancelled by ${c.cancelled_by === 'user' ? 'you' : esc(c.cancelled_by)}` : c.asks_user ? 'your answer' : 'result'}</summary><div class="note">${resMd(c.result, c.id)}</div></details>` : '') + `</div>`;
+  }
+  if (x.who === 'user') return `<div class="msg user"><div class="who">you · note ${esc(x.seq)} · ${age(x.t)} ago</div><div class="body">${md(x.text)}</div></div>`;
+  const who = `${esc(x.instance || x.by || '')}${x.instance && x.by && x.instance !== x.by ? ' (' + esc(x.by) + ')' : ''}`;
+  let head, body = x.text ? (x.kind === 'done' || x.kind === 'wait' ? resShort(x.text, t.id, x.conclusion) : x.kind === 'xresult' ? resMd(x.text, false) : md(x.text)) : '';   // xresult: ids of another board, no titles
+  // R4121 (user, R4123): a result another family posted back (its card was not posted from this board), in full
+  if (x.kind === 'xresult') head = `result from ${x.family ? esc(x.family) + ' ' : ''}<b>${esc(x.id)}</b>`;
+  else if (x.kind === 'wait') head =`${who} · finished its part, live once ${esc((x.on || []).join(', '))}${x.commit ? ' · <code>' + esc(x.commit) + '</code>' : ''}`;
+  // R6617: after a wait the card came back; the result adds to what you already read above: one folded line for that
+  else if (x.kind === 'done') head = `${who} · result` + (x.given ? ` · <span class="muted">adds to the ${x.given} earlier result(s) above; new part only</span>` : '');
+  else if (x.kind === 'item') {
+    // R2053: a notice is an FYI with no done/cancel lifecycle, its state stays 'open' forever: no state badge
+    head = `${esc(x.item_kind)} <b>${cardLinks(esc(x.id))}</b> from ${esc(x.by)} → ${esc(x.to)}${x.item_kind === 'notice' ? '' : ' ' + badge(x.state)} · ${idsText(x.title)}`;
+    body = (x.text ? resMd(x.text, x.id) : '') + (x.result ? `<div class="note">result: ${resMd(x.result, x.id)}</div>` : '');
+    // R1389: a daemon notice (merged / restarted / queue news) is bookkeeping: one line, its text opens on a click.
+    // R1438: a daemon request too (a [merge] conflict handed to an instance, with its long result): work for an
+    // instance, not text for you; the head line keeps its state badge.
+    // R1955: the same for an item an instance posted while on this task (a work order to itself or a peer, e.g. one
+    // posted without --parent and cancelled): only one an instance addressed to you stays open.
+    // R2002: the daemon's own notices are addressed to you (restart / merged) and still fold: R1955 had dropped them
+    if ((x.by === 'daemon' || x.to !== 'user') && body) {
+      return `<details class="msg agent ntc" data-k="ntc-${esc(t.id)}-${esc(x.id)}"><summary class="who">${head} · ${age(x.t)} ago</summary><div class="body">${body}</div></details>`;
+    }
+  } else head = `${who} · note`;
+  return `<div class="msg agent${x.kind === 'done' || x.kind === 'wait' || x.kind === 'xresult' ? ' res' : ''}"><div class="who">${head} · ${age(x.t)} ago</div>${body ? `<div class="body">${body}</div>` : ''}</div>`;
+}
+// R1764: a Quote task shows the rounds it builds on (views.quote_rounds: live from the board, full text, oldest
+// first) as ask / answer bubbles, then this task's own ask. R232: the text the Quote put into the body (the cut copy
+// the instance reads via `ab show`) is not shown at all: the bubbles already hold the same rounds in full.
+function quotedHtml(t) {
+  const q = t.quoted, last = q.length - 1;
+  const ask = (id, when, text) => `<div class="msg user"><div class="who">you · <b>${esc(id)}</b> · ${age(when)} ago</div><div class="body">${md(text)}</div></div>`;
+  const rounds = q.map((r, i) => {
+    const res = r.waiting ? 'result (not live yet)' : r.state === 'cancelled' ? 'cancelled' : 'result';
+    const html = ask(r.id, r.t, r.asked || r.title) +
+      `<div class="msg agent res"><div class="who"><b>${esc(r.id)}</b> · ${res} ${badge(r.waiting ? 'waiting' : r.state)}</div>` +
+      `<div class="body">${resMd(r.result || '(no result text)', r.id)}</div></div>`;
+    // R1154: every quoted round is folded (the directly quoted one too); only this task's own ask stays open
+    return `<details class="round" data-k="qr-${esc(t.id)}-${esc(r.id)}"><summary>${i === last ? 'quoted' : 'earlier'}: ${esc(r.id)} · ${esc(r.title)}</summary>${html}</details>`;
+  }).join('');
+  return `<div class="thread quoted">${rounds}<div class="round">this task</div>${ask(t.id, t.t, t.own_text || t.title)}</div>`;
+}
+function threadHtml(t) {
+  const th = t.thread || [];
+  if (!th.length) return '';
+  const qmap = Object.fromEntries((t.questions || []).map(q => [q.id, q]));
+  const rounds = [];
+  for (const x of th) {
+    if (!rounds.length || rounds[rounds.length - 1].n !== x.round) rounds.push({ n: x.round, items: [] });
+    rounds[rounds.length - 1].items.push(x);
+  }
+  const last = rounds.length - 1;
+  return `<div class="thread">${rounds.map((r, i) => {
+    const html = r.items.map(x => msgHtml(x, t, qmap)).join('');
+    if (rounds.length === 1) return html;
+    const u = r.items.find(x => x.who === 'user'), rs = r.items.find(x => x.resumed);
+    const cut = s => esc(String(s || '').slice(0, 60)) + (String(s || '').length > 60 ? '…' : '');
+    // R1197: a round the board started by taking a wait back (resume / deadline / your answer) says so
+    const label = `round ${i + 1}: ${u ? 'your note “' + cut(u.text) + '”' : rs ? 'resumed “' + cut(rs.text) + '”' : 'your request'}`;
+    // an open question keeps its round unfolded so you can answer it
+    const openQ = r.items.some(x => (x.who === 'question' && qmap[x.id] && ['open', 'claimed'].includes(qmap[x.id].state)) ||
+      (x.who === 'child' && (t.children || []).some(k => k.id === x.id && k.status === 'needs_you')));
+    if (i === last || openQ) return `<div class="round">${label}</div>${html}`;
+    return `<details class="round" data-k="rnd-${esc(t.id)}-${i}"><summary>${label} · ${r.items.filter(x => x.who !== 'system').length} messages</summary>${html}</details>`;
+  }).join('')}</div>`;
+}
+// R652: elapsed time of a claimed item; red = stuck (far past the expected time, no activity), amber = slow / over.
+// R4440: no estimates any more, so only the elapsed time (the color still grades it against eta_default)
+function etaLine(e) {
+  const lbl = { ok: '', over: ' · over estimate', slow: ' · slow (still active)', stuck: ' · may be stuck' }[e.level] || '';
+  const quiet = e.level === 'slow' || e.level === 'stuck' ? ` · silent ${tk('for', e.last_t)}` : '';
+  return `<span class="eta ${esc(e.level)}">elapsed ${tk('for', e.claim_t)}${lbl}${quiet}</span>`;
+}
+// R465: not claimed yet. Gray = just queued (age counted from `since` at every render, never stored); red = abnormal
+function queueLine(q) {
+  const ahead = q.ahead ? ` · ${q.ahead} ahead` : '';
+  if (q.stuck) return `<div class="qline stuck">stuck ${age(q.since)} · ${ticks(q.stuck)}</div>`;
+  return `<div class="qline">queued ${age(q.since)}${ahead} · why: ${q.why.map(ticks).join('; ')}</div>`;
+}
+// finished task: mark read (leaves Active), quote (new task building on it), rewind (R2051/R2054: a git revert of
+// its commits by the program, no agent, no redo; a conflict comes back as a warning in "waiting on you")
+const REWIND_STATE = { queued: 'undo queued for the merge queue', merging: 'undo being merged', merged: 'undone (merged)',
+  conflict: 'undo refused: conflict', tests_failed: 'undo refused: tests failed', merge_failed: 'undo not merged', failed: 'undo not possible' };
+function followUp(t) {
+  const k = `fu-${t.id}`, id = esc(t.id), mo = modelOptions(store('model') || '');
+  const eo = effortOptions(mo.sel, store('effort') || '');   // R4221
+  const busy = t.rewind === 'queued' || t.rewind === 'merging';
+  const rw = t.state === 'done' && !busy && t.rewind !== 'merged'
+    ? `<button class="small" data-rewind="${esc(t.id)}" title="Revert this task's own commits (and its sub-items') through the merge queue. No agent, no redo. A conflict only warns you, listing the lines.">Rewind</button>` : '';
+  const rst = t.rewind ? `<div class="meta">${badge(t.rewind, busy ? 'claimed' : t.rewind === 'merged' ? 'done' : 'cancelled')} ${esc(REWIND_STATE[t.rewind] || t.rewind)}</div>` : '';
+  // R2855: a Quote can carry images too (📎 button / paste into its box / drag onto it), like a New task. The
+  // files live in quoteImages[id] (JS, not the DOM) so the poll re-render doesn't eat them; chips redraw after.
+  return rst + `<details class="followup" data-k="d-${esc(k)}" data-qi="${id}"><summary>quote</summary>` +
+    `<textarea rows="2" data-k="${esc(k)}" data-enter="1" data-qi="${id}" placeholder="Quote: what to do next with this result (Enter sends; empty + Allow changes = make what it proposed)."></textarea>` +
+    `<div class="imgchips" data-qi="${id}" hidden></div>` +
+    `<input type="file" class="imgfile" data-qi="${id}" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden>` +
+    `<div class="row"><button class="ghost small addimg" type="button" data-qadd="${id}" title="Attach images (or paste / drop them here)">📎 Image</button>` +
+    // R3576: the Quote's own switch (quoteModify, Default unless set), never the quoted task's value
+    modifySelect(`data-qmod="${id}"`, quoteModify[t.id]) +
+    `<select class="model" data-k="${esc(k)}-model" aria-label="Model" title="Model for the new task"${mo.ms.length ? '' : ' hidden'}>${mo.html}</select>` +
+    `<select class="effort" data-k="${esc(k)}-effort" aria-label="Effort" title="Reasoning effort for the new task"${eo.ls.length ? '' : ' hidden'}>${eo.html}</select>` +
+    `<span class="grow"></span><button class="small primary" data-quote="${id}" data-src="${esc(k)}" data-enter-btn="1" title="Send this as a new task that quotes the result">Quote</button></div></details>` +
+    (t.unread || rw ? `<div class="row"><span class="grow"></span>${rw}${t.unread ? `<button class="small ok" data-read="${esc(t.id)}">Mark read</button>` : ''}</div>` : '');
+}
+function optionButtons(q, k) {
+  return `<div class="options">${q.options.map(o => `<button class="opt${o.key === q.recommend ? ' rec' : ''}" data-pick="${esc(q.id)}" data-key="${esc(o.key)}" data-src="ans-${esc(k)}">` +
+    `<span class="okey">${esc(o.key)}</span><span class="olabel">${esc(o.label)}${o.key === q.recommend ? ' <em>recommended</em>' : ''}</span>` +
+    (o.desc ? `<span class="odesc">${esc(o.desc)}</span>` : '') + `</button>`).join('')}</div>`;
+}
+function questionBox(q, scope) {
+  const open = q.state === 'open' || q.state === 'claimed';
+  const k = `${scope}-${q.id}`;
+  const lbl = open ? 'question' : q.followup ? 'answered · pending' : q.state;
+  return `<div class="q${open ? '' : ' answered'}"><div class="qt">${badge(lbl, open ? 'question' : q.followup ? 'claimed' : 'done')} ${esc(q.title)} <span class="id">${esc(q.id)} · from ${esc(q.from)} · ${age(q.t)} ago</span></div>` +
+    (q.body ? `<div class="qb">${md(q.body)}</div>` : '') +
+    (open ? (q.options && q.options.length ? optionButtons(q, k) : '') +
+      // R2904: an option OR your own words, not both
+      `<textarea rows="2" data-k="ans-${esc(k)}" data-enter="1" placeholder="${q.options && q.options.length ? 'Or none of these: write your own answer, doubt or question' : 'Your answer'}… (Enter sends, Shift+Enter new line)"></textarea>` +
+      // R7096 A: Allow changes (off by default) goes with the pick or the typed answer and is the only authorization.
+      // R7652: none on a question asked for a Discuss only card (the user set it so that it changes nothing)
+      `<div class="row">` + (q.discuss ? `<span class="small muted" title="The task that asked is Discuss only: an answer authorizes nothing. To have it changed, Quote the finished task with Allow changes.">Discuss only</span>` : `<label class="small modify" title="Ticked: this answer (an option or your words) also allows the task that asked to change what the family maintains (code, scripts, runbooks). Off: it only answers."><input type="checkbox" class="modify" data-amod="${esc(q.id)}"${answerModify[q.id] ? ' checked' : ''}> Allow changes</label>`) +
+      `<span class="grow"></span><button class="primary small" data-answer="${esc(q.id)}" data-src="ans-${esc(k)}" data-enter-btn="1">Answer</button></div>`
+      : qAnswer(q) + qReplies(q)) + `</div>`;
+}
+// R2216: your answer is its own bubble (same look as your notes), not a line in the question's text
+function qAnswer(q) {
+  // R5473: a cancelled question has no answer from you; its result is why it was cancelled, and by whom
+  if (q.cancelled) {
+    const c = q.cancelled, by = c.by === 'user' ? 'you' : esc(c.by);
+    return `<div class="msg agent qcancel"><div class="who">cancelled by ${by}${c.t ? ` · ${age(c.t)} ago` : ''}</div>` +
+      (c.reason ? `<div class="body">${md(c.reason)}</div>` : '') + `</div>`;
+  }
+  const when = q.answered_t ? ` · ${age(q.answered_t)} ago` : '';
+  return `<div class="msg user qans"><div class="who">you · answer${when}</div><div class="body">${md(q.answer || '')}</div></div>`;
+}
+// R962: what was done with your answer shows right under it, in the box you answered in
+function qReplies(q) {
+  const rs = q.replies || [];
+  if (!rs.length) return q.followup ? `<div class="qb qreply pending">Reply: no instance has picked up your answer yet</div>` : '';
+  return rs.map(r => {
+    const busy = r.state === 'open' || r.state === 'claimed';
+    const st = r.waiting && r.waiting.length ? 'waiting' : r.state;
+    const txt = r.result ? resMd(r.result, r.id) : busy ? (r.state === 'open' ? 'Queued for an instance' : 'Working…') : '(no result text)';
+    return `<div class="qb qreply"><div class="who"><b>Reply</b> ${badge(st)} <span class="id">${esc(r.id)}${r.by ? ' · ' + esc(r.by) : ''}</span></div>${txt}</div>`;
+  }).join('');
+}
+
+// R3556/R3576: may the task change what its family maintains (board.may_modify). true / false = the switch it was
+// posted with (or a later option pick on its question, R3663); null = not stated (no badge).
+function modifyBadge(t) {
+  if (t.discuss) return badge('discuss only', 'nomodify');   // R7652
+  if (t.modify === true) return badge('changes allowed', 'modify');
+  if (t.modify === false) return badge('no changes', 'nomodify');
+  return '';
+}
+// R7652 (the user, R7629): the New task / Quote switch has three settings: Default ('': no changes; the worker may
+// ask for permission), Discuss only ('discuss': talk it over, change nothing, ask for no permission) and Allow
+// changes ('allow': may change the code repos). The API gets false / "discuss" / true (actions._modify).
+const MODIFY_TITLE = 'Default: no changes; the task may ask you for permission. Discuss only: it only talks it over with you and changes nothing, asks for no permission. Allow changes: it may change the code repos.';
+function modifySelect(attr, cur) {
+  const o = (v, l) => `<option value="${v}"${(cur || '') === v ? ' selected' : ''}>${l}</option>`;
+  return `<select class="modify small" ${attr} aria-label="Changes" title="${MODIFY_TITLE}">${o('', 'Default')}${o('discuss', 'Discuss only')}${o('allow', 'Allow changes')}</select>`;
+}
+function modifyValue(v) { return v === 'allow' ? true : v === 'discuss' ? 'discuss' : false; }
+const quoteModify = {};   // quoted task id -> the Quote box's switch ('' / 'discuss' / 'allow'; JS, not the DOM: the card re-renders)
+const answerModify = {};  // R7096 A: question id -> its answer box's Allow changes switch (off unless ticked)
+// R883: the worker model is picked per task, under the New task / Quote box (the adapter's list, from the
+// state's daemon view); the last pick is the preselected one (this browser). '' = the default.
+function modelOptions(sel) {
+  const d = (S.state && S.state.sessions && S.state.sessions.daemon) || {}, ms = d.models || [];
+  return { ms, sel: ms.includes(sel) ? sel : '', html: `<option value="">${d.model ? 'default: ' + esc(d.model) : 'CLI default'}</option>` +
+    ms.map(m => `<option value="${esc(m)}"${m === sel ? ' selected' : ''}>${esc(m)}</option>`).join('') };
+}
+// R4221: the effort select next to it lists only the levels the picked model takes (state `efforts`:
+// {'*': any model, <model>: its own}); a remembered pick that model lacks shows the default (medium) instead.
+// No levels (an adapter without effort): the select hides.
+function effortOptions(model, sel) {
+  const d = (S.state && S.state.sessions && S.state.sessions.daemon) || {}, t = d.efforts || {};
+  const ls = (model && t[model]) || t['*'] || [], dflt = ls.includes(d.effort_default) ? d.effort_default : ls[0];
+  const pick = ls.includes(sel) ? sel : dflt;
+  return { ls, html: ls.map(e => `<option value="${esc(e)}"${e === pick ? ' selected' : ''}>${esc(e)}${e === d.effort_default ? ' (default)' : ''}</option>`).join('') };
+}
+// R4221: changing the model refills the effort select beside it (New task and Quote boxes alike)
+function refillEffort(mdl) {
+  const ef = mdl.parentElement && mdl.parentElement.querySelector('select.effort'); if (!ef) return;
+  const eo = effortOptions(mdl.value, ef.value || store('effort') || '');
+  ef.innerHTML = eo.html; ef.hidden = !eo.ls.length;
+}
+// composers: several open at once, drafts kept in this browser only
+function composers() { return store('composers') || []; }
+function saveComposers(list) { store('composers', list); }
+function addComposer(c) {
+  const tpl = $('#tpl-composer').content.firstElementChild.cloneNode(true);
+  tpl.dataset.key = c.key;
+  // R2024: no workload picker: one AI workload per family; `@workload` in the text still picks one
+  const ta = $('textarea', tpl), mod = $('select.modify', tpl);   // R3576/R7652: the draft's setting, else Default
+  ta.value = c.text || ''; mod.value = c.modify === true ? 'allow' : (c.modify || '');   // true: a draft from before R7652
+  const persist = () => { const l = composers(); const x = l.find(y => y.key === c.key); if (x) { x.text = ta.value; x.modify = mod.value; saveComposers(l); } };
+  ta.addEventListener('input', persist);
+  mod.addEventListener('change', persist);
+  tpl._born = c.born || Date.now();   // R2717: composer_age_ms in the trigger record
+  ta.addEventListener('keydown', e => { if (isSubmitKey(e)) { e.preventDefault(); submitComposer(tpl, e); } });
+  const mdl = $('select.model', tpl), mo = modelOptions(c.model != null ? c.model : store('model') || '');   // R883
+  mdl.innerHTML = mo.html; mdl.hidden = !mo.ms.length;
+  mdl.addEventListener('change', () => { store('model', mdl.value); const l = composers(); const x = l.find(y => y.key === c.key); if (x) { x.model = mdl.value; saveComposers(l); } });
+  const eff = $('select.effort', tpl), eo = effortOptions(mdl.value, c.effort != null ? c.effort : store('effort') || '');   // R4221
+  eff.innerHTML = eo.html; eff.hidden = !eo.ls.length;
+  eff.addEventListener('change', () => { store('effort', eff.value); const l = composers(); const x = l.find(y => y.key === c.key); if (x) { x.effort = eff.value; saveComposers(l); } });
+  $('.submit', tpl).addEventListener('click', e => submitComposer(tpl, e));
+  $('.close', tpl).addEventListener('click', () => removeComposer(c.key));
+  wireImages(tpl, ta);   // R2820: attach images (📎 button / paste / drag-drop) kept in-memory on the element
+  $('#composers').appendChild(tpl);
+  return tpl;
+}
+// R2820: images the user attaches to a New-task composer. Kept only on the live element (`el._images`), not in
+// localStorage (too big). On submit they ride along as base64 data URLs; the server saves them to files and the
+// worker reads the file. PNG/JPG/GIF/WebP only, up to 8 per task.
+const MAX_IMAGES = 8;
+function wireImages(el, ta) {
+  const file = $('.imgfile', el), chips = $('.imgchips', el);
+  el._images = [];
+  const draw = () => {
+    chips.hidden = !el._images.length;
+    chips.innerHTML = el._images.map((im, i) =>
+      `<span class="imgchip"><img src="${im.data}" alt=""><span class="nm">${esc(im.name)}</span>` +
+      `<button type="button" class="rm" data-rm="${i}" title="Remove">✕</button></span>`).join('');
+  };
+  const add = (files) => {
+    const imgs = [...(files || [])].filter(f => f.type && f.type.startsWith('image/'));
+    if (!imgs.length) return;
+    const room = MAX_IMAGES - el._images.length;
+    if (room <= 0) { toast(`At most ${MAX_IMAGES} images`, true); return; }
+    if (imgs.length > room) toast(`At most ${MAX_IMAGES} images`, true);
+    imgs.slice(0, room).forEach(f => {
+      const rd = new FileReader();
+      rd.onload = () => { el._images.push({ name: f.name || 'image', data: String(rd.result) }); draw(); };
+      rd.readAsDataURL(f);
+    });
+  };
+  $('.addimg', el).addEventListener('click', () => file.click());
+  file.addEventListener('change', () => { add(file.files); file.value = ''; });
+  chips.addEventListener('click', e => { const b = e.target.closest('[data-rm]'); if (b) { el._images.splice(+b.dataset.rm, 1); draw(); } });
+  ta.addEventListener('paste', e => { const fs = e.clipboardData && e.clipboardData.files; if (fs && [...fs].some(f => f.type.startsWith('image/'))) { e.preventDefault(); add(fs); } });
+  el.addEventListener('dragover', e => { if (e.dataTransfer && [...e.dataTransfer.types].includes('Files')) { e.preventDefault(); el.classList.add('drop'); } });
+  el.addEventListener('dragleave', e => { if (e.target === el) el.classList.remove('drop'); });
+  el.addEventListener('drop', e => { el.classList.remove('drop'); if (e.dataTransfer && e.dataTransfer.files.length) { e.preventDefault(); add(e.dataTransfer.files); } });
+}
+// R2855: images attached to a Quote composer, keyed by the quoted task id. Kept here (not on the DOM) because the
+// task card re-renders every poll; chips are redrawn from this map by drawAllQuoteChips() after each renderTasks.
+const quoteImages = {};
+function qImgs(id) { return quoteImages[id] || (quoteImages[id] = []); }
+function addQuoteImages(id, files) {
+  const imgs = [...(files || [])].filter(f => f.type && f.type.startsWith('image/'));
+  if (!imgs.length) return;
+  const arr = qImgs(id), room = MAX_IMAGES - arr.length;
+  if (room <= 0) { toast(`At most ${MAX_IMAGES} images`, true); return; }
+  if (imgs.length > room) toast(`At most ${MAX_IMAGES} images`, true);
+  imgs.slice(0, room).forEach(f => {
+    const rd = new FileReader();
+    rd.onload = () => { arr.push({ name: f.name || 'image', data: String(rd.result) }); drawQuoteChips(id); };
+    rd.readAsDataURL(f);
+  });
+}
+function drawQuoteChips(id) {
+  const chips = document.querySelector(`.imgchips[data-qi="${CSS.escape(id)}"]`);
+  if (!chips) return;
+  const arr = quoteImages[id] || [];
+  chips.hidden = !arr.length;
+  chips.innerHTML = arr.map((im, i) =>
+    `<span class="imgchip"><img src="${im.data}" alt=""><span class="nm">${esc(im.name)}</span>` +
+    `<button type="button" class="rm" data-qrm="${esc(id)}" data-i="${i}" title="Remove">✕</button></span>`).join('');
+}
+function drawAllQuoteChips() {
+  document.querySelectorAll('.imgchips[data-qi]').forEach(c => drawQuoteChips(c.dataset.qi));
+  document.querySelectorAll('select[data-qmod]').forEach(x => { x.value = quoteModify[x.dataset.qmod] || ''; });   // R3576
+}
+function newComposer() {
+  const c = { key: Math.random().toString(36).slice(2, 10), text: '', to: '', born: Date.now() };
+  const l = composers(); l.push(c); saveComposers(l);
+  $('textarea', addComposer(c)).focus();
+}
+function removeComposer(key) {
+  saveComposers(composers().filter(c => c.key !== key));
+  const el = document.querySelector(`.composer[data-key="${CSS.escape(key)}"]`); if (el) el.remove();
+}
+async function submitComposer(el, ev) {
+  const text = $('textarea', el).value;
+  const images = el._images || [];
+  if (!text.trim() && !images.length) { toast('Empty task', true); return; }
+  const ta = $('textarea', el);
+  const trigger = sendTrigger(ev, null, { composer_age_ms: Date.now() - (el._born || TRIG.load),
+                                          focused: document.activeElement === ta, text_len: text.length });   // R2717
+  const btn = $('.submit', el); btn.disabled = true;
+  const res = await act('/api/submit', { text, to: null,   // R7440: images-only -> actions.IMAGE_TEXT
+ trigger,
+                                         modify: modifyValue($('select.modify', el).value),   // R3576/R7652
+                                         model: $('select.model', el).value || null,
+                                         effort: $('select.effort', el).value || null,   // R4221
+                                         images: images.map(im => ({ name: im.name, data: im.data })) },
+    r => r.to === 'user' ? `Posted ${r.id}: unrouted, pick a workload` : null);   // R2638: no leftover routing toast on a routed post; the card shows up with its flash highlight
+  btn.disabled = false;
+  if (res) { S.flash = res.id; removeComposer(el.dataset.key); render(true); }
+}
+// ------------------------------------------------------------------ waiting column
+function renderWaiting(st) {
+  const items = st.waiting.items;
+  const html = items.map(waitCard).join('') || '<div class="empty">Nothing waits on you.</div>';
+  rerender($('#waiting'), html);
+}
+function waitCard(w) {
+  if (w.type === 'question') return `<div class="card">${questionBox(w, 'wq')}${w.refs && w.refs.length ? `<div class="meta">about ${w.refs.map(esc).join(', ')}</div>` : ''}</div>`;
+  if (w.type === 'unrouted') {
+    return `<div class="card"><div class="head"><span class="title">Which workload? ${esc(w.title)}</span>${badge('unrouted')}<span class="id">${esc(w.id)}</span></div>` +
+      (w.text && w.text !== w.title ? `<div class="text">${esc(w.text)}</div>` : '') +
+      `<div class="w-reason">${ticks(w.reason)}</div>` +
+      `<div class="choices">${w.candidates.map(c => `<button class="small ok" data-route="${esc(w.id)}" data-to="${esc(c)}">${esc(c)}</button>`).join('')}` +
+      `${w.others.map(c => `<button class="small" data-route="${esc(w.id)}" data-to="${esc(c)}">${esc(c)}</button>`).join('')}` +
+      `<button class="small no" data-cancel="${esc(w.id)}">drop it</button></div></div>`;
+  }
+  // R4975: an item past its estimate whose daemon check says it is progressing: one grey line, its check card
+  // (and the item) open the card drawer; the full alert comes back if it goes silent again after the verdict
+  if (w.type === 'alert' && w.checked) {
+    return `<div class="card w-alert info w-checked muted small" title="${esc(w.reason)}">${ticks(w.title)} · ` +
+      `<a class="cardref" href="#${esc(w.check.id)}" data-card="${esc(w.check.id)}">${esc(w.check.id)}</a></div>`;
+  }
+  const chk = w.type === 'alert' && w.check
+    ? `<div class="row"><span class="muted small">check <a class="cardref" href="#${esc(w.check.id)}" data-card="${esc(w.check.id)}">${esc(w.check.id)}</a>: ${esc(w.check.state)}` +
+      (w.check.question ? ` · <a class="cardref" href="#${esc(w.check.question)}" data-card="${esc(w.check.question)}">${esc(w.check.question)}</a>` : '') + `</span></div>` : '';
+  if (w.type === 'alert') {
+    return `<div class="card w-alert ${esc(w.level)}"><div class="head"><span class="title">${ticks(w.title)}</span>${badge(w.level, w.level === 'error' ? 'error' : w.level === 'info' ? 'info' : 'warn')}</div>` +
+      `<div class="w-reason"${w.rewind ? ' style="white-space:pre-wrap"' : ''}>${ticks(w.reason)}</div>` +
+      // R2051: a Rewind's conflict lines / result stay here until you mark them read
+      ((w.actions || []).includes('rewind_read') ? `<div class="row"><span class="grow"></span><button class="small ok" data-rwread="${esc(w.rewind)}">Mark read</button></div>` : '') +
+      // R4183: a notice to you that names none of your tasks: its id and the ids it names open the card drawer
+      // (R4160: a.cardref click / #id), Mark read takes it off this column
+      ((w.actions || []).includes('read') ? `<div class="row"><span class="muted small">${[w.card, ...(w.names || [])].map(i =>
+        `<a class="cardref" href="#${esc(i)}" data-card="${esc(i)}">${esc(i)}</a>`).join(' · ')}</span><span class="grow"></span>` +
+        `<button class="small ok" data-read="${esc(w.id)}">Mark read</button></div>` : '') +
+      ((w.actions || []).includes('reconcile') ? `<div class="row"><button class="small" data-reconcile="1">Reconcile now</button></div>` : '') + chk +
+      // R652: an item far past its estimate: look at its instance, or stop it
+      (w.instance && (w.attachable || w.stoppable) ? `<div class="row"><span class="grow"></span>` +
+        (w.attachable ? `<button class="small" data-attach="${esc(w.instance)}">Attach</button>` : '') +
+        (w.stoppable ? `<button class="small no" data-stop="${esc(w.instance)}" data-name="${esc(w.instance_name || w.instance)}">Stop</button>` : '') + `</div>` : '') + `</div>`;
+  }
+  // proposal / held daemon action
+  const k = `note-${w.id}`;
+  return `<div class="card"><div class="head"><span class="title">${ticks(w.title)}</span>${badge(w.type === 'held' ? 'held' : w.kind, w.type === 'held' ? 'held' : 'open')}</div>` +
+    `<div class="meta"><code>${esc(w.id)}</code> · since ${age(w.t)}</div>` +
+    (w.reason ? `<div class="w-reason">why: ${ticks(w.reason)}</div>` : '') +
+    (w.action ? `<div class="w-reason">action: ${ticks(w.action)}</div>` : '') +
+    (w.held ? `<div class="w-held">daemon holds it: ${ticks(w.held)}</div>` : '') +
+    (w.decided ? `<div class="row">${badge(w.decided === 'approve' ? 'approved' : 'rejected', w.decided === 'approve' ? 'done' : 'cancelled')}<span class="muted small">recorded; the daemon uses it at its next tick</span></div></div>` : '') +
+    (w.decided ? '' :
+    `<details data-k="d-${esc(w.id)}"><summary>note</summary><textarea rows="2" data-k="${esc(k)}" placeholder="Optional note for the decision log"></textarea></details>` +
+    `<div class="row"><span class="grow"></span><button class="small no" data-decide="${esc(w.id)}" data-d="reject" data-src="${esc(k)}">Reject</button>` +
+    `<button class="small ok" data-decide="${esc(w.id)}" data-d="approve" data-src="${esc(k)}">Approve</button></div></div>`);
+}
+
+// ------------------------------------------------------------------ sessions column
+// Daemon summary → Workloads: per workload its sessions (each with the
+// processes it owns), then its orphaned processes → queue → cost & health (R2024).
+const HOW = {
+  registered: 'registered with ab proc add',
+  status: "the instance's own pid, from its status file",
+  runtime: 'from the runtime handle: the process of the turn in flight, or a resident instance’s supervisor and agent process',
+  discovered: 'found in the OS process table below a process this session owns',
+};
+function renderSessions(st) {
+  const s = st.sessions, d = s.daemon, out = [];
+  out.push(`<div class="card"><div class="head"><span class="title">Daemon</span>${d.running === true ? badge('running') : d.running === false ? badge('stopped') : ''}` +
+    `<span id="power" class="power" data-keep="1" aria-label="Family power"></span></div>` +
+    `<div class="kv"><span${d.late ? ' class="tick-late"' : ''}>last tick <b>${d.last_tick ? age(d.last_tick) + ' ago' : 'never'}</b></span><span>interval <b>${Math.round(d.interval)}s</b></span>` +
+    `<span>run loop <b>${d.running === true ? 'on' : d.running === false ? 'off' : 'never started'}</b></span>` +
+    (d.usd_per_day != null ? `<span>spent today <b>${usd(d.spent_today)}</b> / ${usd(d.usd_per_day)}</span>` : '') +
+    `<span title="Plan usage of the selected worker account, each limit the CLI reports: 5h = five-hour window, week = the whole account's weekly limit, week … = a separate weekly limit (e.g. one model's)">plan${d.account ? ' (' + esc(d.account) + ')' : ''} ${(d.plan_windows || []).length ? d.plan_windows.map(w => `${esc(w[0])} <b>${pct(w[1])}</b>`).join(' · ') : `<b>${d.plan_usage ? pct(d.plan_usage.pct) : '—'}</b>`}</span><span>turns in flight <b>${d.turns_in_flight}</b></span>` +
+    `<span>cap <b>${d.policy.max_total ?? '—'}</b> total, <b>${d.policy.max_concurrent_turns ?? '—'}</b> turns</span></div>` +
+    daemonExtras(st) +
+    `<div class="kv"><span>this console <b>pid ${esc(d.console.pid)}</b>${d.console.since ? ', up ' + age(d.console.since) : ''}</span></div>` +
+    (d.proc_table_error ? `<div class="w-held">process table unavailable (${esc(d.proc_table_error)}): child processes are not discovered</div>` : '') +
+    (d.has_policy ? '' : `<div class="w-reason">no policy file (~/.config/brickyard/policy.json): the daemon runs on built-in defaults (python -m brickyard.daemon init-policy writes one)</div>`) +
+    // R3441: no daemon activity log here any more (nothing to watch; actions.jsonl keeps it)
+    `</div>`);
+  // R2105: one workload per family: no 'Workloads' heading, the card is titled 'Workload' (its name stays in the
+  // card's meta); with several, the heading and the names come back. R207: workloads sit right under the daemon,
+  // above the MCP / monitors / residual-worktree cards
+  const oneWl = s.workloads.length === 1;
+  // R2612: no Queue card any more. Its family counts (open / working / waiting / done / cancelled, lease
+  // expiries, unread decisions) join the Workload card's desired line (one workload) or sit under the
+  // Workloads heading (several); each running claim's title + lease left is in its session row (instBlock);
+  // ready, unclaimed cards are Monitors rows ("waits for: a session to claim it").
+  const q = s.queue;
+  const claimInfo = Object.fromEntries(q.claims.map(c => [c.id, c]));
+  // R2681: one fixed order, card lifecycle first (open -> working -> waiting -> done -> cancelled), then the
+  // two alarms; with one workload its ready / blocked split goes inside 'open' (wlCard)
+  const famSpans = (openExtra) => {
+    const c = q.counts || {};
+    const order = ['open', 'working', 'waiting', 'done', 'cancelled'];
+    const keys = order.concat(Object.keys(c).filter(k => !order.includes(k)));
+    return keys.map(k => `<span>${esc(k)} <b>${c[k] || 0}</b>${k === 'open' && openExtra ? openExtra : ''}</span>`).join('') +
+      `<span>lease expiries <b>${q.expired}</b></span><span>unread decisions <b>${q.unread_decisions}</b></span>`;
+  };
+  if (!oneWl) out.push(`<h3>Workloads <span class="pill">${s.workloads.length}</span></h3><div class="kv">${famSpans('')}</div>`);
+  for (const w of s.workloads) out.push(wlCard(w, st, oneWl, oneWl ? famSpans : null, claimInfo));
+  out.push(mcpCard(st.gateway, st.mcp));   // R2625/R3134: read-only MCP box: gateway + direct servers (no buttons)
+  out.push(monitorsCard(s));           // R2889: pure-Python conditions the daemon watches for parked cards
+  out.push(residualWorktreesCard(s));  // R2928: long-residual instance worktrees the daemon kept (manual cleanup)
+  const h = s.health;
+  out.push(`<div class="card"><div class="head"><span class="title">Cost &amp; health</span></div><div class="kv"><span>events 24h <b>${h.events_24h}</b></span><span>posts <b>${h.posts_24h}</b></span><span>done <b>${h.done_24h}</b></span>` +
+    `<span>live instances <b>${h.live_instances}</b></span><span>stale <b>${h.stale_instances}</b></span><span>tokens (live) <b>${h.tokens_live.toLocaleString()}</b></span>` +
+    `<span>$ (live, cumulative) <b>${usd(h.usd_live)}</b></span>` +
+    (h.knowledge ? `<span title="knowledge/ of this plan (no size cap, R2137)">knowledge <b>${(h.knowledge.bytes / 1024).toFixed(1)}KB · ${h.knowledge.files} files</b></span>` : '') + `</div>` +
+    (h.spend_7d.length ? `<div class="kv">${h.spend_7d.map(x => `<span>${esc(x.day.slice(5))} <b>${usd(x.usd)}</b></span>`).join('')}</div>` : '') + `</div>`);   // R3026: no "AI-handled by type" line
+  rerender($('#sessions'), out.join(''));
+}
+
+// R2889: Monitors — the merges:/restart:/children/after: gates the daemon tracks with pure Python (no
+// instance) for parked cards; kept processes are only in their workload's long-running block (R3379). Read-only; a row disappears the moment its gate is met and the
+// card is released. Each row: what it waits on, live progress, since when, deadline + expiry action.
+function monitorsCard(s) {
+  const d = s.daemon;
+  // R2612/R2665: a ready card nobody has claimed yet is a row too (views.monitors builds it, kind 'ready'):
+  // m.qline is its queue line (queued for how long, N ahead, why not started / stuck), shown as the progress
+  const ms = s.monitors || [];
+  if (!ms.length) return '';
+  const tick = d.last_tick ? age(d.last_tick) + ' ago' : 'never';
+  const rows = ms.map(m => {
+    const who = m.card
+      ? `<b>${esc(m.card.id)}</b> ${esc(m.card.title.length > 64 ? m.card.title.slice(0, 64) + '…' : m.card.title)}`
+      : `${esc(m.workload || '')} · ${esc(m.label || ('pid ' + m.pid))}${m.on_exit ? ` <span class="muted">→ ${esc(m.on_exit)}</span>` : ''}`;
+    // R2353: a merges:/count: gate without a deadline says so, so a long wait does not look stuck by mistake
+    const dl = m.deadline
+      ? `<br><span class="small muted">deadline ${tk('due', m.deadline.at)} ·${esc(m.deadline.action)}</span>`
+      : m.no_deadline ? '<br><span class="small muted">no deadline · waits until met</span>' : '';
+    // R2541: first column = what it waits for, one phrasing for every kind; under it the card's status
+    // (paused = parked by ab wait, not started = posted with --after, card closed · recheck, delivered · verifying)
+    const st = m.status ? `<br><span class="small muted">${esc(m.status)}</span>` : '';
+    const prog = m.qline ? queueLine(m.qline)
+      : `<br><span class="small">${esc(m.progress)}${m.since ? ' · for ' + age(m.since) : ''}</span>`;
+    return `<tr><td>${esc(m.waits_for || m.kind)}${st}</td><td>${who}${prog}${dl}</td></tr>`;
+  }).join('');
+  // R435: English only, and no explanatory paragraph under the card head.
+  return `<div class="card"><div class="head"><span class="title">Monitors</span><span class="pill">${ms.length}</span>` +
+    `<span class="muted small">daemon last tick <b${d.late ? ' class="tick-late"' : ''}>${tick}</b></span></div>` +
+    `<table class="mini mon"><tr><th>waits for</th><th>card · progress</th></tr>${rows}</table></div>`;
+}
+// R2928: long-residual instance worktrees the daemon kept but could not auto-remove (a merge redone elsewhere,
+// so `git cherry` patch-id no longer matches master; see docs/daemon.md on worktree cleanup). Read-only — cleanup
+// is manual by the interactive session. Lists only ones older than 24h whose instance ended; active worktrees
+// and ones a successor inherited are excluded, so the list drives to zero as they are cleaned up.
+function residualWorktreesCard(s) {
+  const ws = s.residual_worktrees || [];
+  if (!ws.length) return '';
+  const rows = ws.map(w => {
+    const who = w.card
+      ? `<b>${esc(w.card.id)}</b> ${esc(w.card.title.length > 48 ? w.card.title.slice(0, 48) + '…' : w.card.title)}`
+      : `<span class="muted">${esc(w.instance)}</span>`;
+    const unm = w.unmerged == null ? '?' : w.unmerged;
+    return `<tr><td><code>${esc(w.name)}</code></td><td>${who}<br>` +
+      `<span class="small">branch <code>${esc(w.branch || '?')}</code> · ${unm} unmerged · idle ${w.stopped_t ? age(w.stopped_t) : '?'} · ${esc(w.workload || '')}</span><br>` +
+      `<span class="small muted">${esc(w.path)}</span></td></tr>`;
+  }).join('');
+  // R435: English only, no explanatory paragraph (why they are kept / how to clean is in docs/daemon.md).
+  return `<div class="card"><div class="head"><span class="title">Leftover worktrees</span><span class="pill">${ws.length}</span>` +
+    `<span class="muted small">manual cleanup</span></div>` +
+    `<table class="mini">${rows}</table></div>`;
+}
+// R2625 (user chose B in R2616): a read-only box for the lazy MCP gateway — process state + loaded backends,
+// each marked hot / lazy. No buttons: a crash is left to the daemon to auto-restart.
+const GW_BACKEND = { hot: ['hot', 'active'], lazy: ['lazy', 'idle'], error: ['error', 'error'] };
+// R3134: one card titled "MCP"; the gateway and every server wired beside it in the instances' --mcp-config
+// (e.g. playwright) are sibling sub-sections. Direct servers report no status file: name + launch command only.
+function mcpCard(g, mcp) {
+  const direct = ((mcp && mcp.servers) || []).filter(s => !s.gateway);
+  const secs = [gatewaySection(g)].concat(direct.map(s =>
+    `<div class="mcp-sec"><div class="mcp-sub"><span class="name">${esc(s.name)}</span>${badge('direct', 'idle')}</div>` +
+    `<div class="kv"><span>command <code>${esc(s.command)}</code></span></div></div>`));
+  const errs = ((mcp && mcp.errors) || []).map(e =>
+    `<div class="w-held">cannot read <code>${esc(e.path)}</code>: ${esc(e.reason)}</div>`).join('');
+  return `<div class="card"><div class="head"><span class="title">MCP</span></div>` + secs.join('') + errs + `</div>`;
+}
+function gatewaySection(g) {
+  const sub = b => `<div class="mcp-sec"><div class="mcp-sub"><span class="name">gateway</span>${b}</div>`;
+  if (!g) return '';
+  if (!g.present) {
+    return sub(badge('n/a', 'idle')) +
+      `<div class="w-reason">${esc(g.reason || 'no gateway state')}<br><code>${esc(g.path || '')}</code></div></div>`;
+  }
+  // R3202: g.count = running gateways (one per board instance); backends are their union.
+  const head = g.status === 'running' ? badge(g.count > 1 ? `running ×${g.count}` : 'running')
+    : badge(g.crashed ? 'stopped (crashed)' : 'stopped', g.crashed ? 'error' : 'stopped');
+  const gws = g.gateways || [];
+  const odd = gws.filter(x => x.differs);
+  const gwList = gws.length > 1
+    ? `<details data-k="gw-procs" class="gw-list"><summary>Gateways (${gws.length}${odd.length ? `, ${odd.length} with an older backend list` : ''})</summary>` +
+      gws.map(x => `<div class="gw-row"><span>pid <b>${esc(x.pid)}</b></span> <span class="small muted">started ${esc(x.started_at || '?')} · ${x.backends.length} backends</span>` +
+        (x.differs ? ` ${badge('older list', 'warn')}` : '') + `</div>`).join('') + `</details>` : '';
+  // R2735: the whole backend list sits in one drawer (closed by default, kept across refreshes); the summary
+  // only counts them, opening it shows each backend's status / tool count / tool names. No explanatory text.
+  const bes = g.backends || [];
+  const rows = bes.map(b => {
+    const m = GW_BACKEND[b.status] || [esc(b.status || '?'), 'idle'];
+    const calls = b.calls != null ? ` · ${b.calls} calls` : '';
+    const names = b.tool_names || [];
+    const tools = names.length
+      ? `<div class="kv gw-tools">${names.map(t => `<code>${esc(t)}</code>`).join('')}</div>` : '';
+    return `<div class="gw-be"><div class="gw-row">` +
+      `<span class="name">${esc(b.name || '?')}</span> ${badge(m[0], m[1])} ` +
+      (b.stale ? `${badge('old gateways only', 'warn')} ` : '') +
+      `<span class="small muted">${b.tools} tools${calls}</span></div>` +
+      tools +
+      (b.last_error ? `<div class="w-held">${esc(b.last_error)}</div>` : '') + `</div>`;
+  }).join('');
+  const list = bes.length
+    ? `<details data-k="gw-backends" class="gw-list"><summary>Backends (${bes.length})</summary>${rows}</details>`
+    : `<div class="empty">No backends loaded.</div>`;
+  return sub(head) +
+    `<div class="kv"><span>state <code>${esc(g.path)}</code></span>${g.updated_at ? `<span>updated <b>${esc(g.updated_at)}</b></span>` : ''}${g.pid && !(g.count > 1) ? `<span>pid <b>${esc(g.pid)}</b></span>` : ''}</div>` +
+    (g.last_error ? `<div class="w-held">last error: ${esc(g.last_error)}</div>` : '') +
+    gwList + list + `</div>`;
+}
+function wlCard(w, st, oneWl, fam, claimInfo) {
+  const tag = w.in_spec ? '' : badge('not in spec', 'warn');
+  // R2681: kind · executor is only shown when it isn't the default long · ai (the only kind left, see
+  // job-path-unused); line 1 = sessions (desired, live / max, last activity), line 2 = cards. With one
+  // workload line 2 is the family counts with this workload's ready / blocked inside 'open' (the old
+  // 'claimed' = working + waiting, and its 'waiting' meant blocked on deps, clashing with ab-wait 'waiting')
+  const kx = [w.kind, w.executor].filter(Boolean);
+  const nonDefault = kx.length && !(w.kind === 'long' && w.executor === 'ai');
+  const meta = [oneWl ? esc(w.name) : '', nonDefault ? kx.map(esc).join(' · ') : ''].filter(Boolean).join(' · ');
+  const split = `ready ${w.ready.length}` + (w.waiting.length ? ` · blocked ${w.waiting.length}` : '');
+  const cards = fam ? fam(` <span class="muted small">(${split})</span>`)
+    : `<span>ready <b>${w.ready.length}</b></span>${w.waiting.length ? `<span>blocked <b>${w.waiting.length}</b></span>` : ''}` +
+      `<span>claimed <b>${w.claimed.length}</b></span>`;
+  const out = [`<div class="card wl"><div class="head"><span class="name">${oneWl ? 'Workload' : esc(w.name)}</span>${tag}<span class="grow"></span>` +
+    (meta ? `<span class="muted small">${meta}</span>` : '') + `</div>`,
+  `<div class="kv"><span>desired <b>${esc(w.desired ?? '—')}</b></span><span>live <b>${w.live}</b>${w.max != null ? ' / max ' + w.max : ''}</span>` +
+  `<span>last activity <b>${w.last_activity ? age(w.last_activity) + ' ago' : '—'}</b></span></div>`,
+  `<div class="kv">${cards}</div>`];
+  const kept = w.kept || [];   // R1688: `ab proc add --keep`: long-running on purpose, never orphaned
+  if (!w.instances.length && !w.orphans.length && !kept.length) out.push(`<div class="inst muted">no sessions</div>`);
+  for (const i of w.instances) out.push(instBlock(i, claimInfo || {}));
+  if (kept.length) {
+    out.push(`<div class="inst kept"><div class="head">${badge('long-running')}<span class="small">registered with ab proc add --keep · when one is gone the daemon posts a card</span></div>` +
+      `<ul class="procs">${kept.map(p => procRow(p)).join('')}</ul></div>`);
+  }
+  if (w.orphans.length) {
+    out.push(`<div class="orphans"><div class="head">${badge('orphaned', 'warn')}<span class="small">their session ended, they still run · the console never stops a process</span></div>` +
+      `<ul class="procs">${w.orphans.map(p => procRow(p, true)).join('')}</ul></div>`);
+  }
+  out.push('</div>');
+  return out.join('');
+}
+// R7702: an instance working by itself between the daemon's turns (views_tasks.background)
+function bgLine(bg) {
+  const n = bg.turns ? ` · ${bg.turns} turn${bg.turns > 1 ? 's' : ''} of its own so far` : '';
+  return bg.busy ? `working on its background jobs now${n}`
+    : bg.live ? `waiting on its own background jobs · last woke itself ${age(bg.t)} ago${n}`
+      : `last woke itself ${age(bg.t)} ago, nothing since${n}`;
+}
+function instBlock(i, claimInfo) {
+  claimInfo = claimInfo || {};
+  // R2612: a running claim shows its title + lease left here (was only in the Queue card); a claim with no
+  // info (parked by ab wait: listed in Monitors) stays a bare id in the kv line
+  const claims = i.claims || [], bare = claims.filter(c => !claimInfo[c]), rich = claims.filter(c => claimInfo[c]);
+  const turn = i.turn || {};
+  const asking = i.asking || [];   // R561: an idle instance with a question out is waiting on the user, not idle
+  const askOpen = asking.filter(a => !a.answered_t);
+  // R7702: no turn of the daemon's runs, but it works through its own background jobs (they wake it): not idle
+  const bg = i.bg || null;
+  const st8 = i.source === 'daemon' ? (turn.running ? 'running' : i.state === 'active' ? (askOpen.length ? 'waiting' : bg && bg.live ? 'background' : 'idle') : i.state) : (i.stale ? 'stale' : i.state);
+  const ctx = i.context_pct;
+  const src = { daemon: 'started by the daemon', status: 'reports through a status file', procs: 'known from its process registrations and board activity' }[i.source] || '';
+  const out = [`<div class="inst"><div class="head"><span class="iname">${esc(i.name || i.id)}</span>${badge(st8, st8 === 'stale' ? 'warn' : st8 === 'background' ? 'running' : st8)}` +
+    `<span class="grow"></span>${i.attachable ? `<button class="small" data-attach="${esc(i.id)}" title="Its turn history, and talk to it">Attach</button>`
+      : i.history && i.source === 'daemon' ? `<button class="small ghost" data-attach="${esc(i.id)}" title="Read its turn history">History</button>` : ''}` +
+    (i.stoppable ? `<button class="small no" data-stop="${esc(i.id)}" data-name="${esc(i.name || i.id)}" title="Stop this session: the cards it holds go back to the queue, then it ends as stopped (not failed)">Stop</button>` : '') +
+    (i.clearable ? `<button class="small ghost" data-clear="${esc(i.id)}" data-name="${esc(i.name || i.id)}" title="Remove this failed session from the list (its record and the daemon log keep it)">Clear</button>` : '') + `</div>`,
+  `<div class="kv">${i.name ? `<span class="mono">${esc(i.id)}</span>` : `<span class="muted" title="${esc(src)}">${esc(i.source)}</span>`}` +
+  // R5605: most sessions only ever run turn 1 (start): the turn number shows from turn 2 on (it was woken)
+  (i.source === 'daemon' ? `<span>${(turn.n || 0) > 1 ? `turn <b>${turn.n}</b>${turn.kind ? ' (' + esc(turn.kind) + ')' : ''} ` : ''}${turn.running ? 'started ' + age(turn.started_t) + ' ago' : turn.unrecorded ? 'ended, not yet recorded' : turn.ended_t ? 'ended ' + age(turn.ended_t) + ' ago' : ''}</span>`
+    : i.last_t ? `<span>reported <b>${age(i.last_t)}</b> ago</span>` : '') +
+  // R5607: model · effort it runs on; no model of its own = the account default, flagged
+  (i.source === 'daemon' && (i.model || i.model_default || i.effort) ? `<span title="model and effort this session runs on${i.model_default ? '; default = the account default model, no model was picked on its card' : ''}">` +
+    `model <b>${i.model ? esc(i.model) : 'default'}</b>${i.model && i.model_default ? ' (default)' : ''}` +
+    `${i.effort ? ` · effort <b>${esc(i.effort)}</b>` : ''}</span>` : '') +
+  `<span title="context: share of the model's context window this session has filled (as of its last turn); the daemon rotates it to a fresh instance once its context passes the policy's rotate_at_tokens (150k by default), whatever the window">ctx <b>${pct(ctx)}</b></span>` +
+  (i.port ? `<span title="resident: one long-lived agent process behind a supervisor on this localhost port">port <b class="mono">${esc(i.port)}</b></span>` : '') +
+  // R3480: one cost figure (an instance rarely outlives a day, so today and total were the same number);
+  // the today part shows in the tooltip only when it differs
+  (i.cost_usd != null || i.usd_today != null ? `<span title="API spend of this instance since it started${i.usd_today != null && i.cost_usd != null && Math.abs(i.usd_today - i.cost_usd) > 0.005 ? '; ' + usd(i.usd_today) + ' of it today' : ''}">cost <b>${usd(i.cost_usd ?? i.usd_today)}</b></span>` : '') +
+  (bare.length ? `<span>claims <b>${bare.map(esc).join(', ')}</b></span>` : '') + `</div>`];
+  if (ctx != null) out.push(`<div class="bar${ctx >= 85 ? ' hi' : ''}"><i style="width:${Math.min(100, ctx)}%"></i></div>`);
+  for (const id of rich) {
+    const c = claimInfo[id];
+    out.push(`<div class="small">claims <b>${esc(id)}</b> ${esc(c.title)} <span class="muted">· lease ${tk('left', c.lease_until)}</span></div>`);
+  }
+  if (bg) out.push(`<div class="small${bg.live ? '' : ' muted'}" title="It put work in the background (a command, subagents) and each finished job wakes it for a turn of its own; the daemon sends none of these turns. It is not waiting for you: a Quote or message now would cut into that work.">${bgLine(bg)}</div>`);
+  for (const a of asking) out.push(a.answered_t
+    ? `<div class="small${a.late ? ' w-held' : ''}" title="${esc(a.title)}">${a.late ? '<b class="err">' : ''}you answered ${esc(a.id)} ${age(a.answered_t)} ago, ${a.late ? 'instance not woken yet</b>' : 'waking it'}</div>`
+    : `<div class="small" title="${esc(a.title)}">waiting for your answer to <b>${esc(a.id)}</b></div>`);
+  if (i.note) out.push(`<div class="muted small">“${esc(i.note)}”</div>`);
+  if (i.last_error) out.push(`<div class="w-held">${esc(i.last_error)}</div>`);
+  if (i.stop_reason && ['stopped', 'failed', 'stopping'].includes(i.state) && i.stop_reason !== i.last_error) out.push(`<div class="muted small">${esc(i.stop_reason)}</div>`);
+  if (i.state === 'failed' && i.gone) {   // R343: crash or stopped from outside? when it last answered, what it held
+    const g = i.gone, held = (g.claims || []).length;
+    out.push(`<div class="small">last answered <b>${g.last_ok_t ? age(g.last_ok_t) + ' ago' : 'never'}</b> · ` +
+      (held ? `<b class="err">held ${g.claims.map(esc).join(', ')}</b>` : `idle, <b>no claim held</b>: nothing was lost; if it was stopped by hand, Clear it`) + `</div>`);
+  }
+  const procs = i.processes || [];
+  // R207: collapsed by default (the open state survives re-renders via data-k)
+  if (procs.length) out.push(`<details data-k="procs-${esc(i.id)}"><summary class="sub">processes (${procs.length})</summary><ul class="procs">${procs.map(p => procRow(p)).join('')}</ul></details>`);
+  // R3441: no per-session list of the daemon's actions (state, lease and errors above already say what matters)
+  out.push('</div>');
+  return out.join('');
+}
+function procRow(p, orphan) {
+  const name = p.label || p.exe || '(unknown)';
+  const sub = [p.label && p.exe ? esc(p.exe) : '', p.cmd ? `<code>${esc(p.cmd)}</code>` : ''].filter(Boolean).join(' · ');
+  // R3379: a kept process that exited says the daemon's card is on its way (was only said in Monitors)
+  const state = p.alive === true ? '' : p.alive === false ? ` · <b class="err">exited</b>${p.keep ? ' · daemon posts a card' : ''}` : ' · alive unknown';
+  const parent = p.how === 'discovered' && p.parent_gone ? ` · its parent pid ${esc(p.ppid)} has exited` : '';
+  const owner = orphan ? `<div class="psub">owner <b>${esc(p.owner_name || p.instance)}</b>: ${esc(p.why)}</div>`
+    : p.keep ? `<div class="psub">registered by <span class="mono">${esc(p.instance)}</span> · exit reported to <b>${esc(p.on_exit)}</b>${p.log ? ` · log <code>${esc(p.log)}</code>` : ''}</div>` : '';
+  return `<li style="--d:${p.depth || 0}"><div class="pline"><span class="dot ${p.alive === true ? 'on' : p.alive === false ? 'off' : ''}"></span>` +
+    `${p.depth ? '<span class="tree">└</span>' : ''}<b>${esc(name)}</b> <span class="mono muted">pid ${esc(p.pid)}</span>` +
+    `<span class="how" title="${esc(HOW[p.how] || '')}">${esc(p.how)}</span><span class="muted">${p.since ? age(p.since) : ''}${state}${parent}</span></div>` +
+    (sub ? `<div class="psub">${sub}</div>` : '') + owner + `</li>`;
+}
+
+// ------------------------------------------------------------------ attach drawer
+function attachOptions(st) {
+  const sel = $('#attach-inst');
+  const list = st.attach.instances;
+  const want = list.map(i => i.id + (i.busy ? '*' : '') + i.state).join('|');
+  if (sel.dataset.opts !== want) {
+    const cur = S.attachInst;
+    sel.innerHTML = list.length ? list.map(i => `<option value="${esc(i.id)}">${esc(i.name || i.id)} · ${esc(i.workload)}${i.busy ? ' (in a turn)' : i.can_send ? '' : ' (' + esc(i.state) + ', history only)'}</option>`).join('')
+      : '<option value="">no daemon instance</option>';
+    sel.dataset.opts = want;
+    if (cur && list.some(i => i.id === cur)) sel.value = cur;
+  }
+}
+function openAttach(inst) {
+  const st = S.state; if (!st) return;
+  closeSkill(); closeSettings(); closeCard();
+  $('#attach').hidden = false;
+  S.attachInst = inst || $('#attach-inst').value || (st.attach.instances[0] || {}).id || null;
+  if (S.attachInst) $('#attach-inst').value = S.attachInst;
+  S.attachSig = '';
+  loadAttach();
+}
+function closeAttach() { $('#attach').hidden = true; S.attachInst = null; }
+
+// ------------------------------------------------------------------ Manual menu + skill page (R4844, R4893)
+// The header's "Manual" opens a dropdown right under it (same as the Tasks filter): one row per manual skill of this
+// plan (st.manual: actionrules manual/<topic>/RULE.md, `trigger: button`), only its name. A row opens that skill's
+// page (the #skill drawer, one for every skill): what it does, the card it is running if any, the card its button
+// posts, and with `page:` in its RULE.md the file it keeps (wiki.md) with how it stands against knowledge/. Only the
+// page's button posts the card (POST /api/manual, `ab plan run <plan> <topic>`); a plan adds a skill, no code here.
+function manualBar(st) {
+  const ms = st.manual || [];
+  const sig = JSON.stringify(ms.map(m => [m.topic, m.label, m.title, !!m.request]));
+  if (sig !== S.manualSig) {
+    S.manualSig = sig;
+    $('#manual-menu .msel-menu').innerHTML = ms.length ? ms.map(m =>
+      `<button class="mrow" role="menuitem" data-manual="${esc(m.topic)}" title="${esc(m.title)}">${esc(m.label)}${m.request ? ' <span class="n">running</span>' : ''}</button>`).join('')
+      : '<span class="muted small">no playbooks</span>';
+  }
+  const cur = ms.find(m => m.topic === S.skillTopic);
+  const psig = JSON.stringify(cur || null);
+  if (psig !== S.skillPollSig) { S.skillPollSig = psig; if (!$('#skill').hidden) loadSkill(); }
+}
+function openSkill(topic) {
+  closeAttach(); closeSettings(); closeCard();
+  S.skillTopic = topic; S.skillSig = ''; $('#skill').hidden = false; loadSkill();
+}
+function closeSkill() { $('#skill').hidden = true; S.skillTopic = null; }
+async function loadSkill() {
+  const topic = S.skillTopic, meta = $('#skill-meta'), body = $('#skill-body'), btn = $('#skill-act');
+  if (!topic) return;
+  let p;
+  try { p = await api('/api/manual?topic=' + encodeURIComponent(topic)); }
+  catch (e) { S.skillSig = ''; morph(body, `<div class="msg sys">${esc(e.message)}</div>`); btn.hidden = true; return; }
+  if (S.skillTopic !== topic || $('#skill').hidden) return;
+  const sig = JSON.stringify(p); if (sig === S.skillSig) return; S.skillSig = sig;
+  const req = p.request, page = p.page, none = page && p.text == null;
+  $('#skill-title').textContent = p.label;
+  btn.hidden = !!req;
+  // R5103: a playbook with `input:` (a family skill's own) gets an optional box; its text goes at the end of the card
+  const inp = $('#skill-input');
+  inp.hidden = !p.input || !!req; inp.placeholder = p.input ? p.input + ' (optional)' : '';
+  btn.textContent = !page ? 'Post card' : none ? 'Create' : 'Refresh';
+  btn.title = `Post the card below to this plan's workload (\`ab plan run <plan> ${topic}\`)`;
+  morph(meta, (page ? `<span class="mono">${esc(p.path)}</span>` + (p.mtime ? ` · written ${age(p.mtime)} ago` : '') +
+      (p.state === 'behind' ? ` · ${badge('behind', 'error')}` + (p.newer ? ` ${p.newer} knowledge update${p.newer === 1 ? '' : 's'} since` : '') : p.state === 'fresh' ? ` · ${badge('up to date', 'done')}` : '') +
+      (p.truncated ? ' · shown cut at 512KB' : '') : esc(p.title)) +
+    (req ? ` · ${cardLinks(esc(req.id))} ${badge(req.state)} is running it` : ''));
+  const card = `<details class="skillcard"${page ? '' : ' open'}><summary>The card ${esc(p.label)} posts</summary><div class="msg agent"><div class="body"><b>${esc(p.title)}</b>\n${md(p.body || '')}</div></div></details>`;
+  morph(body, !page ? card
+    : (none ? `<div class="msg sys">No ${esc(page)} in this plan yet.${req ? '' : ' Create asks its workload to write one.'}</div>`
+      : mdDoc(p.text) || `<div class="msg sys">${esc(page)} is empty.</div>`) + card);
+}
+async function skillRun() {
+  const topic = S.skillTopic; if (!topic) return;
+  try {
+    const inp = $('#skill-input'), text = inp.hidden ? '' : inp.value.trim();
+    const r = await api('/api/manual', text ? { topic, text } : { topic });
+    inp.value = '';
+    toast(r.message);
+    S.skillSig = '';
+    await refresh(true); loadSkill();
+  } catch (e) { toast(e.message, true); }
+}
+// ------------------------------------------------------------------ card drawer (R4160)
+// Any card on this board by id (GET /api/card): opened from a linked id in agent text or the page
+// url's #R477 (the header's Card id box went in R5051). Shows its text, result, notes, the cards it names with their results (open under a
+// notice: that is its conclusion), its children and the cards that name it. ← goes back along the ids opened.
+S.cardStack = []; S.cardOpen = new Map();   // data-ck of a related row -> the user opened (true) / closed it
+function openCard(id, push = true) {
+  id = String(id || '').trim().toUpperCase();
+  if (!/^[RDCPNI]\d+$/.test(id)) { toast('A card id looks like R123 or N45', true); return; }
+  closeAttach(); closeSkill(); closeSettings();
+  if (push && S.cardStack[S.cardStack.length - 1] !== id) S.cardStack.push(id);
+  $('#card').hidden = false; S.cardSig = ''; loadCard();
+}
+function closeCard() { $('#card').hidden = true; S.cardStack = []; }
+function cardBack() { if (S.cardStack.length > 1) { S.cardStack.pop(); S.cardSig = ''; loadCard(); } }
+function cardRow(r, notice) {
+  const head = `${esc(r.kind)} ${cardLinks(esc(r.id))} ${r.kind === 'notice' ? '' : badge(r.waiting ? 'waiting' : r.state)} ${esc(r.from || '')} → ${esc(r.to || '')} · ${idsText(r.title)}${r.t ? ' · ' + age(r.t) + ' ago' : ''}`;
+  if (r.result === undefined) return `<div class="crow small">${head}</div>`;
+  const k = `cr-${S.cardStack[S.cardStack.length - 1]}-${r.id}`, isOpen = S.cardOpen.has(k) ? S.cardOpen.get(k) : !!(notice && r.result);
+  // R6927: the conclusion line sits in the row itself; the full result opens on a click
+  return `<details class="crow" data-ck="${esc(k)}"${isOpen ? ' open' : ''}><summary>${head}${r.conclusion ? `<div class="concl">${esc(r.conclusion)}</div>` : ''}</summary>` +
+    `<div class="msg agent res"><div class="who">${r.waiting ? 'result (not live yet)' : 'result'}</div><div class="body">${r.result ? resMd(r.result, r.id) : '(no result yet)'}</div></div></details>`;
+}
+async function loadCard() {
+  const id = S.cardStack[S.cardStack.length - 1], body = $('#card-body');
+  $('#card-back').hidden = S.cardStack.length < 2;
+  $('#card-title').textContent = id || 'Card';
+  if (!id) return;
+  S.cardAt = Date.now();
+  let c;
+  try { c = await api('/api/card?id=' + encodeURIComponent(id)); } catch (e) { S.cardSig = ''; morph(body, `<div class="msg sys">${esc(e.message)}</div>`); return; }
+  if (S.cardStack[S.cardStack.length - 1] !== id || $('#card').hidden) return;   // moved on while it loaded
+  const sig = JSON.stringify(c); if (sig === S.cardSig) return; S.cardSig = sig;
+  const notice = !['request', 'incident'].includes(c.kind);   // an FYI: the cards it names are its point
+  const sec = (title, rows) => rows.length ? `<h3>${title}</h3>` + rows.map(r => cardRow(r, notice)).join('') : '';
+  morph(body,
+    `<div class="msg agent"><div class="who">${esc(c.kind)} <b>${esc(c.id)}</b> ${c.kind === 'notice' ? '' : badge(c.waiting ? 'waiting' : c.state)} from ${esc(c.from || '')}${c.by && c.by !== c.from ? ' (' + esc(c.by) + ')' : ''} → ${esc(c.to || '')} · ${age(c.t)} ago` +
+    `${c.parent ? ' · parent ' + cardLinks(esc(c.parent)) : ''}</div><div class="body"><b>${idsText(c.title)}</b>${c.body ? '\n' + md(c.body) : ''}</div></div>` +
+    (c.waiting ? `<div class="msg sys">waiting on ${esc((c.wait_on || []).join(', ') || '…')}</div>` : '') +
+    (c.result ? `<div class="msg agent res"><div class="who">${c.waiting ? 'result (not live yet)' : 'result'}${c.closed_t ? ' · ' + age(c.closed_t) + ' ago' : ''}</div><div class="body">${resMd(c.result, c.id)}</div></div>` : '') +
+    c.notes.map(n => `<div class="msg ${n.from === 'user' ? 'user' : 'agent'}"><div class="who">note from ${esc(n.from || '')} · ${age(n.t)} ago</div><div class="body">${md(n.text)}</div></div>`).join('') +
+    sec('Cards it names', c.names) + sec('Sub-cards', c.children) + sec('Named by', c.named_by));
+}
+
+// ------------------------------------------------------------------ settings drawer (R2766 + R2861)
+// R2766: a roster of the files that control this board, each with a "Show in folder" button.
+// R2861: the agent-connection panel is no longer read-only — it lists the discovered adapters (part R2857) and lets
+// the user pick which worker the daemon uses (writes policy.json runtime via /api/adapter; needs a daemon restart).
+function settingsClick() {
+  if (!$('#settings').hidden) { closeSettings(); return; }
+  openSettings();
+}
+function openSettings() { closeSkill(); closeAttach(); closeCard(); $('#settings').hidden = false; loadSettings(); }
+function closeSettings() { $('#settings').hidden = true; }
+async function loadSettings() {
+  const meta = $('#settings-meta'), body = $('#settings-body');
+  body.innerHTML = '<div class="muted small">loading…</div>';
+  try {
+    const s = await api('/api/settings');
+    S.adapters = s.adapters || [];
+    meta.innerHTML = `Worker adapter: <span class="mono">${esc(s.adapter || 'not set')}</span>`;
+    const groups = [];
+    s.entries.forEach(e => { let g = groups.find(x => x.name === e.group); if (!g) { g = { name: e.group, rows: [] }; groups.push(g); } g.rows.push(e); });
+    S.worktrees = s.worktrees || null;
+    S.policy = s.policy || null;
+    body.innerHTML = adapterPickerHtml(S.adapters, s.adapter) + accountPickerHtml(s.accounts) + worktreesHtml(s.worktrees) + codeReposHtml(s.code_repos) + policyHtml(S.policy) + groups.map(g => `<section class="setgrp"><h3>${esc(g.name)}</h3>` + g.rows.map(e => `
+      <div class="setrow${e.exists ? '' : ' missing'}">
+        <div class="setrow-head">
+          <span class="setrow-label">${esc(e.label)}</span>
+          ${e.exists ? '' : badge('missing', 'error')}
+          <span class="grow"></span>
+          <button class="small reveal" data-path="${esc(e.path)}"${e.exists ? '' : ' disabled'} title="Show in the file manager">${e.is_dir ? 'Open folder' : 'Show in folder'}</button>
+          <button class="small ghost copy" data-path="${esc(e.path)}" title="Copy path">Copy</button>
+        </div>
+        <div class="setrow-what muted small">${esc(e.what)}</div>
+        ${e.edit === 'goal' && e.exists ? goalEditHtml(s.goal) : ''}
+        ${e.edit === 'userprefs' && s.userprefs ? userprefsEditHtml(s.userprefs) : ''}
+        <div class="setrow-path mono">${esc(e.path)}</div>
+      </div>`).join('') + '</section>').join('');
+    const asel = $('#adapter-select'); if (asel) adapterInfo(asel.value);
+  } catch (e) { meta.textContent = ''; body.innerHTML = `<div class="msg sys">${esc(e.message)}</div>`; }
+}
+// R1891: the plan's `## Goal` line, edited in place (POST /api/goal replaces it and commits task_plan.md)
+function goalEditHtml(goal) {
+  return `<div class="goal-edit"><textarea id="goal-text" rows="3" style="width:100%;box-sizing:border-box">${esc(goal || '')}</textarea>
+    <div class="adapter-row"><button id="goal-save" class="small" title="Replaces the Goal line in task_plan.md and commits it">Save</button>
+    <span id="goal-msg" class="small muted"></span></div></div>`;
+}
+async function saveGoal() {
+  const t = $('#goal-text'), m = $('#goal-msg'); if (!t) return;
+  const goal = t.value.split(/\s+/).filter(Boolean).join(' ');
+  if (!goal) { m.className = 'small warn'; m.textContent = 'The Goal cannot be empty'; return; }
+  try {
+    const r = await api('/api/goal', { goal });
+    t.value = r.goal;
+    m.className = 'small muted';
+    m.textContent = !r.changed ? 'Nothing to save: the Goal is unchanged' : r.commit ? `Saved (${r.id}, commit ${r.commit.slice(0, 8)})` : `Saved (${r.id}; not a git repo, so not committed)`;
+  } catch (e) { m.className = 'small warn'; m.textContent = e.message; }
+}
+// R2458: the user's config.toml, edited as text (POST /api/userprefs checks it; only some [user] keys may change)
+function userprefsEditHtml(u) {
+  return `<div class="goal-edit"><textarea id="userprefs-text" rows="14" spellcheck="false" class="mono" data-base="${esc(u.base || '')}" style="width:100%;box-sizing:border-box">${esc(u.text || '')}</textarea>
+    <div class="adapter-row"><button id="userprefs-save" class="small" title="Saves config.toml; applies to instances started after the save">Save</button>
+    <span id="userprefs-msg" class="small muted"></span></div></div>`;
+}
+async function saveUserprefs() {
+  const t = $('#userprefs-text'), m = $('#userprefs-msg'); if (!t) return;
+  try {
+    const r = await api('/api/userprefs', { text: t.value, base: t.dataset.base || '' });
+    t.value = r.text; t.dataset.base = r.base || '';
+    m.className = 'small muted';
+    m.textContent = !r.changed ? 'Nothing to save: the file is unchanged' : `Saved (${r.id}; ${r.keys.length ? r.keys.join(', ') : 'comments only'}); new instances get it`;
+  } catch (e) { m.className = 'small warn'; m.textContent = e.message; }
+}
+async function revealPath(path) {
+  try { await api('/api/reveal', { path }); toast('Opened in the file manager'); }
+  catch (e) { toast(e.message, true); }
+}
+async function copyPath(path) {
+  try { await navigator.clipboard.writeText(path); toast('Path copied'); }
+  catch (e) { toast('Copy failed: ' + e.message, true); }
+}
+// R2861: the agent-connection picker — choose which worker (Runtime adapter) the daemon uses.
+function adapterPickerHtml(adapters, current) {
+  if (!adapters || !adapters.length) return `<section class="setgrp adapter-pick"><h3>Worker</h3>
+    <div class="setrow-what muted small">No adapters found (adapters/*/adapter.json).</div></section>`;
+  const opts = adapters.map(a => `<option value="${esc(a.folder)}"${a.selected ? ' selected' : ''}${a.error ? ' disabled' : ''}>${esc(a.name)}${a.error ? ' — (broken manifest)' : a.description ? ' — ' + esc(a.description) : ''}</option>`).join('');
+  return `<section class="setgrp adapter-pick"><h3>Worker</h3>
+    <div class="adapter-row"><select id="adapter-select">${opts}</select>
+      <button id="adapter-save" class="small" title="Writes runtime in policy.json; applies after the daemon restarts">Save</button></div>
+    <div id="adapter-info" class="muted small"></div></section>`;
+}
+function adapterInfo(folder) {
+  const a = (S.adapters || []).find(x => x.folder === folder);
+  const el = $('#adapter-info'); if (!el) return;
+  if (!a) { el.innerHTML = ''; return; }
+  const bits = [`<span class="mono">${esc(a.adapter || '')}</span>`];
+  if (a.error) bits.push(`${badge('broken manifest', 'error')} ${esc(a.error)}`);
+  if (a.credentials) bits.push('Credentials: ' + esc(Array.isArray(a.credentials) ? a.credentials.join('; ') : a.credentials));
+  if (a.install) bits.push('Install: ' + esc(Array.isArray(a.install) ? a.install.join('; ') : a.install));
+  el.innerHTML = bits.join('<br>');
+}
+// R478: the account the worker runs under (adapters whose manifest says "accounts": true). "CLI login" is the
+// worker CLI's own signed-in account; the others are stored tokens. Applies to the next worker that starts.
+function accountPickerHtml(acc) {
+  if (!acc || !acc.supported) return '';
+  const opts = `<option value=""${acc.current ? '' : ' selected'}>CLI login (default)</option>` +
+    acc.names.map(n => `<option value="${esc(n)}"${n === acc.current ? ' selected' : ''}>${esc(n)}</option>`).join('');
+  return `<section class="setgrp adapter-pick"><h3>Account</h3>
+    <div class="adapter-row"><select id="account-select">${opts}</select>
+      <button id="account-use" class="small" title="Workers started from now on run under this account; plan usage and the plan limit follow it">Use</button>
+      <button id="account-remove" class="small ghost" title="Delete the selected stored account">Remove</button></div>
+    <details data-k="account-add"><summary class="muted small">Add an account</summary>
+      <div class="adapter-row"><input id="account-name" placeholder="name, e.g. second" autocomplete="off">
+        <input id="account-token" type="password" placeholder="token" autocomplete="off">
+        <button id="account-add" class="small">Add and use</button></div>
+      <div class="muted small">${esc(acc.help || '')}</div>
+    </details></section>`;
+}
+async function accountOp(op) {
+  const sel = $('#account-select'); if (!sel) return;
+  const body = { op, name: sel.value };
+  if (op === 'add') { body.name = $('#account-name').value.trim(); body.token = $('#account-token').value.trim(); }
+  if (op === 'remove') {
+    if (!sel.value) { toast('The CLI login cannot be removed', true); return; }
+    if (!confirm(`Delete the stored account "${sel.value}"?`)) return;
+  }
+  try {
+    const r = await api('/api/account', body);
+    toast(op === 'remove' ? 'Account removed' : `Account: ${r.current || 'CLI login'}; applies to the next worker`);
+    await loadSettings(); refresh();
+  } catch (e) { toast(e.message, true); }
+}
+// R730: which code repo each workload gets its own git worktree in (kept in the policy file's
+// families.<family>.worktrees). One row per workload; R883: a blank row only when none is
+// set yet, else the Add button appends one (addWorktreeRow).
+function worktreeRowHtml(r, i) {
+  return `<div class="adapter-row wt-row" data-i="${i}">
+      <input class="wt-wl" placeholder="workload" value="${esc(r.workload || '')}" autocomplete="off" style="width:9em">
+      <input class="wt-repo grow" placeholder="repo path (empty = no worktree)" value="${esc(r.repo || '')}" autocomplete="off">
+      <input class="wt-base" placeholder="base" value="${esc(r.base || 'master')}" autocomplete="off" style="width:6em"></div>`;
+}
+function addWorktreeRow() {
+  const all = document.querySelectorAll('.wt-row'), last = all[all.length - 1];
+  if (!last) return;
+  last.insertAdjacentHTML('afterend', worktreeRowHtml({ workload: '', repo: '', base: 'master' }, all.length));
+  last.nextElementSibling.querySelector('.wt-wl').focus();
+}
+function worktreesHtml(w) {
+  if (!w) return '';
+  const row = worktreeRowHtml;
+  const rows = (w.rows || []).length ? w.rows : [{ workload: w.default_workload || '', repo: '', base: 'master' }];
+  // console-english-only: no standing explanatory paragraph; the how-it-works line is the heading's hover title
+  // R1124: the heading says what the repo is for (this family changes it); "worktree" is how, in the hover title.
+  // R3676: sections named Code / Reference, the brackets say who may write (R3905: Data removed)
+  const why = 'Code this family maintains. Only a card with Allow changes may change it. Each instance edits its own git worktree of the repo (branch <workload>/<id>); the merge queue tests and merges it back. Policy key: worktrees. Clear a repo to drop it.';
+  const meta = w.path ? `Stored in <span class="mono">${esc(w.path)}</span>` : '';
+  return `<section class="setgrp adapter-pick"><h3 title="${esc(why)}">Code (needs Allow changes)</h3>
+    ${rows.map(row).join('')}
+    <div class="adapter-row"><button id="worktrees-add" class="small ghost" title="Add a row for another workload">Add</button>
+      <button id="worktrees-save" class="small" title="Applies after the daemon restarts">Save</button></div>
+    ${meta ? `<div class="muted small">${meta}</div>` : ''}${strayKeysWarn(w.stray_keys)}${sharedCheckoutsWarn(w.shared_checkouts)}${sameRepoWarn(w.same_repo)}</section>`;
+}
+// R7391: a row whose workload names no workload of the family never gets a worktree (looked up by workload name).
+function strayKeysWarn(s) {
+  if (!s || !(s.keys || []).length) return '';
+  return `<div class="small warn">Not a workload: ${s.keys.map(k => `<span class="mono">${esc(k)}</span>`).join(', ')}. `
+    + `No instance gets a worktree for that row. Use a workload name (${(s.workloads || []).map(esc).join(', ')}), not the repo name.</div>`;
+}
+// R3905: code and output never share a repo; these output places of the family sit inside a Code repo.
+function sameRepoWarn(rows) {
+  if (!rows || !rows.length) return '';
+  return `<div class="small warn">Output inside a code repo: ${rows.map(r => `<span class="mono">${esc(r.path)}</span> (${esc(r.what)}) is in <span class="mono">${esc(r.repo)}</span>`).join('; ')}. `
+    + 'A card without Allow changes cannot write there. Move the output to its own repo.</div>';
+}
+// R1088: no worktree, but instances may commit in these repos: parallel instances share one checkout.
+function sharedCheckoutsWarn(dirs) {
+  if (!dirs || !dirs.length) return '';
+  return `<div class="small warn">No worktree, but instances commit in ${dirs.map(d => `<span class="mono">${esc(d)}</span>`).join(', ')}: `
+    + 'parallel instances share that checkout, so one\'s edits can end up in another\'s commit, and the merge queue / precheck do nothing. Add a row for it.</div>';
+}
+// R1109: repos this family only reads (no worktree): code map + knowledge anchors <name>:<path>. Read-only:
+// `ab done` never auto-commits here. `unmapped`: anchor repo names nothing maps yet (as_of falls back to a date).
+function codeRepoRowHtml(r) {
+  return `<div class="adapter-row cr-row">
+      <input class="cr-name" placeholder="name (default: folder)" value="${esc(r.name || '')}" autocomplete="off" style="width:9em">
+      <input class="cr-repo grow" placeholder="repo path (empty = drop)" value="${esc(r.repo || '')}" autocomplete="off"></div>`;
+}
+function addCodeRepoRow() {
+  const all = document.querySelectorAll('.cr-row'), last = all[all.length - 1];
+  if (!last) return;
+  last.insertAdjacentHTML('afterend', codeRepoRowHtml({}));
+  last.nextElementSibling.querySelector('.cr-repo').focus();
+}
+function codeReposHtml(c) {
+  if (!c) return '';
+  const un = c.unmapped || [];
+  const rows = (c.rows || []).length ? c.rows : (un.length ? un.map(n => ({ name: n })) : [{}]);
+  const why = 'Outside repos (or folders) this family consults but never writes, e.g. a game\'s source. Listing one gives it a name: ab code map can scan it, and knowledge entries anchored <name>:<path> are checked for staleness when it changes. Not a read permission: unlisted folders can still be read. Code repos are already known. Policy key: code_repos.';
+  // R1124: say it in the user's terms: which name, what is lost, what to do
+  const warn = un.length ? `<div class="small warn">Knowledge entries point into ${un.map(n => `<span class="mono">${esc(n)}</span>`).join(', ')}, but no repo here says where that is on disk, so they are never checked for staleness. Fill in its path.</div>` : '';
+  return `<section class="setgrp adapter-pick"><h3 title="${esc(why)}">Reference (read only)</h3>
+    ${rows.map(codeRepoRowHtml).join('')}
+    <div class="adapter-row"><button id="code-repos-add" class="small ghost" title="Add a repo">Add</button>
+      <button id="code-repos-save" class="small" title="Applies at once">Save</button></div>${warn}</section>`;
+}
+// R1313: the policy panel (rows from GET /api/settings `policy`, saved by POST /api/policy). Folded by default;
+// one row per key, grouped. Scope: this plan (families.<name> in the global file) or all plans (its top level).
+// Save sends only the inputs that differ from what the row shows; Reset drops the key from the scope's layer.
+// A redraw after a save keeps the other inputs the user has changed but not saved (`keep`).
+const POL_SRC = { default: 'default', global: 'all plans', family: 'this plan' };
+function polShown(r, scope) { return scope === 'global' ? (r.global_set ? r.global_value : r.default) : r.value; }
+function polText(v) { return v == null ? '' : Array.isArray(v) ? v.join(', ') : String(v); }
+function polCtl(r, scope) {
+  const v = polShown(r, scope), k = esc(r.key);
+  if (!r.editable) return `<span class="mono small">${esc(polText(v) || 'none')}</span>`;
+  if (r.type === 'list') return `<input data-pol="${k}" type="text" value="${esc(polText(v))}" placeholder="none" autocomplete="off">`;   // R4844: comma-separated
+  if (r.type === 'bool') return `<input type="checkbox" data-pol="${k}"${v ? ' checked' : ''}>`;
+  if (r.type === 'enum') return `<select data-pol="${k}">${(r.choices || []).map(c => `<option${c === v ? ' selected' : ''}>${esc(c)}</option>`).join('')}</select>`;
+  const num = r.type === 'int' || r.type === 'number';
+  const attrs = num ? `type="number" step="${r.type === 'int' ? 1 : 'any'}"${r.min != null ? ` min="${esc(r.min)}"` : ''}${r.max != null ? ` max="${esc(r.max)}"` : ''}` : 'type="text"';
+  return `<input data-pol="${k}" ${attrs} value="${esc(polText(v))}" placeholder="${r.nullable ? 'none' : ''}" autocomplete="off">`;
+}
+function polRead(el, r) {   // the input's value as POST /api/policy takes it (null = set a nullable key to none)
+  if (r.type === 'bool') return el.checked;
+  if (r.type === 'list') return el.value.split(',').map(x => x.trim()).filter(Boolean);
+  const t = el.value.trim();
+  if (r.type === 'enum') return t;
+  if (t === '') return r.nullable ? null : '';
+  if (r.type === 'int' || r.type === 'number' || (r.type === 'duration' && /^\d+(\.\d+)?$/.test(t))) return Number(t);
+  return t;
+}
+function policyHtml(p, msg, isErr) {
+  if (!p) return '';
+  const scope = S.policyScope || 'family', glob = scope === 'global';
+  const row = r => {
+    const set = glob ? r.global_set : r.family_set;
+    const src = glob ? (r.global_set ? 'global' : 'default') : r.source;
+    const tags = [`<span class="pol-tag${src === scope ? ' own' : ''}">${POL_SRC[src] || esc(src)}</span>`];
+    if (glob && r.family_set) tags.push('<span class="pol-tag">this plan overrides it</span>');
+    if (!glob && r.ceiling != null) tags.push(`<span class="pol-tag">all-plans limit ${esc(r.ceiling)}</span>`);
+    if (r.applies === 'restart') tags.push('<span class="pol-tag">applies after daemon restart</span>');
+    if (!r.editable) tags.push('<span class="pol-tag">read-only</span>');
+    const reset = set && r.editable ? `<button class="small ghost" data-pol-reset="${esc(r.key)}" title="${glob ? 'Remove it from the all-plans layer: back to the built-in default' : 'Remove this plan\'s own value: inherit again'}">Reset</button>` : '';
+    return `<div class="pol-row"><div class="pol-what" title="Policy key: ${esc(r.key)}">${esc(r.what)}<div class="pol-tags">${tags.join('')}</div></div>
+      <div class="pol-ctl">${polCtl(r, scope)}${reset}</div></div>`;
+  };
+  // R3732: each group (Capacity, Budget, Approval, ...) is its own drawer, folded by default; the ones the user
+  // opened stay open across redraws (S.polGrpOpen, kept by the toggle listener). The summary counts the rows
+  // and how many of them this scope sets.
+  const groups = [];
+  (p.rows || []).forEach(r => { let g = groups.find(x => x.name === r.group); if (!g) { g = { name: r.group, rows: [] }; groups.push(g); } g.rows.push(r); });
+  const opened = S.polGrpOpen || new Set();
+  const rows = groups.map(g => {
+    const own = g.rows.filter(r => glob ? r.global_set : r.family_set).length;
+    return `<details class="pol-grp-d" data-polgrp="${esc(g.name)}"${opened.has(g.name) ? ' open' : ''}><summary class="pol-grp">${esc(g.name)} <span class="pol-n">${g.rows.length}${own ? `, ${own} set here` : ''}</span></summary>${g.rows.map(row).join('')}</details>`;
+  }).join('');
+  const n = (p.rows || []).filter(r => r.source !== 'default').length;
+  const why = 'Limits and switches the daemon runs this plan by. This plan: only this plan (wins over all plans). All plans: every plan on this machine.';
+  const off = p.path ? '' : '<div class="small warn">The global policy layer is off, so nothing can be saved here.</div>';
+  const err = p.error ? `<div class="small warn">${esc(p.error)}</div>` : '';
+  return `<section class="setgrp adapter-pick" id="policy-panel"><details${S.policyOpen ? ' open' : ''}>
+    <summary class="pol-sum" title="${esc(why)}">Policy <span class="pol-n">${(p.rows || []).length} keys, ${n} not default</span></summary>
+    ${off}${err}
+    <div class="adapter-row"><select id="policy-scope" title="Which layer Save and Reset write">
+        <option value="family"${glob ? '' : ' selected'}>This plan</option><option value="global"${glob ? ' selected' : ''}>All plans</option></select>
+      <button id="policy-save" class="small"${p.path ? '' : ' disabled'} title="Saves the values you changed">Save</button></div>
+    <div id="policy-msg" class="small ${isErr ? 'warn' : 'muted'}"${msg ? '' : ' hidden'}>${esc(msg || '')}</div>
+    ${rows}
+    ${(p.idle || []).length ? `<div class="muted small pol-foot">Not shown, no effect in this plan now: ${p.idle.map(r => `<span class="mono" title="${esc(r.what + ' — ' + r.why)}">${esc(r.key)}</span>`).join(', ')}</div>` : ''}
+    ${p.path ? `<div class="muted small pol-foot">Stored in <span class="mono">${esc(p.path)}</span></div>` : ''}
+  </details></section>`;
+}
+function policyEdits() {   // {key: value} of the inputs that differ from what their row shows
+  const out = {};
+  document.querySelectorAll('#policy-panel [data-pol]').forEach(el => {
+    const r = ((S.policy || {}).rows || []).find(x => x.key === el.dataset.pol);
+    if (!r) return;
+    const v = polRead(el, r);
+    if (polText(v) !== polText(polShown(r, S.policyScope || 'family'))) out[r.key] = v;
+  });
+  return out;
+}
+function drawPolicy(msg, isErr, keep) {
+  const sec = $('#policy-panel'); if (!sec) return;
+  sec.outerHTML = policyHtml(S.policy, msg, isErr);
+  for (const [k, v] of Object.entries(keep || {})) {
+    const el = document.querySelector(`#policy-panel [data-pol="${CSS.escape(k)}"]`);
+    if (!el) continue;
+    if (el.type === 'checkbox') el.checked = !!v; else el.value = polText(v);
+  }
+}
+function policyMsg(text, isErr) {
+  const m = $('#policy-msg'); if (!m) return;
+  m.textContent = text; m.className = 'small ' + (isErr ? 'warn' : 'muted'); m.hidden = !text;
+}
+async function policySend(changes, keep) {
+  try {
+    const r = await api('/api/policy', { scope: S.policyScope || 'family', changes });
+    S.policy = r.policy;
+    drawPolicy(!(r.changed || []).length ? 'Nothing changed' : r.restart ? 'Saved; applies after the daemon restarts' : 'Saved; applies on the next tick', false, keep);
+  } catch (e) { policyMsg(e.message, true); }   // the inputs stay as the user left them
+}
+function savePolicy() {
+  const edits = policyEdits();
+  if (!Object.keys(edits).length) { policyMsg('Nothing to save: no value was changed'); return; }
+  policySend(edits, {});
+}
+function resetPolicyKey(key) {
+  const keep = policyEdits();
+  delete keep[key];
+  policySend({ [key]: { reset: true } }, keep);
+}
+function policyScopeChange(sel) {
+  if (Object.keys(policyEdits()).length && !confirm('Discard the values you changed but did not save?')) { sel.value = S.policyScope || 'family'; return; }
+  S.policyScope = sel.value;
+  drawPolicy();
+}
+async function saveCodeRepos() {
+  const rows = [...document.querySelectorAll('.cr-row')].map(el => ({
+    name: el.querySelector('.cr-name').value.trim(), repo: el.querySelector('.cr-repo').value.trim() }));
+  try {
+    const r = await api('/api/code_repos', { rows });
+    toast(`Reference saved (${Object.keys(r.code_repos || {}).length})`);
+    await loadSettings();
+  } catch (e) { toast(e.message, true); }
+}
+async function saveWorktrees() {
+  const rows = [...document.querySelectorAll('.wt-row')].map(el => ({
+    workload: el.querySelector('.wt-wl').value.trim(), repo: el.querySelector('.wt-repo').value.trim(),
+    base: el.querySelector('.wt-base').value.trim() }));
+  try {
+    const r = await api('/api/worktrees', { rows });
+    const n = Object.keys(r.worktrees || {}).length;
+    toast(`Code saved (${n}); applies after the daemon restarts`);
+    await loadSettings();
+  } catch (e) { toast(e.message, true); }
+}
+async function selectAdapter() {
+  const sel = $('#adapter-select'); if (!sel) return;
+  const folder = sel.value;
+  const a = (S.adapters || []).find(x => x.folder === folder);
+  if (a && a.selected) { toast('Already the current worker'); return; }
+  try {
+    const r = await api('/api/adapter', { adapter: folder });
+    toast(`Worker set to ${r.name}; applies after the daemon restarts`);
+    await loadSettings();
+  } catch (e) { toast(e.message, true); }
+}
+
+async function loadAttach() {
+  const st = S.state, log = $('#attach-log'), note = $('#attach-note'), send = $('#attach-send'), ta = $('#attach-text');
+  if (!st.attach.enabled) {
+    log.innerHTML = `<div class="msg sys">Attach is disabled.\n${esc(st.attach.reason)}</div>`;
+    $('#attach-meta').textContent = ''; send.disabled = true; ta.disabled = true; note.textContent = ''; return;
+  }
+  if (!S.attachInst) {
+    log.innerHTML = `<div class="msg sys">No active instance to attach to. The daemon starts instances when the spec or the queue wants one.</div>`;
+    send.disabled = true; ta.disabled = true; return;
+  }
+  try {
+    const v = await api('/api/attach?instance=' + encodeURIComponent(S.attachInst));
+    morph($('#attach-meta'), `${esc(v.name || v.id)} · ${esc(v.workload)} · ${badge(v.running ? 'running' : v.state === 'active' ? 'idle' : v.state)} · ctx ${pct(v.context_pct)} · total ${usd(v.cost_usd)} · runtime ${esc(v.attach.runtime || '')}`);
+    const sig = JSON.stringify(v.turns) + v.running;
+    if (sig !== S.attachSig) {
+      S.attachSig = sig;
+      const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+      morph(log, v.turns.map(t => {
+        const who = t.kind === 'attach' ? 'you' : `daemon · ${t.kind}`;
+        const xk = v.id + '|' + t.n, fold = t.kind !== 'attach' && !S.openMsgs.has(xk);   // R1209: an unfolded brief stays unfolded
+        const sent = t.sent == null ? '' : `<div class="msg ${t.kind === 'attach' ? 'out' : 'sys'}${fold ? ' long' : ''}" data-x="${esc(xk)}"><div class="who">turn ${t.n} · ${esc(who)}${t.t ? ' · ' + age(t.t) + ' ago' : ''}</div>${esc(t.sent)}</div>`;
+        const meta = [t.cost_usd != null ? usd(t.cost_usd) : '', t.secs != null ? dur(t.secs).replace(/^0m$/, '<1m') : '',
+          t.error ? 'error' : ''].filter(Boolean).join(' · ');
+        const steps = (v.steps && !t.running ? stepsBox(v.id, t.n) : '') + auditBox(t.audit, xk);
+        const reply = t.running ? `<div class="msg in"><div class="who">${esc(v.name || v.id)}</div>… working</div>${v.steps ? stepsBox(v.id, t.n, true) : ''}`
+          : t.reply != null ? `<div class="msg in"><div class="who">${esc(v.name || v.id)} · turn ${t.n}${meta ? ' · ' + esc(meta) : ''}</div>${md(t.reply)}</div>${steps}`
+            : t.error ? `<div class="msg sys">turn ${t.n} failed: ${esc(t.error)}</div>${steps}` : steps;
+        return sent + reply;
+      }).join('') || '<div class="msg sys">No turns recorded yet.</div>');
+      if (atBottom) log.scrollTop = log.scrollHeight;
+      log.querySelectorAll('details[data-steps][open]').forEach(d => { if (!S.steps[d.dataset.steps]) loadSteps(d); });
+    }
+    send.disabled = !v.can_send; ta.disabled = v.state !== 'active';
+    note.textContent = v.can_send ? 'Runs one turn through the runtime adapter; the daemon records its cost.' :
+      v.running ? 'A turn is in flight; send when it ends.' : `Instance is ${v.state}: history only.`;
+  } catch (e) { note.textContent = e.message; send.disabled = true; }
+}
+// R315: what went wrong inside a turn, parsed by the console from the turn's raw output (not the agent's word)
+function auditBox(a, key) {
+  if (!a || (!a.tool_errors && !a.pytest.length)) return '';
+  const last = a.pytest[a.pytest.length - 1], bad = last && (last.failed + last.errors) > 0;
+  const head = [a.tool_errors ? `${a.tool_errors} tool error${a.tool_errors === 1 ? '' : 's'}` : '',
+    a.denied.length ? `${a.denied.length} denied by permissions` : '',
+    last ? `pytest ${last.passed} passed / ${last.failed + last.errors} failed${a.pytest.length > 1 ? ` (last of ${a.pytest.length} runs)` : ''}` : '']
+    .filter(Boolean).join(' · ');
+  const cls = bad || a.tool_errors ? ' err' : '';
+  const den = a.denied.map(d => `<li class="st-res err"><b>denied</b> ${esc(d.tool)} <code>${esc(d.text)}</code></li>`).join('');
+  const errs = a.errors.map(e => `<li class="st-res err"><b>${esc(e.tool)}</b> <code>${esc(e.text)}</code><br>${esc(e.out)}</li>`).join('');
+  const runs = a.pytest.map(r => `<li class="st-res${r.failed + r.errors ? ' err' : ''}">pytest ${r.passed} passed, ${r.failed + r.errors} failed <code>${esc(r.cmd)}</code>` +
+    (r.failed_names.length ? `<br>${r.failed_names.map(esc).join('<br>')}` : '') + '</li>').join('');
+  // R1209: open state kept across the attach log's redraws (S.openAudit), like stepsBox's S.openSteps
+  return `<details class="steps audit${cls}" data-audit="${esc(key)}"${S.openAudit.has(key) ? ' open' : ''}><summary>${esc(head)}</summary><ul class="stepl">${den}${errs}${runs}</ul></details>`;
+}
+// what the instance said and did inside a turn: loaded when opened, kept while the drawer re-renders
+function stepsBox(inst, n, live) {
+  const key = inst + '|' + n, open = S.openSteps.has(key), got = S.steps[key];
+  const body = got ? stepsHtml(got) : '<div class="muted small">loading…</div>';
+  return `<details class="steps" data-steps="${esc(key)}"${open ? ' open' : ''}><summary>${live ? 'steps so far' : 'steps'}${got ? ' (' + got.length + ')' : ''}</summary>${open ? body : ''}</details>`;
+}
+function stepsHtml(list) {
+  if (!list.length) return '<div class="muted small">no steps recorded</div>';
+  return `<ul class="stepl">${list.map(s => s.kind === 'tool' ? `<li class="st-tool"><b>${esc(s.tool || 'tool')}</b> <code>${esc(s.text)}</code></li>`
+    : s.kind === 'tool_result' ? `<li class="st-res${s.error ? ' err' : ''}">${esc(s.text) || '<span class="muted">(empty)</span>'}</li>`
+      : s.kind === 'note' ? `<li class="muted">${esc(s.text)}</li>` : `<li class="st-text">${esc(s.text)}</li>`).join('')}</ul>`;
+}
+async function loadSteps(det, force) {
+  const key = det.dataset.steps, [inst, n] = [key.slice(0, key.lastIndexOf('|')), key.slice(key.lastIndexOf('|') + 1)];
+  if (S.steps[key] && !force) { det.innerHTML = det.querySelector('summary').outerHTML + stepsHtml(S.steps[key]); return; }
+  try {
+    const r = await api(`/api/steps?instance=${encodeURIComponent(inst)}&n=${encodeURIComponent(n)}`);
+    S.steps[key] = r.steps;
+    if (det.isConnected) det.innerHTML = `<summary>steps (${r.steps.length})</summary>` + stepsHtml(r.steps);
+  } catch (e) { if (det.isConnected) det.innerHTML = det.querySelector('summary').outerHTML + `<div class="muted small">${esc(e.message)}</div>`; }
+}
+async function sendAttach(ev) {
+  if (ev) ev.preventDefault();
+  const ta = $('#attach-text'), text = ta.value;
+  if (!text.trim() || !S.attachInst) return;
+  const trigger = sendTrigger(ev, ev && ev.type === 'submit' ? 'submit' : null,
+                              { focused: document.activeElement === ta, text_len: text.length });   // R2717
+  $('#attach-send').disabled = true;
+  try {
+    const r = await api('/api/attach', { instance: S.attachInst, text, trigger });
+    ta.value = ''; toast(`Turn ${r.turn} sent`);
+  } catch (e) { toast(e.message, true); }
+  S.attachSig = ''; await loadAttach();
+}
+
+// ------------------------------------------------------------------ events
+// R2855: Quote composers are re-rendered each poll, so their image inputs are wired by delegation (not per-element
+// like the New-task composer). The file picker, paste into the quote box, and drag-drop onto the card all feed
+// addQuoteImages(taskId, files).
+document.addEventListener('change', e => {
+  if (e.target.matches && e.target.matches('select.model')) { refillEffort(e.target); return; }   // R4221
+  const m = e.target.closest('select[data-qmod]');   // R3576/R7652: the Quote box's switch
+  if (m) { quoteModify[m.dataset.qmod] = m.value; return; }
+  const am = e.target.closest('input[data-amod]');   // R7096 A: the answer box's Allow changes switch
+  if (am) { answerModify[am.dataset.amod] = am.checked; return; }
+  const f = e.target.closest('.imgfile[data-qi]'); if (!f) return;
+  addQuoteImages(f.dataset.qi, f.files); f.value = '';
+});
+document.addEventListener('paste', e => {
+  const ta = e.target.closest('textarea[data-qi]'); if (!ta) return;
+  const fs = e.clipboardData && e.clipboardData.files;
+  if (fs && [...fs].some(f => f.type && f.type.startsWith('image/'))) { e.preventDefault(); addQuoteImages(ta.dataset.qi, fs); }
+});
+document.addEventListener('dragover', e => {
+  const el = e.target.closest('.followup[data-qi]'); if (!el) return;
+  if (e.dataTransfer && [...e.dataTransfer.types].includes('Files')) { e.preventDefault(); el.classList.add('drop'); }
+});
+document.addEventListener('dragleave', e => {
+  const el = e.target.closest('.followup[data-qi]'); if (el && !el.contains(e.relatedTarget)) el.classList.remove('drop');
+});
+document.addEventListener('drop', e => {
+  const el = e.target.closest('.followup[data-qi]'); if (!el) return;
+  el.classList.remove('drop');
+  if (e.dataTransfer && e.dataTransfer.files.length) { e.preventDefault(); addQuoteImages(el.dataset.qi, e.dataTransfer.files); }
+});
+document.addEventListener('click', async e => {
+  const b = e.target.closest('button'); if (!b) return;
+  const d = b.dataset;
+  if (d.qadd) { const f = document.querySelector(`.imgfile[data-qi="${CSS.escape(d.qadd)}"]`); if (f) f.click(); return; }   // R2855: Quote 📎
+  if (d.qrm) { qImgs(d.qrm).splice(+d.i, 1); drawQuoteChips(d.qrm); return; }   // R2855: remove one Quote image
+  if (d.route) { b.disabled = true; await act('/api/route', { id: d.route, to: d.to }, r => `${d.route} → ${r.to} as ${r.id}`); S.flash = null; return; }
+  if (d.answer) {
+    const ta = document.querySelector(`[data-k="${CSS.escape(d.src)}"]`); const text = ta ? ta.value : '';
+    if (!text.trim()) { toast('Write an answer first', true); return; }
+    const modify = !!answerModify[d.answer];   // R7096 A: the Allow changes switch goes with the answer
+    b.disabled = true; const r = await act('/api/answer', { id: d.answer, text, modify, trigger: clickTrigger(e) }, `Answered ${d.answer}${modify ? ' (changes allowed)' : ''}`);
+    if (r) document.querySelectorAll(`[data-k="${CSS.escape(d.src)}"]`).forEach(x => { x.value = ''; });
+    if (r) delete answerModify[d.answer];
+    b.disabled = false; return;
+  }
+  if (d.pick) {   // R2904: an option goes alone; text in the box would be a second, conflicting answer
+    const ta = document.querySelector(`[data-k="${CSS.escape(d.src)}"]`);
+    if (ta && ta.value.trim()) { toast('Pick an option OR write your own reply, not both: clear the box to pick, or press Answer to send what you wrote', true); return; }
+    const modify = !!answerModify[d.pick];
+    b.disabled = true; const r = await act('/api/answer', { id: d.pick, option: d.key, modify, trigger: clickTrigger(e) }, `Answered ${d.pick}: ${d.key}${modify ? ' (changes allowed)' : ''}`);
+    if (r) delete answerModify[d.pick];
+    b.disabled = false; return;
+  }
+  if (d.more) { b.disabled = true; await loadMore(d.more); return; }
+  if (d.expand) {
+    if (S.openCards.has(d.expand)) S.openCards.delete(d.expand); else S.openCards.add(d.expand);
+    renderTasks(S.state); return;
+  }
+  // R5939: a read card moves to Done; fold it on the way (it would otherwise stay unfolded there)
+  if (d.read) { b.disabled = true; S.openCards.delete(d.read); await act('/api/read', { id: d.read }, `${d.read} marked read`); return; }
+  if (d.rwread) { b.disabled = true; await act('/api/rewind_read', { id: d.rwread }, null); return; }
+  if (d.rewind) {   // R2051: the program reverts; a conflict shows as a warning in "waiting on you"
+    if (!confirm(`Rewind ${d.rewind}? Its own commits (and its sub-items') are reverted through the merge queue. No agent, no redo; on a conflict nothing changes and you get a warning.`)) return;
+    b.disabled = true;
+    await act('/api/rewind', { id: d.rewind }, x => x.state === 'queued' ? `${x.id}: ${x.message}`
+      : `${x.id} not reverted (${x.state}); the lines are listed under "waiting on you"`);
+    b.disabled = false; return;
+  }
+  if (d.quote) {
+    const id = d.quote, ta = document.querySelector(`[data-k="${CSS.escape(d.src)}"]`), text = ta ? ta.value : '';
+    const modify = modifyValue(quoteModify[id]);   // R3576/R7652: the Quote box's own switch
+    // R3663: with Allow changes ticked an empty box sends "make the change it proposed" (actions.quote GRANT_TEXT)
+    // R7440: images alone are enough too (actions.quote IMAGE_TEXT)
+    if (!text.trim() && modify !== true && !(quoteImages[id] || []).length) { toast('Write what to do with this result first (or attach an image, or set Allow changes to have its proposal made)', true); return; }
+    b.disabled = true;
+    const images = d.quote ? (quoteImages[id] || []).map(im => ({ name: im.name, data: im.data })) : [];   // R2855
+    const msel = document.querySelector(`[data-k="${CSS.escape(d.src + '-model')}"]`), model = msel && msel.value || null;   // R883
+    if (d.quote && msel) store('model', msel.value);
+    const esel = document.querySelector(`[data-k="${CSS.escape(d.src + '-effort')}"]`), effort = esel && esel.value || null;   // R4221
+    if (esel && esel.value) store('effort', esel.value);
+    const trigger = Object.assign(clickTrigger(e), { text_len: text.length });   // R2717
+    const r = await act('/api/quote', { id, text, modify, images, model, effort, trigger }, () => null);   // R2638: quote drops its leftover routing toast (the new card shows up flashed)
+    if (r) { document.querySelectorAll(`[data-k="${CSS.escape(d.src)}"]`).forEach(x => { x.value = ''; }); delete quoteImages[id]; delete quoteModify[id]; S.flash = r.id; render(true); }
+    b.disabled = false; return;
+  }
+  if (d.decide) {
+    const ta = document.querySelector(`[data-k="${CSS.escape(d.src)}"]`);
+    b.disabled = true; await act('/api/decide', { id: d.decide, decision: d.d, note: ta && ta.value.trim() || null }, r => `${r.decision}d ${r.id}`); return;
+  }
+  if (d.cancel) { if (!confirm(`Cancel ${d.cancel}?`)) return; await act('/api/cancel', { id: d.cancel }, `Cancelled ${d.cancel}`); return; }
+  if (d.reconcile) { await act('/api/reconcile', {}, r => `Reconciled: ${r.open} open proposal(s)`); return; }
+  if (d.attach) { openAttach(d.attach); return; }
+  if (d.stop) {
+    if (!confirm(`Stop ${d.name}? The cards it holds go back to the queue and start over; it ends (recorded as stopped).`)) return;
+    b.disabled = true; await act('/api/stop', { instance: d.stop }, r => r.message); return;
+  }
+  if (d.clear) { b.disabled = true; await act('/api/clear', { instance: d.clear }, r => r.message); return; }
+  if (d.pause) {
+    if (!confirm('Pause this family? Every workload is set to paused and running instances are stopped.')) return;
+    b.disabled = true; await act('/api/pause', {}, r => r.message); return;
+  }
+  if (d.terminate) {   // confirm first: this kills the daemon process
+    if (!confirm('Terminate this family? The daemon stops and its watchdog task is removed; it stays down until you press Start.')) return;
+    b.disabled = true; await act('/api/terminate', {}, r => r.message); return;
+  }
+  if (d.start) { b.disabled = true; await act('/api/start', {}, r => r.message); return; }
+});
+document.addEventListener('keydown', e => {
+  if (isSubmitKey(e) && e.target.matches('textarea[data-enter]')) {
+    const btn = document.querySelector(`button[data-src="${CSS.escape(e.target.dataset.k)}"][data-enter-btn]`);
+    if (btn) {
+      e.preventDefault();
+      TRIG.key = { at: Date.now(), t: sendTrigger(e, 'enter', { focused: true, text_len: e.target.value.length }) };   // R2717
+      btn.click();
+    }
+  }
+  if (e.key === 'Escape' && !$('#attach').hidden) closeAttach();
+  if (e.key === 'Escape' && !$('#skill').hidden) closeSkill();
+  if (e.key === 'Escape' && !$('#settings').hidden) closeSettings();
+  if (e.key === 'Escape' && !$('#card').hidden) closeCard();
+});
+// R4160: a linked card id anywhere on the page opens the card drawer (capture: before a <summary> folds)
+document.addEventListener('click', e => {
+  const a = e.target.closest && e.target.closest('a.cardref'); if (!a) return;
+  e.preventDefault(); e.stopPropagation(); openCard(a.dataset.card);
+}, true);
+$('#card-close').addEventListener('click', closeCard);
+$('#card-back').addEventListener('click', cardBack);
+$('#card-body').addEventListener('toggle', e => {
+  const k = e.target.dataset && e.target.dataset.ck; if (k) S.cardOpen.set(k, e.target.open);
+}, true);
+window.addEventListener('hashchange', () => { const m = /^#([RDCPNI]\d+)$/i.exec(location.hash); if (m) openCard(m[1]); });
+$('#fam-form').addEventListener('submit', async e => {
+  e.preventDefault();
+  const name = $('#fam-name').value.trim();
+  if (!name) { $('#fam-name').focus(); return; }
+  const r = await familyPost({ op: 'add', name, goal: $('#fam-goal').value.trim() });
+  if (r) { $('#fam-dlg').close(); gotoFamily(r.name); }
+});
+$('#fam-cancel').addEventListener('click', () => $('#fam-dlg').close());
+$('#manual-menu .msel-menu').addEventListener('click', e => {
+  const b = e.target.closest('button[data-manual]'); if (!b) return;
+  $('#manual-menu').open = false; openSkill(b.dataset.manual);
+});
+document.addEventListener('click', e => { const d = $('#manual-menu'); if (d.open && e.target.isConnected && !d.contains(e.target)) d.open = false; });
+$('#btn-settings').addEventListener('click', settingsClick);
+$('#settings-close').addEventListener('click', closeSettings);
+$('#settings-body').addEventListener('click', e => {
+  const r = e.target.closest('button.reveal'); if (r) return revealPath(r.dataset.path);
+  const c = e.target.closest('button.copy'); if (c) return copyPath(c.dataset.path);
+  if (e.target.closest('#adapter-save')) return selectAdapter();
+  if (e.target.closest('#worktrees-save')) return saveWorktrees();
+  if (e.target.closest('#worktrees-add')) return addWorktreeRow();
+  if (e.target.closest('#code-repos-save')) return saveCodeRepos();
+  if (e.target.closest('#code-repos-add')) return addCodeRepoRow();
+  if (e.target.closest('#account-use')) return accountOp('use');
+  if (e.target.closest('#account-add')) return accountOp('add');
+  if (e.target.closest('#account-remove')) return accountOp('remove');
+  if (e.target.closest('#policy-save')) return savePolicy();
+  if (e.target.closest('#goal-save')) return saveGoal();
+  if (e.target.closest('#userprefs-save')) return saveUserprefs();
+  const pr = e.target.closest('button[data-pol-reset]'); if (pr) return resetPolicyKey(pr.dataset.polReset);
+});
+$('#settings-body').addEventListener('change', e => {
+  if (e.target.id === 'adapter-select') adapterInfo(e.target.value);
+  if (e.target.id === 'policy-scope') policyScopeChange(e.target);
+});
+// toggle does not bubble: capture it, so the Policy section stays open across its own redraws
+$('#settings-body').addEventListener('toggle', e => {
+  if (e.target.parentElement && e.target.parentElement.id === 'policy-panel') S.policyOpen = e.target.open;
+  const g = e.target.dataset && e.target.dataset.polgrp;   // R3732: a policy group drawer
+  if (g != null) { S.polGrpOpen = S.polGrpOpen || new Set(); if (e.target.open) S.polGrpOpen.add(g); else S.polGrpOpen.delete(g); }
+}, true);
+$('#skill-close').addEventListener('click', closeSkill);
+$('#skill-act').addEventListener('click', skillRun);
+$('#btn-new').addEventListener('click', newComposer);
+$('#task-filter').addEventListener('change', e => {
+  if (e.target.type !== 'checkbox') return;
+  setFilter([...$('#task-filter').querySelectorAll('input:checked')].map(i => i.value));
+});
+document.addEventListener('click', e => { const d = $('#task-filter'); if (d.open && e.target.isConnected && !d.contains(e.target)) d.open = false; });
+$('#attach-close').addEventListener('click', closeAttach);
+$('#attach-inst').addEventListener('change', e => { S.attachInst = e.target.value; S.attachSig = ''; loadAttach(); });
+$('#attach-form').addEventListener('submit', sendAttach);
+$('#attach-text').addEventListener('keydown', e => { if (isSubmitKey(e)) sendAttach(e); });
+$('#attach-log').addEventListener('click', e => { const m = e.target.closest('.msg.long'); if (m) { m.classList.remove('long'); S.openMsgs.add(m.dataset.x); } });
+$('#attach-log').addEventListener('toggle', e => {
+  const d = e.target; if (!d.matches) return;
+  if (d.matches('details[data-audit]')) { if (d.open) S.openAudit.add(d.dataset.audit); else S.openAudit.delete(d.dataset.audit); return; }
+  if (!d.matches('details[data-steps]')) return;
+  if (d.open) { S.openSteps.add(d.dataset.steps); loadSteps(d, d.querySelector('summary').textContent.includes('so far')); }
+  else S.openSteps.delete(d.dataset.steps);
+}, true);
+const THEMES = ['system', 'light', 'dark'];
+function applyTheme(t) { if (t === 'system') document.documentElement.removeAttribute('data-theme'); else document.documentElement.dataset.theme = t; $('#btn-theme').title = 'Theme: ' + t; }
+$('#btn-theme').addEventListener('click', () => { const t = THEMES[(THEMES.indexOf(store('theme') || 'system') + 1) % 3]; store('theme', t); applyTheme(t); });
+
+// ------------------------------------------------------------------ boot
+applyTheme(store('theme') || 'system');
+// an old stored 'live' / 'all' / 'open' (before R611) falls back to Needs you
+loadFilter();
+(async () => {
+  await refresh(true);
+  composers().forEach(addComposer);
+  if (S.state) restoreDrafts();   // R1816: what was typed before the page reloaded itself on new code
+  const hc = /^#([RDCPNI]\d+)$/i.exec(location.hash); if (hc) openCard(hc[1]);   // R4160: a link to one card
+  setInterval(() => { if (!document.hidden) refresh(false); }, POLL_MS);
+  setInterval(() => { if (!document.hidden) tick(); }, 1000);   // R1236: the clock numbers, apart from the poll
+  setInterval(() => { if (!document.hidden && S.attachInst && !$('#attach').hidden) loadAttach(); }, ATTACH_POLL_MS);
+})();

@@ -1,0 +1,15 @@
+{
+  "_about": "Adapter manifest (R2857): how `ab adapter list|use` and auto-discovery see this backend. `runtime` is relative to this folder; it resolves to adapters/claude_code/runtime_claude.py:ClaudeCode, the same string in adapters/default_runtime.json — selecting it changes nothing about how the adapter runs.",
+  "name": "claude_code",
+  "runtime": "runtime_claude.py:ClaudeCode",
+  "options": {"mode": "resident", "ports": "47200-47299"},
+  "credentials": "A logged-in `claude` CLI on PATH (Anthropic account). More accounts (R478): run `claude setup-token` while signed in to the other account and add the token it prints under Account in the console settings.",
+  "accounts": true,
+  "models": ["claude-opus-5-5", "claude-opus-4-8", "claude-opus-4-6", "claude-fable-5-2"],
+  "efforts": ["low", "medium", "high", "xhigh", "max"],
+  "default_effort": "medium",
+  "model_efforts": {},
+  "account_help": "In a terminal run `claude setup-token`, sign in with the other account in the browser, and paste the token it prints (valid about a year).",
+  "install": "Nothing to install: the daemon starts instances with their brief and hooks, and commands run through adapters/claude_code/abx.py; keep config.toml next to the adapter.",
+  "description": "Headless Claude Code CLI as a full agent Runtime (resident: one long-lived process per instance; per_turn: one process per turn)."
+}

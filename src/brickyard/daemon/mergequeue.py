@@ -1,0 +1,793 @@
+"""Merge queue: the daemon lands instance branches, not the instances (board R373, R345 step 5).
+
+An instance commits in its own worktree (R261) and runs `ab done` / `ab wait`; it no longer merges, and it no
+longer runs the full suite (R532: only the merge queue does). Each tick, when no merge is running, the daemon
+takes every branch that is ready (of one repo and base) and lands them as one train in a background thread
+(the full suite takes minutes; a tick must not wait for it); merge_train():
+
+  1. the worktree has no uncommitted changes, and its branch has commits not in base;
+  2. `git rebase <base>` in the first worktree, `git rebase <previous branch's new tip>` in each next one. A
+     conflict: `rebase --abort`, then a request item to the workload naming the conflicting files and both
+     sides (R1151: the commits since the fork point that touched them, on base and on the branch, with their
+     items' titles and results), asking the taker to judge first: goals compatible -> keep what landed, redo
+     its own intent on top; goals contradict -> ask the user, not pick (a conflict with a branch of the same
+     train: tried again next round instead). R7221: conflicts only in files the repo regenerates
+     (`[tool.brickyard.regenerate]` in pyproject.toml, e.g. the brief baseline) are made again from the merged
+     code and the rebase goes on;
+  3. the full test suite ONCE, in the last worktree (worktree config `test`, default `python -m pytest -q`, plus
+     `-n auto --dist loadgroup` when pytest-xdist is installed, R2221), at below-normal CPU priority. Failures
+     are rerun once by themselves, serially (node ids, like `--lf`): passing then =
+     flaky, logged by name, merged anyway. Still failing: the stack is bisected for the first branch that
+     breaks it, running only the failed tests at each step (R2219: seconds, not a suite each); it gets a request
+     item naming the failed tests, the rest (and branches that conflicted with it) are restacked without it at
+     once and the full suite runs once more; passing, they all land. Branches not merged are reset to their
+     own commits;
+  4. `git merge --ff-only <tested sha>` in the main checkout (the sha the suite ran on, not whatever the branch
+     points at by then). Refused (main checkout not on base, local changes in the way): a request item too.
+
+Ready = the instance is not in a turn, is not starting/rotating/stopping, and every item it still holds is
+waiting (`ab wait`), i.e. its work is done or handed on. While its branch is being merged the daemon sends it
+no turn (`rec['merging']`). After a failed attempt the branch is not tried again until its tip changes.
+R769 (as GitHub merge queue, bors, GitLab merge trains do): the branch is fixed where it is, not redone in a
+second worktree that would leave the first behind: the new instance that takes the item gets the failed
+branch's worktree once its owner has ended (core.take_worktree), rebases it onto base, resolves, and the queue
+lands it again. The queue's own rebases run with rerere (replaying a resolution recorded in the repo). Only when
+the item goes to someone else (owner still live) is it cherry-picked; then the old worktree is removed once its
+content is in base (worktrees.release compares by patch, `git cherry`).
+
+A rebase rewrites the branch's commits, so a `restart:*` wait naming a pre-rebase sha would never be met: the
+old -> new shas are kept in `_runtime/merge_rewrites.json` and loaded.commit_loaded maps through them. They are
+written before the ff-only merge (R579), and a merge whose thread was lost (daemon restart mid-merge) is finished
+as merged on the next start when its commits are on base (twins(): same author, author time, subject). A wait
+naming a commit that never landed itself (redone elsewhere) is matched the same way, or by the item id at the
+start of a commit message; unmatched ones are listed in `_runtime/wait_commits.json` for the console.
+"""
+import json
+import os
+import sys
+import threading
+import time
+
+from ..turnaudit import pytest_run
+from . import worktrees
+from .registry import runtime_dir
+
+FAILED_STATES = ('conflict', 'tests_failed', 'merge_failed')
+OUTPUT_TAIL = 3000
+REWRITES_MAX = 2000
+
+
+XDIST_ARGS = ['-n', 'auto', '--dist', 'loadgroup']
+
+
+def has_xdist():
+    """pytest-xdist importable in the daemon's Python (the one that runs the suite)."""
+    import importlib.util
+    try:
+        return importlib.util.find_spec('xdist') is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def default_test_cmd(xdist=None):
+    """The full suite. With pytest-xdist installed it runs on all cores (R2221): `-n auto --dist loadgroup`;
+    tests that must not run against each other share the xdist group 'serial' (tests/conftest.py), so one
+    worker runs them in turn. Without xdist: the plain serial run. Still at below-normal priority (run_tests):
+    the workers inherit it, so the suite takes idle CPU and the instances' turns stay responsive."""
+    cmd = [sys.executable, '-m', 'pytest', '-q', '-p', 'no:cacheprovider']
+    return cmd + XDIST_ARGS if (has_xdist() if xdist is None else xdist) else cmd
+
+
+def serial_cmd(cmd):
+    """`cmd` without xdist parallelism: reruns of a few failed tests run serially (a worker pool costs more
+    than it saves there, and a test that failed only under load must be judged alone)."""
+    if isinstance(cmd, list):
+        out, skip = [], False
+        for a in cmd:
+            if skip:
+                skip = False
+            elif a in ('-n', '--numprocesses', '--dist'):
+                skip = True
+            elif not a.startswith(('-n=', '--numprocesses=', '--dist=')) and not (a.startswith('-n') and a[2:].isdigit()):
+                out.append(a)
+        return out
+    import re
+    s = str(cmd)      # a configured shell string: a later `-n 0` overrides an earlier -n
+    return s + ' -n 0' if re.search(r'(^|\s)(-n|--numprocesses)(\s|=|\d|$)', s) else s
+
+
+def test_cmd(info):
+    c = (info or {}).get('test')
+    if not c:
+        return default_test_cmd()
+    return c if isinstance(c, list) else str(c)
+
+
+def run_tests(cmd, cwd, timeout=1800):
+    """-> (returncode, output). The suite runs with the daemon's environment minus AB_* (it must not act on
+    the board or repos the daemon runs with) and with the worktree's own src first on PYTHONPATH."""
+    import subprocess
+    from ..winproc import quiet_kw
+    env = {k: v for k, v in os.environ.items() if not k.startswith('AB_')}
+    src = os.path.join(cwd, 'src')
+    env['PYTHONPATH'] = src if os.path.isdir(src) else ''
+    env.setdefault('PYTHONIOENCODING', 'utf-8')
+    try:
+        p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding='utf-8', errors='replace',
+                           timeout=timeout, stdin=subprocess.DEVNULL, env=env, shell=isinstance(cmd, str),
+                           **quiet_kw(low_priority=True))
+    except subprocess.TimeoutExpired as e:
+        out = (e.stdout or '') if isinstance(e.stdout, str) else ''
+        return 124, out + f'\n[merge queue] test run timed out after {timeout}s'
+    except OSError as e:
+        return 127, f'[merge queue] could not run {cmd!r}: {e}'
+    return p.returncode, (p.stdout or '') + (p.stderr or '')
+
+
+def _sha(run, cwd, ref):
+    rc, out = run(['-C', cwd, 'rev-parse', '--verify', '-q', ref + '^{commit}'])
+    return out.strip() if rc == 0 and out.strip() else None
+
+
+def _commits(run, cwd, rng):
+    rc, out = run(['-C', cwd, 'rev-list', '--reverse', rng])
+    return out.split() if rc == 0 else []
+
+
+def precheck(info, run=worktrees.git):
+    """Cheap, in the tick. -> (state, tip): 'gone' | 'dirty' | 'nothing' (no commits beyond base) | 'ready'."""
+    path, repo = info['path'], info['repo']
+    if not os.path.isdir(path):
+        return 'gone', None
+    rc, out = run(['-C', path, 'status', '--porcelain'])
+    if rc != 0 or out.strip():
+        return 'dirty', None
+    tip = _sha(run, repo, info['branch'])
+    if not tip:
+        return 'gone', None
+    rc, out = run(['-C', repo, 'rev-list', '--count', f'{info["base"]}..{tip}'])
+    if rc != 0 or not out.strip().isdigit() or int(out.strip()) == 0:
+        return 'nothing', tip
+    if worktrees.in_base(info, run):     # its changes landed another way (redone in another worktree)
+        return 'nothing', tip
+    return 'ready', tip
+
+
+RERUN_MAX = 50      # more failures than this: not flaky, no rerun
+
+
+def rerun_cmd(cmd, names):
+    """The suite's command limited to `names` (pytest node ids): what `pytest --lf` would run, without needing
+    pytest's cache (the default command turns the cache off so the worktree stays clean). Serial (R2221)."""
+    cmd = serial_cmd(cmd)
+    if isinstance(cmd, list):
+        return list(cmd) + list(names)
+    if os.name == 'nt':                 # a str command runs under cmd.exe: double quotes
+        import subprocess
+        return str(cmd) + ' ' + subprocess.list2cmdline(list(names))
+    import shlex
+    return str(cmd) + ' ' + ' '.join(shlex.quote(n) for n in names)
+
+
+def suite(info, path, tests, timeout):
+    """One full-suite run in `path`; failures are rerun once by themselves (R532). -> dict with ok, and
+    tests / failed_names / returncode / output (of the failing run), flaky (failed, then passed on the rerun)."""
+    cmd = test_cmd(info)
+    trc, tout = tests(cmd, path, timeout)
+    pr = pytest_run(str(cmd), tout) or {}
+    out = {'tests': {k: pr.get(k) for k in ('passed', 'failed', 'errors', 'skipped')} if pr else None,
+           'flaky': []}
+    if not (trc != 0 or pr.get('failed') or pr.get('errors')):
+        return dict(out, ok=True)
+    names = pr.get('failed_names') or []
+    fail = dict(out, ok=False, returncode=trc, failed_names=names, output=tout[-OUTPUT_TAIL:])
+    if not names or len(names) > RERUN_MAX:
+        return fail
+    rc2, out2 = tests(rerun_cmd(cmd, names), path, timeout)
+    pr2 = pytest_run(str(cmd), out2) or {}
+    if rc2 == 0 and pr2 and not pr2.get('failed') and not pr2.get('errors') and pr2.get('passed'):
+        return dict(out, ok=True, flaky=names)
+    return dict(fail, rerun_failed=pr2.get('failed_names') or names, rerun_output=out2[-OUTPUT_TAIL:])
+
+
+def _ff(run, repo, base, tip):
+    """ff-only `base` (checked out in `repo`) to `tip`. -> None, or why not."""
+    rc, head = run(['-C', repo, 'symbolic-ref', '--short', '-q', 'HEAD'])
+    if rc != 0 or head.strip() != base:
+        return f'the main checkout {repo} is on {head.strip() or "a detached HEAD"}, not {base}; nothing merged'
+    rc, out = run(['-C', repo, 'merge', '--ff-only', '-q', tip], timeout=120)
+    return None if rc == 0 else (out[-OUTPUT_TAIL:] or 'git merge --ff-only failed')
+
+
+def probe(info, path, tests, names, timeout):
+    """R2219: only the tests `names` (node ids) in `path`: seconds, not a full suite. -> dict like suite()'s."""
+    cmd = test_cmd(info)
+    rc, out = tests(rerun_cmd(cmd, names), path, timeout)
+    pr = pytest_run(str(cmd), out) or {}
+    ok = rc == 0 and bool(pr) and not pr.get('failed') and not pr.get('errors')
+    return {'ok': ok, 'tests': {k: pr.get(k) for k in ('passed', 'failed', 'errors', 'skipped')} if pr else None,
+            'returncode': rc, 'failed_names': pr.get('failed_names') or list(names), 'output': out[-OUTPUT_TAIL:]}
+
+
+# R769: the queue's rebases record conflicts and replay resolutions git has seen (an instance resolved the same
+# conflict in this repo before: worktrees.enable_rerere); what rerere stages still goes through the full suite.
+RERERE = ['-c', 'rerere.enabled=true', '-c', 'rerere.autoUpdate=true']
+
+
+# R7221 (user approved in R7186): files the repo makes from its own code (a test's word-for-word baseline):
+# `[tool.brickyard.regenerate]` in the worktree's pyproject.toml maps such a path to the command that writes
+# it again ("{python}" = the daemon's Python), run in the worktree after the file is deleted. A rebase that
+# stops on conflicts in such files only is not handed back: they are made again from the merged code, staged,
+# and the rebase goes on; the full suite still compares against them. Any other file in conflict: as before.
+REGEN_TIMEOUT = 600
+
+
+def regen_config(path):
+    """-> {repo-relative path: command list} declared in `path`/pyproject.toml, {} when none."""
+    import tomllib
+    try:
+        with open(os.path.join(path, 'pyproject.toml'), 'rb') as fh:
+            d = tomllib.load(fh)
+    except (OSError, ValueError):
+        return {}
+    r = ((d.get('tool') or {}).get('brickyard') or {}).get('regenerate') or {}
+    if not isinstance(r, dict):
+        return {}
+    out = {}
+    for k, v in r.items():
+        cmd = [v] if isinstance(v, str) else v
+        if isinstance(cmd, list) and cmd and all(isinstance(a, str) for a in cmd):
+            out[str(k).replace('\\', '/')] = [sys.executable if a == '{python}' else a for a in cmd]
+    return out
+
+
+def _regenerate(run, path, files, regen, done):
+    """Write `files` (keys of `regen`) again in the stopped rebase's worktree and stage them. -> None, or why not."""
+    for f in files:
+        p = os.path.join(path, f)
+        try:
+            if os.path.exists(p):
+                os.remove(p)
+        except OSError as e:
+            return f'could not remove {f}: {e}'
+        rc, out = run_tests(regen[f], path, REGEN_TIMEOUT)      # its return code is not asked: only the file
+        try:
+            with open(p, encoding='utf-8', errors='replace') as fh:
+                text = fh.read()
+        except OSError:
+            return f'{" ".join(regen[f])} did not write {f} (exit {rc}): {out[-500:]}'
+        if '\n<<<<<<< ' in '\n' + text:
+            return f'{f} still has conflict markers after {" ".join(regen[f])}'
+        rc, out = run(['-C', path, 'add', '--', f])
+        if rc != 0:
+            return f'git add {f}: {out[-300:]}'
+        done.append(f)
+    return None
+
+
+def _resume(run, path, res):
+    """The rebase in `path` stopped: -> True when it can go on (`rebase --continue`, or `--skip` when nothing
+    is left to commit, see _go_on): every conflict rerere resolved, or the ones left are all files the repo
+    regenerates (R7221), now written again from the merged code."""
+    rc, gp = run(['-C', path, 'rev-parse', '--git-path', 'rebase-merge'])
+    gp = gp.strip()
+    if rc != 0 or not gp:
+        return False
+    if not os.path.isabs(gp):
+        gp = os.path.join(path, gp)
+    if not os.path.isdir(gp):
+        return False
+    rc, files = run(['-C', path, 'diff', '--name-only', '--diff-filter=U'])
+    if rc != 0:
+        return False
+    left = [f for f in files.splitlines() if f.strip()]
+    regen = regen_config(path)
+    if any(f not in regen for f in left):
+        return False
+    # the stopped commit's own regenerated files too: rerere may have staged an old resolution of one
+    rc, touched = run(['-C', path, 'diff', '--name-only', 'REBASE_HEAD^', 'REBASE_HEAD'])
+    todo = sorted(set(left) | {f for f in (touched.splitlines() if rc == 0 else []) if f in regen})
+    if not todo:
+        return True
+    why = _regenerate(run, path, todo, regen, res.setdefault('regenerated', []))
+    if why:
+        res['regen_error'] = why
+        return False
+    return True
+
+
+def _go_on(run, path):
+    """`rebase --continue`; `--skip` when the resolved commit changes nothing (its content is in base already)."""
+    rc, _ = run(['-C', path, 'diff', '--cached', '--quiet'])
+    step = '--skip' if rc == 0 else '--continue'
+    return run(['-C', path] + RERERE + ['-c', 'core.editor=true', 'rebase', step], timeout=300)
+
+
+SIDES_MAX = 8       # commits listed per side in a conflict item
+
+
+def _item_of(subject):
+    """-> the board item id a commit subject starts with ("R1151: ..."), else None."""
+    import re
+    m = re.match(r'\s*(R\d+)\b', subject or '')
+    return m.group(1) if m else None
+
+
+def _log_side(run, repo, rng, files):
+    rc, out = run(['-C', repo, 'log', '--no-merges', f'-n{SIDES_MAX}', '--format=%H%x09%s', rng, '--'] + list(files))
+    if rc != 0:
+        return []
+    res = []
+    for line in out.splitlines():
+        sha, _, subj = line.partition('\t')
+        if len(sha) == 40:
+            res.append({'sha': sha, 'subject': subj.strip(), 'item': _item_of(subj)})
+    return res
+
+
+def sides(run, repo, base, tip0, files):
+    """R1151: -> (ours, theirs) of a conflict with base: the commits since the fork point that touched the
+    conflicting files, on the branch (ours) and on base (theirs, i.e. what landed first), newest first. Each
+    {'sha', 'subject', 'item'}: the item id the subject starts with, so the taker can read both sides' intent."""
+    rc, mb = run(['-C', repo, 'merge-base', tip0, base])
+    mb = mb.strip()
+    if rc != 0 or not mb or not files:
+        return [], []
+    return _log_side(run, repo, f'{mb}..{tip0}', files), _log_side(run, repo, f'{mb}..{base}', files)
+
+
+def _place(run, info, res, onto):
+    """Rebase the branch (put back on its own commits `tip0` first) onto `onto` (None = base). -> True when it
+    sits there now; else False with the conflict noted in `res` (the rebase aborted, the branch on tip0)."""
+    path, repo, base, tip0 = info['path'], info['repo'], info['base'], res['tip0']
+    if _sha(run, path, 'HEAD') != tip0:
+        run(['-C', path, 'reset', '-q', '--hard', tip0])
+    old = res.get('old_commits')
+    if old is None:
+        old = _commits(run, repo, f'{base}..{tip0}')
+    rc, out = run(['-C', path] + RERERE + ['rebase', onto or base], timeout=300)
+    res.pop('regenerated', None)
+    res.pop('regen_error', None)
+    for _ in range(len(old) + 1):     # R769 rerere replayed / R7221 regenerated every conflict of it: go on
+        if rc == 0 or not _resume(run, path, res):
+            break
+        rc, out = _go_on(run, path)
+    if rc != 0:
+        rcu, files = run(['-C', path, 'diff', '--name-only', '--diff-filter=U'])
+        run(['-C', path, 'rebase', '--abort'])
+        res.update(tip=_sha(run, repo, info['branch']) or tip0, commits=old, old_commits=old, rewrites={},
+                   files=[f for f in files.splitlines() if f.strip()] if rcu == 0 else [],
+                   output=((res['regen_error'] + '\n') if res.get('regen_error') else '') + out[-OUTPUT_TAIL:])
+        if not onto:            # R1151: a conflict with base: name what landed first and what this branch wanted
+            ours, theirs = sides(run, repo, base, tip0, res['files'])
+            res.update(ours=ours, theirs=theirs)
+        return False
+    tip = _sha(run, path, 'HEAD')
+    new = _commits(run, repo, f'{onto or base}..{tip}')
+    rewrites = {}
+    if tip and tip != tip0:
+        rewrites[tip0] = tip
+        if len(old) == len(new):
+            rewrites.update({o: n for o, n in zip(old, new) if o != n})
+    res.update(tip=tip, commits=new, rewrites=rewrites, old_commits=old)
+    res.pop('files', None)
+    res.pop('output', None)
+    return True
+
+
+def _locate(infos, stack, full, tests, timeout):
+    """-> (n, report): the first prefix length n of `stack` that fails, and the run to report for it.
+    R2219: with the failing tests known (they failed the full run and its rerun), each bisection step runs only
+    those tests (seconds); without them (collection error, timeout, too many) each step is a full suite run."""
+    names = full.get('rerun_failed')
+    runs = {len(stack): full}
+    lo, hi = 0, len(stack)                        # prefix lo passes (0 = base), prefix hi fails
+    while hi - lo > 1:
+        mid = (lo + hi) // 2
+        j = stack[mid - 1]
+        runs[mid] = (probe(infos[j], infos[j]['path'], tests, names, timeout) if names
+                     else dict(suite(infos[j], infos[j]['path'], tests, timeout), full=True))
+        lo, hi = (mid, hi) if runs[mid]['ok'] else (lo, mid)
+    return hi, runs[hi], sum(1 for k, r in runs.items() if k != len(stack) and not r.get('full')), \
+        sum(1 for k, r in runs.items() if k != len(stack) and r.get('full'))
+
+
+def merge_train(infos, run=worktrees.git, tests=run_tests, timeout=1800, planned=None):
+    """Land several branches of one repo and base with ONE full-suite run (R532 merge train). -> one result
+    per info, in order, each with `status`: merged | conflict | tests_failed | merge_failed | requeued | dirty |
+    nothing | gone | error.
+
+    Each ready branch is rebased in its own worktree onto the one before it (the first onto base), so the last
+    worktree holds all of them; the suite runs there once. 0 failures (after rerunning failures by themselves,
+    see suite()) -> base is fast-forwarded to that tip and every branch is merged. Otherwise the first branch
+    that breaks it is found by bisection (R2219: running only the failed tests at each step, see _locate) and
+    gets tests_failed; the ones after it, and the ones that conflicted with a branch of the train, are rebased
+    again without it at once and the full suite runs once more on that stack (R2219: not pushed to the next
+    round), and so on until a stack passes or none is left. Only a branch that still conflicts with what lands
+    is `requeued` (the next round takes it again, against the new base). Branches not merged are reset to the
+    commits they had (`tip0`), so nothing of the stack is left in them.
+
+    `planned(rewrites)` is called with the old -> new shas of the branches about to land, just BEFORE the
+    ff-only merge (R579): a daemon that dies between the merge and merge_done (a self-restart mid-merge) has
+    them on disk already, so `restart:*` waits naming the old shas still settle."""
+    results, ready = [None] * len(infos), []
+    secs = {'rebase': 0.0, 'suite': 0.0, 'ff': 0.0}    # R3127: where the train's time went, on every result
+
+    def timed(key, fn, *a):
+        t = time.monotonic()
+        try:
+            return fn(*a)
+        finally:
+            secs[key] += time.monotonic() - t
+
+    def out():
+        for r in results:
+            r['secs'] = {k: round(v, 1) for k, v in secs.items()}
+        return results
+
+    for i, info in enumerate(infos):
+        state, tip0 = precheck(info, run)
+        res = {'branch': info['branch'], 'base': info['base'], 'tip0': tip0}
+        results[i] = res
+        if state != 'ready':
+            res.update(status=state, tip=tip0)
+        else:
+            ready.append(i)
+    stack, waiting = [], []      # stack: indexes of rebased branches, bottom first; waiting: clashed with it
+
+    def build(cands):
+        for i in cands:
+            onto = results[stack[-1]]['tip'] if stack else None
+            if _place(run, infos[i], results[i], onto):
+                stack.append(i)
+            elif stack:          # clashes with a branch of this train, which may not land: retried without it
+                waiting.append(i)
+            else:
+                results[i]['status'] = 'conflict'
+
+    timed('rebase', build, ready)
+    full_runs = probes = 0
+    passed = None
+    while stack:
+        top = stack[-1]
+        r = timed('suite', suite, infos[top], infos[top]['path'], tests, timeout)
+        full_runs += 1
+        if r['ok']:
+            passed = r
+            break
+        n, rep, np, nf = timed('suite', _locate, infos, stack, r, tests, timeout)
+        probes, full_runs = probes + np, full_runs + nf
+        b = stack[n - 1]
+        res = results[b]
+        _reset(run, infos[b], res)
+        res.update(status='tests_failed', tests=rep.get('tests'), returncode=rep.get('returncode'),
+                   failed_names=rep.get('rerun_failed') or rep.get('failed_names') or [],
+                   output=rep.get('output') or '', stacked_on=[infos[j]['branch'] for j in stack[:n - 1]])
+        rest = stack[n:] + waiting
+        del stack[n - 1:]
+        waiting = []
+        timed('rebase', build, sorted(rest))      # their train order; each is put back on tip0 before its rebase
+    for i in ready:
+        res = results[i]
+        if res.get('status') == 'tests_failed':
+            res.update(suite_runs=full_runs, probe_runs=probes)
+    for i in waiting:
+        res = results[i]
+        res.update(status='requeued', output=f'conflicts with {", ".join(infos[j]["branch"] for j in stack)} '
+                   f'of the same train ({", ".join(res.get("files") or [])}); tried again in the next round')
+    if not stack:
+        return out()
+    rw = {}
+    for i in stack:
+        rw.update(results[i].get('rewrites') or {})
+    if planned:
+        try:
+            planned(rw)
+        except Exception:       # never lose the merge over the bookkeeping; merge_done records them again
+            pass
+    why = timed('ff', _ff, run, infos[0]['repo'], infos[0]['base'], results[stack[-1]]['tip'])
+    for i in stack:
+        res = results[i]
+        if not why:
+            res.update(status='merged', commit=res['tip'], tests=passed.get('tests'), flaky=passed.get('flaky') or [],
+                       train=len(stack), suite_runs=full_runs, probe_runs=probes)
+            continue
+        _reset(run, infos[i], res)
+        res.update(status='merge_failed', output=why, tests=passed.get('tests'))
+    return out()
+
+
+def _reset(run, info, res):
+    """Put a branch that is not merged back on the commits it had before the train (its worktree was clean)."""
+    tip0 = res.get('tip0')
+    if tip0 and res.get('tip') != tip0:
+        run(['-C', info['path'], 'reset', '-q', '--hard', tip0])
+    res.update(tip=tip0, commits=res.get('old_commits') or res.get('commits'), rewrites={})
+
+
+def merge_branch(info, run=worktrees.git, tests=run_tests, timeout=1800):
+    """Rebase, test, ff-only merge one worktree branch (a train of one). -> result dict, see merge_train."""
+    return merge_train([info], run, tests, timeout)[0]
+
+
+# ------------------------------------------------------------------ old -> new shas of rebased commits
+def rewrites_path(family_dir):
+    return os.path.join(runtime_dir(family_dir), 'merge_rewrites.json')
+
+
+def load_rewrites(family_dir):
+    try:
+        with open(rewrites_path(family_dir), encoding='utf-8') as fh:
+            d = json.load(fh)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def add_rewrites(family_dir, mapping):
+    if not mapping:
+        return
+    d = load_rewrites(family_dir)
+    d.update(mapping)
+    if len(d) > REWRITES_MAX:
+        d = dict(list(d.items())[-REWRITES_MAX:])
+    p = rewrites_path(family_dir)
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    tmp = p + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as fh:
+        json.dump(d, fh, indent=0)
+    os.replace(tmp, p)
+
+
+def map_sha(sha, rewrites):
+    """-> the sha a (possibly abbreviated) pre-rebase sha became, following chains; `sha` when unknown."""
+    seen = set()
+    while rewrites and sha not in seen:
+        seen.add(sha)
+        hit = rewrites.get(sha) or next((v for k, v in rewrites.items() if len(sha) >= 7 and k.startswith(sha)), None)
+        if not hit:
+            break
+        sha = hit
+    return sha
+
+
+def map_commits(commit, rewrites):
+    """-> `commit` (a wait's --commit text, one or more shas) with every rewritten sha replaced by its new one."""
+    if not commit or not rewrites:
+        return commit
+    import re
+    return re.sub(r'\b[0-9a-f]{7,40}\b', lambda m: map_sha(m.group(0), rewrites), str(commit).lower())
+
+
+# ------------------------------------------------------------------ where did a commit land? (R579)
+# A rebase or a cherry-pick (conflicts fixed included) gives a commit a new sha and maybe a new patch, but keeps
+# its author, author time and subject: that triple finds its twin on base. Used when the merge thread was lost
+# (self-restart mid-merge: no rewrites recorded) and when a wait names a commit that never landed itself.
+TWIN_FMT = '--format=%H%x09%ae%x09%at%x09%s'
+TWIN_SCAN = 500
+WAIT_STATE = 'wait_commits.json'      # _runtime: restart waits whose commit is not on base (the console shows them)
+
+
+def _keyed(run, repo, args):
+    rc, out = run(['-C', repo, 'log', '--no-merges', TWIN_FMT] + list(args))
+    if rc != 0:
+        return []
+    res = []
+    for line in out.splitlines():
+        sha, _, key = line.partition('\t')
+        if len(sha) == 40 and key:
+            res.append((sha, key))
+    return res
+
+
+def twins(repo, base, shas, run=worktrees.git, scan=TWIN_SCAN):
+    """-> {full sha: its twin among the newest `scan` commits of base} for each of `shas` (any length, unknown
+    ones skipped) that is not itself on base but has one."""
+    have = {}
+    for s, k in _keyed(run, repo, [f'-n{scan}', base]):
+        have.setdefault(k, s)                       # newest first
+    out = {}
+    for sha in shas:
+        got = _keyed(run, repo, ['-n1', sha])
+        if got and have.get(got[0][1]) not in (None, got[0][0]):
+            out[got[0][0]] = have[got[0][1]]
+    return out
+
+
+def landed(repo, base, tip0, run=worktrees.git):
+    """-> {old sha: sha on base} for every commit of base..tip0 (tip0 included), when each has a twin on base
+    (the branch landed under new shas); {} when any is missing."""
+    old = [s for s, _ in _keyed(run, repo, [f'{base}..{tip0}'])]
+    if not old:
+        return {}
+    tw = twins(repo, base, old, run)
+    return tw if len(tw) == len(old) else {}
+
+
+def by_item(repo, base, item_id, since, run=worktrees.git, n=20):
+    """-> the newest commit on base committed after `since` whose message has a line starting with the item id
+    ("R465: ..."): the item's work, redone under another commit. None when there is none."""
+    import re
+    rc, out = run(['-C', repo, 'log', f'-n{n}', '-E', f'--grep=^{re.escape(item_id)}([^0-9]|$)',
+                   '--format=%H%x09%ct', base])
+    if rc != 0:
+        return None
+    for line in out.splitlines():
+        sha, _, ct = line.partition('\t')
+        if len(sha) == 40 and ct.strip().isdigit() and int(ct) >= since:
+            return sha
+    return None
+
+
+def wait_state_path(family_dir):
+    return os.path.join(runtime_dir(family_dir), WAIT_STATE)
+
+
+def load_wait_state(family_dir):
+    try:
+        with open(wait_state_path(family_dir), encoding='utf-8') as fh:
+            d = json.load(fh)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_wait_state(family_dir, state):
+    p = wait_state_path(family_dir)
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    tmp = p + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as fh:
+        json.dump(state, fh, indent=0)
+    os.replace(tmp, p)
+
+
+# ------------------------------------------------------------------ one merge at a time, off the tick
+def _run_train(fn, infos):
+    try:
+        res = fn(infos)
+        if isinstance(res, list) and len(res) == len(infos):
+            return res
+        raise ValueError(f'merge function returned {res!r:.200}')
+    except Exception as e:     # never lose the queue over one branch
+        return [{'status': 'error', 'branch': i.get('branch'), 'output': repr(e)[:500]} for i in infos]
+
+
+class Runner:
+    """Runs one merge train (merge_train) in a thread. One per family per process; `poll()` hands back the
+    finished results once."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.jobs = {}       # family_dir -> {'insts', 'thread', 'result', 't', 'end'}
+        self.ended = 0       # R3127: trains finished in this process; the run loop ticks at once when it grows
+
+    def busy(self, family_dir):
+        with self.lock:
+            return family_dir in self.jobs
+
+    def running_for(self, family_dir):
+        """-> the instance ids whose branches the running train lands (empty when none runs)."""
+        with self.lock:
+            j = self.jobs.get(family_dir)
+            return set(j['insts']) if j else set()
+
+    def train_started(self, family_dir):
+        """R826: -> start time of the train still running for family_dir, None when none runs (a finished train
+        not yet polled counts as not running: nothing is lost if the process goes now)."""
+        with self.lock:
+            j = self.jobs.get(os.path.abspath(family_dir))
+            return j.get('t') if j and j['thread'].is_alive() else None
+
+    def start(self, family_dir, insts, infos, fn=merge_train):
+        job = {'insts': list(insts), 'result': None, 't': time.time()}
+
+        def work():
+            try:
+                job['result'] = _run_train(fn, infos)
+            finally:             # R3127: the wake-up signal (cli._wait_next_tick): results are applied by a tick
+                job['end'] = time.time()
+                with self.lock:
+                    self.ended += 1
+
+        # not a daemon thread: a `tick --once` process waits for its merge instead of dying mid-rebase
+        job['thread'] = threading.Thread(target=work, name=f'merge-{insts[0][:8]}')
+        with self.lock:
+            self.jobs[family_dir] = job
+        job['thread'].start()
+
+    def poll(self, family_dir):
+        """-> [(inst, result), ...] of a finished train (removed from the runner), else None. Finished = its
+        work is done (`end` set; the thread may still be returning: the tick its signal woke must not miss it).
+        Each result gets `ended_t`, when the train ended (R3127: merge_done logs how long it waited for a tick)."""
+        with self.lock:
+            j = self.jobs.get(family_dir)
+            if not j or (j.get('end') is None and j['thread'].is_alive()):
+                return None
+            self.jobs.pop(family_dir)
+        res = j['result'] or [{'status': 'error', 'output': 'merge thread ended without a result'}] * len(j['insts'])
+        for r in res:
+            if isinstance(r, dict) and j.get('end') is not None:
+                r.setdefault('ended_t', j['end'])
+        return list(zip(j['insts'], res))
+
+
+RUNNER = Runner()
+
+
+class _Done:
+    @staticmethod
+    def is_alive():
+        return False
+
+
+class SyncRunner(Runner):
+    """Runs the merge inside start() (tests)."""
+
+    def start(self, family_dir, insts, infos, fn=merge_train):
+        res = _run_train(fn, infos)
+        with self.lock:
+            self.jobs[family_dir] = {'insts': list(insts), 'result': res, 'thread': _Done(), 'end': time.time()}
+            self.ended += 1
+
+
+SIDE_RESULT_MAX = 400
+
+
+def _side_text(commits, items):
+    """The lines for one side of a conflict: each commit, and its item's title and result when known."""
+    lines, seen = [], set()
+    for c in commits:
+        lines.append(f'- {c["sha"][:10]} {c["subject"]}')
+        it = (items or {}).get(c.get('item')) if c.get('item') else None
+        if it and c['item'] not in seen:
+            seen.add(c['item'])
+            r = ' '.join(str(it.get('result') or '').split())
+            r = r[:SIDE_RESULT_MAX] + ('…' if len(r) > SIDE_RESULT_MAX else '')
+            lines.append(f'  {c["item"]}「{it.get("title") or ""}」' + (f' 结果：{r}' if r else '（还没有结果）'))
+    return '\n'.join(lines) or '- （git 没找到改过这些文件的提交）'
+
+
+def item_text(rec, info, res, items=None):
+    """-> (title, body) of the request item for a failed merge. `items`: the board's items by id (R1151: a
+    conflict item names both sides' items, their titles and results, so the taker resolves by intent)."""
+    name = rec.get('name') or rec['id']
+    br, base = info['branch'], info['base']
+    st = res['status']
+    commits = res.get('commits') or []
+    pick = f'`git -C <your worktree> cherry-pick {base}..{res.get("tip0") or res.get("tip") or br}`'
+    path = info['path']
+    if st == 'conflict':
+        title = f'[merge] {br} 和 {base} 冲突：{", ".join(res.get("files") or []) or "见正文"}'
+        what = (f'合并队列把 {br}（{name} 的工作，{len(commits)} 个提交）rebase 到 {base} 时冲突，已 rebase --abort，'
+                f'分支原样保留。\n\n冲突文件：\n' + '\n'.join(f'- {f}' for f in res.get('files') or ['（git 没列出）']))
+        if 'theirs' in res or 'ours' in res:
+            what += (f'\n\n对方（分叉点之后已先落在 {base} 上、改过这些文件的提交）：\n' + _side_text(res.get('theirs'), items)
+                     + f'\n\n本方（{br} 上改过这些文件的提交）：\n' + _side_text(res.get('ours'), items))
+        what += ('\n\n动手前先判断是哪一种冲突（R1151），并把判断和理由写进 --result：\n'
+                 '1) 两边目的不矛盾，只是改到同一段代码：先落地的为准。保留对方的效果，在它之上重做本方的意图，'
+                 '不要只取自己一边；解完用 `git range-diff` 对照两边，确认对方的改动还在。\n'
+                 '2) 两边目的本身矛盾（一个要 X，另一个要非 X），不存在同时满足两边的代码：不许自己选。'
+                 '用 ab post --to user --kind request 把两边的条目和目的并排列出、给出选项，然后 ab wait --on user。\n'
+                 '若判定本方提交和对方已落地的是同一件事、用 rebase --skip 丢掉本方提交（R1963）：本方条目若在 '
+                 'ab wait --on restart:* --commit <被丢的提交> 上等，它永远等不到，要么把它的等待改指向对方提交'
+                 '（以本方条目的身份重新 ab wait … --commit <对方提交>），要么直接 ab done 本方条目并写明由对方哪个提交落地。')
+    elif st == 'tests_failed':
+        names = res.get('failed_names') or []
+        title = f'[merge] {br} 全量测试没过：' + (', '.join(names[:3]) + (' …' if len(names) > 3 else '') if names
+                                                else f'退出码 {res.get("returncode")}')
+        stack = res.get('stacked_on') or []
+        what = (f'合并队列把 {br}（{name} 的工作）rebase 到 {base} 后跑了全量测试，没有 0 失败'
+                + ('（失败的用例单独重跑了一次，还是失败）' if names else '') + '，所以没合并；分支已恢复成原来的提交。'
+                + (f'\n这一批里它叠在 {", ".join(stack)} 之上（那些已经通过并合并），二分查到是它让测试失败。' if stack else '')
+                + '\n\n失败的测试：\n' + ('\n'.join(f'- {n}' for n in names) or '（没解析出测试名，看下面的输出）'))
+    else:
+        title = f'[merge] {br} ff-only 合并被拒'
+        what = f'合并队列把 {br}（{name} 的工作）rebase 并测试通过后，ff-only 合并进 {base} 被拒。'
+    body = (what + f'\n\n输出末尾：\n```\n{(res.get("output") or "").strip()[-OUTPUT_TAIL:]}\n```\n\n'
+            f'怎么处理（R769，和 GitHub merge queue / bors 一样只修原分支）：{name} 结束后，守护进程会把 {path} '
+            f'交给接手这个条目的新实例（简报里写的工作树就是它）。在里面 `git -C {path} rebase {base}`，冲突就改文件、'
+            f'`git -C {path} add <文件>`、`git -C {path} rebase --continue`；测试没过就修好再 commit；跑相关测试文件后 '
+            f'ab done，合并队列会再合并这个分支，合进去后工作树自动删掉。\n'
+            f'只有你的工作树不是 {path} 时（例如 {name} 还没结束），才在你自己的 worktree 里用 {pick} 把提交拿过来再修。'
+            f'\n分支：{br}，worktree：{info["path"]}，实例：{name}（{rec["id"]}）。')
+    return title[:200], body

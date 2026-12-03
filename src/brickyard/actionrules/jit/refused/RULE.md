@@ -1,0 +1,13 @@
+---
+order: 30
+brief: a step is refused for good
+stale_if: the calls it names (push, recursive delete, worktree remove, branch -D, tag, home config writes) become approvable headless, or `ab publish` / `--type unblock` are removed (R1464)
+when: Just before a call that is refused for good, such as a recursive delete or a write to the home config (runtime hook).
+head: If this call is refused, it is refused for good: nobody can approve it
+trigger:
+  - PreToolUse Edit,Write,MultiEdit path home-config
+  - PreToolUse Bash,PowerShell command (?i)\brm\s+-[a-zA-Z]*[rR][a-zA-Z]*\b|\bRemove-Item\b[^\n;|]*-Recurse\b|\bgit\b[^\n;|&]*\b(?:worktree\s+remove|branch\s+-D|tag|push)\b
+---
+`git push` is refused for good; the one way up is `ab publish <repo> --item <id>` (R1464): only for an item the user posted asking for a push, only one of the family's Code repos with a cloud remote; it pushes the merged base, never forced, privacy-scanned (`--dry-run` first shows what would go). Never push on your own initiative. Is the commit to push still only on your branch (not merged into the base yet)? Do not close the card saying someone will push later — nobody will (R6466): `ab wait <id> --on merges:1 --resume --deadline 24h --result "<next: ab publish after the merge>"`; the same card comes back after your branch merges, and then you publish.
+
+A step refused for good headless (`rm -rf`, `git worktree remove`, `branch -D`, `git tag`, home config writes, anything needing a screen or login): `ab post --to user --type unblock --parent <id> --title "<what to do>" --body-file <_scratch file>` (command, why refused, how to check), then `ab wait <id> --on children`; do not retry it another way.

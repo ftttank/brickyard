@@ -1,0 +1,479 @@
+"""One git worktree per instance (board R261). Real git on a temp repo; FakeRuntime, no agent process.
+
+Run: python -m pytest tests/test_worktrees.py   (from the repo root)
+"""
+import os
+import subprocess
+import sys
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(os.path.dirname(HERE), 'src'))
+sys.path.insert(0, os.path.join(os.path.dirname(HERE), 'adapters', 'claude_code'))
+
+from test_daemon import Base  # noqa: E402
+
+from brickyard import handoff  # noqa: E402
+from brickyard.board import Conflict  # noqa: E402
+from brickyard.daemon import worktrees  # noqa: E402
+
+
+def git(*args, cwd=None):
+    return subprocess.run(['git'] + list(args), cwd=cwd, check=True, capture_output=True, text=True,
+                          stdin=subprocess.DEVNULL).stdout.strip()
+
+
+def make_repo(path):
+    os.makedirs(path)
+    git('init', '-q', '-b', 'master', cwd=path)
+    git('config', 'user.email', 't@example.invalid', cwd=path)
+    git('config', 'user.name', 't', cwd=path)
+    git('config', 'core.hooksPath', '/dev/null-hooks', cwd=path)
+    with open(os.path.join(path, 'a.txt'), 'w') as fh:
+        fh.write('a\n')
+    git('add', 'a.txt', cwd=path)
+    git('commit', '-q', '-m', 'init', cwd=path)
+    return path
+
+
+class ReleaseTest(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        self.repo = make_repo(os.path.join(self.tmp.name, 'repo'))
+        self.cfg = worktrees.config({}, {'worktrees': {'w': {'repo': self.repo}}}, 'w')
+        self.info = worktrees.create(self.cfg, 'abcdef12-3456', 'w')
+
+    def tearDown(self):
+        try:
+            git('-C', self.repo, 'worktree', 'prune')
+        except Exception:
+            pass
+        self.tmp.cleanup()
+
+    def test_create(self):
+        self.assertTrue(os.path.isdir(self.info['path']))
+        self.assertTrue(self.info['path'].endswith('repo-wt-abcdef12'))
+        self.assertEqual(self.info['branch'], 'w/abcdef12')
+        self.assertEqual(git('-C', self.info['path'], 'branch', '--show-current'), 'w/abcdef12')
+        with self.assertRaises(RuntimeError):            # same name again: git refuses
+            worktrees.create(self.cfg, 'abcdef12-9999', 'w')
+
+    def test_clean_and_merged_is_removed(self):
+        ok, msg = worktrees.release(self.info)
+        self.assertTrue(ok, msg)
+        self.assertFalse(os.path.exists(self.info['path']))
+        self.assertNotIn('w/abcdef12', git('-C', self.repo, 'branch', '--list'))
+
+    def test_dirty_is_kept(self):
+        with open(os.path.join(self.info['path'], 'a.txt'), 'a') as fh:
+            fh.write('wip\n')
+        ok, msg = worktrees.release(self.info)
+        self.assertFalse(ok)
+        self.assertIn('uncommitted', msg)
+        self.assertTrue(os.path.isdir(self.info['path']))
+
+    def test_unmerged_is_kept(self):
+        with open(os.path.join(self.info['path'], 'b.txt'), 'w') as fh:
+            fh.write('b\n')
+        git('-C', self.info['path'], 'add', 'b.txt')
+        git('-C', self.info['path'], 'commit', '-q', '-m', 'R1: b')
+        ok, msg = worktrees.release(self.info)
+        self.assertFalse(ok)
+        self.assertIn('not merged', msg)
+        git('-C', self.repo, 'merge', '-q', '--ff-only', 'w/abcdef12')   # merged now: removable
+        ok, msg = worktrees.release(self.info)
+        self.assertTrue(ok, msg)
+
+    def test_empty_shell_is_dropped(self):
+        """R5430: only the empty folder is left (git's own record gone): release used to fail at `git status`."""
+        git('-C', self.repo, 'worktree', 'remove', self.info['path'])
+        os.makedirs(self.info['path'])
+        self.assertTrue(worktrees.is_shell(self.info['path']))
+        ok, msg = worktrees.release(self.info)
+        self.assertTrue(ok, msg)
+        self.assertFalse(os.path.exists(self.info['path']))
+        self.assertEqual(git('-C', self.repo, 'branch', '--list', self.info['branch']), '')
+
+    def test_empty_shell_with_unmerged_branch_is_kept(self):
+        with open(os.path.join(self.info['path'], 'b.txt'), 'w') as fh:
+            fh.write('b\n')
+        git('-C', self.info['path'], 'add', 'b.txt')
+        git('-C', self.info['path'], 'commit', '-q', '-m', 'b')
+        git('-C', self.repo, 'worktree', 'remove', self.info['path'])
+        os.makedirs(self.info['path'])
+        ok, msg = worktrees.release(self.info)
+        self.assertFalse(ok)
+        self.assertIn('not merged', msg)
+        self.assertFalse(worktrees.retryable(msg))
+        self.assertTrue(os.path.isdir(self.info['path']))
+        self.assertTrue(git('-C', self.repo, 'branch', '--list', self.info['branch']))
+
+    def test_tools_and_brief(self):
+        t = worktrees.tools(self.info)
+        self.assertIn(f'Bash(git -C {self.info["path"]} commit *)', t)
+        self.assertIn(f'Bash(git -C {self.info["path"]} rebase master)', t)
+        self.assertFalse(any('push' in x or 'worktree' in x for x in t))
+        # R2608: reset only as `reset [-q] --hard <rev>` and only in its own worktree
+        self.assertEqual([x for x in t if 'reset' in x],
+                         [f'Bash(git -C {self.info["path"]} reset --hard *)',
+                          f'Bash(git -C {self.info["path"]} reset -q --hard *)'])
+        self.assertIn(self.info['path'], worktrees.brief_note(self.info))
+
+    def test_adapter_adds_dir_and_rights(self):
+        import runtime_claude as rc
+        cli = rc.ClaudeRuntime()
+        env = dict(worktrees.env(self.info), AB_FAMILY_DIR=self.tmp.name)
+        args = cli.build_args('s1', self.tmp.name + '/elsewhere', env, True)
+        self.assertIn(self.info['path'], args)
+        self.assertIn(f'Bash(git -C {self.info["path"]} commit *)', args)
+
+    def test_adapter_builtin_rules(self):
+        """R730: plan repo git, own daemon status, progress.md deny and the worktree's source repo come from
+        the env, not from each family's policy.json."""
+        import runtime_claude as rc
+        cli = rc.ClaudeRuntime()
+        plan = os.path.join(self.tmp.name, 'plans', 'fam')
+        env = dict(worktrees.env(self.info), AB_FAMILY_DIR=plan, AB_PLAN_DIR=plan, AB_WORKLOAD='fam')
+        args = cli.build_args('s1', self.tmp.name + '/elsewhere', env, True)
+        p, r = rc._posix(plan), rc._posix(self.info['repo'])
+        for t in (f'Bash(git -C {p} commit *)', f'Bash(git -C {p} status*)',
+                  f'Bash(python -m brickyard.daemon --family-dir {p} status --json)',
+                  f'Bash(git -C {r} show*)', f'Bash(git -C {r} commit *)',
+                  f'Bash(git -C {r} merge --ff-only {self.info["branch"].split("/")[0]}/*)',
+                  'Edit(**/plans/fam/progress.md)'):
+            self.assertIn(t, args)
+        self.assertIn(r, args)   # the source repo is an extra dir
+        i = args.index('--disallowedTools')
+        self.assertIn('Edit(**/plans/fam/progress.md)', args[i:])
+        self.assertFalse(any('push' in x for x in args if x.startswith('Bash(')))
+        self.assertFalse(any('reset' in x and self.info['path'] not in x for x in args if x.startswith('Bash(')))
+
+    def test_builtin_rules_allow_own_knowledge(self):
+        """R4408: each instance may write knowledge/ of its own plan and family folders only (an explicit allow,
+        so auto mode's classifier is not asked), in Claude Code's absolute-path rule form."""
+        import runtime_claude as rc
+        self.assertEqual(rc._rule_abs('C:\\Users\\x\\plans\\fam'), '//c/Users/x/plans/fam')
+        plan = os.path.join(self.tmp.name, 'plans', 'fam')
+        fam = os.path.join(self.tmp.name, 'fams', 'fam')
+        allow, deny = rc.builtin_rules({'AB_PLAN_DIR': plan, 'AB_FAMILY_DIR': fam})
+        mine = [t for t in allow if t.startswith('Edit(')]
+        self.assertEqual(mine, [f'Edit({rc._rule_abs(plan)}/knowledge/**)', f'Edit({rc._rule_abs(fam)}/knowledge/**)'])
+        self.assertTrue(all(t.startswith('Edit(//') for t in mine))
+        self.assertFalse(any('knowledge' in t for t in deny))
+        # an unauthorized item keeps them (only git rules are filtered)
+        kept, _ = rc.unauthorized_rules(allow, {'AB_PLAN_DIR': plan, 'AB_FAMILY_DIR': fam})
+        self.assertEqual([t for t in kept if t.startswith('Edit(')], mine)
+
+
+class DaemonWorktreeTest(Base):
+    backlog = ('scripts',)     # R7216: an instance starts only with a ready item
+
+    def setUp(self):
+        super().setUp()
+        self.repo = make_repo(os.path.join(self.tmp.name, 'repo'))
+        self.write_policy(**self.policy, worktrees={'scripts': {'repo': self.repo}}, repos={'scripts': [self.repo]})
+
+    def tearDown(self):
+        try:
+            git('-C', self.repo, 'worktree', 'prune')
+        except Exception:
+            pass
+        super().tearDown()
+
+    def inst(self, i):
+        return self.reg().data['instances'][i]
+
+    def finish_item(self, a):
+        """The instance hands in the item it was started with (R7216: the daemon claimed it for it), so it holds
+        no claim when it is stopped."""
+        for i in self.board.fold().values():
+            if i['state'] == 'claimed' and i.get('instance') == a:
+                self.board.done(i['id'], a, result='done')
+
+    def test_stray_key_gets_one_notice(self):
+        """R7391: a worktrees key that names no workload (the repo name instead) gives no worktree; the daemon
+        says so once to the user instead of nothing, and not again while the keys stay the same."""
+        self.assertEqual(worktrees.stray_keys({'worktrees': {'repo': {'repo': 'x'}, 'scripts': {'repo': 'y'}}},
+                                              ['scripts']), ['repo'])
+        self.write_policy(**self.policy, worktrees={'game': {'repo': self.repo}})
+        self.tick()
+        self.tick()
+        notes = [i for i in self.board.fold().values() if i['kind'] == 'notice' and 'name no workload' in i['title']]
+        self.assertEqual(len(notes), 1)
+        self.assertIn('game', notes[0]['title'])
+        (s1,) = self.rt.started()
+        self.assertIsNone(self.inst(s1['instance']).get('worktree'))
+
+    def test_start_rotate_stop(self):
+        self.tick()
+        (s1,) = self.rt.started()
+        a = s1['instance']
+        wt = self.inst(a)['worktree']
+        self.assertTrue(os.path.isdir(wt['path']))
+        self.assertEqual(s1['env']['AB_WORKTREE'], wt['path'])
+        self.assertEqual(s1['env']['AB_REPOS'], wt['path'])          # tracked instead of the main checkout
+        self.assertIn('Your own git worktree', s1['brief'])
+        # rotation: the successor takes over the same worktree (uncommitted work and all)
+        with open(os.path.join(wt['path'], 'wip.txt'), 'w') as fh:
+            fh.write('wip\n')
+        self.hold(a)              # R5253: one task per instance; holding an item it stays to be rotated
+        self.rt.finish(a, context_pct=16.0, context_tokens=160000)
+        self.tick()
+        self.now += 1
+        handoff.write_handoff(self.board, 'scripts', a, 'wip', 'go on')
+        self.rt.finish(a, context_pct=16.1, context_tokens=161000)
+        self.tick()
+        s2 = self.rt.started()[1]
+        b = s2['instance']
+        self.assertEqual(self.inst(a)['state'], 'stopped')
+        self.assertEqual(self.inst(b)['worktree'], wt)
+        self.assertEqual(s2['env']['AB_WORKTREE'], wt['path'])
+        self.assertTrue(os.path.isdir(wt['path']))                    # not removed at the rotation
+        # paused while dirty: kept, and the user is told
+        self.write_spec('| scripts | long | ai | paused | 1 | | |')
+        self.rt.finish(b, context_pct=20.0)
+        for _ in range(3):
+            self.tick()
+        self.assertIn(self.inst(b)['state'], ('stopped',))
+        self.assertTrue(os.path.isdir(wt['path']))
+        self.assertIs(self.inst(b)['worktree_released'], False)
+        notes = [i for i in self.board.fold().values() if i['kind'] == 'notice' and i['to'] == 'user'
+                 and 'kept worktree' in i['title']]
+        self.assertEqual(len(notes), 1)
+
+    def test_failed_remove_is_tried_again_and_the_empty_folder_dropped(self):
+        """R5430: Windows stopped `git worktree remove` half-way (folder in use): git dropped the files and its
+        record, the empty folder stayed. No notice at once; a later tick removes the folder and the branch."""
+        from unittest import mock
+        real = worktrees.git
+
+        def flaky(args, cwd=None, timeout=60):
+            if 'worktree' in args and 'remove' in args:
+                real(args, cwd, timeout)
+                os.makedirs(args[-1])
+                return 1, "error: failed to delete '...': Permission denied"
+            return real(args, cwd, timeout)
+
+        self.tick()
+        a = self.rt.started()[0]['instance']
+        wt = self.inst(a)['worktree']
+        self.finish_item(a)
+        self.write_spec('| scripts | long | ai | paused | 1 | | |')
+        self.rt.finish(a, context_pct=20.0)
+        with mock.patch.object(worktrees, 'git', flaky):
+            for _ in range(2):
+                self.tick(advance=1)
+        self.assertEqual(self.inst(a)['state'], 'stopped')
+        self.assertIs(self.inst(a)['worktree_released'], False)
+        self.assertTrue(worktrees.is_shell(wt['path']))
+        self.assertEqual(self.inst(a)['release_retry']['n'], 0)
+        self.assertFalse([i for i in self.board.fold().values() if i['kind'] == 'notice' and i['to'] == 'user'
+                          and 'kept worktree' in i['title']])
+        self.tick()
+        self.assertIs(self.inst(a)['worktree_released'], True)
+        self.assertNotIn('release_retry', self.inst(a))
+        self.assertFalse(os.path.exists(wt['path']))
+        self.assertEqual(git('-C', self.repo, 'branch', '--list', wt['branch']), '')
+
+    def test_failed_remove_gives_up_with_a_notice(self):
+        from unittest import mock
+        from brickyard.daemon import core
+        real = worktrees.git
+
+        def stuck(args, cwd=None, timeout=60):
+            if 'worktree' in args and 'remove' in args:
+                return 1, 'error: Permission denied'
+            return real(args, cwd, timeout)
+
+        self.tick()
+        a = self.rt.started()[0]['instance']
+        self.finish_item(a)
+        self.write_spec('| scripts | long | ai | paused | 1 | | |')
+        self.rt.finish(a, context_pct=20.0)
+        with mock.patch.object(worktrees, 'git', stuck):
+            for _ in range(3 + 2 * core.RELEASE_RETRIES):
+                self.tick()
+        rec = self.inst(a)
+        self.assertIs(rec['worktree_released'], False)
+        self.assertEqual(rec['release_retry']['n'], 5)
+        notes = [i for i in self.board.fold().values() if i['kind'] == 'notice' and i['to'] == 'user'
+                 and 'kept worktree' in i['title']]
+        self.assertEqual(len(notes), 1)
+
+    def test_clean_merged_worktree_is_removed_at_stop(self):
+        self.tick()
+        a = self.rt.started()[0]['instance']
+        wt = self.inst(a)['worktree']
+        self.finish_item(a)
+        self.write_spec('| scripts | long | ai | paused | 1 | | |')
+        self.rt.finish(a, context_pct=20.0)
+        for _ in range(3):
+            self.tick()
+        self.assertEqual(self.inst(a)['state'], 'stopped')
+        self.assertIs(self.inst(a)['worktree_released'], True)
+        self.assertFalse(os.path.exists(wt['path']))
+
+    def test_no_worktree_no_start(self):
+        self.write_policy(**self.policy, worktrees={'scripts': {'repo': os.path.join(self.tmp.name, 'nope')}})
+        acts = self.tick()
+        self.assertEqual(self.rt.started(), [])
+        self.assertTrue(any(x['action'] == 'failed' and 'worktree' in x.get('reason', '') for x in acts))
+
+    def test_lost_claim_gives_the_new_worktree_back(self):
+        """R7216: the worktree is made before the claim; when every claim loses its race no instance starts and
+        the new (clean) worktree is removed again, not left behind."""
+        from unittest import mock
+        with mock.patch('brickyard.daemon.core.Tick.preclaim', return_value=None):
+            acts = self.tick()
+        self.assertEqual(self.rt.started(), [])
+        self.assertIn('no_item', [x['action'] for x in acts])
+        listed = git('-C', self.repo, 'worktree', 'list', '--porcelain')
+        self.assertEqual(listed.count('worktree '), 1)      # only the main checkout
+
+    def test_without_config_nothing_changes(self):
+        self.write_policy(**self.policy)
+        self.tick()
+        s1 = self.rt.started()[0]
+        self.assertNotIn('AB_WORKTREE', s1['env'])
+        self.assertNotIn('worktree', self.inst(s1['instance']))
+
+
+class UnauthorizedTest(Base):
+    """R3556 / R3578: an item the user did not authorize (`modify: no`) starts without a worktree; once granted,
+    a new instance with one goes on with it."""
+    rows = ('| scripts | long | ai | running | 2 | | |',)
+    policy = {'max_total': 3, 'max_concurrent_turns': 3, 'usd_per_day': 10.0,
+              'scale_by_backlog': True}
+
+    def setUp(self):
+        super().setUp()
+        self.repo = make_repo(os.path.join(self.tmp.name, 'repo'))
+        self.write_policy(**self.policy, worktrees={'scripts': {'repo': self.repo}}, repos={'scripts': [self.repo]})
+
+    def tearDown(self):
+        try:
+            git('-C', self.repo, 'worktree', 'prune')
+        except Exception:
+            pass
+        super().tearDown()
+
+    def inst(self, i):
+        return self.reg().data['instances'][i]
+
+    def unauthorized(self):
+        x = self.board.post('request', 'scripts', 'user', 'look at X', modify=False)['id']
+        self.tick()
+        (s,) = self.rt.started()
+        return x, s
+
+    def test_unauthorized_item_starts_without_a_worktree(self):
+        x, s = self.unauthorized()
+        a = s['instance']
+        self.assertEqual(self.board.fold()[x]['instance'], a)
+        self.assertEqual(s['env'].get('AB_MODIFY'), 'no')
+        self.assertNotIn('AB_WORKTREE', s['env'])
+        self.assertNotIn('Your own git worktree', s['brief'])
+        self.assertIn('modify: no', s['brief'])
+        self.assertIn("Your item's `modify:` line is `no`", s['brief'])
+        rec = self.inst(a)
+        self.assertNotIn('worktree', rec)           # so merge_candidate passes it by
+        self.assertEqual(rec['unauthorized'], x)
+
+    def test_stated_or_authorized_items_get_a_worktree(self):
+        for m in (None, True):
+            self.board.post('request', 'scripts', 'user', f'task {m}', modify=m)
+        self.tick()
+        started = self.rt.started()
+        self.assertEqual(len(started), 2)
+        for s in started:
+            self.assertIn('AB_WORKTREE', s['env'])
+            self.assertNotIn('AB_MODIFY', s['env'])
+            self.assertIn('Your own git worktree', s['brief'])
+            self.assertNotIn('unauthorized', self.inst(s['instance']))
+        yes = [s for s in started if 'modify: yes' in s['brief']]
+        self.assertEqual(len(yes), 1)
+        self.assertIn("Your item's `modify:` line is `yes`", yes[0]['brief'])
+
+    def test_grant_hands_the_item_to_a_successor_with_a_worktree(self):
+        x, s = self.unauthorized()
+        a = s['instance']
+        self.rt.finish(a)
+        self.tick()
+        self.assertEqual(self.inst(a)['state'], 'active')     # holds X, idle
+        self.board.grant(x, 'ui')
+        self.tick()
+        self.assertEqual(self.inst(a)['state'], 'stopped')
+        self.assertEqual(len(self.rt.started()), 2)
+        s2 = self.rt.started()[1]
+        b = s2['instance']
+        self.assertIn('AB_WORKTREE', s2['env'])
+        self.assertNotIn('AB_MODIFY', s2['env'])
+        self.assertIn('worktree', self.inst(b))
+        self.assertNotIn('unauthorized', self.inst(b))
+        ho = handoff.latest_handoff(self.board, 'scripts')
+        self.assertIn(x, [e['id'] for e in ho['released']])
+        self.assertTrue(any(f'the user authorized {x}' in t for t in ho['threads']))
+
+    def test_stopped_instance_cannot_take_the_item_back_from_its_successor(self):   # R5693 (yhmud R666)
+        x, s = self.unauthorized()
+        a = s['instance']           # its turn still runs: the daemon stops it with a grace window
+        self.board.grant(x, 'ui')
+        self.tick()
+        (s2,) = [c for c in self.rt.started() if c['instance'] != a]
+        b = s2['instance']
+        self.assertIn('AB_WORKTREE', s2['env'])
+        self.assertEqual(self.board.fold()[x]['state'], 'open')         # released for the successor
+        # in the grace window the old instance claims the item again: refused
+        with self.assertRaises(Conflict):
+            self.board.claim(x, 'scripts', a)
+        self.assertNotEqual(self.board.fold()[x].get('instance'), a)
+        # the successor with the worktree takes it (or has it already)
+        if self.board.fold()[x].get('instance') != b:
+            self.board.claim(x, 'scripts', b)
+        self.assertEqual(self.board.fold()[x]['instance'], b)
+        with self.assertRaises(Conflict):
+            self.board.renew(x, a)
+
+    def test_successor_of_an_ungranted_instance_has_no_worktree(self):
+        x, s = self.unauthorized()
+        a = s['instance']
+        self.rt.finish(a, context_pct=16.0, context_tokens=160000)
+        self.tick()
+        self.now += 1
+        handoff.write_handoff(self.board, 'scripts', a, 'reading X', 'go on')
+        self.rt.finish(a, context_pct=16.1, context_tokens=161000)
+        self.tick()
+        # (a second, warm instance may start beside it: it has no item, so it has a worktree)
+        (s2,) = [c for c in self.rt.started() if self.inst(c['instance']).get('predecessor') == a]
+        b = s2['instance']
+        self.assertEqual(self.inst(a)['state'], 'stopped')
+        self.assertNotIn('worktree', self.inst(b))
+        self.assertEqual(self.inst(b)['unauthorized'], x)
+        self.assertEqual(s2['env'].get('AB_MODIFY'), 'no')
+        self.assertNotIn('Your own git worktree', s2['brief'])
+
+    def test_granted_answer_to_a_parked_item_starts_one_with_a_worktree(self):
+        x, s = self.unauthorized()
+        a = s['instance']
+        q = self.board.post('request', 'user', 'scripts', f'about {x}: change it?', instance=a)['id']
+        self.board.wait(x, a, ['user'], 'asked\n怎么验证: x')
+        self.rt.finish(a)
+        self.tick()
+        self.assertEqual(self.inst(a)['state'], 'stopped')
+        self.board.grant(x, 'ui', via=q)
+        self.board.claim(q, 'user', 'ui')
+        self.board.done(q, 'ui', 'authorized')
+        self.tick()
+        self.tick()
+        it = self.board.fold()[x]
+        self.assertEqual(it['state'], 'claimed')
+        b = it['instance']
+        self.assertNotEqual(b, a)
+        self.assertIn('worktree', self.inst(b))
+        self.assertNotIn('unauthorized', self.inst(b))
+
+
+if __name__ == '__main__':
+    unittest.main()

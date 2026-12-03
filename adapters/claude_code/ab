@@ -1,0 +1,8 @@
+#!/bin/sh
+# Shim so Claude Code sessions can run `ab ...` from the Bash tool.
+# Install: symlink (or copy and set BRICKYARD_REPO) into a directory on PATH, e.g. ~/bin/ab
+if [ -z "$BRICKYARD_REPO" ]; then
+  self="$0"; [ -L "$self" ] && self="$(readlink "$self")"
+  BRICKYARD_REPO="$(cd "$(dirname "$self")/../.." && pwd)"
+fi
+PYTHONPATH="$BRICKYARD_REPO/src" AB_CONFIG="$BRICKYARD_REPO/adapters/claude_code/config.toml" exec python -m brickyard "$@"

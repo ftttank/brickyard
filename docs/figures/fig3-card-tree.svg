@@ -1,0 +1,111 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 560" font-family="Helvetica, Arial, sans-serif">
+  <!-- Real window from the board log + git history of the code repo, 2026-11-26 17:58-19:14 (R5927;
+       data: outputs/gill-presentation/data/tree_window.py dump 2026-11-26T17:58 76).
+       x = 230 + 12.5 * minutes after 17:58. Bars = sessions (claim -> done/wait/release); yellow = question
+       card from post to the user's answer; dots = commit time on master (merge queue lands them one at a time). -->
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#555"/></marker>
+  </defs>
+  <style>
+    .b{font-size:16px;font-weight:bold}
+    .id{font-size:12px;font-weight:bold;fill:#222}
+    .d{font-size:11px;fill:#444}
+    .s{font-size:11px;fill:#555}
+    .l{font-size:13px;fill:#333}
+    .q{fill:#ffd84d;stroke:#b8930a;stroke-width:0.8}
+    .wait{stroke:#888;stroke-width:1.5;stroke-dasharray:4,3}
+    .ln{stroke:#555;stroke-width:1.2;fill:none;marker-end:url(#a)}
+    .t1{fill:#4e79a7}.t2{fill:#59a14f}.t3{fill:#9c755f}.t4{fill:#e15759}.t5{fill:#76b7b2}.t6{fill:#b07aa1}.t7{fill:#ff9da7}
+  </style>
+
+  <text x="10" y="20" class="b">One project, one hour: seven cards in flight at once, their code merged in order (2026-11-26, 17:58–19:14)</text>
+
+  <!-- time axis -->
+  <line x1="230" y1="50" x2="1185" y2="50" stroke="#999"/>
+  <g class="s" text-anchor="middle">
+    <text x="255" y="43">18:00</text><text x="442.5" y="43">18:15</text><text x="630" y="43">18:30</text>
+    <text x="817.5" y="43">18:45</text><text x="1005" y="43">19:00</text><text x="1130" y="43">19:10</text>
+  </g>
+  <g stroke="#999"><line x1="255" y1="47" x2="255" y2="53"/><line x1="442.5" y1="47" x2="442.5" y2="53"/><line x1="630" y1="47" x2="630" y2="53"/><line x1="817.5" y1="47" x2="817.5" y2="53"/><line x1="1005" y1="47" x2="1005" y2="53"/><line x1="1130" y1="47" x2="1130" y2="53"/></g>
+
+
+  <!-- lane labels -->
+  <g>
+    <text x="10" y="82" class="id">R4375 · user</text><text x="10" y="95" class="d">rules changed: don't reuse cache</text>
+    <text x="10" y="112" class="id">R4408 · user</text><text x="10" y="125" class="d">workers may write own knowledge</text>
+    <text x="10" y="142" class="id">R4416 · daemon</text><text x="10" y="155" class="d">recheck of an earlier fix</text>
+    <text x="22" y="168" class="id">└ R4423 · child</text><text x="34" y="181" class="d">fix: list fewer knowledge hits</text>
+    <text x="10" y="200" class="id">R4440 · user</text><text x="10" y="213" class="d">one mid-task checkpoint, not two</text>
+    <text x="22" y="226" class="id">└ R4530 · child</text><text x="34" y="239" class="d">code: drop the 85% rotation</text>
+    <text x="10" y="258" class="id">R4463 · user</text><text x="10" y="271" class="d">follow-ups missing on task card</text>
+    <text x="10" y="288" class="id">R4511 · user</text><text x="10" y="301" class="d">workers skip acceptance checks</text>
+    <text x="10" y="318" class="id">R4571 · a worker</text><text x="10" y="331" class="d">successor got the wrong worktree</text>
+    <text x="10" y="360" class="id">main</text><text x="10" y="373" class="d">merge queue, full tests each</text>
+  </g>
+  <g stroke="#eee"><line x1="230" y1="99" x2="1185" y2="99"/><line x1="230" y1="129" x2="1185" y2="129"/><line x1="230" y1="185" x2="1185" y2="185"/><line x1="230" y1="243" x2="1185" y2="243"/><line x1="230" y1="275" x2="1185" y2="275"/><line x1="230" y1="305" x2="1185" y2="305"/><line x1="230" y1="338" x2="1185" y2="338"/></g>
+
+  <!-- R4375 (y 76-92) -->
+  <g class="t1"><rect x="246.7" y="76" width="30.4" height="16" rx="2"/><rect x="354.2" y="76" width="10.2" height="16" rx="2"/><rect x="385.2" y="76" width="90.4" height="16" rx="2"/></g>
+  <rect x="277.1" y="80" width="76.4" height="8" class="q"/><rect x="364.4" y="80" width="20.2" height="8" class="q"/>
+
+  <!-- R4408 (y 106-122) -->
+  <g class="t2"><rect x="494.2" y="106" width="16.8" height="16" rx="2"/><rect x="563.5" y="106" width="11.9" height="16" rx="2"/><rect x="674.8" y="106" width="42.9" height="16" rx="2"/><rect x="756.5" y="106" width="53.9" height="16" rx="2"/><rect x="862.1" y="106" width="8.5" height="16" rx="2"/><rect x="872.9" y="106" width="78.6" height="16" rx="2"/><rect x="1112.7" y="106" width="7.9" height="16" rx="2"/></g>
+  <rect x="511" y="110" width="51.9" height="8" class="q"/><rect x="575.4" y="110" width="98.6" height="8" class="q"/>
+
+  <!-- R4416 (y 136-152) waits on child R4423 -->
+  <g class="t3"><rect x="514.4" y="136" width="17.3" height="16" rx="2"/><rect x="694.6" y="136" width="4.2" height="16" rx="2"/></g>
+  <line x1="531.7" y1="144" x2="694.6" y2="144" class="wait"/>
+  <!-- R4423 (y 162-178) -->
+  <rect x="524.4" y="162" width="129.8" height="16" rx="2" class="t3" opacity="0.75"/>
+  <path d="M520,152 L524,161" class="ln"/>
+
+  <!-- R4440 (y 194-210) -->
+  <g class="t4"><rect x="611.3" y="194" width="13.1" height="16" rx="2"/><rect x="660.4" y="194" width="16.5" height="16" rx="2"/><rect x="721.9" y="194" width="18.1" height="16" rx="2"/><rect x="774" y="194" width="16.8" height="16" rx="2"/><rect x="802.7" y="194" width="66.5" height="16" rx="2"/><rect x="877.9" y="194" width="89.8" height="16" rx="2"/><rect x="972.1" y="194" width="181.7" height="16" rx="2"/></g>
+  <rect x="624.4" y="198" width="35" height="8" class="q"/><rect x="676.9" y="198" width="44.1" height="8" class="q"/><rect x="740" y="198" width="33.3" height="8" class="q"/><rect x="790.8" y="198" width="11.1" height="8" class="q"/>
+  <!-- R4530 (y 220-236), posted by R4440 at 18:44 -->
+  <rect x="809" y="220" width="221.6" height="16" rx="2" class="t4" opacity="0.75"/>
+  <path d="M806,210 L809,219" class="ln"/>
+
+  <!-- R4463 (y 252-268) -->
+  <g class="t5"><rect x="678.5" y="252" width="18" height="16" rx="2"/><rect x="735.8" y="252" width="26.5" height="16" rx="2"/><rect x="790" y="252" width="77.1" height="16" rx="2"/></g>
+  <rect x="696.5" y="256" width="38.3" height="8" class="q"/><rect x="762.3" y="256" width="27.1" height="8" class="q"/>
+
+  <!-- R4511 (y 282-298) -->
+  <g class="t6"><rect x="779.2" y="282" width="39.6" height="16" rx="2"/><rect x="851.7" y="282" width="16" height="16" rx="2"/><rect x="891.3" y="282" width="78.9" height="16" rx="2"/></g>
+  <rect x="818.8" y="286" width="31.6" height="8" class="q"/><rect x="867.7" y="286" width="22.3" height="8" class="q"/>
+
+  <!-- R4571 (y 312-328) -->
+  <rect x="946" y="312" width="91.1" height="16" rx="2" class="t7"/>
+
+  <!-- main: commits land one at a time (committer time on master) -->
+  <line x1="230" y1="356" x2="1185" y2="356" stroke="#555" stroke-width="2"/>
+  <g stroke="#333" stroke-width="1">
+    <circle cx="461.9" cy="356" r="6" class="t1"/><circle cx="621" cy="356" r="6" class="t3"/>
+    <circle cx="720" cy="356" r="6" class="t2"/><circle cx="806" cy="356" r="6" class="t2"/>
+    <circle cx="868.5" cy="356" r="6" class="t5"/><circle cx="972.9" cy="356" r="6" class="t6"/>
+    <circle cx="1036.7" cy="356" r="6" class="t4"/><circle cx="1075.4" cy="356" r="6" class="t7"/>
+    <circle cx="1156.4" cy="356" r="6" class="t4"/>
+  </g>
+  <g class="s" text-anchor="middle">
+    <text x="461.9" y="378">R4375</text><text x="621" y="378">R4423</text><text x="720" y="378">R4408</text>
+    <text x="806" y="378">R4408</text><text x="868.5" y="378">R4463</text><text x="972.9" y="378">R4511</text>
+    <text x="1036.7" y="378">R4530</text><text x="1075.4" y="378">R4571</text><text x="1156.4" y="378">R4440 ×2</text>
+  </g>
+
+  <!-- legend -->
+  <g transform="translate(10,398)">
+    <rect x="0" y="0" width="22" height="12" rx="2" class="t4"/><text x="28" y="10" class="s">one fresh session, one round (colour = one card tree)</text>
+    <rect x="330" y="2" width="22" height="8" class="q"/><text x="358" y="10" class="s">question waiting for the user</text>
+    <line x1="530" y1="6" x2="556" y2="6" class="wait"/><text x="562" y="10" class="s">waiting on its child: no session alive</text>
+    <circle cx="790" cy="6" r="5" class="t1" stroke="#333"/><text x="800" y="10" class="s">commit lands on main after the full test suite</text>
+  </g>
+
+  <!-- what happened -->
+  <g class="l">
+    <text x="10" y="438">• The user opened 5 unrelated questions within 42 minutes (17:59–18:41); a daemon recheck (R4416) and a worker (R4571) added two more.</text>
+    <text x="10" y="458">• Cards split where needed: R4440 posted its code change as child R4530 and kept going; the recheck R4416 posted fix R4423 and waited.</text>
+    <text x="10" y="478">• 12 questions went back to the user (up to 2 open at once), each answered in 1–8 min while the other trees kept running.</text>
+    <text x="10" y="498">• R4440, R4530 and R4571 committed between 18:56 and 19:05 in separate worktrees; the queue landed them in turn at 19:02, 19:05, 19:12.</text>
+  </g>
+  <text x="10" y="534" class="b">9 cards, 28 fresh sessions (longest 18 min), 12 questions, 10 commits in 76 minutes; no session held more than one round.</text>
+</svg>

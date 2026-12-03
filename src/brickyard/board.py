@@ -1,0 +1,1160 @@
+"""The board: an append-only event log addressed to workload names.
+
+Files in a board directory:
+  board.jsonl        the live log, one JSON event per line; each event carries its seq (1, 2, 3, ... over the
+                     board's whole life: a compacted board.jsonl starts past 1 and may skip seqs)
+  snapshot.json      items folded out of board.jsonl by `compact()` (R1024): finished more than N days ago.
+                     {last_seq, items: {id: folded item + snap_seq + archived months}}. fold() starts from it
+                     and applies only events with seq > the item's snap_seq, so seqs and cursors never change
+  archive/YYYY-MM.jsonl  every event compact() took out of board.jsonl, verbatim, by month (nothing is deleted)
+  board.lock         lock file guarding appends (and compaction)
+  board.md           regenerated human view (never edited by hand)
+  alive/<instance>   last-seen epoch of an instance (renews its leases)
+  cursors/<instance> last seq shown to that instance's inbox
+
+Item states: open -> claimed -> done | cancelled. A claim is compare-and-swap:
+validated under the lock against the folded state. A claim whose lease ran out
+(no activity by the claiming instance for lease_s) folds back to open.
+
+Done means the change is live and the user can see it (board R300). Work that is handed on, half done, or
+merged but waiting for a process restart stays claimed with a `waiting` record (`ab wait`): what it waits
+on (`restart:<proc>`, `child:<id>`, `after:<id>`, `children`, `user`) and the result it will finish with.
+A waiting item does not lapse. When nothing it waits on is pending any more, `settle()` marks it done by
+itself. A child item (posted with `parent`) copies its result onto the parent when it is done, and the
+parent cannot be done while a child is live.
+"""
+import json
+import os
+from datetime import datetime
+
+from .lock import FileLock
+# R3063: board.py was split by concern; every name the modules below define stays importable as
+# brickyard.board.<name> (callers, tests and monkeypatches use this module).
+from .board_base import (  # noqa: F401
+    AUTO, BROADCAST, CLAIMABLE, COUNT_BOARD_FIELDS, COUNT_PATTERN_MAX, COUNT_TEXT_MAX, DEFAULT_LEASE_S, HUMAN,
+    ITEM_ID_RE, KINDS, LIVE, OLD_DIR, OLD_KINDS, POKE_OPS, RENAMED, RECHECK_GATES, RECHECK_LINE_RE, RECHECK_NONE_RE, VERIFY_RE, WAIT_RE,
+    _ARCHIVE_CACHE, _SNAP_CACHE, BoardError, Conflict, _archive_index, _clock, _dur_text, _get, _positive,
+    _inherit_discuss, _inherit_modify, _read_jsonl, _safe, addressed_to, atomic_write, is_discuss, may_modify,
+    poke_path, read_poke)
+from .board_text import (  # noqa: F401
+    CHAIN_WHY, DELETE_RE, KNOWLEDGE_RE, NOTE_POINTER_MIN, NOTE_POINTER_RE, NOTE_REF_RE, QUOTE_MARK, SOURCES_RE, _merge_commits,
+    DETAIL_CLOSE, DETAIL_OPEN, FIELDS, compose_fields, family_board, records_in_answer, split_details,
+    CONCLUSION_MAX, conclusion_problem, conclusions, short_result, BASIS_MAX, basis_problem, result_rounds,
+    answer_left_in_note, answer_taken, compose_result, delete_words, full_answer, direct_why, followups, has_recheck_line, host_tasks,
+    is_question, is_user_task, knowledge_missing, late_user_notes, links, note_refs, question_owner, walk_links, round_questions, round_unanswered, sources_missing, subtree)
+from .board_waits import (  # noqa: F401
+    WaitFacts, _Already, _children_only, _holds_card, _mark_delivered, _still_waiting, answers_not_acted_on,
+    card_waits, check_undelivered, child_blocks, children_all_read, count_pattern_error, count_record_text,
+    count_since, delivered_to, dep_met, deps_done, merges_after, pending_waits, unmet_deps, waiting_on,
+    settled_result, shown_items, unread_answer, user_has_read, wait_deadline_at, wait_deadline_s, wait_gate,
+    waits_for, woken_by_answers)
+from .board_options import bundled_options, option_answer, parse_option, picked_option  # noqa: F401
+
+
+def _new_words(it):
+    """R3954: an item folded from before the rename reads with the new word (kind changed)."""
+    it['kind'] = OLD_KINDS.get(it.get('kind'), it.get('kind'))
+    it.pop('intent', None)      # R4035: the field is gone; an archived item from before still carries it
+    return it
+
+
+def _refuse_handed_off(items, instance, item_id):
+    """R5693: an instance whose hand-off is on the board (handoff.write_handoff: posted by it, or by the daemon for
+    it when it stopped it — a grant, a cold wake, a plan limit) is finished: its claims were released for the
+    successor. A claim or renew from it in its stop grace window would take the item back from that successor
+    and leave it on a dead instance (yhmud R666: the worktree successor's claim failed, a stale proposal followed)."""
+    if not instance:
+        return
+    for o in items.values():
+        if o.get('poster') == instance and o.get('kind') == 'notice' and o.get('type') == 'handoff':
+            raise Conflict(f'{item_id}: instance {instance} has handed off ({o["id"]}) and may not claim or renew '
+                           f'any more; its successor goes on with the work')
+
+
+class Board:
+    def __init__(self, root, clock=None):
+        self.root = os.path.abspath(root)
+        self.clock = clock or _clock
+        self.log = os.path.join(self.root, 'board.jsonl')
+        self.lockfile = os.path.join(self.root, 'board.lock')
+        self.snapfile = os.path.join(self.root, 'snapshot.json')
+        self.archdir = os.path.join(self.root, 'archive')
+        self.pokefile = poke_path(self.root)
+
+    # ---------- storage ----------
+    def ensure(self):
+        os.makedirs(os.path.join(self.root, 'alive'), exist_ok=True)
+        os.makedirs(os.path.join(self.root, 'cursors'), exist_ok=True)
+        if not os.path.exists(self.log):
+            open(self.log, 'a', encoding='utf-8').close()
+
+    def exists(self):
+        return os.path.isfile(self.log)
+
+    def events(self):
+        if not os.path.exists(self.log):
+            return []
+        out = []
+        with open(self.log, encoding='utf-8') as fh:
+            for line in fh:
+                line = line.strip()
+                if line:
+                    try:
+                        out.append(json.loads(line))
+                    except ValueError:
+                        pass  # a torn line can only be the last one; skip it
+        return out
+
+    def snapshot(self):
+        """-> {'last_seq', 'items'} folded out of board.jsonl by compact() (empty without one). Cached per
+        file version; callers must not mutate it (fold copies what it changes). R178: the cache is process-wide
+        per path (like _archive_index): the console builds a new Board per archived card it draws, and a
+        per-instance cache re-parsed the whole snapshot.json (MBs) for each one."""
+        try:
+            st = os.stat(self.snapfile)
+        except OSError:
+            return {'last_seq': 0, 'items': {}}
+        key = (st.st_mtime_ns, st.st_size, st.st_ino)   # ino: atomic_write's replace gives a new file
+        hit = _SNAP_CACHE.get(self.snapfile)
+        if hit and hit[0] == key:
+            return hit[1]
+        try:
+            with open(self.snapfile, encoding='utf-8') as fh:
+                snap = json.load(fh)
+        except (OSError, ValueError):
+            return {'last_seq': 0, 'items': {}}
+        snap.setdefault('last_seq', 0)
+        snap.setdefault('items', {})
+        _SNAP_CACHE[self.snapfile] = (key, snap)
+        return snap
+
+    def last_seq(self, events=None):
+        """The highest seq ever given out (board.jsonl, else the snapshot once board.jsonl was compacted)."""
+        events = self.events() if events is None else events
+        return max(events[-1]['seq'] if events else 0, self.snapshot().get('last_seq') or 0)
+
+    def archived_events(self, item_id):
+        """The events of a compacted item, read back from the cold archive (oldest first)."""
+        it = self.snapshot()['items'].get(item_id) or {}
+        out = []
+        for month in it.get('archived') or ():
+            out += _archive_index(os.path.join(self.archdir, f'{month}.jsonl')).get(item_id, ())
+        return sorted(out, key=lambda e: e['seq'])
+
+    def alive(self):
+        d = os.path.join(self.root, 'alive')
+        out = {}
+        if os.path.isdir(d):
+            for name in os.listdir(d):
+                if name == OLD_DIR:
+                    continue
+                try:
+                    with open(os.path.join(d, name), encoding='utf-8') as fh:
+                        out[name] = float(fh.read().strip() or 0)
+                except (OSError, ValueError):
+                    pass
+        return out
+
+    def retire_alive(self, older_than, keep=()):
+        """R333: move the liveness marks last touched before `older_than` (board clock) into alive/_old/,
+        except instances in `keep` (bare or _safe names). Every reader of alive/ (leases,
+        the console) only cares about recent marks, but each request opened every mark ever written (~1100
+        files after 4 days on skills-setup: 10 s+ on a cold disk/AV cache). Moved, not deleted. -> names moved."""
+        keep = {_safe(k) for k in keep if k}
+        moved = []
+        for name, t in self.alive().items():
+            if name in keep or t >= older_than:
+                continue
+            d = os.path.join(self.root, 'alive')
+            try:
+                os.makedirs(os.path.join(d, OLD_DIR), exist_ok=True)
+                os.replace(os.path.join(d, name), os.path.join(d, OLD_DIR, name))
+                moved.append(name)
+            except OSError:
+                pass
+        return moved
+
+    def touch(self, instance):
+        """Best-effort liveness mark (renews this instance's leases). Never raises."""
+        if not instance:
+            return
+        try:
+            self.ensure()
+            atomic_write(os.path.join(self.root, 'alive', _safe(instance)), repr(self.clock()))
+        except OSError:
+            pass
+
+    # ---------- fold ----------
+    def fold(self, events=None, now=None):
+        """-> dict id -> item (effective state at `now`)."""
+        events = self.events() if events is None else events     # read before the snapshot: see compact()
+        now = self.clock() if now is None else now
+        alive = self.alive()
+        last_act = {}
+        snap = self.snapshot()['items']
+        items = {k: dict(v, children=[]) for k, v in snap.items()}   # shallow; deep-copied on first event
+        owned = set()
+        for e in events:
+            inst = e.get('instance')
+            if inst:
+                last_act[inst] = max(last_act.get(inst, 0), e['t'])
+            op = e['op']
+            sid = e.get('id')
+            if sid in snap:
+                if e['seq'] <= snap[sid].get('snap_seq', 0):
+                    continue                 # already folded into the snapshot
+                if sid not in owned:
+                    items[sid] = dict(json.loads(json.dumps(snap[sid])), children=[])
+                    _new_words(items[sid])                 # R3954: a snapshot from before the rename
+                    owned.add(sid)
+                if op == 'post':
+                    continue
+            if op == 'post':
+                items[e['id']] = {
+                    'id': e['id'], 'kind': OLD_KINDS.get(e['kind'], e['kind']), 'to': e['to'], 'from': e.get('from'),
+                    'title': e['title'], 'body': e.get('body', ''), 'after': e.get('after', []),
+                    'refs': e.get('refs', []), 'type': e.get('type'), 'wait': e.get('wait', False), 'state': 'open', 'by': None, 'instance': None,
+                    'options': e.get('options') or [], 'recommend': e.get('recommend'),
+                    'lease_s': None, 'claim_t': None, 'result': None, 'readers': [],
+                    'seq': e['seq'], 't': e['t'], 'updated': e['seq'],
+                    'queued_t': e['t'],   # R7240: when it last went (back) to open; the console's "queued" age
+                    'parent': e.get('parent'), 'children': [], 'child_results': [], 'notes': [], 'waiting': None,
+                    'route': e.get('route'), 'poster': inst, 'origin': e.get('origin'),
+                    'model': e.get('model'), 'effort': e.get('effort'), 'trigger': e.get('trigger'), 'delivered_to': None,
+                    'modify': e.get('modify'),      # R3556: see board_base.may_modify
+                }
+                if e.get('discuss'):                # R7652: Discuss only (board_base.is_discuss)
+                    items[e['id']]['discuss'] = True
+                if e.get('hands_over') in items:    # R3056: a forward item takes the answer to that question
+                    _mark_delivered(items, owned, snap, e['hands_over'], e['id'], 'post', e['t'])
+                continue
+            it = items.get(e.get('id'))
+            if it is None:
+                continue
+            it['updated'] = e['seq']
+            if op == 'claim':
+                # R4799: last_claim_t outlives a release/done: the questions asked in that claim are one round
+                it.update(state='claimed', by=e['by'], instance=inst, lease_s=e['lease_s'], claim_t=e['t'],
+                          last_claim_t=e['t'])
+                if 'git_base' in e:         # gittrack: repo HEADs when this claim was taken
+                    it['git_base'] = e['git_base']
+            elif op == 'release':
+                it.update(state='open', by=None, instance=None, claim_t=None, queued_t=e['t'])
+                if e.get('drop_wait'):        # R2536: a stuck `user` wait dropped so the item re-queues
+                    note = ((it.get('waiting') or {}).get('note') or '').strip()
+                    if note:                  # R6617: the user has read this result; the next instance adds to it
+                        it['given'] = list(it.get('given') or []) + [{'t': it['waiting']['t'], 'text': note,
+                                                                      'conclusion': it['waiting'].get('conclusion'),
+                                                                      'basis': it['waiting'].get('basis')}]
+                    it['waiting'] = None
+                if e.get('answers'):          # R2988: the answered questions that woke it (see ack_answers)
+                    it['resumed_answers'] = list(e['answers'])
+                    for q in e['answers']:    # R3056: ...and that item now holds each of those answers
+                        _mark_delivered(items, owned, snap, q, it['id'], 'resume', e['t'])
+            elif op == 'reopen':             # R3865: a done card the user's answer comes back to (Board.reopen)
+                it['reopened'] = {'t': e['t'], 'result': it.get('result'), 'answers': list(e.get('answers') or [])}
+                it.update(state='open', by=None, instance=None, claim_t=None, result=None, closed_t=None,
+                          waiting=None, readers=[], given=None, queued_t=e['t'])   # R6617: the old result already holds the given
+                if e.get('answers'):
+                    it['resumed_answers'] = list(e['answers'])
+                    for q in e['answers']:
+                        _mark_delivered(items, owned, snap, q, it['id'], 'reopen', e['t'])
+            elif op == 'reask':              # R5293: old logs only (Clarify, removed R7652): a Q&A card asked again
+                it['rounds'] = list(it.get('rounds') or []) + [
+                    {'body': it.get('body') or '', 'result': it.get('result'), 'picked': it.get('picked'),
+                     'asked_t': it.get('t'), 'answered_t': it.get('closed_t')}]
+                it.update(body=e.get('body') or '', state='open', by=None, instance=None, claim_t=None, result=None,
+                          given=None,
+                          closed_t=None, readers=[], delivered_to=None, picked=None, allow=None, done_trigger=None, t=e['t'], queued_t=e['t'])
+            elif op == 'handover':           # R3056: who a user's answer was handed to (None: the hand-over failed)
+                it['delivered_to'] = {'to': e['to'], 'via': e.get('via'), 't': e['t']} if e.get('to') else None
+            elif op == 'done':
+                if e.get('rewrite'):        # R6617: `--rewrite`: the conclusion changed, this result replaces all
+                    it['given'] = None
+                res = e.get('result')
+                if it.get('given'):         # R6617: the event holds what this instance added; result = the whole
+                    it['result_added'] = res
+                    res = compose_result(it['given'], res)
+                # R6927: this round's one-line conclusion (board_text.conclusions); a settled wait carries its own
+                it.update(state='done', result=res, closed_t=e['t'], done_instance=inst,
+                          conclusion=e.get('conclusion'), basis=e.get('basis'))     # R7936: + its basis
+                if it['waiting']:
+                    it['waited'], it['waiting'] = it['waiting'], None
+                if 'commits' in e:          # gittrack: the task's own commits, per repo
+                    it['commits'] = _merge_commits(it.get('commits'), e['commits'])
+                if e.get('trigger'):        # R2717: the user's answer from the console: what sent it
+                    it['done_trigger'] = e['trigger']
+                if e.get('picked'):         # R4799: answered by picking an option (or rows), not by typing
+                    it['picked'] = e['picked']
+                if e.get('allow'):          # R7096 A: answered with Allow changes ticked (the authorization)
+                    it['allow'] = True
+                if e.get('recheck'):        # R2388: closed as delivered; its recheck runs on as a monitor
+                    it['recheck'] = dict(e['recheck'], fired=None)
+            elif op == 'recheck_fired':      # R2388: the recheck's data is in (or its deadline passed): card posted
+                if it.get('recheck'):
+                    it['recheck']['fired'] = {'t': e['t'], 'why': e.get('why'), 'card': e.get('card')}
+            elif op == 'recheck_cancel':     # R4612: withdrawn by hand (ab recheck cancel): no recheck card
+                if it.get('recheck') and not it['recheck'].get('fired'):
+                    it['recheck']['fired'] = {'t': e['t'], 'why': 'cancelled', 'card': None,
+                                              'reason': e.get('reason'), 'by': e.get('by'), 'instance': inst}
+            elif op == 'wait':
+                if e.get('rewrite'):         # R6617: see done
+                    it['given'] = None
+                it['waiting'] = {'on': list(e['on']), 'note': e.get('note') or '', 'commit': e.get('commit'),
+                                 't': e['t'], 'instance': inst, 'resolved': {},
+                                 'deadline_s': e.get('deadline_s'), 'resume': bool(e.get('resume')),
+                                 'count_pattern': e.get('count_pattern'),
+                                 'conclusion': e.get('conclusion'), 'basis': e.get('basis')}     # R6927, R7936
+                it['instance'] = None    # held by the workload now: no instance has to stay alive (or hand it off)
+                if 'commits' in e:       # R2708: a task delivered by `ab wait` (merges:/restart:) records them here
+                    it['commits'] = _merge_commits(it.get('commits'), e['commits'])
+            elif op == 'wait_deadline':      # R2353: a deadline set on a wait already parked (from its start)
+                if it['waiting']:
+                    it['waiting']['deadline_s'] = e.get('deadline_s')
+            elif op == 'grant':              # R3556: the user authorized it in the console (Board.grant)
+                it['modify'] = True
+                it['granted'] = {'t': e['t'], 'via': e.get('via')}
+            elif op == 'resolve':
+                if it['waiting']:
+                    it['waiting']['resolved'][e['on']] = e['t']
+            elif op == 'note':
+                rec = {'t': e['t'], 'seq': e['seq'], 'text': e.get('text') or '', 'from': e.get('by'),
+                       'child': e.get('child')}
+                (it['child_results'] if e.get('child') else it['notes']).append(rec)
+                # R3386: something new on a finished card (a late child result, another family's reply)
+                # makes it unread for the user again; a note the user wrote themselves does not
+                if it['state'] in ('done', 'cancelled') and e.get('by') not in HUMAN:
+                    it['readers'] = [r for r in it['readers'] if r not in HUMAN]
+            if e.get('git_error'):
+                it['git_error'] = e['git_error']
+            elif op == 'cancel':
+                it.update(state='cancelled', result=e.get('reason'), closed_t=e['t'], cancel_by=e.get('instance'))
+            elif op == 'read':
+                if e['by'] not in it['readers']:
+                    it['readers'].append(e['by'])
+        for it in items.values():
+            par = items.get(it.get('parent'))
+            if par is not None:
+                par['children'].append(it['id'])
+        for it in items.values():
+            if it['waiting']:
+                it['waiting']['pending'] = pending_waits(items, it)
+            if it['state'] == 'claimed' and not it['waiting']:   # a waiting item does not lapse
+                seen = max(it['claim_t'], last_act.get(it['instance'], 0), alive.get(_safe(it['instance'] or ''), 0))
+                it['lease_until'] = seen + it['lease_s']
+                if it['lease_until'] < now:
+                    it['state'] = 'open'
+                    it['expired_from'] = it['by']
+                    it.update(by=None, instance=None, queued_t=it['lease_until'])
+        return items
+
+    # ---------- writes ----------
+    def append(self, event, check=None):
+        """Append under the lock. `check(items)` may raise to reject (CAS). Returns the stored event."""
+        self.ensure()
+        with FileLock(self.lockfile):
+            evs = self.events()
+            now = self.clock()
+            if check is not None:
+                check(self.fold(evs, now))
+            seq = self.last_seq(evs) + 1
+            ev = {'seq': seq, 't': now, 'ts': datetime.fromtimestamp(now).astimezone().isoformat(timespec='seconds')}
+            ev.update(event)
+            if ev['op'] == 'post':
+                ev['id'] = KINDS[ev['kind']] + str(seq)
+            line = json.dumps(ev, ensure_ascii=False) + '\n'
+            with open(self.log, 'a', encoding='utf-8', newline='\n') as fh:
+                fh.write(line)
+                fh.flush()
+                os.fsync(fh.fileno())
+            try:
+                from .view import render_md
+                render_md(self, evs + [ev], now)
+            except Exception:
+                pass  # the view is a convenience; never fail a write over it
+            if ev['op'] in POKE_OPS:
+                # R2424: wake a sleeping daemon early for a new item (the poke channel); the daemon
+                # R2856: also for ops that end a claim or make an item ready again (done/wait/release/
+                # cancel/resolve): they free a slot a queued item waits for, or re-queue an item.
+                # treats fixed-interval ticks as the resync safety net. The token is the monotonic seq,
+                # so a daemon that read a lower value knows a newer post has landed. Best effort: the
+                # interval tick covers it if the write loses. Written under the board lock -> poke
+                # writes are serialized; readers see old-or-new via atomic replace, never a partial int.
+                try:
+                    atomic_write(self.pokefile, str(seq))
+                except Exception:
+                    pass
+        return ev
+
+    def post(self, kind, to, frm, title, body='', after=(), refs=(), instance=None, urgent=False, type=None, wait=False,
+             options=(), recommend=None, parent=None, route=None, model=None, trigger=None,
+             hands_over=None, origin=None, modify=None, cross_family=False, effort=None, discuss=False):
+        """`modify` (R3556, board_base.may_modify): True / False = the user's own choice for this item, kept only
+        when a person posts it (`frm` in HUMAN: the console); None = not stated. Whatever a non-person passes is
+        dropped, and the item inherits instead (_inherit_modify): a worker cannot authorize its own cards.
+        `discuss` (R7652, board_base.is_discuss): the console's Discuss only; written with modify False. A worker's
+        card inherits it from the items its instance holds (_inherit_discuss), the daemon's own card states it.
+        `cross_family` (R4165, the user's answer R4168): the poster is another family's worker (cli: `--as` names
+        a family that is not this board's). Its card asks this family to fix or change something, so it is
+        written modify=True (questions to the user carry none); the poster's own card's modify does not follow.
+        The daemon's own cards (`frm` 'daemon', no `instance`: Python callers only, no command has the flag) keep
+        what the daemon states: it works the value out from the items its card continues (daemon/core.py).
+        `origin` (R3350): {family, id} of the card on another family's board that this cross-family card was
+        posted for; when this card is done or cancelled, its result is noted on that card (see _deliver_result).
+        `urgent`: no effect on a real board (R885: no urgent wake, flag or badge; a ready item is taken as soon
+        as a worker is free, and `urgent` fields in old logs are ignored). The slot stays for positional callers; it is
+        written only when set.
+        `model` (R883): the worker model the poster chose for this item (a name the adapter knows; the caller
+        checks it); None = the default. The daemon hands it to the worker it starts for the item.
+        `route`: how the console router chose `to` ({how, reason}; kept for the console's cards, R372).
+        `trigger` (R2717): what in the console page sent it (a dict: Enter or click, isTrusted, timings; the
+        caller cleans it, ui/actions.clean_trigger); a record only, nothing reads it to decide anything.
+        `hands_over` (R3056): a question id whose user answer this new item takes (the daemon's forward item);
+        refused with Conflict when that answer is already handed to someone else (check_undelivered).
+        `parent`: the item this one was handed on or split from (it stays in Active until this one is
+        done, and shows this one's result). `options`: answer choices for a question, each {key, label, desc} (see parse_option); the console
+        shows them as buttons. `recommend`: the key of the recommended one."""
+        if kind in OLD_KINDS:
+            raise BoardError(RENAMED)
+        if kind not in KINDS:
+            raise BoardError(f'unknown kind {kind!r}; one of {", ".join(KINDS)}')
+        if not to or not title:
+            raise BoardError('post needs --to and --title')
+        ev = {'op': 'post', 'kind': kind, 'to': to, 'from': frm, 'title': title, 'body': body,
+              'after': list(after), 'refs': list(refs), 'instance': instance,
+              'type': type, 'wait': bool(wait)}
+        if urgent:
+            ev['urgent'] = True
+        if model:
+            ev['model'] = str(model)
+        if effort:   # R4221: the effort picked for it in the console (like model)
+            ev['effort'] = str(effort)
+        if route:
+            ev['route'] = {k: str(route[k]) for k in ('how', 'reason') if route.get(k)}
+        if trigger:
+            ev['trigger'] = dict(trigger)
+        if parent:
+            if parent not in self.fold():
+                raise BoardError(f'no parent item {parent}')
+            ev['parent'] = parent
+        opts = [dict(o) for o in options or ()]
+        if opts:
+            keys = [o.get('key') for o in opts]
+            if not all(keys) or len(set(keys)) != len(keys):
+                raise BoardError('options need distinct non-empty keys')
+            ev['options'] = [{'key': o['key'], 'label': o.get('label') or o['key'], 'desc': o.get('desc') or ''}
+                             for o in opts]
+        if recommend is not None:
+            if recommend not in {o['key'] for o in ev.get('options', [])}:
+                raise BoardError(f'--recommend {recommend!r} is not one of the option keys')
+            ev['recommend'] = recommend
+        if origin and origin.get('family') and origin.get('id'):
+            ev['origin'] = {'family': str(origin['family']), 'id': str(origin['id'])}
+        if frm in HUMAN:
+            if discuss:           # R7652: Discuss only = not authorized, and only a person's new card grants it
+                ev['modify'], ev['discuss'] = False, True
+            elif modify is not None:
+                ev['modify'] = bool(modify)
+            if not hands_over:
+                return self.append(ev)
+
+        def check(items):
+            if hands_over:
+                check_undelivered(items, [hands_over], '')
+            if frm in HUMAN or cross_family:
+                pass
+            elif (discuss if frm == 'daemon' and not instance else _inherit_discuss(items, instance, parent)):
+                # R7652 (the user, R7648): a card a Discuss only card sets off is Discuss only too, a question to
+                # the user included (the console shows no Allow changes on it, actions.answer grants nothing)
+                ev['discuss'] = True
+                if to not in HUMAN:
+                    ev['modify'] = False
+                return
+            if frm not in HUMAN and to not in HUMAN:      # a question to the user carries none
+                if frm == 'daemon' and not instance and modify is not None:
+                    ev['modify'] = bool(modify)
+                    return
+                if cross_family:
+                    ev['modify'] = True
+                    return
+                inherited = _inherit_modify(items, instance, parent)
+                if inherited is not None:
+                    ev['modify'] = inherited
+        if hands_over:
+            ev['hands_over'] = hands_over
+        return self.append(ev, check)
+
+    def grant(self, item_id, instance, via=None):
+        """R3556: the user authorizes a live item to change what its family maintains (R7096 A: by answering
+        its question with Allow changes ticked, actions.answer; `via`: that question). Not a CLI command: an instance cannot grant. The daemon
+        gives the item's next instance a worktree. -> the event, or None when it is already authorized."""
+        def check(items):
+            it = _get(items, item_id)
+            if it['state'] not in LIVE:
+                raise Conflict(f'{item_id} is {it["state"]}; authorize a live item (a finished one: a new task)')
+            if it.get('modify') is True or it.get('discuss'):   # R7652: Discuss only is never granted in place
+                raise _Already()
+        ev = {'op': 'grant', 'id': item_id, 'instance': instance}
+        if via:
+            ev['via'] = via
+        try:
+            return self.append(ev, check)
+        except _Already:
+            return None
+
+    def claim(self, item_id, by, instance, lease_s=DEFAULT_LEASE_S, expect='open', extra=None):
+        """`extra`: more fields for the claim event (gittrack.at_claim: git_base). R4440: no estimate any more
+        (`eta_s` / the `eta` op of older events are read past): every claim counts as eta.DEFAULT_ETA_S."""
+        def check(items):
+            it = _get(items, item_id)
+            if it['kind'] not in CLAIMABLE:
+                raise BoardError(f'{item_id} is a {it["kind"]}; only {"/".join(sorted(CLAIMABLE))} can be claimed')
+            if it['to'] not in (by, BROADCAST):
+                raise BoardError(f'{item_id} is addressed to {it["to"]}, not {by}')
+            if it['state'] != expect:
+                holder = f' by {it["by"]} ({it["instance"]})' if it['state'] == 'claimed' else ''
+                raise Conflict(f'{item_id} is {it["state"]}{holder}, expected {expect}')
+            if expect == 'claimed' and it['instance'] == instance:
+                raise Conflict(f'{item_id} already claimed by you')
+            _refuse_handed_off(items, instance, item_id)
+        ev = dict(extra or {})
+        ev.update({'op': 'claim', 'id': item_id, 'by': by, 'instance': instance, 'lease_s': lease_s})
+        return self.append(ev, check)
+
+    def _owner_op(self, op, item_id, instance, extra=None, force=False):
+        def check(items):
+            it = _get(items, item_id)
+            if it['state'] in ('done', 'cancelled'):
+                raise Conflict(f'{item_id} is already {it["state"]}')
+            if op in ('release', 'renew') and it['state'] != 'claimed':
+                raise Conflict(f'{item_id} is {it["state"]}, not claimed')
+            if op == 'renew':
+                _refuse_handed_off(items, instance, item_id)
+            if op == 'done' and not force:
+                live = [c for c in it['children'] if items[c]['state'] in ('open', 'claimed')]
+                if live:
+                    raise Conflict(f'{item_id} has live child items ({", ".join(live)}); `ab wait {item_id} '
+                                   f'--on children --result "<what is left>"` keeps it in Active until they are '
+                                   f'done; it then comes back to a fresh instance for the final answer (R601)')
+                fu = [o['id'] for o in followups(items, it) if o['state'] in LIVE and not o.get('parent')]
+                if fu:   # R1987: the task is done only once what it set off is done too
+                    raise Conflict(f'{item_id} has live follow-ups you posted for it ({", ".join(fu)}); `ab wait '
+                                   f'{item_id} ' + ' '.join(f'--on after:{x}' for x in fu) + ' --result "…"` keeps '
+                                   f'it in Active until they are done (next time post them with --parent {item_id})')
+            if op == 'wait' and it['state'] != 'claimed':
+                raise Conflict(f'{item_id} is {it["state"]}; claim it before `ab wait`')
+            if it.get('waiting') and op in ('done', 'wait'):
+                pass            # whoever holds the workload finishes a waiting item; its claimant may be gone
+            elif not force and it['kind'] in CLAIMABLE and op != 'cancel':
+                if it['state'] != 'claimed' or it['instance'] != instance:
+                    raise Conflict(f'{item_id} is not claimed by this instance ({it["state"]}, {it["instance"]})')
+        ev = {'op': op, 'id': item_id, 'instance': instance}
+        ev.update(extra or {})
+        out = self.append(ev, check)
+        if op in ('done', 'cancel'):    # every close (ab done/cancel, settle, _close_delivered) passes here
+            self._deliver_result(item_id, instance)
+        return out
+
+    def _deliver_result(self, item_id, instance):
+        """R5923 (user, course-family R1045): the one place a closed card's result (done result or cancel reason) goes
+        on, called once per close from _owner_op (ab done/cancel, settle, _close_delivered). It used to be two
+        paths (_note_up on this board, R3350 _post_back across families) that disagreed on cancel, on reaching
+        the user's task, and on format.
+        1. Target card, `<label> done|cancelled: <result>` noted as a child result (child=<label>):
+           the parent on this board; else the origin card on `<plans>/<origin family>/_board` (R3350; label
+           `<this family>:<id>`); else none (step 2 alone).
+        2. Then up to the user's task: the user tasks host_tasks finds for the target (on the target's board;
+           links only, never 'mention'), a plain note (`relay`=<label>) that makes them unread again (R3386) --
+           when nobody else carries the result on: the target is closed (a recheck card's parent, R4296) or on
+           another family's board (no worker there is woken). A live parent on this board is not passed: its
+           holder finishes it and its own result goes up. No target (R5906, a Clarify task card): the user tasks
+           host_tasks finds for the card itself, unless the card is to or from the user (a question's answer shows
+           in the thread already). A card is noted at most once (the target may itself be the user's task).
+        Every note is by a workload, never a human, so it wakes no worker. A cross-family failure is logged,
+        never raised: the close itself has already happened."""
+        it = self.fold().get(item_id) or {}
+        if it.get('state') not in ('done', 'cancelled'):
+            return
+        verb = 'done' if it['state'] == 'done' else 'cancelled'
+        # R6927: a result with a conclusion travels as that line (and where the rest is), not whole
+        res = (short_result(it) if it['state'] == 'done' else None) or it.get('result') or ''
+        by = it.get('by') or AUTO
+        up_by = by if by not in HUMAN else AUTO
+        board, label, target = self, item_id, None
+        if it.get('parent'):
+            target = it['parent']
+        elif it.get('origin'):
+            try:
+                org = it['origin']
+                fam = os.path.basename(os.path.dirname(self.root))
+                other = os.path.join(os.path.dirname(os.path.dirname(self.root)), org['family'], '_board')
+                if not os.path.isfile(os.path.join(other, 'board.jsonl')):
+                    raise BoardError(f'no board at {other}')
+                board, label, target, by = Board(other, clock=self.clock), f'{fam}:{item_id}', org['id'], fam
+                up_by = fam
+            except Exception as ex:
+                import logging
+                logging.getLogger(__name__).warning('R3350: could not post %s result back to its origin: %s',
+                                                    item_id, ex)
+                return
+        text = f'{label} {verb}: {res}'
+        try:
+            if target is None:
+                if it.get('from') in HUMAN or it.get('to') in HUMAN:
+                    return
+                start = it
+            else:
+                board.note(target, text, by=by, instance=instance if board is self else None, child=label)
+                items = board.fold()
+                start = items.get(target) or {}
+                if board is self and start.get('state') not in ('done', 'cancelled'):
+                    return                               # its holder carries it on
+            items = board.fold()
+            if target is not None and ((start.get('recheck') or {}).get('fired') or {}).get('card') == item_id:
+                text = f'复查 {target} 的结论（{label}）：{res}'
+            elif target is not None:
+                text = f'{label} {verb}（结果在 {target} 上）: {res}'
+            for root in sorted(r for r, why in host_tasks(items, start).items() if 'mention' not in why):
+                if root not in (target, item_id if board is self else None):
+                    board.note(root, text, by=up_by, instance=instance if board is self else None, relay=label)
+        except Exception as ex:
+            if board is self:
+                raise
+            import logging
+            logging.getLogger(__name__).warning('R3350: could not post %s result back to its origin: %s',
+                                                item_id, ex)
+
+    def done(self, item_id, instance, result, force=False, extra=None):
+        """`extra`: more fields for the done event (gittrack.at_done: commits). Its result reaches the parent /
+        origin / user's task in _owner_op (_deliver_result)."""
+        ev = dict(extra or {})
+        ev['result'] = result
+        out = self._owner_op('done', item_id, instance, ev, force)
+        self.hand_after_items(item_id)     # R3056: before settle() resumes a waiting item on the same answer
+        self.ack_answers(item_id, instance)
+        self.settle()
+        return out
+
+    def wait(self, item_id, instance, on, note, commit=None, deadline_s=None, resume=False, count_pattern=None,
+             extra=None):
+        """Keep a claimed item in Active, waiting on `on` (a list, see WAIT_RE); `note` is the result it
+        finishes with once nothing is pending (what is merged where, and how to verify). `deadline_s`
+        (R2885): seconds from now after which, if the conditions are still unmet, the daemon releases the
+        card back to open so a fresh instance concludes from what it has (resolve_expired_waits).
+        `resume` (R212): once nothing is pending the item is not settled to done but released back to open
+        with a note naming the met conditions and `note` as the work still to do, so a fresh instance picks
+        it up (R184: a re-measure after a restart was settled unmeasured). A `restart:` wait with `resume`
+        needs `commit`, else any unrelated restart would meet it.
+        `count_pattern` (R2323): the regex of a `count:<source>:<n>` gate (at most one per wait). Such a wait
+        needs a deadline (a pattern that never matches must not hold the card forever) and always resumes:
+        the data is in, so a fresh instance reads it and concludes.
+        `extra` (R2708): more fields for the wait event (gittrack.at_done: the commits made under this claim)."""
+        on = [x.strip() for x in on if x and x.strip()]
+        bad = [x for x in on if not WAIT_RE.match(x)]
+        if not on or bad:
+            raise BoardError(f'--on takes restart:<proc> | child:<id> | after:<id> | merges:<n> | '
+                             f'count:board|actions:<n> | children | user (got {bad or on})')
+        counts = [x for x in on if x.startswith('count:')]
+        if counts or count_pattern:
+            if len(counts) != 1:
+                raise BoardError('--count-pattern goes with exactly one --on count:<board|actions>:<n> '
+                                 f'(got {counts or "none"})')
+            why = count_pattern_error(count_pattern)
+            if why:
+                raise BoardError(why)
+            if deadline_s is None:
+                raise BoardError('--on count:… needs --deadline <dur> (e.g. 3d): if the data never adds up the '
+                                 'card is released to a fresh instance that concludes from what was counted')
+            resume = True
+        if deadline_s is None and any(x.startswith('merges:') for x in on):
+            # R2353: a merges: wait written as "N merges or N days" with no deadline hung for days when merges
+            # were rare (R2183, R2323): the days must be a real --deadline, so it is refused like count:.
+            raise BoardError('--on merges:<n> needs --deadline <dur> (e.g. 3d): merges can be rare, so without '
+                             'one the card can wait for weeks; at the deadline it goes back to open (R2353)')
+        if any(x.startswith(RECHECK_GATES) for x in on) and any(_holds_card(x) for x in on):
+            # R2388: a recheck gate closes the card as delivered and runs on as a monitor; a card that still
+            # waits on other items or the user is not delivered yet, so the two do not go into one wait
+            raise BoardError('--on merges:/count: (a recheck: the card closes at once and the daemon posts a new '
+                             'card when the data is in) cannot sit next to children / child: / after: / user: wait '
+                             'on those first; when the card comes back, `ab wait` it on the recheck gate (R2388)')
+        if resume and not commit and any(x.startswith('restart:') for x in on):
+            raise BoardError('--resume with --on restart:<proc> needs --commit <sha> (the change the restart must '
+                             'load), else any unrelated restart would wake it (R212)')
+        ev = dict(extra or {})
+        ev.update(note=note, on=on)
+        if commit:
+            ev['commit'] = commit
+        if deadline_s is not None:
+            ev['deadline_s'] = int(deadline_s)
+        if resume:
+            ev['resume'] = True
+        if count_pattern:
+            ev['count_pattern'] = count_pattern
+        out = self._owner_op('wait', item_id, instance, ev)
+        self.ack_answers(item_id, instance)     # before settle: a children gate must not pend on them (R2988)
+        self.settle()
+        return out
+
+    def ack_answers(self, item_id, instance):
+        """R2988: an item woken by answered questions to the user (an after:/child: gate on the question met, or
+        a `user` wait released with the answer) carries them as `resumed_answers`; the wake prompt/note showed the
+        answer. When an instance of the item's workload then acts on the item (done / wait / note), the answers
+        count as read by that workload — as if it had passed `--ref <q>` — so unread_answer() no longer holds a
+        children/child: gate on them (R2860 hung on 'user:R2868 (answered, not acted on)' after acting on it).
+        Board-written events (AUTO) do not count. -> the question ids marked read."""
+        if not instance or instance == AUTO:
+            return []
+        items = self.fold()
+        it = items.get(item_id) or {}
+        wl = it.get('by') or it.get('to')
+        out = []
+        for q in it.get('resumed_answers') or []:
+            o = items.get(q)
+            if o is not None and o['state'] in ('done', 'cancelled') and wl not in (o.get('readers') or []):
+                self.read(q, wl, instance=instance)
+                out.append(q)
+        return out
+
+    def wait_deadline(self, item_id, deadline_s, by=None):
+        """R2353: set the deadline of a wait already parked (e.g. one that only promised "or 3 days" in its
+        text). `deadline_s` counts from the wait's own start, like `ab wait --deadline`. Only a claimed,
+        waiting item; it can be tightened or set, which never holds a card longer than before."""
+        def check(items):
+            it = _get(items, item_id)
+            if not (it['state'] == 'claimed' and it['waiting']):
+                raise BoardError(f'{item_id} is not waiting')
+        return self.append({'op': 'wait_deadline', 'id': item_id, 'deadline_s': _positive(deadline_s), 'by': by},
+                           check)
+
+    def note(self, item_id, text, by=None, instance=None, child=None, relay=None):
+        """A line on an item's card that changes nothing else: a child's result, a backfilled fact.
+        `relay` (R5923): the child label (`Rnn` / `family:Rnn`) whose result this plain note carries up to the
+        user's task (_deliver_result); the console then does not show that result a second time."""
+        def check(items):
+            _get(items, item_id)
+        ev = {'op': 'note', 'id': item_id, 'text': text, 'by': by, 'instance': instance}
+        if child:
+            ev['child'] = child
+        if relay:
+            ev['relay'] = relay
+        out = self.append(ev, check)
+        if instance and instance != AUTO and not child:
+            it = self.fold().get(item_id) or {}
+            if it.get('state') == 'claimed' and it.get('instance') == instance:   # its holder acting on it
+                self.ack_answers(item_id, instance)
+        return out
+
+    def resolve_restarts(self, proc, started_t, loaded=None):
+        """A `proc` process (daemon, console) started at `started_t` runs every commit merged before then:
+        meet its `restart:<proc>` waits. A wait that names its commit is met when `loaded(commit)` says the
+        process has it (True), whenever the wait was posted (board R331: the restart often comes first); False
+        keeps it waiting; None (can't tell) or no commit falls back to: posted before the start. -> how many."""
+        key, n = f'restart:{proc}', 0
+        for it in self.fold().values():
+            w = it.get('waiting')
+            if not (w and it['state'] == 'claimed' and key in w['on'] and key not in w['resolved']):
+                continue
+            verdict = loaded(w['commit']) if (loaded and w.get('commit')) else None
+            if verdict is False or (verdict is None and w['t'] > started_t):
+                continue
+            ev = {'op': 'resolve', 'id': it['id'], 'on': key, 'instance': AUTO, 'started_t': started_t}
+            if verdict:
+                ev['commit_loaded'] = w['commit']
+            self.append(ev)
+            n += 1
+        if n:
+            self.settle()
+        return n
+
+    def resolve_gates(self, merges_since, count_since=None):
+        """A `merges:<n>` wait is met once `n` branches have merged since it was posted (its baseline is the
+        wait's timestamp). `merges_since(t)` -> how many merges have landed after time `t` (the daemon counts
+        them cheaply from the action log, no agent). The board then settles the item to done. -> how many met.
+        R2323: a `count:<source>:<n>` wait is met once `count_since(source, pattern, t)` >= n (the daemon counts
+        records of `source` after `t` matching the wait's count_pattern); None skips count gates."""
+        n, facts = 0, WaitFacts(merges_since, count_since)
+        items = self.fold()
+        for it in items.values():
+            if not (it.get('waiting') and it['state'] == 'claimed'):
+                continue
+            for g in card_waits(items, it, facts):      # R2667: the shared rule
+                if g['kind'] in ('merges', 'count') and g['met'] and not g['resolved']:
+                    self.append({'op': 'resolve', 'id': it['id'], 'on': g['on'], 'instance': AUTO})
+                    n += 1
+        if n:
+            self.settle()
+        return n
+
+    def resolve_expired_waits(self, now, default_deadline_s=None):
+        """R2885: a wait with a deadline that passes while its conditions are still unmet is released — the
+        card drops its wait and goes back to `open`, so a fresh instance re-claims it and concludes from the
+        data it has (or explains / asks the user), instead of waiting forever (e.g. a `merges:6` gate that is
+        never reached). The deadline is the wait's own `deadline_s` (from `ab wait --deadline`); when none was
+        given it falls back to `default_deadline_s` (policy `wait_deadline_default`) — but the fallback applies
+        only to a wait that includes a `merges:` gate, so `user`/`restart`/`children` waits keep their
+        never-lapse semantics unless an explicit deadline is set. Both the expiry and the still-unmet
+        conditions are noted on the card. -> how many released."""
+        n = 0
+        for it in self.fold().values():
+            w = it.get('waiting')
+            if not (w and it['state'] == 'claimed' and w.get('pending')):
+                continue
+            dl = wait_deadline_s(w, default_deadline_s)       # R2667: the shared rule
+            if dl is None or now < w['t'] + dl:
+                continue
+            pend = ', '.join(w['pending'])
+            self.append({'op': 'release', 'id': it['id'], 'instance': AUTO, 'drop_wait': True})
+            self.note(it['id'], f'因到期放出 (wait deadline {_dur_text(dl)} reached; still unmet: {pend}). '
+                                f'由领取的实例用手头数据出结论，数据不够则说明原因或回问用户。', instance=AUTO)
+            n += 1
+        return n
+
+    def release_lost_commit_waits(self, lost):
+        """R1963: `lost` = {item id: [shas]} — `restart:*` waits whose commit will never reach base (not on it,
+        no rewrite or redo found on it, on no branch any more: e.g. a conflict fix dropped it with
+        `rebase --skip` because another item had landed the same change). Such a wait can never be met, so it
+        is released back to `open` (like resolve_expired_waits, R2885), never settled to done: a fresh
+        instance checks whether the change is already on base by another commit (then done, naming it) or
+        redoes it. -> how many released."""
+        items, n = self.fold(), 0
+        for iid, shas in (lost or {}).items():
+            it = items.get(iid)
+            w = it and it.get('waiting')
+            if not (w and it['state'] == 'claimed'
+                    and any(p.split(' ', 1)[0].startswith('restart:') for p in w.get('pending') or ())):
+                continue
+            try:
+                self.append({'op': 'release', 'id': iid, 'instance': AUTO, 'drop_wait': True},
+                            lambda items, i=iid: _still_waiting(items, i))
+            except Conflict:
+                continue
+            self.note(iid, f'等待的提交 {", ".join(s[:12] for s in shas)} 没有合并进主分支，也找不到它的改写或重做，'
+                           f'且已不在任何分支上（多半是合并冲突处理时被 rebase --skip 丢掉），所以 '
+                           f'{", ".join(w["pending"])} 永远等不到，已放回 open。接手的实例：先查主分支上是否已有别的提交'
+                           f'做了同样的事（git log --grep、看代码），有就 done 并写明是哪个提交；没有就重做。'
+                           f'原等待结果：{w.get("note") or ""}', instance=AUTO)
+            n += 1
+        return n
+
+    def settle(self):
+        """Mark done every waiting item with nothing pending, its wait note as the result. A `resume` wait
+        (R212) is released back to open instead, with a note saying what was met and what to do next."""
+        for _ in range(20):                       # a parent settles after its child; bounded
+            items = self.fold()
+            closed = sum(1 for it in items.values() if self._close_delivered(it))
+            if closed:
+                continue                          # fold again: a parent may wait on a card just closed
+            ready = [it for it in items.values()
+                     if it['state'] == 'claimed' and it['waiting'] and not it['waiting']['pending']]
+            if not ready:
+                return
+            for it in ready:
+                w = it['waiting']
+                # R3865: a plain `ab wait --on after:<q>` (no --resume) on a question to the user was closed as
+                # done the moment the user answered, the answer handed to nobody: an answer its workload has not
+                # read and nobody else holds resumes the card like --resume does
+                fresh = [q for q in woken_by_answers(items, w)
+                         if delivered_to(items[q]) in (None, it['id'])
+                         and it.get('to') not in (items[q].get('readers') or [])]
+                if w.get('resume') or fresh:
+                    rel = {'op': 'release', 'id': it['id'], 'instance': AUTO, 'drop_wait': True}
+                    asked = woken_by_answers(items, w)
+                    # R3056: an answer already handed to another item / instance is not handed to this one too
+                    # (R2860 resumed on R2902 while the daemon forwarded it as R2926: two identical code cards)
+                    taken = {q: delivered_to(items[q]) for q in asked
+                             if delivered_to(items[q]) not in (None, it['id'])}
+                    asked = [q for q in asked if q not in taken]
+                    if asked:
+                        rel['answers'] = asked
+
+                    def check(items, i=it['id'], asked=asked):
+                        _still_waiting(items, i)
+                        check_undelivered(items, asked, i)
+                    try:
+                        self.append(rel, check)
+                    except Conflict:
+                        continue
+                    dep = any(x == 'children' or x.startswith(('child:', 'after:')) for x in w['on'])
+                    gone = ''.join(f'\n（R3056：用户对 {q} 的回答已交给 {t} 接手，这里不要再按它做、也不要再问用户。）'
+                                   for q, t in taken.items())
+                    # R6606: the wait result is not copied here any more (the user read it as the wait; the
+                    # brief shows it once as `given`, and the done result adds to it)
+                    self.note(it['id'], f'{", ".join(w["on"])} 已满足，已放回，接着做（上次 wait 的结论见 given）' + gone + (
+                        '\n（R601：先读它们各自的结果；没有剩下的活也要把读到的结果和最终结论写给用户（只写 given 之外新增的），再 done）'
+                        if dep else ''), instance=AUTO)
+                    continue
+                res = settled_result(it, items)
+                try:
+                    self._owner_op('done', it['id'], AUTO, {'result': res, 'settled': True,
+                                                            'conclusion': w.get('conclusion'),
+                                                            'basis': w.get('basis')}, True)
+                except Conflict:
+                    continue                      # someone else finished it first
+                # R412: a wait on children only, every child result already read: nothing new for the user
+                if _children_only(w) and children_all_read(items, it):
+                    self.read(it['id'], 'user', instance=AUTO)
+
+    def _close_delivered(self, it):
+        """R2388 (the user, R2321: "改完代码就关，验收拿出来"): a claimed card whose wait has only recheck gates
+        (merges:/count:) left pending is delivered: close it as done with its wait note as the result, and keep
+        the gates as `recheck` on the done item, which fire_rechecks watches. Not for a wait that also names
+        children/after/user (Board.wait refuses that mix; old records keep the old path), nor a card with live
+        sub-items (done is refused then, it stays parked). -> True when closed."""
+        w = it.get('waiting')
+        if not (w and it['state'] == 'claimed' and w.get('pending')):
+            return False
+        if any(_holds_card(x) for x in w['on']) or not all(p.startswith(RECHECK_GATES) for p in w['pending']):
+            return False
+        gates = list(w['pending'])
+        rec = {'on': gates, 't': w['t'], 'deadline_s': w.get('deadline_s'), 'count_pattern': w.get('count_pattern'),
+               'instance': w.get('instance')}      # R2577: merges: counts from that instance's own merge
+        dl = f'或 {_dur_text(w["deadline_s"])} 到期' if w.get('deadline_s') else ''
+        if has_recheck_line(w.get('note')):
+            tail = f'（卡已关闭。复查 {", ".join(gates)} 由 daemon 接着数，控制台 Monitors 可见；够数{dl}时自动开一张新卡给新 worker 下结论。）'
+        else:                                      # R2735: a plain delivery wait, no recheck line: no recheck card
+            rec, tail = None, '（卡已关闭：已交付，结果里没有“复查:”行，不设复查。）'
+        res = '\n'.join(x for x in (w.get('note'), tail) if x)
+        try:
+            self._owner_op('done', it['id'], AUTO, {'result': res, 'settled': True, 'recheck': rec,
+                                                    'conclusion': w.get('conclusion'), 'basis': w.get('basis')})
+        except Conflict:
+            return False
+        return True
+
+    def fire_rechecks(self, now, merges_since, count_since=None, default_deadline_s=None):
+        """R2388: for each closed card whose recheck (see _close_delivered) has its data in — every gate met,
+        counted like resolve_gates from the wait's own time — or has passed its deadline, post one new request
+        to the card's workload (from `daemon`, refs the card: the closed card stays closed) telling a fresh
+        worker to count and conclude, and mark the recheck fired. The new card is the closed card's child
+        (R3464): its conclusion is noted back there and makes it unread again. `count_since` None leaves count gates unmet
+        (the deadline still fires them). -> [(card id, new item id, 'met'|'expired')]."""
+        out, facts = [], WaitFacts(merges_since, count_since, default_deadline_s=default_deadline_s)
+        items = self.fold()
+        for it in items.values():
+            r = it.get('recheck')
+            if not r or r.get('fired') or it['state'] != 'done':
+                continue
+            unmet = [g['on'] for g in card_waits(items, it, facts) if not g['met']]    # R2667: the shared rule
+            dl = wait_deadline_s(r, default_deadline_s)
+            if unmet and (dl is None or now < r['t'] + dl):
+                continue
+            why = 'expired' if unmet else 'met'
+            if not has_recheck_line(it.get('result')):   # R2735: closed before this rule, no recheck line: no card
+                self.append({'op': 'recheck_fired', 'id': it['id'], 'instance': AUTO, 'why': 'no_line', 'card': None})
+                continue
+            state =(f'到期（{_dur_text(dl)}）仍未够数：{", ".join(unmet)}，按已有的数下结论' if unmet
+                     else f'{", ".join(r["on"])} 已够数')
+            body = (f'{it["id"]} 的改动早已交付，那张卡已关闭；这张卡是它留下的复查：{state}。\n'
+                    f'按下面原结果里“复查:”/“recheck:”那一行，从一手记录（看板日志、_runtime/actions.jsonl、git log）'
+                    f'照同样的办法数一遍，在本卡结果里写明三者之一：达到；没达到（发修复卡，或建议回退那次提交）；'
+                    f'量不出来（说明原因）。同期有别的改动落地，前后对比只算初步。'
+                    f'本卡是 {it["id"]} 的子卡，结论会自动贴回 {it["id"]}、让它对用户变回未读。\n\n'
+                    f'{it["id"]}（{it.get("title") or ""}）的原结果：\n{it.get("result") or ""}')
+            # R3464 (user, R3466): the recheck card is a child of the card it checks, so its conclusion is
+            # noted back on that card (done -> parent note) and, by R3386, makes it unread for the user again
+            ev = self.post('request', it.get('by') or it['to'], 'daemon',
+                           f'复查 {it["id"]}: {it.get("title") or ""}'[:200], body, refs=[it['id']],
+                           parent=it['id'])
+            self.append({'op': 'recheck_fired', 'id': it['id'], 'instance': AUTO, 'why': why, 'card': ev['id']})
+            out.append((it['id'], ev['id'], why))
+        return out
+
+    def cancel_recheck(self, item_id, reason, by, instance):
+        """R4612 (user, R4678 A): withdraw a closed card's pending recheck by hand, when what it counts can no
+        longer move (R2787 counted `op=eta` events; R4440 removed `ab eta`). No worker is woken and no recheck
+        card is posted: the recheck is marked fired with why 'cancelled', and the card gets a note saying it was
+        withdrawn, why and by whom. -> the cancel event."""
+        if not (reason or '').strip():
+            raise BoardError('ab recheck cancel needs --reason: why the recheck no longer means anything')
+
+        def check(items):
+            it = _get(items, item_id)
+            r = it.get('recheck')
+            if it['state'] != 'done' or not r:
+                raise BoardError(f'{item_id} has no recheck (only a closed card with a 复查/recheck gate has one)')
+            if r.get('fired'):
+                f = r['fired']
+                raise Conflict(f'{item_id}\'s recheck is already over: {f.get("why")}'
+                               + (f', see {f["card"]}' if f.get('card') else ''))
+        ev = self.append({'op': 'recheck_cancel', 'id': item_id, 'reason': reason.strip(), 'by': by,
+                          'instance': instance}, check)
+        who = f'{by}（{instance}）' if instance and instance != by else (by or instance or '?')
+        self.note(item_id, f'复查已撤（{", ".join(self.fold()[item_id]["recheck"]["on"])}）：{reason.strip()}；'
+                           f'撤的人：{who}。不再开复查卡。', by, AUTO)
+        return ev
+
+    def release(self, item_id, instance):
+        return self._owner_op('release', item_id, instance)
+
+    def hand_over(self, qid, to, via):
+        """R3056: atomically record that the user's answer to question `qid` goes to `to` (an item id, or
+        'instance:<id>'). -> True when it is now (or already was) `to`'s; False when someone else has it, then
+        the caller must not deliver it. `to` None clears a hand-over that could not be delivered (only `via`'s
+        own: pass the target it wrote as `via`)."""
+        def check(items):
+            cur = delivered_to(_get(items, qid))
+            if to is None:
+                if cur != via:
+                    raise Conflict(f'{qid} is handed to {cur}, not {via}')
+                return
+            check_undelivered(items, [qid], to)
+            if cur == to:
+                raise _Already()
+        try:
+            self.append({'op': 'handover', 'id': qid, 'to': to, 'via': via, 'instance': AUTO}, check)
+        except _Already:
+            return True
+        except Conflict:
+            return False
+        return True
+
+    def hand_after_items(self, qid):
+        """R3056: a question to the user just closed; an item queued `after` it (the asker posted it to take
+        the answer, R2132) takes the answer: record it before settle() resumes any waiting item on it."""
+        items = self.fold()
+        q = items.get(qid) or {}
+        if q.get('to') not in HUMAN or delivered_to(q):
+            return None
+        queued = [items[i] for i, why in question_owner(items, q).items() if 'queued' in why and i in items]
+        for it in sorted(queued, key=lambda i: i['seq']):    # R4031: question_owner's 'queued' cards
+            if it['state'] == 'open' and it.get('from') == q.get('from'):
+                return it['id'] if self.hand_over(qid, it['id'], 'after') else None
+        return None
+
+    def release_user_wait(self, item_id, answers=None, retake=False):
+        """R2536: drop a stuck `user` wait. Nothing clears a `user` wait (there is no resolver for it, unlike
+        `restart:`/`merges:`) and a waiting item does not lapse, so a claimed item that did `ab wait --on user`
+        sits claimed forever once its asking instance ends — even after the user answers. Release it back to
+        `open` (dropping the wait) so a fresh instance re-claims it and acts on the user's answer. The daemon
+        (core.user_waits) calls this only once the user has answered and no live instance still holds it.
+        `answers` (R2988): the question ids whose answer the wake hands over; the instance that next acts on the
+        item reads them (ack_answers). R3056: refused (Conflict) when one of them is already handed to someone
+        else; `retake` lets it replace a hand-over to an instance that is gone (see check_undelivered)."""
+        def check(items):
+            it = _get(items, item_id)
+            w = it.get('waiting')
+            # R3865: also a wait that names the answered question (after:/child:<q>, or children with q a child)
+            names = w and any(x == 'children' or x in {f'{k}:{q}' for q in answers or () for k in ('after', 'child')}
+                              for x in w['on'])
+            if not (it['state'] == 'claimed' and w and ('user' in w['on'] or names)):
+                raise Conflict(f'{item_id} is not a claimed item waiting on user')
+            check_undelivered(items, answers, item_id, retake=retake)
+        ev = {'op': 'release', 'id': item_id, 'instance': AUTO, 'drop_wait': True}
+        if answers:
+            ev['answers'] = list(answers)
+        return self.append(ev, check)
+
+    def reopen(self, item_id, answers=None):
+        """R3865 (the user, R3855 A): the asker closed its card as done and then asked the user; the answer comes
+        back to that card instead of a daemon forward item: it goes back to open (its old result kept as
+        `reopened.result`, readers cleared so it is new again when it is done), holding `answers` (delivered_to,
+        resumed_answers), and a fresh instance continues it. Refused (Conflict) unless it is done, or when an
+        answer is already handed to someone else."""
+        def check(items):
+            it = _get(items, item_id)
+            if it['state'] != 'done':
+                raise Conflict(f'{item_id} is {it["state"]}, not done')
+            check_undelivered(items, answers, item_id)
+        ev = {'op': 'reopen', 'id': item_id, 'instance': AUTO}
+        if answers:
+            ev['answers'] = list(answers)
+        return self.append(ev, check)
+
+    def renew(self, item_id, instance):
+        return self._owner_op('renew', item_id, instance)
+
+    def cancel(self, item_id, instance, reason=''):
+        return self._owner_op('cancel', item_id, instance, {'reason': reason}, force=True)
+
+    def read(self, item_id, by, instance=None):
+        seen = {}
+
+        def check(items):
+            seen['parent'] = _get(items, item_id).get('parent')
+        out = self.append({'op': 'read', 'id': item_id, 'by': by, 'instance': instance}, check)
+        if by in HUMAN and seen.get('parent'):     # fold again only when there is a parent to look at
+            self._read_settled_parents(item_id)
+        return out
+
+    def _read_settled_parents(self, item_id):
+        """R412: the user read a child result; a parent the board settled on its children (no result of its
+        own beyond them) whose every child the user has now read is marked read too, so it leaves Needs you.
+        Walks up while that holds (a settled grandparent of settled parents)."""
+        items = self.fold()
+        pid = (items.get(item_id) or {}).get('parent')
+        while pid in items:
+            par = items[pid]
+            if not (par['state'] == 'done' and par.get('done_instance') == AUTO and par.get('waited')
+                    and _children_only(par['waited']) and not any(r in HUMAN for r in par['readers'])
+                    and children_all_read(items, par)):
+                return
+            self.append({'op': 'read', 'id': pid, 'by': 'user', 'instance': AUTO})
+            par['readers'].append('user')
+            pid = par.get('parent')
+
+    # ---------- compaction (R1024) ----------
+    def compact(self, keep_s, now=None, keep_n=0):
+        """Fold items finished (done / cancelled) more than `keep_s` seconds ago, with no event of theirs in
+        that window, into snapshot.json, and move their events from board.jsonl to archive/YYYY-MM.jsonl
+        (by the event's own time; nothing is deleted). R1060: with `keep_n` > 0 the `keep_n` most recently
+        finished items still in board.jsonl (by the seq of their last event) stay too, whatever their age, so `keep_s`
+        is only the floor under which nothing folds; R83: of those, only the ones the console shows (shown_items:
+        user tasks and what hangs on them or on live work) — the rest folds at the floor. Seqs never change. Runs under the board lock, so no
+        append is lost. Order: archive, then snapshot, then board.jsonl: a crash or a reader in between sees
+        events the snapshot already holds, which fold() skips by snap_seq; the archive skips seqs it has.
+        The last event always stays in board.jsonl (code that takes the top seq from it keeps working).
+        -> {'items': n folded, 'events': n moved, 'kept': n left} (zeros when there was nothing to do)."""
+        if not self.exists():
+            return {'items': 0, 'events': 0, 'kept': 0}
+        with FileLock(self.lockfile):
+            evs = self.events()
+            now = self.clock() if now is None else now
+            items = self.fold(evs, now)
+            cutoff = now - keep_s
+            last_t, last_seq = {}, {}
+            for e in evs:
+                if e.get('id'):
+                    last_t[e['id']] = max(last_t.get(e['id'], 0), e['t'])
+                    last_seq[e['id']] = e['seq']
+            ids = {i for i, it in items.items()
+                   if i in last_t and it['state'] in ('done', 'cancelled')
+                   and (it.get('closed_t') or now) < cutoff and last_t[i] < cutoff}
+            if keep_n and ids:
+                done = sorted((i for i, it in items.items() if i in last_t and it['state'] in ('done', 'cancelled')),
+                              key=last_seq.get, reverse=True)
+                # R83: of those, only what the console shows stays: a finished item that hangs on no user task
+                # still on the board (agent sub-part of a folded task, reconcile/daemon notice) folds at keep_s
+                ids -= shown_items(items, set(done[:keep_n]))
+            moved = [e for e in evs if e.get('id') in ids]
+            if not moved:
+                return {'items': 0, 'events': 0, 'kept': len(evs)}
+            months = {}
+            for e in moved:
+                months.setdefault(datetime.fromtimestamp(e['t']).strftime('%Y-%m'), []).append(e)
+            os.makedirs(self.archdir, exist_ok=True)
+            for month, es in months.items():
+                path = os.path.join(self.archdir, f'{month}.jsonl')
+                have = {e.get('seq') for e in _read_jsonl(path)}
+                lines = ''.join(json.dumps(e, ensure_ascii=False) + '\n' for e in es if e['seq'] not in have)
+                if lines:
+                    with open(path, 'a', encoding='utf-8', newline='\n') as fh:
+                        fh.write(lines)
+                        fh.flush()
+                        os.fsync(fh.fileno())
+            snap = self.snapshot()
+            new_items = dict(snap['items'])
+            ev_months = {}
+            for e in moved:
+                ev_months.setdefault(e['id'], set()).add(datetime.fromtimestamp(e['t']).strftime('%Y-%m'))
+            for i in ids:
+                it = {k: v for k, v in items[i].items() if k not in ('children', 'lease_until', 'expired_from')}
+                old = snap['items'].get(i) or {}
+                it['snap_seq'] = max([e['seq'] for e in moved if e['id'] == i] + [old.get('snap_seq') or 0])
+                it['archived'] = sorted(set(old.get('archived') or ()) | ev_months[i])
+                new_items[i] = it
+            top = max(snap.get('last_seq') or 0, evs[-1]['seq'])
+            atomic_write(self.snapfile, json.dumps({'v': 1, 'last_seq': top, 'compacted_t': now,
+                                                    'items': new_items}, ensure_ascii=False), tries=200)
+            kept = [e for e in evs if e.get('id') not in ids or e is evs[-1]]
+            atomic_write(self.log, ''.join(json.dumps(e, ensure_ascii=False) + '\n' for e in kept), tries=200)
+            return {'items': len(ids), 'events': len(moved), 'kept': len(kept)}

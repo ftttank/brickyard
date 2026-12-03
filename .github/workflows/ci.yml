@@ -1,0 +1,60 @@
+name: CI
+
+# Taken from PR #1 of the fork (R1542) and fitted to how the daemon's merge queue runs the suite locally
+# (src/brickyard/daemon/mergequeue.py: `-n auto --dist loadgroup`, failed tests rerun). The package is
+# Windows-only (pyproject classifiers; POSIX branches never ran), so the runner is Windows.
+
+on:
+  push:
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'LICENSE'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to the same branch cancels the running job: Windows minutes count double on private repos.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        # 3.11: the floor pyproject declares (requires-python), never run locally; 3.14: what the daemon runs.
+        python-version: ['3.11', '3.14']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      # The package has no runtime dependencies; the tests put src/ and adapters/ on sys.path themselves.
+      - run: python -m pip install pytest pytest-xdist pytest-rerunfailures
+      # Some tests build `claude` command lines (adapters/claude_code/runtime_claude.py find_exe) and need a
+      # `claude` on PATH; none of them runs it. AB_CLAUDE_EXE cannot stand in: tests/conftest.py clears every
+      # AB_* variable. The runner's default TEMP is an 8.3 short path (RUNNER~1), which path comparisons in the
+      # tests do not expect, so TEMP gets a long-form path.
+      - name: Placeholder claude CLI and a long-form temp path
+        shell: bash
+        run: |
+          base=$(cygpath -w "$RUNNER_TEMP")
+          mkdir -p "$RUNNER_TEMP/bin" "$RUNNER_TEMP/tmp"
+          printf '@echo placeholder claude CLI for tests 1>&2\r\n@exit /b 1\r\n' > "$RUNNER_TEMP/bin/claude.cmd"
+          echo "$base\\bin" >> "$GITHUB_PATH"
+          echo "TMP=$base\\tmp" >> "$GITHUB_ENV"
+          echo "TEMP=$base\\tmp" >> "$GITHUB_ENV"
+      # --dist loadgroup: tests/conftest.py puts the tests that start real processes, bind fixed ports or time
+      # wall clocks into the xdist group 'serial'; without loadgroup that marker does nothing and they race.
+      # --reruns 2: the merge queue also reruns failed tests before it calls them failures; a real failure
+      # still fails three times. Tests needing node, sh or git skip themselves when the tool is absent.
+      - run: python -m pytest tests -q -p no:cacheprovider -n auto --dist loadgroup --reruns 2
+        env:
+          PYTHONPATH: src
+          PYTHONIOENCODING: utf-8

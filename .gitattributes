@@ -1,0 +1,3 @@
+adapters/claude_code/ab text eol=lf
+*.sh text eol=lf
+.githooks/* text eol=lf

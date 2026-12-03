@@ -1,0 +1,11 @@
+{
+  "name": "codex",
+  "runtime": "runtime_codex.py:Codex",
+  "description": "EXPERIMENTAL (tested only against a fake CLI): OpenAI Codex CLI as a headless brickyard agent: one `codex exec --json` process per turn, later turns continue the same thread with `codex exec resume`. Runs with approval_policy=never in the workspace-write sandbox without network by default; the options sandbox=danger-full-access, network=true, config (passed as -c) and extra_args reach codex as they are and widen the agent's permissions: whoever writes the policy is responsible for them.",
+  "options": {
+    "sandbox": "workspace-write",
+    "network": false
+  },
+  "credentials": "The Codex CLI's own login (`codex login`, stored in ~/.codex/auth.json), or CODEX_API_KEY. The other backends' API keys (DEEPSEEK_API_KEY, GEMINI_API_KEY, ...) are removed from its environment. Without the option `prices` (USD per 1M tokens: input, cached_input, output) turns report no cost, as on a ChatGPT plan.",
+  "install": "The `codex` CLI on PATH (npm i -g @openai/codex), or the Codex extension for VS Code / Insiders / VS Code Server (its bundled CLI is found automatically), or AB_CODEX_EXE."
+}

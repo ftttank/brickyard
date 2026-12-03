@@ -1,0 +1,14 @@
+{
+  "name": "gemini",
+  "runtime": "runtime_gemini.py:Gemini",
+  "description": "EXPERIMENTAL (tested only against fakes): headless brickyard agent on the Gemini API with an API key (Google AI Studio); the tool-calling loop of the vertex adapter, multi-turn, budget-capped.",
+  "options": {
+    "model": "gemini-3.8-flash",
+    "max_usd": 25.0,
+    "max_steps": 40,
+    "tool_timeout": 120.0,
+    "max_output": 2048
+  },
+  "credentials": "GEMINI_API_KEY (or GOOGLE_API_KEY), else the key file ~/.config/brickyard/gemini_api_key (one line). The key is kept from the agent's bash tool. max_usd is a hard cumulative spend cap (ledger <runtime_dir>/gemini_spend.jsonl); costs use the Vertex price table, so they are estimates.",
+  "install": "pip install requests (needed only to run real turns; the adapter imports and lists without it)"
+}

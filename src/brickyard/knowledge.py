@@ -1,0 +1,342 @@
+"""Where a plan family keeps its knowledge (R1027 / R1351).
+
+A plan dir with a `knowledge/` subdirectory keeps one file per entry: `knowledge/<slug>.md` with a front-matter
+header (`title:`, `evidence:`, ...), committed to the plan's git repo after the plan lint passes. A plan dir
+without it keeps the older single `findings.md` with `###` entries. Only plans that already have `knowledge/`
+use the new rules (R1125 Q3=A); everything else behaves as before.
+"""
+import json
+import os
+import re
+
+KNOWLEDGE_DIR = 'knowledge'
+FINDINGS = 'findings.md'
+FILE_BUDGET = 6 * 1024      # R1125 Q4: one entry file; R2834: 4KB -> 6KB
+# R2137: the whole-dir cap (40KB, R1125 Q4 / R1880's 90%->75% trim) is gone; the size is shown in the console's
+# Cost & health panel instead, and stale entries are to be found by their anchor (R2132), not by a size cap
+
+_TITLE_RE = re.compile(r'^title\s*:\s*(.+?)\s*$', re.M)
+
+
+def knowledge_dir(plan_dir):
+    """-> `<plan_dir>/knowledge` when it is a directory, else ''."""
+    if not plan_dir:
+        return ''
+    d = os.path.join(plan_dir, KNOWLEDGE_DIR)
+    return d if os.path.isdir(d) else ''
+
+
+ARCHIVE_DIR = 'archive'     # R6638: knowledge/archive/ -- kept for history, out of every live path (below)
+
+
+def archive_dir(plan_dir):
+    """R6638: -> `<plan_dir>/knowledge/archive` when it is a directory, else ''. Archived entries (a removed
+    feature, a study / paper note, a one-off) stay in git but are not live knowledge: every reader that lists
+    entries uses entry_files(knowledge_dir) = only files directly under knowledge/, so the start brief and file
+    hook matching (knowhints, file_knowledge), staleness and review items (knowstale), the size and lint counts
+    and Reflect's reading leave them out. Only `ab plan knowledge find|list --archive` look in here, and a
+    'knowledge: <x>' line may still cite one (names())."""
+    kd = knowledge_dir(plan_dir)
+    d = os.path.join(kd, ARCHIVE_DIR) if kd else ''
+    return d if d and os.path.isdir(d) else ''
+
+
+def entry_files(kdir):
+    """-> sorted paths of the `*.md` entry files directly under kdir."""
+    try:
+        names = os.listdir(kdir)
+    except OSError:
+        return []
+    return sorted(os.path.join(kdir, n) for n in names
+                  if n.endswith('.md') and os.path.isfile(os.path.join(kdir, n)))
+
+
+def _unquote(s):
+    s = s.strip()
+    if s.startswith('"'):           # R1350's migration writes JSON-quoted titles
+        try:
+            v = json.loads(s)
+            if isinstance(v, str):
+                return v.strip()
+        except ValueError:
+            pass
+    if len(s) >= 2 and s[0] == s[-1] and s[0] in '"\'':
+        s = s[1:-1]
+    return s.strip()
+
+
+_STALE_RE = re.compile(r'^stale\s*:\s*\S', re.M)
+
+
+def _header(path):
+    try:
+        with open(path, encoding='utf-8', errors='replace') as fh:
+            text = fh.read(8192)
+    except OSError:
+        return ''
+    if not text.startswith('---'):
+        return ''
+    end = text.find('\n---', 3)
+    return text[3:end if end > 0 else len(text)]
+
+
+def entry_title(path):
+    """-> the front-matter `title:` of a knowledge file, or ''."""
+    m = _TITLE_RE.search(_header(path))
+    return _unquote(m.group(1)) if m else ''
+
+
+def entry_stale(path):
+    """R2155: True when reconcile marked the entry `stale:` (its code moved / it expired) and nobody re-stamped it."""
+    return bool(_STALE_RE.search(_header(path)))
+
+
+def names(plan_dir):
+    """-> the set of names a 'knowledge: <x>' line may cite: every entry's slug (file name without .md) and its
+    title when the plan has knowledge/, plus every `###` heading of findings.md (both are accepted so a result
+    written before or after the switch is not refused). R2155: entries marked `stale:` are left out until
+    re-checked (`ab plan knowledge stamp` clears the mark). R6638: archived entries (knowledge/archive/) count too."""
+    out = set()
+    kd, ad = knowledge_dir(plan_dir), archive_dir(plan_dir)
+    for p in (entry_files(kd) if kd else []) + (entry_files(ad) if ad else []):
+        if entry_stale(p):
+            continue
+        out.add(os.path.basename(p)[:-3])
+        t = entry_title(p)
+        if t:
+            out.add(t)
+    try:
+        with open(os.path.join(plan_dir, FINDINGS), encoding='utf-8', errors='replace') as fh:
+            out |= {ln[4:].strip() for ln in fh if ln.startswith('### ')}
+    except OSError:
+        pass
+    return out
+
+
+NONE_WORDS = {'none', 'nothing', 'n/a', '无', '没有', '无新知识'}
+
+
+def _norm(s):
+    s = re.sub(r'^[#\s`*"\'“”]+|[\s`*"\'“”.。]+$', '', s or '')
+    if s.endswith('.md'):
+        s = s[:-3]
+    return ' '.join(s.split()).casefold()
+
+
+def cites_known(cited, known):
+    """True when a 'knowledge: <cited>' value names an entry: 'none', an exact slug/title (case, spaces, a leading
+    '###', quotes and a '.md' ignored), or the start of a title (titles carry '(R…, date)' tails)."""
+    c = _norm(cited)
+    if not c or c in NONE_WORDS or c.split(' ')[0] in NONE_WORDS:
+        return True
+    ks = {_norm(k) for k in known}
+    return c in ks or any(k.startswith(c) for k in ks if len(c) >= 8)
+
+
+_STALE_LINE_RE = re.compile(rb'^stale(?:_since)?\s*:[^\n]*\n?', re.M)
+
+
+def entry_size(raw):
+    """R474: the bytes of an entry that count against FILE_BUDGET: without reconcile's `stale:` / `stale_since:`
+    lines (~200B), which the writer did not write: a mark on an entry near the cap made the lint fail for everyone."""
+    return len(_STALE_LINE_RE.sub(b'', raw))
+
+
+def usage(plan_dir):
+    """-> (total bytes of knowledge/*.md, [(name, bytes) of files over FILE_BUDGET]) or None without knowledge/."""
+    kd = knowledge_dir(plan_dir)
+    if not kd:
+        return None
+    total, big = 0, []
+    for p in entry_files(kd):
+        try:
+            with open(p, 'rb') as fh:
+                n = entry_size(fh.read())
+        except OSError:
+            continue
+        total += n
+        if n > FILE_BUDGET:
+            big.append((os.path.basename(p), n))
+    return total, big
+
+
+def size(plan_dir):
+    """R2137: -> {'bytes', 'files'} of knowledge/*.md, or None without knowledge/ (console Cost & health)."""
+    kd = knowledge_dir(plan_dir)
+    if not kd:
+        return None
+    files = [p for p in entry_files(kd) if os.path.basename(p)[0] not in '_.']   # as the plan lint counts them
+    total = 0
+    for p in files:
+        try:
+            total += os.path.getsize(p)
+        except OSError:
+            pass
+    return {'bytes': total, 'files': len(files)}
+
+
+# ---------------------------------------------------------------- anchors (R2132 / R2137 / R2154)
+# Every entry names the one object it is about in `anchor:` (unique across the dir; `<path>#<symbol>` names a part
+# of a file: unique with the fragment, found and aged by the file, R442), optionally more paths it
+# depends on in `watch:` (may overlap), and `as_of:` (the anchor repo's HEAD, a tool version or a date) which
+# `ab plan knowledge stamp` fills in. Code anchors are `<repo>:<path>` (a directory anchor ends in '/' or not, it
+# covers everything under it); the repo name maps to a checkout via policy.json (`code_repos`, else the basename of
+# each `worktrees.*.repo`). `user:` / `env:` anchors have no code to go stale with, so they need `expires:`
+# (YYYY-MM-DD or `never`).
+
+NON_CODE_KINDS = ('user', 'env')
+_DATE_RE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
+
+
+def as_list(v):
+    """A front-matter value -> list of strings: a block list, `[a, b]` or `a, b`."""
+    if isinstance(v, list):
+        items = v
+    else:
+        s = (v or '').strip()
+        if s.startswith('[') and s.endswith(']'):
+            s = s[1:-1]
+        items = s.split(',')
+    return [x for x in (_unquote(str(i)) for i in items) if x]
+
+
+def norm_anchor(a):
+    """'Brickyard:src\\x/' -> 'brickyard:src/x'. Case-folded (Windows paths), '\\' -> '/', no leading './',
+    no trailing '/'. A value without ':' comes back case-folded as is (the lint calls it malformed)."""
+    a = (a or '').strip().replace('\\', '/')
+    kind, sep, rest = a.partition(':')
+    if not sep:
+        return a.casefold()
+    rest = re.sub(r'/+', '/', rest.strip())
+    while rest.startswith('./'):
+        rest = rest[2:]
+    return f'{kind.strip().casefold()}:{rest.rstrip("/").casefold()}'
+
+
+_FRAGMENT_RE = re.compile(r'[#:][^/]*$')
+FILE_ENTRIES_MAX = 5        # R442: more entries than this on one file -> lint warning (merge first); R2834: 3 -> 5
+# R474: an entry says what holds now; what it replaced goes (git log keeps it), the R ids go to `evidence:`.
+NEAR_FULL = FILE_BUDGET * 9 // 10       # at or over this -> lint warning: rewrite or split before it hits the cap
+HISTORY_LINES_MAX = 2                   # more body lines led by an R id / a date -> lint warning: reads as a log
+_HISTORY_LINE_RE = re.compile(r'^\s*(?:[-*]\s+)?(?:R\d+\b|\d{4}-\d{2}-\d{2}\b)')
+
+
+def body(text):
+    """-> an entry's text after its front matter (all of it when there is none)."""
+    if not text.startswith('---'):
+        return text
+    end = text.find('\n---', 3)
+    if end < 0:
+        return ''
+    nl = text.find('\n', end + 1)
+    return text[nl + 1:] if nl >= 0 else ''
+
+
+def history_lines(text):
+    """R474: how many body lines start with an R id or a date ('R133: ...', '- 2026-11-21 ...'): the shape of an
+    entry that was appended to per task instead of rewritten to the current state."""
+    return sum(1 for ln in body(text).splitlines() if _HISTORY_LINE_RE.match(ln))
+
+
+def strip_fragment(path):
+    """R442: 'src/x.py#Snapshot' / 'src/x.py:orphan_replies' -> 'src/x.py' (the path part after `<kind>:`). An
+    anchor may name a symbol inside a file; finding and staleness go by the file."""
+    return _FRAGMENT_RE.sub('', path or '')
+
+
+def anchor_file(anchor):
+    """R442: a (normalized) anchor without its `#symbol` fragment: 'brickyard:src/x.py#f' -> 'brickyard:src/x.py'."""
+    kind, sep, rest = (anchor or '').partition(':')
+    if not sep:
+        return strip_fragment(anchor)
+    return f'{kind}:{strip_fragment(rest)}'
+
+
+def covers(anchor, target):
+    """-> 'covers' when the normalized anchor is the target or a directory above it, 'inside' when the anchor
+    lies under the target directory, else ''. A target with no kind ('src/x.py') matches any code repo.
+    R442: a `#symbol` fragment on either side is ignored, so a file lists every entry about a part of it."""
+    ka, sepa, pa = anchor.partition(':')
+    if not sepa:        # R576: a `watch:` path written without its repo is a path in any code repo, not a kind
+        ka, pa = '', anchor     # with an empty path (which covered every kind-less target)
+    kt, sep, pt = target.partition(':')
+    if not sep:
+        kt, pt = '', target
+    pa, pt = strip_fragment(pa), strip_fragment(pt)
+    if not pa:
+        return ''
+    if kt and ka and kt != ka:
+        return ''
+    if ka != kt and (ka in NON_CODE_KINDS + ('tool',) or kt in NON_CODE_KINDS + ('tool',)):
+        return ''
+    if pa == pt or pa == '' or pt.startswith(pa + '/'):
+        return 'covers'
+    if pt == '' or pa.startswith(pt + '/'):
+        return 'inside'
+    return ''
+
+
+def repos(plan_dir):
+    """-> {repo name: checkout path} from the merged raw policy: `code_repos` wins over the worktrees' repos.
+    R1109: `code_repos` ({name: path}) is a read-only registration (code map, anchors, as_of, staleness); it is
+    not policy `repos` ({workload: path(s)}, AB_REPOS), whose repos `ab done` auto-commits in."""
+    from .daemon.policy import read_policy_raw   # R730: family file optional, worktrees may sit in the global file
+    try:
+        pol = read_policy_raw(plan_dir)
+    except Exception:   # an unreadable layer: no repo map rather than a crash
+        return {}
+    out = {}
+    for c in (pol.get('worktrees') or {}).values() if isinstance(pol.get('worktrees'), dict) else ():
+        if isinstance(c, dict) and c.get('repo'):
+            out[os.path.basename(os.path.normpath(c['repo']))] = os.path.abspath(c['repo'])
+    for k, v in (pol.get('code_repos') or {}).items() if isinstance(pol.get('code_repos'), dict) else ():
+        if isinstance(v, str) and v:
+            out[k] = os.path.abspath(v)
+    return out
+
+
+def path_to_anchor(path, repo_map):
+    """An absolute path inside a mapped repo (or one of its `<repo>-wt-*` worktrees) -> '<repo>:<rel>', else ''."""
+    p = os.path.abspath(path)
+    for name, root in repo_map.items():
+        rel = os.path.relpath(p, os.path.dirname(root)) if os.path.splitdrive(p)[0].lower() == \
+            os.path.splitdrive(root)[0].lower() else '..'
+        parts = rel.replace('\\', '/').split('/')
+        base = os.path.basename(root)
+        if parts[0] != '..' and (parts[0].lower() == base.lower() or parts[0].lower().startswith(base.lower() + '-wt-')):
+            return norm_anchor(f'{name}:{"/".join(parts[1:])}')
+    return ''
+
+
+def find_cmd(lint_cmd):
+    """`<ab> plan lint` -> `<ab> plan knowledge`, the command family the write step names."""
+    if lint_cmd and lint_cmd.rstrip().endswith(' lint'):
+        return lint_cmd.rstrip()[:-len(' lint')] + ' knowledge'
+    return 'ab plan knowledge'
+
+
+def lint_then(plan_dir, lint_cmd=None):
+    """The lint step before a knowledge commit (`{lint-then}`): '' when the runtime has no lint command."""
+    return f'`{lint_cmd} "{plan_dir}"` until clean, then ' if lint_cmd else ''
+
+
+def write_pointer(plan_dir, lint_cmd=None):
+    """R531: what the start brief, the knowledge refusal of `ab done` and the flush step say about recording
+    knowledge: what to record, where it goes and where the rules are (the skill `value-knowledge`, in this
+    plan's layout: knowledge/ or findings.md). R7219: the one short text; the steps themselves (find, rewrite,
+    front matter, stamp, commit with the path) are only in the skill `knowledge` (`write_rules`), which reaches
+    the instance when it writes an entry (the runtime's hook) or asks (`ab plan knowledge rules`)."""
+    from . import actionrules
+    know = bool(knowledge_dir(plan_dir))
+    return actionrules.render('value-knowledge', {'knowledge': know, 'findings': not know},
+                              {'plan': plan_dir, 'knowledge-cmd': find_cmd(lint_cmd),
+                               'knowledge-brief': actionrules.RULES['knowledge']['brief']})[0]
+
+
+def write_rules(plan_dir, lint_cmd=None):
+    """R531: the full rules for writing a knowledge entry, shown at the moment of writing. Not bound by the
+    brief's length guard, so it says what "update" means in full (R465/R524: edits that only append).
+    The text is the action rules topic `knowledge` (actionrules/knowledge/RULE.md, R1252; its rule 6 is R1218:
+    platform rules a consumer family used to reverse-engineer from knowstale.py into its own notes)."""
+    from . import actionrules
+    return actionrules.text('knowledge', plan_dir, lint_cmd)

@@ -1,0 +1,175 @@
+"""R2222: `ab precheck` picks the guard tests, the tests for changed files and node --check, and fails on failure."""
+import os
+import subprocess
+import tempfile
+import unittest
+from unittest import mock
+
+from brickyard import precheck
+from brickyard.cli import main as ab_main
+
+
+def git(repo, *args):
+    subprocess.run(['git', '-C', repo, *args], check=True, capture_output=True)
+
+
+class PrecheckTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.repo = self.tmp.name
+        self.w('src/brickyard/daemon/core.py', 'x = 1\n')
+        self.w('src/brickyard/ui/static/app.js', 'var a = 1;\n')
+        self.w('src/brickyard/eta.py', 'y = 1\n')
+        self.w('tests/test_eta.py', 'def test_ok():\n    assert True\n')
+        self.w('tests/test_daemon.py', 'from brickyard.daemon.core import tick\n')
+        self.w('tests/test_other.py', 'from brickyard.daemon import core, policy\n')
+        self.w('tests/test_render.py', "APP = 'app.js'\n")
+        self.w('tests/test_board.py', 'class BoardTests: pass\n')
+        self.w('tests/fake_agent.py', '\n')
+        self.w('tests/test_uses_fake.py', 'import fake_agent\n')
+        git(self.repo, 'init', '-q', '-b', 'master')
+        git(self.repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'add', '-A')
+        git(self.repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'base')
+        git(self.repo, 'switch', '-q', '-c', 'work')
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def w(self, rel, text):
+        p = os.path.join(self.repo, *rel.split('/'))
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, 'w', encoding='utf-8') as fh:
+            fh.write(text)
+
+    def test_nothing_changed_runs_only_the_guards(self):
+        pl = precheck.plan(self.repo, 'master')
+        self.assertEqual((pl['files'], pl['tests'], pl['js']), ([], [], []))
+        self.assertEqual(pl['guards'], [precheck.GUARDS[0]])        # only test_board.py exists here
+
+    def test_changed_module_maps_to_importing_tests(self):
+        self.w('src/brickyard/daemon/core.py', 'x = 2\n')            # uncommitted counts
+        self.w('src/brickyard/eta.py', 'y = 2\n')
+        git(self.repo, 'add', 'src/brickyard/eta.py')
+        pl = precheck.plan(self.repo, 'master')
+        self.assertEqual(pl['tests'], ['tests/test_daemon.py', 'tests/test_eta.py', 'tests/test_other.py'])
+
+    def test_split_part_maps_to_the_facades_tests(self):   # R3058: tests import ui.views, not ui.views_tasks
+        tests = {'tests/test_ui.py': 'from brickyard.ui import router, views\n',
+                 'tests/test_other.py': 'import os\n'}
+        self.assertEqual(precheck.tests_for('src/brickyard/ui/views_tasks.py', tests), {'tests/test_ui.py'})
+        self.assertEqual(precheck.tests_for('src/brickyard/ui/views.py', tests), {'tests/test_ui.py'})
+
+    def test_js_names_and_helpers(self):
+        self.w('src/brickyard/ui/static/app.js', 'var a = 2;\n')
+        self.w('tests/fake_agent.py', '# changed\n')
+        self.w('tests/test_new.py', 'def test_x():\n    pass\n')       # untracked counts
+        pl = precheck.plan(self.repo, 'master')
+        self.assertEqual(pl['js'], ['src/brickyard/ui/static/app.js'])
+        self.assertEqual(pl['tests'], ['tests/test_new.py', 'tests/test_render.py', 'tests/test_uses_fake.py'])
+
+    def test_rule_md_brings_the_brief_tests(self):
+        # R2551: a skill's RULE.md (start-* or any trigger) runs the start-brief tests, not just files naming RULE.md.
+        for t in ('test_briefs_headless.py', 'test_briefs_flush.py', 'test_brief_baseline.py',
+                  'test_action_rules.py', 'test_handoff.py', 'test_mentions.py'):
+            self.w('tests/' + t, "X = 'RULE.md'\n" if t == 'test_mentions.py' else '\n')
+        git(self.repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'add', '-A')
+        git(self.repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'tests')
+        git(self.repo, 'branch', '-f', 'master', 'HEAD')               # the test files are base, not changes
+        self.w('src/brickyard/actionrules/proc/RULE.md', '---\ntrigger: proc\n---\nchanged\n')
+        want = ['tests/test_action_rules.py', 'tests/test_brief_baseline.py', 'tests/test_briefs_flush.py',
+                'tests/test_briefs_headless.py', 'tests/test_handoff.py', 'tests/test_mentions.py']
+        self.assertEqual(precheck.plan(self.repo, 'master')['tests'], want)
+        with mock.patch.object(precheck, 'run_pytest', return_value=(1, 'FAILED tests/test_briefs_headless.py::x\n'
+                                                                        '1 failed')) as rp, \
+                mock.patch.object(precheck, 'node_check', return_value=([], '')):
+            why = precheck.gate({'AB_WORKTREE': self.repo, 'AB_WORKTREE_BASE': 'master'})
+        self.assertIn('FAILED tests/test_briefs_headless.py::x', why)
+        self.assertTrue(set(want) <= set(rp.call_args[0][1]))
+        self.w('docs/RULE.md', 'not a skill\n')                       # a RULE.md elsewhere: name mapping only
+        os.remove(os.path.join(self.repo, 'src', 'brickyard', 'actionrules', 'proc', 'RULE.md'))
+        self.assertEqual(precheck.plan(self.repo, 'master')['tests'], ['tests/test_mentions.py'])
+
+    def test_picked_file_drops_its_guard(self):
+        self.w('tests/test_board.py', 'class BoardTests: pass  # changed\n')
+        self.assertEqual(precheck.plan(self.repo, 'master')['guards'], [])
+
+    def test_bad_base_is_exit_2(self):
+        self.assertIsNone(precheck.plan(self.repo, 'nope'))
+        self.assertEqual(precheck.main(['--repo', self.repo, '--base', 'nope']), 2)
+
+    def test_failure_is_exit_1_and_pass_is_0(self):
+        self.w('src/brickyard/eta.py', 'y = 2\n')
+        with mock.patch.object(precheck, 'run_pytest', return_value=(1, 'FAILED tests/test_eta.py::x\n1 failed')) as rp, \
+                mock.patch.object(precheck, 'node_check', return_value=([], '')):
+            self.assertEqual(precheck.main(['--repo', self.repo, '--base', 'master']), 1)
+            self.assertIn('tests/test_eta.py', rp.call_args[0][1])
+        with mock.patch.object(precheck, 'run_pytest', return_value=(0, '2 passed')), \
+                mock.patch.object(precheck, 'node_check', return_value=([('a.js', 'SyntaxError')], '')):
+            self.assertEqual(precheck.main(['--repo', self.repo, '--base', 'master']), 1)
+        with mock.patch.object(precheck, 'run_pytest', return_value=(0, '2 passed')), \
+                mock.patch.object(precheck, 'node_check', return_value=([], 'node not installed: skipped')):
+            self.assertEqual(precheck.main(['--repo', self.repo, '--base', 'master']), 0)
+
+    def test_ab_precheck_after_global_options(self):
+        with mock.patch.object(precheck, 'run_pytest') as rp:
+            rc = ab_main(['--board', os.path.join(self.repo, 'nob'), '--as', 'x', 'precheck', '--repo', self.repo,
+                          '--list'])
+        self.assertEqual(rc, 0)
+        rp.assert_not_called()
+        self.assertFalse(os.path.exists(os.path.join(self.repo, 'nob')))
+
+    def test_gate_runs_once_per_state_and_refuses_on_failure(self):
+        # R240: `ab done` runs the precheck itself; a pass on the same HEAD + worktree state is not run again.
+        env = {'AB_WORKTREE': self.repo, 'AB_WORKTREE_BASE': 'master'}
+        self.assertIsNone(precheck.gate(env))                               # nothing changed: nothing to run
+        self.w('src/brickyard/eta.py', 'y = 2\n')
+        with mock.patch.object(precheck, 'run_pytest', return_value=(1, 'FAILED tests/test_eta.py::x\n1 failed')), \
+                mock.patch.object(precheck, 'node_check', return_value=([], '')):
+            why = precheck.gate(env)
+        self.assertIn('not done: precheck failed', why)
+        self.assertIn('FAILED tests/test_eta.py::x', why)
+        with mock.patch.object(precheck, 'run_pytest', return_value=(0, '1 passed')) as rp, \
+                mock.patch.object(precheck, 'node_check', return_value=([], '')):
+            self.assertIsNone(precheck.gate(env))
+            self.assertIsNone(precheck.gate(env))                           # same state: cached pass
+            self.assertEqual(rp.call_count, 1)
+            self.w('src/brickyard/eta.py', 'y = 3\n')
+            self.assertIsNone(precheck.gate(env))                           # changed again: runs again
+            self.assertEqual(rp.call_count, 2)
+        self.assertIsNone(precheck.gate(dict(env, PYTEST_CURRENT_TEST='x')))   # never recurses into a test run
+        self.assertIsNone(precheck.gate({}))                                # no worktree: interactive use
+
+    def test_done_refuses_when_the_gate_fails_and_claim_prints_the_item(self):
+        import contextlib
+        import io
+        board = os.path.join(self.repo, 'fam', '_board')
+        base = ['--board', board, '--as', 'w', '--instance', 'i1']
+        with contextlib.redirect_stdout(io.StringIO()):
+            ab_main(base + ['init'])
+            ab_main(base + ['post', '--to', 'w', '--title', 'do it', '--body', 'the body text'])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(ab_main(base + ['claim', 'R1']), 0)
+        self.assertIn('claimed R1', out.getvalue())
+        self.assertIn('the body text', out.getvalue())
+        err = io.StringIO()
+        with mock.patch('brickyard.cli._precheck_gate', return_value='not done: precheck failed in x'), \
+                contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            self.assertNotEqual(ab_main(base + ['done', 'R1', '--result', 'r\nknowledge: none']), 0)
+        self.assertIn('precheck failed', err.getvalue())
+        with mock.patch('brickyard.cli._precheck_gate', return_value=None), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(ab_main(base + ['done', 'R1', '--result', 'r\nknowledge: none']), 0)
+
+    def test_guards_exist_in_this_repo(self):
+        repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        for g in precheck.GUARDS:
+            f, cls, name = g.split('::')
+            with open(os.path.join(repo, f), encoding='utf-8') as fh:
+                src = fh.read()
+            self.assertIn(f'class {cls}', src)
+            self.assertIn(f'def {name}(', src)
+
+
+if __name__ == '__main__':
+    unittest.main()

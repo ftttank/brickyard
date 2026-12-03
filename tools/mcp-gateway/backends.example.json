@@ -1,0 +1,21 @@
+{
+  "_comment": "Example gateway config. Copy to backends.json and edit. Leave 'state_file' out: then each gateway writes its own ~/.mcp-gateway/state/<pid>.json and the console merges the live ones. Setting 'state_file' (or env MCP_GATEWAY_STATE) makes every gateway share one file, and the console's gateway box goes blank whenever any one of them exits (R3315). Each backend's 'tools' is the static manifest used to answer tools/list WITHOUT starting the backend; the process is spawned on the first tools/call. Replace the python path below with an interpreter that can run the stub (or your real backend command).",
+  "backends": {
+    "stub": {
+      "command": ["python", "stub_backend.py"],
+      "cwd": null,
+      "env": null,
+      "tools": [
+        {
+          "name": "echo",
+          "description": "Return the arguments passed to it (gateway stub).",
+          "inputSchema": {
+            "type": "object",
+            "properties": {"text": {"type": "string"}},
+            "additionalProperties": true
+          }
+        }
+      ]
+    }
+  }
+}

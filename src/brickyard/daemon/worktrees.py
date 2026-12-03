@@ -1,0 +1,221 @@
+"""One git worktree per instance (board R257 / R261).
+
+Instances of one workload used to share a single worktree, so one instance's uncommitted edits could end up in
+another's commit (and in its Rewind). With `worktrees` in policy.json the daemon gives every instance its own:
+
+    "worktrees": {"<workload>": {"repo": "C:/…/brickyard",      # the main checkout (required)
+                                 "base": "master",                # branch to start from and merge into
+                                 "dir": "C:/…/code",              # where worktrees go (default: next to repo)
+                                 "name": "brickyard-wt-{short}", # folder name ({short} = first 8 of the id)
+                                 "branch": "{workload}/{short}"}} # branch name
+
+- start: `git worktree add -b <branch> <path> <base>`. A rotation successor takes over its predecessor's
+  worktree (the hand-off may name uncommitted work there) instead of getting a new one.
+- the instance gets: its path as an extra dir and git rights there (status, diff, log, show, add, commit,
+  rebase <base> and its --continue/--abort/--skip, reset --hard <rev>), env AB_WORKTREE / AB_WORKTREE_BRANCH / AB_WORKTREE_BASE /
+  AB_WORKTREE_REPO (+ GIT_EDITOR=true: `rebase --continue` must not wait for an editor nobody sees), AB_REPOS =
+  its worktree (R188 per-task commit tracking), and one paragraph in its brief.
+- a failed merge (R769): the instance that takes the [merge] item gets the failed branch's worktree when its
+  owner has ended (core.take_worktree), rebases it onto base there and fixes it, like a GitHub merge queue /
+  bors / GitLab merge train: one branch, no redo in a second worktree that the first one is left behind by.
+  `rerere.enabled` is set on the repo then, so a resolved conflict is replayed when it comes back.
+- end (stopped / failed, not handed to a successor): removed (`worktree remove` + `branch -d`) only when it
+  has no uncommitted changes and its branch is merged into base; otherwise kept, and the user is told.
+The daemon itself runs the git commands: an instance can't (`git worktree` is outside its tools).
+"""
+import os
+import subprocess
+
+from ..winproc import quiet_kw
+
+GIT_TOOLS = ('status*', 'diff*', 'log*', 'show*', 'add *', 'commit *', 'rebase {base}', 'rebase --continue',
+             'rebase --abort', 'rebase --skip', 'branch --show-current',
+             'cherry-pick *',   # cherry-pick: redo a branch the merge queue could not land (R373)
+             'reset --hard *', 'reset -q --hard *')   # R2608 (user allowed in R2604): only in its own worktree
+
+
+def _posix(p):
+    return p.replace('\\', '/') if p else p
+
+
+def config(pol, raw, wl):
+    """-> the workload's worktree config with defaults filled in, or None. `raw` = policy.json as read."""
+    allw = (pol or {}).get('worktrees') or (raw or {}).get('worktrees') or {}
+    c = allw.get(wl) if isinstance(allw, dict) else None
+    if not isinstance(c, dict) or not c.get('repo'):
+        return None
+    repo = os.path.abspath(c['repo'])
+    return {'repo': repo, 'base': c.get('base') or 'master', 'dir': os.path.abspath(c.get('dir') or os.path.dirname(repo)),
+            'name': c.get('name') or (os.path.basename(repo) + '-wt-{short}'),
+            'branch': c.get('branch') or '{workload}/{short}',
+            'test': c.get('test'), 'test_timeout': c.get('test_timeout')}   # merge queue's full suite (R373)
+
+
+def stray_keys(pol, workloads):
+    """R7391: -> sorted `worktrees` keys that name no workload of the family. config() looks a worktree up by
+    workload name only, so a key written as the repo name (expert-family's `expert`, game-family's `game`) gave
+    every instance no worktree, without a word: the daemon and the console warn with this instead."""
+    allw = (pol or {}).get('worktrees')
+    if not isinstance(allw, dict):
+        return []
+    names = set(workloads or ())
+    return sorted(k for k, c in allw.items() if k not in names and isinstance(c, dict) and c.get('repo'))
+
+
+def git(args, cwd=None, timeout=60):
+    """-> (returncode, combined output)."""
+    try:
+        p = subprocess.run(['git'] + list(args), cwd=cwd, capture_output=True, text=True, encoding='utf-8',
+                           errors='replace', timeout=timeout, stdin=subprocess.DEVNULL, **quiet_kw())
+    except (OSError, subprocess.SubprocessError) as e:
+        return 1, str(e)
+    return p.returncode, (p.stdout + p.stderr).strip()
+
+
+def create(cfg, inst, wl, run=git):
+    """-> worktree info dict. Raises RuntimeError when git refuses."""
+    short = inst.replace('-', '')[:8]
+    path = os.path.join(cfg['dir'], cfg['name'].format(short=short, workload=wl))
+    branch = cfg['branch'].format(short=short, workload=wl)
+    rc, out = run(['-C', cfg['repo'], 'worktree', 'add', '-b', branch, path, cfg['base']])
+    if rc != 0:
+        raise RuntimeError(f'git worktree add {path} failed: {out[-300:]}')
+    return {'path': _posix(path), 'branch': branch, 'base': cfg['base'], 'repo': _posix(cfg['repo'])}
+
+
+def env(info):
+    return {'AB_WORKTREE': info['path'], 'AB_WORKTREE_BRANCH': info['branch'], 'AB_WORKTREE_BASE': info['base'],
+            'AB_WORKTREE_REPO': info['repo'], 'GIT_EDITOR': 'true'}
+
+
+def enable_rerere(repo, run=git):
+    """R769: `git rerere` on for the repo (its .git/config; worktrees share it): a conflict resolved once in a
+    rebase is recorded and replayed when the same conflict comes back (the merge queue's next rebase). -> ok."""
+    rc, _ = run(['-C', repo, 'config', 'rerere.enabled', 'true'])
+    return rc == 0
+
+
+def tools(info):
+    """Tool rules for the instance (the reference adapter's permission-rule syntax; other adapters may ignore them)."""
+    return [f'Bash(git -C {info["path"]} {t.format(base=info["base"])})' for t in GIT_TOOLS]
+
+
+BRIEF_SKILLS = ('start-worktree', 'start-worktree-fix')
+
+
+def brief_parts(info, merge_queue=False, fix=None):
+    """R2049: (facts, values) of the worktree for the start skills (actionrules.FACTS / VALUES). `fix` (R769): the
+    [merge] item's id when the worktree is that of a branch the merge queue could not land."""
+    return ({'worktree': True, 'merge-queue': bool(merge_queue), 'merge-fix': bool(fix)},
+            {'repo': info['repo'], 'worktree': info['path'], 'branch': info['branch'], 'base': info['base'],
+             'fix-id': fix})
+
+
+def brief_note(info, merge_queue=False, fix=None, family=None):
+    """The worktree paragraph of a brief: the start skills BRIEF_SKILLS (how the queue works is the Just-in-time
+    skill `commit`, at the first change: R574). start_brief has it among the other start skills; this gives
+    it alone (the tests hold its words through it)."""
+    from .. import actionrules
+    facts, values = brief_parts(info, merge_queue, fix)
+    return actionrules.compose(facts, values, family, skills=BRIEF_SKILLS)
+
+
+def release(info, run=git):
+    """At the end of an instance. -> (removed, message)."""
+    path, repo = info['path'], info['repo']
+    if not os.path.isdir(path):
+        return True, f'worktree {path} is already gone'
+    if is_shell(path):
+        return drop_shell(info, run)
+    rc, out = run(['-C', path, 'status', '--porcelain'])
+    if rc != 0:
+        return False, f'kept worktree {path}: git status failed: {out[-200:]}'
+    if out.strip():
+        n = len(out.strip().splitlines())
+        return False, f'kept worktree {path}: {n} uncommitted change(s) on {info["branch"]}'
+    rc, _ = run(['-C', repo, 'merge-base', '--is-ancestor', info['branch'], info['base']])
+    merged = rc == 0
+    if not merged and not in_base(info, run):
+        return False, f'kept worktree {path}: branch {info["branch"]} has commits not merged into {info["base"]}'
+    rc, out = run(['-C', repo, 'worktree', 'remove', path])
+    if rc != 0:
+        return False, f'kept worktree {path}: git worktree remove failed: {out[-200:]}'
+    # -D only when every commit's change is in base already (`git cherry`: redone elsewhere, R373)
+    rc, out = run(['-C', repo, 'branch', '-d' if merged else '-D', info['branch']])
+    tail = '' if rc == 0 else f' (branch {info["branch"]} not deleted: {out[-120:]})'
+    how = 'merged into' if merged else 'its changes already in'
+    return True, f'removed worktree {path} (clean, {how} {info["base"]}){tail}'
+
+
+RETRYABLE = ('git worktree remove failed', 'could not delete the empty folder')
+
+
+def retryable(msg):
+    """R5430: a keep that may go away by itself (Windows: a process still had the folder open), so the daemon
+    tries the release again a few ticks later (core.release_retries)."""
+    return any(s in (msg or '') for s in RETRYABLE)
+
+
+def is_shell(path):
+    """R5430: the folder is there but empty. A live worktree always has its `.git` file, so this is what a
+    `git worktree remove` that Windows stopped half-way leaves: git deleted the files and its own record of the
+    worktree, the outer folder stayed (Permission denied). `git status` fails in it (no repo there)."""
+    try:
+        return bool(path) and os.path.isdir(path) and not os.listdir(path)
+    except OSError:
+        return False
+
+
+def registered(repo, path, run=git):
+    """-> True/False: git lists `path` as one of repo's worktrees; None when git could not tell."""
+    rc, out = run(['-C', repo, 'worktree', 'list', '--porcelain'])
+    if rc != 0:
+        return None
+    want = os.path.normcase(os.path.normpath(path))
+    return any(os.path.normcase(os.path.normpath(l[len('worktree '):].strip())) == want
+               for l in out.splitlines() if l.startswith('worktree '))
+
+
+def drop_shell(info, run=git):
+    """R5430: release what an interrupted `worktree remove` left (is_shell): `worktree prune` (git's record of a
+    worktree whose files are gone), delete the empty folder, delete the branch when its changes are in base.
+    -> (removed, message); a branch with commits not in base keeps it (the user decides, as release does)."""
+    path, repo = info['path'], info['repo']
+    run(['-C', repo, 'worktree', 'prune'])
+    reg = registered(repo, path, run)
+    if reg is not False:
+        why = 'git still lists it' if reg else 'git worktree list failed'
+        return False, f'kept worktree {path}: empty folder, {why}'
+    rc, _ = run(['-C', repo, 'merge-base', '--is-ancestor', info['branch'], info['base']])
+    merged = rc == 0
+    if not merged and not in_base(info, run):
+        rc, _ = run(['-C', repo, 'rev-parse', '--verify', '--quiet', 'refs/heads/' + info['branch']])
+        if rc == 0:
+            return False, (f'kept worktree {path}: empty folder, but branch {info["branch"]} has commits not '
+                           f'merged into {info["base"]}')
+    try:
+        os.rmdir(path)
+    except OSError as e:
+        return False, f'kept worktree {path}: could not delete the empty folder: {e}'
+    rc, out = run(['-C', repo, 'branch', '-d' if merged else '-D', info['branch']])
+    tail = '' if rc == 0 else f' (branch {info["branch"]} not deleted: {out[-120:]})'
+    return True, f'removed worktree {path} (an empty folder left by an earlier remove; branch in {info["base"]}){tail}'
+
+
+def discard(info, run=git):
+    """R3292: the user chose to throw away a cancelled task's branch: remove its worktree (uncommitted changes
+    too) and delete the branch. -> (removed, message)."""
+    path, repo = info['path'], info['repo']
+    if os.path.isdir(path):
+        rc, out = run(['-C', repo, 'worktree', 'remove', '--force', path])
+        if rc != 0:
+            return False, f'could not remove worktree {path}: {out[-200:]}'
+    rc, out = run(['-C', repo, 'branch', '-D', info['branch']])
+    tail = '' if rc == 0 else f' (branch {info["branch"]} not deleted: {out[-120:]})'
+    return True, f'discarded worktree {path} and branch {info["branch"]}{tail}'
+
+
+def in_base(info, run=git):
+    """Every commit of the branch has an equivalent change in base (`git cherry` lists none with '+')."""
+    rc, out = run(['-C', info['repo'], 'cherry', info['base'], info['branch']])
+    return rc == 0 and not any(l.startswith('+') for l in out.splitlines())

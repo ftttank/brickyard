@@ -1,0 +1,284 @@
+# Local web console (`python -m brickyard.ui`, spec §7d / §8 end state)
+
+A standalone page served by the core on `127.0.0.1`. It is vendor-independent: agents are reached only
+through the Agent Runtime Interface, so no agent product's app is needed for daily use. The console is a
+**pure view over the family's files**. It keeps no state of its own; every button is one write through an
+existing module (board, control, daemon, runtime). Viewing costs zero tokens. Stdlib only, no CDN.
+
+```
+python -m brickyard.ui --family-dir <project>/.planning/<family> [--port 8765] [--host 127.0.0.1]
+                        [--runtime fake|module:Class|path/to/adapter.py:Class] [--runtime-opt k=v]... [--no-attach]
+                        [--open|--window]
+```
+- `--window` (R1085) opens the page in a window of its own: a Chromium browser's app mode (Edge first; `--app=<url>`, no tabs,
+  no address bar, its own taskbar entry; `brickyard/ui/window.py`), else the default browser. `--open` uses the
+  default browser. With either flag, when a console already runs for this family (its `_runtime/console.json`
+  process is alive, e.g. started detached by `python -m brickyard.daemon start`), the command only opens that
+  console's page and exits. Neither flag is kept in `console.json`, so a restart by the daemon opens no window.
+- `--family-dir` defaults to the family of `$AB_PLAN_DIR`, else the current folder.
+- `--runtime` is resolved exactly like the daemon's (`--runtime`, else `runtime.adapter` in `policy.json`).
+  With neither, the attach pane is disabled and says why. `--no-attach` never loads one.
+- Binds to `127.0.0.1` by default. `--host` other than loopback prints a warning: anyone who can reach
+  the port can post and approve.
+
+## Try it without agents
+```
+python -m brickyard.ui.demo <empty folder>                     # builds <folder>/.planning/demo
+python -m brickyard.ui --family-dir <folder>/.planning/demo --open
+```
+The demo family has a Workloads table (four AI workloads, a script workload, the user),
+`policy.json` pointing at `EchoRuntime` (in `brickyard/ui/demo.py`: no process, every turn ends at once and
+echoes its text), user tasks in every state (claimed with a progress report, done, one with a question
+bounced back, one unrouted), a question from an agent, daemon instances made by real daemon ticks, open
+proposals and a held scale-up, and processes: a daemon instance whose last turn left two processes
+running (discovered), one registered with `ab proc add`, a script instance's own pid, and an orphaned process
+of a session that went stale. No process is started: the demo's processes are a recorded table
+(`_runtime/demo-processes.json`, made-up pids) that `EchoRuntime.extra_processes()` hands the console.
+`python -m brickyard.daemon --family-dir … tick` advances it.
+
+## Layout
+Header: family name, buttons (Playbooks menu: Reflect, Wiki, ...; theme system / light / dark), and `offline` when the console server is
+unreachable. Daemon heartbeat, spend, plan usage, turns in flight, merges and restart reasons are in the Daemon card
+of the Sessions column only (R2105). With one workload the Sessions column has no `Workloads` heading and its card
+is titled `Workload` (the name stays in the card's meta line). Three columns at laptop width; stacked below 1000 px.
+
+**Family picker** (R1537/R2584): the family name in the header is a picker that switches the whole page via
+`?family=<name>` (each GET/POST carries it). R3277: it is a custom dropdown, not a native `<select>`: each row
+has a power dot (green Running / amber Paused / red Terminated / hollow Not started; R3296: no word, the word is
+the dot's tooltip; `families[].power` = `views.power_state`,
+counted with the Needs-you number in the background and recounted when the board, `task_plan.md`, the shutdown
+marker or `daemon.json` change) and a Needs-you pill. R3296: three small icon buttons right next to it (+, pencil,
+bin; no gear menu any more) are the Manage actions (R563, `POST /api/family`,
+`ui/famadmin.py`): **New family…** (name + short goal → `ab plan init` next to the home family: paused, no
+daemon until Start), **Rename `<shown>`…** (folder, its `<name>--<workload>` plan dirs and the workload row named
+after it, and its `families.<name>` section of policy.json) and **Delete `<shown>`…** (the folder is moved to
+`_trash/<name>-<stamp>/` next to it; moving it back restores it. R7685: what it left outside its folder goes too:
+its policy.json section, kept as `policy-section.json` in that trash folder to put back by hand; its instances'
+worktrees that are clean and merged (others are kept and named); its watchdog task). Rename / delete are refused for the console's home family, for a family that is not terminated
+(or never started), and rename also while open tasks are addressed to its workload. Visible are:
+the console's home family, every board-carrying sibling in the same `.planning` folder, and any family
+registered in the brickyard config (`$AB_CONFIG`, else `~/.config/brickyard/config.toml`) under
+`family_roots` — a top-level list (also accepted as `[console] family_roots`). Each entry is either a family
+dir (one that has a `_board`) or a parent folder whose child families are scanned, so the picker can reach
+families in other projects' `.planning` folders. Home is always first; the rest are deduped by path and name
+and sorted by name. Each switched-to family loads its own runtime from its `families.<name>` section of the policy file.
+
+### 1. Tasks
+- **+ New task** opens an input box; several can be open at once. Drafts stay in this browser only
+  (`localStorage`). Under each box, a live routing preview (`GET /api/route`; empty box: `→ <workload>` when the
+  family has one). There is no workload picker (R2024: one AI workload per family); an `@workload` prefix still
+  picks one when the Workloads table has several rows. **Enter submits, Shift+Enter is a new line** (in every input
+  box: new task, answers, quote / rewind, attach). Enter while an input method is composing (Chinese,
+  Japanese …: `isComposing`, keyCode 229) only picks the candidate and never sends.
+- Submit = `board.post(kind=request, from=user, to=<routed workload>, wait=true, instance=ui)`. Title = the
+  first line (90 chars max), body = the whole text. `#type` sets the item type.
+- Unrouted tasks are posted **to `user`** (from `user`): they persist like any item, the dashboard lists them
+  under "Addressed to you", and the console asks "which workload?". Picking one = `board.cancel` of that
+  item (CAS: it can be routed once) + `board.post` of the same text to the workload with `refs=[old id]`.
+  The two fold into one card.
+- One card per board request from `user` (live ones first, then the 60 most recent). Each card shows the
+  routing decision (recomputed from the text; "chosen" when it was picked by hand), the state, who claimed it
+  (instance name from the registry, its status note, context %, lease left), the item's timeline
+  (claim / release / done / cancel, lease expiry), progress notes (any board post that `refs` the task or
+  names its id), questions bounced back with an inline answer box, and the result. **Cancel task** =
+  `board.cancel`.
+- **Active vs All.** Active = open or claimed, an open question, or **finished (done / cancelled) but not yet
+  marked read**: a result stays in front of the user until they say they have seen it. The filter shows the
+  Active count; unread cards carry an `unread` badge. (Since R2063 the filter's buckets are, in the order a
+  task goes through (R2085), In progress / Needs you / Done; the default pick is still Needs you alone.
+  Since R2086 **In progress** is the old Queued, Working and Waiting together (the agents have it, nothing
+  for you to do): working cards first, then waiting, then queued, each card's badge saying which; a saved
+  filter or `/api/tasks?page=` with an old name maps over. An unread result sits in **Needs you**, after the cards that
+  want an answer; since R2064 a read cancelled card folds into Done with a `cancelled` line, it is never deleted
+  from the board. Since R2084 the filter menu is just the bucket checkboxes: the All / Only needs you shortcut
+  buttons under them are gone.) A finished card has:
+  - **Mark read** = `board.read(id, by=user)` (it leaves Active; idempotent; stored on the board, so the
+    console stays stateless).
+  - **Quote → new task** = a new request from `user` to the same workload, `refs=[id]`, body = what you typed
+    + the old result quoted. The old task stays unread in Needs you (R4201), so it can be
+    quoted again for more follow-ups until you press Mark read. A task waiting to go live (`ab wait`) can be
+    quoted too (R771): its wait result is quoted and the wait is left alone.
+  - **Rewind** (done only; R2051/R2054) = the program reverts **that task's own commits** (and its sub-items',
+    as recorded by `ab done`, mapped to their shas on base), no agent and no redo (open a new task for that).
+    `brickyard.rewind` tries each revert with `git merge-tree` without touching a checkout. Clean: the revert
+    commits go on branch `rewind/<id>` and the daemon's merge queue lands it (rebase, full suite, ff-only).
+    Conflict (now, or when the queue rebases), red tests, or nothing recorded: nothing changes; a warning in
+    "waiting on you" lists the conflicting lines (file, line range, the later commit that changed them, by
+    `git blame`) until you mark it read. The card shows the rewind's state. Effects outside git are not undone.
+- The page polls `GET /api/state` every 1 s (paused while the tab is hidden) with `If-None-Match`; the
+  server answers 304 while the state is the same, from a cache while the family's files are unchanged
+  (`server.state_reply`, R1220). A redraw patches the nodes that differ (`static/idiomorph.js`), so typing,
+  a text selection and open boxes survive it.
+
+### 2. Waiting on you
+| Entry | Read from | Buttons write |
+|---|---|---|
+| reconcile proposal (open) | `_board/proposals.json` (+ the daemon's held reason from `_runtime/instances.json`) | `control.reconcile.decide` → `decisions.jsonl` (`by: user`), refresh with the daemon policy's cap |
+| held daemon action (`wake:`, `rotate:` …) | `_runtime/instances.json` → `held` | the daemon's `approve`/`reject` path (`daemon.cli.cmd_decide`) → `decisions.jsonl`; shown as "recorded" until the next tick uses it |
+| unrouted task | board: request `user` → `user`, open | route (above) or "drop it" (`board.cancel`) |
+| question | board: open request/incident addressed to `user`, `human` or a human workload, not from `user` | `board.claim` (as that address, instance `ui`) + `board.done(result=<answer>)`. The asker sees it in its inbox and the daemon wakes it ("reply" wake; no `--wait` needed since R561). If the asking instance has already stopped, the daemon hands the answer on instead (R646, daemon.md "Answers nobody is left to take"): a request to the workload when the work is unfinished, else it marks the question read; either way the task card's follow-up (Working tab until the asker acts on the answer) ends. Its session card shows `等用户回答 Rxxx` while open, and turns red if the answer is 5 min old and it has not had a turn since |
+| question with options | as above, posted with `ab post --option "KEY\|label\|description" … [--recommend KEY]` | one button per option (key, label, description; the recommended one marked). A click answers at once with result `KEY: label` (+ the text box content as a note on the next line); the text box alone is the "other / write my own" answer |
+| restart the console | a question with `--type restart-console` (from an agent, or from the daemon when the console's code is newer than the running console) | Approve / Reject buttons (default options). The daemon acts on the answer at its next tick (see `docs/daemon.md`, Console restarts) |
+| hand-over a headless instance cannot do | a request to `user` with `--type unblock` (the daemon brief, `briefs.UNBLOCK_RULE`: classifier-denied commands, writes under `~/.claude/`, anything needing a screen), posted with `--parent` the instance's item | none needed here: the user's `/unblock` skill (claude-skills repo) runs every open `unblock` item across the families in an interactive session (`ab --board <fam>/_board list --type unblock --state open`) and closes each as the user (instance `unblock`). An answer in the console also closes it |
+| orphaned processes | a process of an ended session still runs (see Sessions & processes); for `orphan_grace` (default 120s) after the daemon stopped an instance its processes are still exiting (agent shutdown, MCP servers) and raise nothing (R665); an orphan is listed under its workload at once but alerted only after it has stayed orphaned `orphan_alert_after` (default 1800s; 0 = at once), since most leftovers exit on their own (R936) | none (stop it yourself, or a live session takes it over with `ab proc add`) |
+| abnormal unowned | an open `unowned` proposal (nobody can claim the item, or an idle daemon instance is not claiming it); `unread` proposals are not shown (notify class, nothing to approve, R465) | none |
+| daemon down | no daemon tick for 3 min (or 3 intervals) while `policy.json` exists: error | none (start the daemon) |
+| budget / cap alerts | registry spend vs `usd_per_day` (≥ 80% warn, ≥ 100% error), reconcile's "held back by cap", failed instances (24 h), spec problems, unreadable policy | none (edit `policy.json` / the spec) |
+| "proposals not yet recorded" | the live reconcile view (computed read-only) vs `proposals.json` | **Reconcile now** = `control reconcile` (writes `proposals.json`, `dashboard.md`) |
+
+### 3. Sessions & processes
+Top to bottom (R2024: the daemon's two parts together, then the workloads together; R2140: the daemon
+activity sits inside the daemon card, and Queue / Cost & health are card titles, not headings above the cards): daemon (with its
+activity, collapsed) → **Workloads**: each workload with its sessions, each session with **its own processes and its last
+daemon actions**, then the workload's orphaned processes → MCP → Monitors → leftover worktrees → cost & health
+(R2612: no Queue card; `/api/state`'s `queue` holds only the family counts, the claims being worked on, lease
+expiries and unread decisions). A workload row only comes
+from the spec, a status file, a process or live (open / claimed) items: cancelled or done items to a retired
+name (multisession-arch, R1859) leave no "not in spec" row.
+- **Daemon**: `last_tick` (late if > 3× interval), whether a `run` loop holds `_runtime/run.lock`, spend
+  today, plan usage, turns in flight, caps from `policy.json`, and this console's own pid / uptime.
+- **Per workload** (from a read-only reconcile, `write=False`): line 1 is sessions (desired, live / max, last
+  activity), line 2 is cards (with one workload: the family's open / working / waiting / done / cancelled, this
+  workload's ready / blocked inside open, lease expiries, unread decisions; with several: ready / blocked /
+  claimed per card). Kind and executor show only when not the default `long · ai`. Human workloads are not listed.
+- **Per instance (session)**: daemon instances from `_runtime/instances.json` (state, turn n / kind / running,
+  context %, $ today from the registry's spend log, total $, last error, claims held on the board, and for a
+  resident instance its supervisor's localhost **port**), instances
+  only seen in `_status/` (state, stale, note, tokens, $) and instances known only from their process
+  registrations plus recent board activity. With a runtime loaded, a turn the registry still shows as running
+  but the runtime says has ended reads "ended, not yet recorded" (the daemon records it next tick). Inside each:
+  - **processes** it owns, as a tree, each with label / exe, pid, alive, age and how it is known:
+    `registered` (`ab proc add`, in `_status/<wl>/<inst>.procs.json`), `status` (a `pid` in its status file),
+    `runtime` (from the runtime handle: the `pid` of the turn in flight, or for a resident instance its
+    supervisor — labelled with its port — and its agent process nested under it, the same pids on every turn,
+    each checked against the creation time recorded at start) or `discovered` (a descendant of a
+    status / runtime pid in the OS process table; children of a turn process that has exited still count when
+    they were created after that turn started). The table is read once per request (`brickyard/procs.py`:
+    Windows `CreateToolhelp32Snapshot` via ctypes, Linux `/proc`, else `ps`; ~30 ms) plus any rows the runtime
+    adapter reports through the optional `extra_processes()`. Creation times guard against pid reuse.
+  - its **last 3 daemon actions** (start, turn sent, turn ended, stop, rotation) from `_runtime/actions.jsonl`.
+- **Long-running processes** (per workload, R1688): their one place on the page (R3379: not also a Monitors
+  row); an exited one reads "exited · daemon posts a card". Registered with `ab proc add --keep`; listed whatever
+  their registering session does, never orphaned or alerted, with who gets the card when one is gone
+  (`on_exit`) and its log. The daemon posts that card (daemon.core `kept_procs`).
+- **Orphaned processes** (per workload): still running, but their owner ended — the registry says
+  stopped / failed / rotated, or its status is stale or `ending`, or (registrations only) it has no board
+  activity within `stale_after`. Each shows the owner and why it counts as ended, and the workload gets a
+  warning in *Waiting on you*. The console never stops a process.
+- **Queue line** (R465): an open, routed task card and each ready-unclaimed Monitors row (built by `views.monitors`, kind `ready`: "a session to claim it", status `ready, unclaimed · → <to>`, the line in `qline`) carry one line computed at every render (`views.queue_lines`): gray `queued <age> · N ahead · why: …` (the daemon down; else the reason the daemon recorded at its last tick for that workload, registry `not_started`: turn slots busy with the count here and in other families, the plan usage limit, the daily budget, over_cap, require_approval; else `max_total` full, the workload paused or at its max, `after` deps; else behind earlier items / the next tick starts one); red `stuck …` when an `unowned` proposal names it. It disappears once the item is claimed.
+- **Queue** (counts, claims with lease left, ready-unclaimed, lease expiries, unread decisions) and
+  **Cost & health** (events / posts / done in 24 h, live / stale instances, tokens and $ from live statuses,
+  daily spend for the last 7 days; no per-type count, R3026).
+- No daemon activity log and no per-session "last daemon actions" list (R3441: nothing there to watch);
+  the automation log stays in `_runtime/actions.jsonl`, and the Attach pane still lists a session's own entries.
+
+### 4. Attach pane
+Pick an active daemon instance (from an instance's **Attach** button). The pane shows every turn
+of that conversation: what was sent (the briefs and wakes the daemon wrote to `_runtime/briefs/<id>-<n>.md`,
+and your messages) and each turn's final message as the runtime reports it (`telemetry().result`).
+**Turn history** (board R85): when the runtime implements the optional `turn_history(handle)` /
+`turn_steps(handle, n)` (the resident runtime does, from its saved `turn-N.prompt.md` / `.result.json` /
+`.jsonl`; the protocol's optional `steps(event)` turns raw output into steps), each turn also shows its cost and
+duration, and a collapsible **steps** list (what the agent said, each tool call with its main argument, short
+tool results; `GET /api/steps?instance=&n=`, loaded when opened). Instances that stopped within the last day
+stay in the picker as "history only", and every daemon instance in Sessions & processes has a **History**
+button (or **Attach** while it is active), so a rotated predecessor's conversation stays readable.
+With the resident runtime (the default) Send is a `POST /turn` to the instance's own port: the message
+goes to the agent process that is already running, as one more stdin line; with the per-turn runtime it is
+one more process. Either way:
+Sending = under `_runtime/daemon.lock`: the daemon's own `Tick.observe()` settles a turn that has ended
+(cost, context %, spend), then `Tick.send(rec, 'attach', text)` runs `runtime.send` exactly like a daemon
+wake (brief file, env, per-turn `max_usd`, registry update, `send` action with `kind: attach`). Only one turn
+per instance at a time; a turn in flight disables Send. The final message of a turn is saved next to its
+brief as `<id>-<n>.reply.md` the first time the console sees it, because the runtime only reports the last
+turn. That file is the only thing the console writes that no other module writes.
+
+### 5. Playbooks menu and wiki pane (R4844, R1690)
+R4979: the header's menu is now **Playbooks** (it was **Manual**, a menu since R4893); manual skills are
+called Playbooks and sit in `playbooks/` (`manual/` still read). The text below keeps the older names.
+
+Where the Reflect and Wiki buttons were, the top bar has one **Manual ▸** toggle, folded by default. Open, it
+shows one button per manual skill of the shown family (`/api/state` `manual` = `[{topic, label, title,
+request}]`, views.manual): the package's `actionrules/manual/<topic>/RULE.md` that are on by default
+(Reflect) or that the family's policy `manual_skills` turns on (Wiki), and the family's own
+`<family dir>/skills/manual/`. A click (after a confirm) posts one card from `user`, its body the skill
+(`POST /api/manual {topic}` = `ab plan run <family> <topic>`, `modify` set: the click authorizes it, R3556);
+while one is open the button says `…` and posts no second. Next to Wiki a chip says `wiki.md` / `wiki.md
+behind` / `no wiki.md` and opens the wiki drawer: the family's `wiki.md` rendered as markdown, its top line
+says `behind` and how many knowledge entries / findings.md changed since (`plan.wiki_newer`; behind =
+`plan.wiki_status`, the same rule as `ab plan show`), and its Refresh button posts the wiki card too. The
+console never writes wiki.md; the workload does, through that card. `GET /api/wiki` = `{state, path, request,
+text, mtime, newer, truncated}`; `/api/state` carries `wiki` without the text; `POST /api/wiki` and
+`POST /api/reflect` are kept as `/api/manual` with that topic.
+
+## Conventions for changing the console
+- Text: every string the console renders itself (`ui/views.py`, `ui/static/app.js`) is English; only user
+  content may be in another language (R1416). That includes strings the server hands the page (Start /
+  Resume, Monitors progress in `board_waits.py`, gateway reasons, the settings roster groups) and the image
+  block `actions._image_ref` puts in a body ("Attached images"). No standing explanatory paragraph on a card or
+  under a settings section: a card shows state, why it exists lives in knowledge/. Allowed: a short hover
+  `title`, a one-line confirm consequence, a one-line hint inside a closed `<details>`, a `.warn` line shown
+  only while something is wrong now. Guard: test_ui_power `test_console_static_files_are_english_only` fails
+  on kana, CJK ideographs or fullwidth forms in app.js / index.html / app.css (not CJK punctuation, so the 「」
+  around card titles pass); only `const KN_LINE` is exempt. Board content the daemon writes into items stays in
+  the user's language. No filler notes for a normal state; show counts. Check: grep
+  `[\x{4e00}-\x{9fff}]` in `src/brickyard/ui` (skip demo.py, router.py); tests test_ui, test_autorestart,
+  test_eta.
+- Redraws: a polled region is drawn with `morph(el, html)` / `rerender(el, html)` (idiomorph), never
+  `el.innerHTML = …`, which drops selections, half-made clicks and focus (R1209, R1220). A node other code
+  fills gets `data-keep`. IME: `render()` skips a non-forced redraw of a column only while a composition is
+  open in it (`composingIn()`, R1431).
+- Results and bodies render with `resMd()`, not `md()`. A result is handed in as fields (R6802: `ab done` /
+  `ab wait` `--result`, `--sources`, `--changes`, `--recheck`, `--knowledge`; what goes in each is the start
+  skill `start-fields`). The board stores the answer with the record fields in a `[details]` … `[/details]`
+  block under it (`board_text.compose_fields`); `resMd()` shows the answer and folds the blocks under a
+  "details" line (`resParts`); the `basis:` field (R7936) is taken out of it into its own "basis" fold right
+  under the answer / conclusion (R7964). On a plan family's board `--result` is refused when it holds records: a labelled
+  sources / recheck / knowledge / commits / tests line, or a file name, function name or commit id the card's
+  own words do not use (`board_text.records_in_answer`; a fenced code block and a URL are left alone). A result
+  written before that keeps its `knowledge:` receipt line, which `resMd()` hides (R1025, R1739).
+- Quote cards: the earlier rounds come from refs (`views.quote_rounds`, oldest first, drawn as ask/answer
+  bubbles by `quotedHtml`); the body's cut copy is for the instance only (`ab show`) and is not drawn (R1764; the "raw text" fold was
+  dropped in R232).
+- Header: no Attach or Reconcile button (R2089). Attach opens from an instance's row; the daemon reconciles
+  every tick, `/api/reconcile` and the workload's "Reconcile now" stay.
+- Processes: only board-owned ones show (R1668). Hand-started: unseen; `ab proc add`: orphan once its owner
+  ends; `ab proc add --keep`: never orphan, the daemon posts a card when it exits (R1688).
+- Frontend tests without a browser: `tests/test_task_filter_render.py` / `test_md_render.py` run the real
+  app.js under node with a stub DOM, sliced from `function esc(` to `document.addEventListener('click', async
+  e`. Any new top-level browser global in that slice breaks them until stubbed (R1449 `addEventListener`,
+  R1552 `location`).
+
+## HTTP API
+All JSON. `GET /api/state` (everything), `/api/tasks`, `/api/waiting`, `/api/sessions`, `/api/workloads`,
+`/api/tasks?page=done&offset=&limit=` (R1036: `/api/tasks` and `/api/state` carry every live card but
+only the newest page (`limit`, 30) of Done (read cancelled cards included; an old `page=cancelled` is read as done), with `more` per bucket; the column's 更多 button pages on),
+`/api/route?text=`, `/api/attach?instance=`. `POST /api/submit {text, to?}`, `/api/route {id, to}`,
+`/api/answer {id, text}`, `/api/cancel {id, reason?}`, `/api/decide {id, decision, note?}`, `/api/reconcile`,
+`/api/attach {instance, text}`. Errors: `{"error": …}` with 400 (usage), 404 (not found), 409 (conflict:
+lost CAS, a turn in flight, the daemon mid-tick).
+Every POST needs the header `X-AB-UI: 1` (a page on another origin cannot add it without a CORS preflight,
+which is never answered) and every request a loopback `Host` (DNS-rebinding guard).
+
+## Ingress router (`brickyard/ui/router.py`)
+Deterministic, first match wins:
+1. `@workload` prefix (case-insensitive; must be in the spec or already seen on the board / in status files;
+   a person or an unknown name leaves it unrouted with the reason).
+2. The family's top workload's queue (with one workload in the spec: that one).
+3. Unrouted (no top workload in the spec): the user picks.
+The text is not matched against names / `Owns` / `Notes` and no model is asked (R2837 removed the keyword
+scoring and the R372 classifier: every family runs one ai workload; a second one is addressed with `@name`).
+Leading `#type` tags set the item type. Human workloads are never targets.
+
+## Not covered
+- `ab ui` = `python -m brickyard.ui` (same arguments).
+- Static files are read from the package folder; a wheel build would need `package-data` for
+  `brickyard/ui/static/*` in `pyproject.toml` (running from the repo or an editable install works).
+- No authentication beyond loopback + the header check; don't bind it to a LAN without a reverse proxy.
+- Cards are capped (live ones + the 60 most recent); older items stay in `board.md` / `ab list --state all`.
+- The attach pane drives daemon-managed instances only; a session the user runs in some app has no runtime
+  handle here.
+- Process discovery below an exited turn process works on Windows only (Linux / macOS re-parent orphans to
+  init, so those children are found only while the turn runs, or if the agent registered them). macOS `ps`
+  gives no creation times, so its pid-reuse guard is weaker. Per-turn runtime: only the last turn's pid is in
+  the registry (resident instances keep the same supervisor and agent pids for their whole life).

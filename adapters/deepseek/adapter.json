@@ -1,0 +1,16 @@
+{
+  "name": "deepseek",
+  "runtime": "runtime_deepseek.py:DeepSeek",
+  "description": "EXPERIMENTAL (tested only against a fake server): headless brickyard agent on the DeepSeek API; the tool-calling loop of the vertex adapter, multi-turn, budget-capped. Standard library only.",
+  "options": {
+    "model": "deepseek-flash",
+    "thinking": true,
+    "max_usd": 10.0,
+    "max_steps": 40,
+    "tool_timeout": 120.0,
+    "max_output": 16384
+  },
+  "credentials": "DEEPSEEK_API_KEY, else the key file ~/.config/brickyard/deepseek_api_key (one line). The key is kept from the agent's bash tool. max_usd is a hard cumulative spend cap (ledger <runtime_dir>/deepseek_spend.jsonl); costs use DeepSeek's peak / off-peak list prices from PR #1, not re-checked.",
+  "install": "Nothing to install.",
+  "models": ["deepseek-flash", "deepseek-v4-pro"]
+}

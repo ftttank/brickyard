@@ -1,0 +1,799 @@
+"""R574: the rules that left the start brief show up at the moment they are needed: the action hook (plan edit,
+background process, refused step, first code change / commit), `ab post --to user` (ask) and `ab rules <topic>`
+(any runtime). Zero tokens, temp dirs only."""
+import contextlib
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ADAPTER = os.path.join(os.path.dirname(HERE), 'adapters', 'claude_code')
+sys.path.insert(0, os.path.join(os.path.dirname(HERE), 'src'))
+sys.path.insert(0, ADAPTER)
+
+import action_rules_hook as h  # noqa: E402
+import plan_write_guard as g  # noqa: E402
+from brickyard import actionrules as ar  # noqa: E402
+from brickyard import cli  # noqa: E402
+from brickyard.daemon import briefs, worktrees  # noqa: E402
+
+
+class ActionRulesHook(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.plan = os.path.join(self.tmp.name, 'plans', 'fam')
+        self.code = os.path.join(self.tmp.name, 'code')
+        self.home = os.path.join(self.tmp.name, 'home')
+        os.makedirs(os.path.join(self.plan, 'knowledge'))
+        os.makedirs(self.code)
+        self.state = os.path.join(self.tmp.name, 'state')
+        self.env = {'AB_PLAN_DIR': self.plan, 'AB_INSTANCE': 'i1', 'USERPROFILE': self.home, 'HOME': self.home}
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def call(self, tool, event='PostToolUse', env=None, **ti):
+        out = h.decide({'tool_name': tool, 'tool_input': ti, 'hook_event_name': event},
+                       self.env if env is None else env, self.state)
+        if out is None:
+            return None
+        self.assertEqual(out['hookSpecificOutput']['hookEventName'], event)
+        self.assertNotIn('permissionDecision', out['hookSpecificOutput'])   # context only: rights do not change
+        return out['hookSpecificOutput']['additionalContext']
+
+    def test_plan_rule_on_the_first_task_plan_edit(self):
+        t = self.call('Edit', file_path=os.path.join(self.plan, 'task_plan.md'))
+        self.assertIn('do not rewrite it (Goal, Direction, Workloads, phases)', t)
+        self.assertIn(f'git -C {self.plan.replace(os.sep, "/")} commit -m "R<id>: <what>" -- task_plan.md', t)
+        self.assertIn('progress.md and dashboard.md are generated', t)
+        # R1323=A: where the things that do not belong in the plan go (moved here from the user's principle)
+        self.assertIn('mechanical rules in policy.json, the history of a decision on the board and in git log', t)
+        self.assertNotIn('SKILL.md', t)                                     # the rules themselves, no pointer
+        self.assertIsNone(self.call('Edit', file_path=os.path.join(self.plan, 'progress.md')))   # once
+        self.assertIsNotNone(self.call('Write', file_path=os.path.join(self.plan, 'progress.md'),
+                                       env=dict(self.env, AB_INSTANCE='i2')))
+
+    def test_marker_keeps_the_digest_of_the_text_given(self):
+        """R4375: the daemon reads it back (actionrules.changed_given) before a Quote goes to a warm session."""
+        from brickyard import actionrules
+        self.call('Edit', file_path=os.path.join(self.plan, 'task_plan.md'))
+        with open(os.path.join(self.state, actionrules.marker_name('i1.plan')), encoding='utf-8') as fh:
+            self.assertEqual(fh.read(), actionrules.digest(actionrules.RULES['plan']))
+        self.assertEqual(actionrules.changed_given('i1', state_dir=self.state), [])
+        with open(os.path.join(self.state, actionrules.marker_name('i1.plan')), 'w', encoding='utf-8') as fh:
+            fh.write('an older digest')
+        self.assertEqual(actionrules.changed_given('i1', state_dir=self.state), ['plan'])
+        self.assertEqual(actionrules.changed_given('i2', state_dir=self.state), [])
+
+    def test_proc_rule_when_a_background_process_starts(self):
+        self.assertIsNone(self.call('Bash', command='python -m pytest tests/test_x.py -q'))
+        self.assertIsNone(self.call('Bash', command='ls 2>&1'))
+        self.assertIsNone(self.call('Bash', command='make a && make b'))
+        t = self.call('Bash', command='python serve.py', run_in_background=True)
+        self.assertIn(ar.PROC_RULE, t)
+        # R1323=A: while it runs, look for a part that should have gone out in parallel
+        self.assertIn('While it runs, do not just wait: check whether a part that does not depend on it', t)
+        self.assertIsNone(self.call('Bash', command='python serve.py', run_in_background=True))
+        for n, cmd in enumerate(('nohup python serve.py > log', 'python serve.py &',
+                                 'Start-Process python -ArgumentList serve.py')):
+            env = dict(self.env, AB_INSTANCE=f'p{n}')
+            self.assertIn('ab proc add --pid', self.call('PowerShell' if 'Start-' in cmd else 'Bash', env=env,
+                                                         command=cmd), cmd)
+
+    def test_commit_rules_on_the_first_code_change_or_commit(self):
+        t = self.call('Edit', file_path=os.path.join(self.plan, 'knowledge', 'a.md'))   # not code: the knowledge
+        self.assertIn('Writing a knowledge entry', t)                                   # rules (R1252), no commit
+        self.assertNotIn(ar.COMMIT_RULE, t)
+        self.assertIsNone(self.call('Write', file_path=os.path.join(self.plan, '_scratch', 'body.md')))
+        t = self.call('Edit', file_path=os.path.join(self.code, 'x.py'))
+        for want in (ar.COMMIT_RULE, 'never run the full suite', 'precheck', 'rebases the branch',
+                     '--on restart:daemon|restart:console --commit <your sha>'):
+            self.assertIn(want, t)
+        # R2183: the commit is also the moment of `recheck` (a change whose effect shows only later); the commit
+        # rules were shown at the edit, so only that one comes now, and then nothing more. R4511: a git command
+        # that only has `commit` in a path or option is no commit, so it does not use the topic up early
+        # R6275 (#1): a commit of the plan folder (knowledge/) is no code commit, and a text that only names
+        # `git commit` (an `ab post --body`) is no git command: neither uses the topic up
+        p = self.plan.replace(os.sep, '/')
+        for cmd in ('git -C /wt/commit-notes log', 'git -C /wt log --grep commit', 'git -C /wt show HEAD:commit.py',
+                    f'git -C {p} commit -m "R1: k" -- knowledge/a.md', f'git -C "{p}" -c x=y commit -m k',
+                    'python abx.py ab post --body "then git -C /wt commit it"'):
+            self.assertIsNone(self.call('Bash', command=cmd), cmd)
+        t = self.call('Bash', command='git -C /wt commit -m "R1: x"')
+        self.assertNotIn(ar.COMMIT_RULE, t)
+        for want in ('not by whether you tested it', 'passing tests do not cover it', 'Unsure: treat it as later',
+                     '--recheck "不设（<理由>）"', '--recheck "<what is counted', 'not in --result',   # R6802
+                     '--on merges:<n> --deadline', 'The card closes (done)', 'posts a new card', 'a fresh worker'):
+            self.assertIn(want, t)
+        self.assertIsNone(self.call('Bash', command='git -C /wt commit -m "R1: y"'))    # each topic: once
+        env = dict(self.env, AB_INSTANCE='i2')
+        self.assertIsNone(self.call('Bash', env=env, command='git -C /wt status'))
+        t = self.call('Bash', env=env, command='git -C /wt commit -m "R1: x"')          # neither shown yet: both,
+        self.assertLess(t.index(ar.TEST_RULE), t.index('--recheck "<what is counted'))    # in the topics' order
+        self.assertEqual(t.count('(shown once):'), 2)
+
+    def test_refused_rule_before_a_call_that_is_refused_for_good(self):
+        pre = 'PreToolUse'
+        self.assertIsNone(self.call('Bash', pre, command='git -C /wt status'))
+        self.assertIsNone(self.call('Bash', pre, command='python serve.py', run_in_background=True))
+        self.assertIsNone(self.call('Edit', pre, file_path=os.path.join(self.code, 'x.py')))
+        t = self.call('Bash', pre, command='git -C /repo worktree remove /wt')
+        self.assertIn(ar.UNBLOCK_RULE, t)
+        self.assertIn('refused for good', t)
+        self.assertIsNone(self.call('Bash', pre, command='rm -rf build'))               # once per instance
+        cases = [('Bash', {'command': 'rm -rf build'}), ('Bash', {'command': 'git -C /r branch -D old'}),
+                 ('Bash', {'command': 'git -C /r tag v1'}),
+                 ('PowerShell', {'command': 'Remove-Item -Recurse -Force build'}),
+                 ('Write', {'file_path': os.path.join(self.home, '.claude', 'settings.json')})]
+        for n, (tool, ti) in enumerate(cases):
+            env = dict(self.env, AB_INSTANCE=f'r{n}')
+            self.assertIn('--type unblock', self.call(tool, pre, env=env, **ti), ti)
+        # the refused step is said before the call only: after it nothing more
+        self.assertIsNone(self.call('Bash', env=dict(self.env, AB_INSTANCE='r9'), command='rm -rf build'))
+
+    def test_a_sub_agent_call_is_never_held_back(self):
+        # R7212: the `subagent` gate (R2007) held back the first sub-agent call once; it never turned one into a
+        # card, so it is gone: no topic answers an Agent/Task call, before or after it
+        for tool in ('Agent', 'Task'):
+            data = {'tool_name': tool, 'tool_input': {'prompt': 'find x', 'description': 'd'},
+                    'hook_event_name': 'PreToolUse'}
+            self.assertIsNone(h.decide(data, dict(self.env, AB_INSTANCE=f's-{tool}'), self.state))
+        self.assertIsNone(self.call('Agent', prompt='x'))
+
+    def test_as_a_hook(self):
+        env = dict(os.environ, AB_PLAN_DIR=self.plan, AB_INSTANCE='')
+        env.pop('AB_FAMILY_DIR', None)
+        data = {'tool_name': 'Bash', 'tool_input': {'command': 'x', 'run_in_background': True},
+                'hook_event_name': 'PostToolUse'}
+        r = subprocess.run([sys.executable, os.path.join(ADAPTER, 'action_rules_hook.py')], capture_output=True,
+                           input=json.dumps(data).encode(), env=env)
+        self.assertEqual(r.returncode, 0)
+        self.assertIn('ab proc add', json.loads(r.stdout)['hookSpecificOutput']['additionalContext'])
+        r = subprocess.run([sys.executable, os.path.join(ADAPTER, 'action_rules_hook.py')], capture_output=True,
+                           input=b'not json', env=env)
+        self.assertEqual((r.returncode, r.stdout), (0, b''))
+
+    def test_write_guard_refusal_carries_the_plan_rules(self):
+        # a plan outside `.planning` (the instance's $AB_PLAN_DIR) is guarded too, and the refusal has the rules
+        p = os.path.join(self.plan, 'task_plan.md')
+        with open(p, 'w', encoding='utf-8') as fh:
+            fh.write('x')
+        data = {'tool_name': 'Write', 'tool_input': {'file_path': p}}
+        self.assertIsNone(g.decide(data, {}))                                # not this instance's plan
+        why = g.decide(data, self.env)['hookSpecificOutput']['permissionDecisionReason']
+        self.assertIn('Change it with Edit instead', why)
+        self.assertIn('do not rewrite it (Goal, Direction, Workloads, phases)', why)
+        # R2187: the reason is the sent skill `hook-plan-guard`, then the skill `plan`
+        opening = ar.RULES['hook-plan-guard']['body'].split('{if plan-rules}')[0].replace('{file}', 'task_plan.md')
+        self.assertTrue(why.startswith(opening + ' ' + ar.RULES['plan']['body'][:40]), why)
+        with mock.patch.object(ar, 'render', side_effect=OSError):           # unreadable skill: refused all the same
+            self.assertIn('change it with Edit, not Write', g.guarded(p, None, self.env))
+        k = os.path.join(self.plan, 'knowledge', 'a.md')
+        with open(k, 'w', encoding='utf-8') as fh:
+            fh.write('x')
+        why = g.decide({'tool_name': 'Write', 'tool_input': {'file_path': k}}, self.env)
+        self.assertNotIn('Goal, Direction', why['hookSpecificOutput']['permissionDecisionReason'])
+
+
+class TopicFolders(unittest.TestCase):
+    """R1250: one folder per topic holds the brief words, the moment and the text; nothing of a topic is left
+    out when one is added."""
+
+    def test_every_topic_folder_is_complete(self):
+        import re
+        root = os.path.dirname(ar.__file__)
+        # R4844: the package holds the three kind folders and nothing else; each topic sits in its kind's folder
+        self.assertEqual(sorted(n for n in os.listdir(root) if os.path.isdir(os.path.join(root, n))
+                                and not n.startswith('_')), sorted(ar.KINDS))
+        kinds = {n: k for k in ar.KINDS for n in os.listdir(os.path.join(root, k))
+                 if os.path.isdir(os.path.join(root, k, n)) and not n.startswith('_')}
+        folders = sorted(kinds)
+        self.assertEqual(sorted(ar.RULES), folders)                  # every folder is a skill: none without RULE.md
+        self.assertEqual({k: r['kind'] for k, r in ar.RULES.items()}, kinds)
+        self.assertEqual(sorted(n for n, k in kinds.items() if k == 'principle'), sorted(ar.START))
+        manual = [k for k, r in ar.RULES.items() if r['manual']]
+        self.assertEqual(manual, ['reflect', 'wiki'])
+        self.assertEqual([ar.RULES[k]['default'] for k in manual], [True, False])   # wiki: only where turned on
+        folders = [n for n in folders if n not in manual]
+        self.assertEqual(list(ar.TOPICS), ['plan', 'proc', 'refused', 'commit', 'recheck',
+                                           'ask', 'split', 'knowledge'])
+        # R2049: the other folders are the pieces of the start brief, and only they are named `start-…`
+        self.assertEqual(sorted(ar.START), [n for n in folders if n.startswith('start-')])
+        # R2084: ... and the messages sent to a running instance, named after who sends them
+        # R2187: ... the plan guard's refusal, and the long values other skills name (`value-…`)
+        self.assertEqual(list(ar.SENT), ['daemon-wake', 'daemon-rotate', 'daemon-flush',
+                                         'hook-checkpoint', 'hook-plan-guard', 'value-knowledge'])
+        self.assertEqual(sorted([*ar.START, *ar.SENT, *ar.TOPICS]), folders)
+        for k in ar.SENT:
+            r = ar.RULES[k]
+            for part in ('brief', 'when', 'triggers', 'body'):
+                self.assertTrue(r[part], f'{k}/RULE.md has no {part}')
+            self.assertEqual({ev for ev, *_ in r['triggers']}, {k.split('-')[0]}, k)
+            self.assertFalse(r['pointer'] or r['head'] or r['if'] or r['part'], k)
+            self.assertIsNone(r['families'], k)
+        # R2342: every skill says when it goes stale (Reflect checks each against knowledge/)
+        for k, r in ar.RULES.items():
+            self.assertGreater(len(r['stale_if']), 20, f'{k}/RULE.md has no stale_if')
+        orders = [r['order'] for r in ar.RULES.values()]
+        self.assertEqual(len(set(orders)), len(orders))
+        for k in ar.START:
+            r = ar.RULES[k]
+            for part in ('brief', 'body'):
+                self.assertTrue(r[part], f'{k}/RULE.md has no {part}')
+            self.assertIn(r['part'], ar.PARTS, k)
+            self.assertEqual(r['triggers'], [(ar.START_EVENT, (), '', '')], k)
+            self.assertFalse(r['pointer'] or r['head'], k)
+        for k in ar.TOPICS:
+            r = ar.RULES[k]
+            for part in ('brief', 'when', 'triggers', 'body'):
+                self.assertTrue(r[part], f'{k}/RULE.md has no {part}')
+            self.assertNotIn('\n---', r['body'])
+            for ev, tools, kind, arg in r['triggers']:
+                if ev == ar.POST_EVENT:
+                    self.assertIn(kind, ('question', 'task', 'part'), k)     # what `ab post` itself prints (cli.py)
+                    continue
+                if ev == ar.DONE_EVENT:
+                    self.assertEqual(kind, 'delete', k)          # what `ab done` / `ab wait` print (cli.py, R3054)
+                    continue
+                if ev == ar.REFLECT_EVENT:      # R3081: part of a Reflect card's body (plan.reflect_request_body)
+                    self.assertEqual((kind, r['head']), ('card', ''), k)
+                    continue
+                self.assertTrue(r['head'], f'{k}/RULE.md: a hook topic needs `head`')
+                self.assertTrue(set(tools) <= {'Edit', 'Write', 'MultiEdit', 'Bash', 'PowerShell'}, (k, tools))
+                if kind == 'path':
+                    self.assertIn(arg, h.PATH_CLASSES, k)            # a class the hook cannot check never fires
+                elif kind == 'command':
+                    re.compile(arg)
+        self.assertEqual(sorted(ar.HEADS), sorted(k for k in ar.TOPICS if ar.by_hook(k)))
+        self.assertEqual(sorted(k for k in ar.TOPICS if ar.by_hook(k)),
+                         ['commit', 'knowledge', 'plan', 'proc', 'recheck', 'refused'])
+        # the brief names a topic in its one line, or says its words elsewhere (knowledge: the recording step);
+        # R1853: `ab post` prints ask / split on every runtime, so the brief does not name them; R2183: recheck
+        # is for few changes, so it costs no words in every brief (the hook gives it at the commit)
+        self.assertEqual([k for k in ar.TOPICS if not ar.RULES[k]['pointer']],
+                         ['recheck', 'ask', 'split', 'knowledge'])
+        self.assertEqual([k for k, r in ar.RULES.items() if r['pointer']],
+                         ['plan', 'proc', 'refused', 'commit'])
+        self.assertEqual({k for k, *_ in ar.hook_triggers()}, set(ar.HEADS))
+
+    def test_a_trigger_line_that_is_not_understood_is_an_error(self):
+        for bad in ('PostToolUse Bash', 'SomeEvent Bash command x', 'PostToolUse Bash wish x', 'ab-post',
+                    'ab-reflect', 'ab-reflect page'):
+            with self.assertRaises(ValueError):
+                ar.parse_trigger(bad)
+
+    def test_a_new_folder_is_a_new_topic(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, 'deploy'))
+            os.makedirs(os.path.join(d, '__pycache__'))
+            with open(os.path.join(d, 'deploy', 'RULE.md'), 'w', encoding='utf-8') as fh:
+                fh.write('---\norder: 5\nbrief: you deploy\nwhen: After a deploy.\nhead: You deployed\n'
+                         'trigger:\n  - PostToolUse Bash command \\bdeploy\\b\n---\nCheck {plan}.\nTwice.\n')
+            rules = ar.load(d)
+            self.assertEqual(list(rules), ['deploy'])
+            self.assertEqual(rules['deploy']['triggers'], [('PostToolUse', ('Bash',), 'command', r'\bdeploy\b')])
+            self.assertEqual(rules['deploy']['body'], 'Check {plan}.\nTwice.')
+
+    def test_a_skill_in_the_wrong_kind_folder_is_an_error(self):
+        # R4844: start only in principle/, button only in manual/, the rest in jit/; a misplaced one is refused
+        start = '---\norder: 5\nbrief: b\nstale_if: never, this is a test skill only\npart: step\ntrigger: start\n---\nx\n'
+        button = ('---\norder: 6\nbrief: Deploy it\nbutton: Deploy\nstale_if: never, a test skill\n'
+                  'trigger: button\n---\nDeploy {plan}{if wiki} and its wiki{end}.\n')
+        hook = ('---\norder: 7\nbrief: b\nwhen: w\nhead: h\nstale_if: never, a test skill\n'
+                'trigger:\n  - PostToolUse Bash command x\n---\nx\n')
+        for text, good in ((start, 'principle'), (button, 'playbooks'), (hook, 'jit')):
+            for kind in ar.KINDS:
+                with tempfile.TemporaryDirectory() as d:
+                    os.makedirs(os.path.join(d, kind, 't'))
+                    with open(os.path.join(d, kind, 't', 'RULE.md'), 'w', encoding='utf-8') as fh:
+                        fh.write(text)
+                    if kind == good:
+                        self.assertEqual(ar.load(d)['t']['kind'], good)
+                    else:
+                        with self.assertRaises(ValueError, msg=(good, kind)):
+                            ar.load(d)
+        with tempfile.TemporaryDirectory() as d:      # a manual skill needs its label; default: only on / off
+            for bad in (button.replace('button: Deploy\n', ''), button.replace('trigger: button', 'trigger:\n  - button\n  - start'),
+                        button.replace('order: 6\n', 'order: 6\ndefault: maybe\n'), hook.replace('order: 7\n', 'order: 7\nbutton: X\n'),
+                        # R4893: page: is a file in the plan folder, and only a manual skill has one
+                        button.replace('order: 6\n', 'order: 6\npage: ../x.md\n'), hook.replace('order: 7\n', 'order: 7\npage: x.md\n'),
+                        hook.replace('order: 7\n', 'order: 7\ninput: Topic\n')):   # R5103: input: is a playbook's
+                os.makedirs(os.path.join(d, 'playbooks', 't'), exist_ok=True)
+                with open(os.path.join(d, 'playbooks', 't', 'RULE.md'), 'w', encoding='utf-8') as fh:
+                    fh.write(bad)
+                with self.assertRaises(ValueError, msg=bad):
+                    ar.load(d)
+
+    def test_manual_skills_of_a_family(self):
+        # R4844: the package's on by default, the default-off ones only when the policy names them, a family's own
+        self.assertEqual(list(ar.manual_of(None)), ['reflect'])
+        self.assertEqual(list(ar.manual_of(None, ['wiki'])), ['reflect', 'wiki'])
+        self.assertEqual((ar.RULES['wiki']['page'], ar.RULES['reflect']['page']), ('wiki.md', ''))   # R4893
+        self.assertNotIn('reflect', ar.TOPICS)
+        with tempfile.TemporaryDirectory() as d:      # R4979: the folder is playbooks/ now
+            fam = os.path.join(d, 'pfam')
+            os.makedirs(os.path.join(fam, 'skills', 'playbooks', 'ship'))
+            with open(os.path.join(fam, 'skills', 'playbooks', 'ship', 'RULE.md'), 'w', encoding='utf-8') as fh:
+                fh.write('---\norder: 900\nbrief: Ship it\nbutton: Ship\nstale_if: never, a test skill\n'
+                         'trigger: button\n---\nShip {plan}.\n')
+            self.assertEqual(list(ar.manual_of(fam)), ['reflect', 'ship'])
+            self.assertEqual(ar.manual_of(fam)['ship']['kind'], 'playbooks')
+        with tempfile.TemporaryDirectory() as d:      # the old folder name manual/ is still read as playbooks/
+            fam = os.path.join(d, 'fam')
+            os.makedirs(os.path.join(fam, 'skills', 'manual', 'deploy'))
+            with open(os.path.join(fam, 'skills', 'manual', 'deploy', 'RULE.md'), 'w', encoding='utf-8') as fh:
+                fh.write('---\norder: 900\nbrief: Deploy it\nbutton: Deploy\nstale_if: never, a test skill\n'
+                         'trigger: button\n---\nDeploy {plan}.\n')
+            self.assertEqual(list(ar.manual_of(fam)), ['reflect', 'deploy'])
+            self.assertEqual(ar.manual_of(fam)['deploy']['families'], ('fam',))
+            self.assertEqual(list(ar.manual_of(os.path.join(d, 'other'))), ['reflect'])
+            with open(os.path.join(fam, 'skills', 'manual', 'deploy', 'RULE.md'), 'a', encoding='utf-8') as fh:
+                pass
+            os.replace(os.path.join(fam, 'skills', 'manual', 'deploy', 'RULE.md'),
+                       os.path.join(fam, 'skills', 'manual', 'deploy', 'x'))
+            with open(os.path.join(fam, 'skills', 'manual', 'deploy', 'RULE.md'), 'w', encoding='utf-8') as fh:
+                fh.write('---\norder: 900\nbrief: Deploy it\nbutton: Deploy\ndefault: off\nstale_if: never, a test\n'
+                         'trigger: button\n---\nDeploy {plan}.\n')
+            with self.assertRaises(ValueError):        # `default:` is the package's only
+                ar.rules_of(fam)
+
+    def test_the_brief_names_exactly_the_pointer_topics(self):
+        for k, brief in ar.TOPICS.items():
+            self.assertEqual(f'`{k}` ({brief})' in ar.pointer(), ar.RULES[k]['pointer'])
+
+
+def run_cli(*argv):
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        rc = cli.main(list(argv))
+    return rc, out.getvalue(), err.getvalue()
+
+
+DEPLOY = 'order: 5\nbrief: you deploy\nwhen: After a deploy.\nhead: You deployed\n'
+
+
+def family_skill(family_dir, topic, front, body='Check {plan}.',
+                 trigger='trigger:\n  - PostToolUse Bash command \\bdeploy\\b\n'):
+    """R3438: a skill of this plan family only, in its own folder (<family dir>/skills/<topic>/RULE.md)."""
+    d = os.path.join(family_dir, 'skills', topic)
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, 'RULE.md'), 'w', encoding='utf-8') as fh:
+        fh.write(f'---\n{front}{trigger}---\n{body}\n')
+
+
+class FamilyScope(unittest.TestCase):
+    """R2047 -> R3438: the skills in the package are for every family; a family's own skills live in its folder
+    (<family dir>/skills/) and are for it only. One function decides (ar.applies); the hook, `ab post` / `ab done`,
+    the brief's pointer line, the Reflect card and `ab rules` ask it, with the family given as its folder."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.fam = os.path.join(self.tmp.name, 'plans', 'fam')
+        self.other = os.path.join(self.tmp.name, 'plans', 'other')
+        self.state = os.path.join(self.tmp.name, 'state')
+        self.n = 0
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def hook(self, family_dir, event='PostToolUse', tool='Bash', **ti):
+        self.n += 1
+        env = {'AB_FAMILY_DIR': family_dir, 'AB_PLAN_DIR': family_dir, 'AB_INSTANCE': f'f{self.n}'}
+        return h.decide({'tool_name': tool, 'tool_input': ti, 'hook_event_name': event}, env, self.state)
+
+    def rule(self, front):
+        d = os.path.join(self.tmp.name, f'rules{self.n}')
+        self.n += 1
+        os.makedirs(os.path.join(d, 'deploy'))
+        with open(os.path.join(d, 'deploy', 'RULE.md'), 'w', encoding='utf-8') as fh:
+            fh.write(f'---\norder: 5\nbrief: you deploy\nwhen: After a deploy.\nhead: You deployed\n{front}'
+                     'trigger:\n  - PostToolUse Bash command \\bdeploy\\b\n---\nCheck {plan}.\n')
+        return ar.load(d)
+
+    def test_the_families_key_is_refused(self):
+        # R3438: where a skill sits is its scope; the key is gone, in the package and in a family's folder
+        self.assertIsNone(self.rule('')['deploy']['families'])
+        self.assertTrue(ar.applies('deploy', None, self.rule('')))       # the package's: every family
+        for bad in ('families: [fam]\n', 'families:\n  - fam\n', 'families:\n', 'family: [fam]\n', 'scope: fam\n'):
+            with self.assertRaises(ValueError, msg=bad):
+                self.rule(bad)
+        family_skill(self.fam, 'deploy', DEPLOY + 'families: [fam]\n')
+        with self.assertRaises(ValueError):
+            ar.rules_of(self.fam)
+
+    def test_no_shipped_topic_is_narrowed(self):
+        # R3438 (R3436): the package is for every family: no skill in it is narrowed and no RULE.md in it names a
+        # family (each family's project must stand without ab; a family's own skills live in its plan folder)
+        self.assertEqual([k for k, r in ar.RULES.items() if r['families'] is not None], [])
+        root = os.path.dirname(ar.__file__)
+        for _k, n, p in ar._rule_files(root):
+            if os.path.isfile(p):
+                with open(p, encoding='utf-8') as fh:
+                    self.assertNotRegex(fh.read(), r'(?m)^families:', n)
+
+    def test_a_family_skill_is_for_that_family_only(self):
+        family_skill(self.fam, 'deploy', DEPLOY)
+        rs = ar.rules_of(self.fam)
+        self.assertEqual(rs['deploy']['families'], ('fam',))
+        self.assertLessEqual(set(ar.RULES), set(rs))
+        self.assertTrue(ar.applies('deploy', self.fam))
+        self.assertTrue(ar.applies('deploy', self.fam + os.sep))
+        self.assertIn('deploy', ar.topics_of(self.fam))
+        for fam in (self.other, 'fam', None):      # another family, a bare name, the family unknown
+            self.assertNotIn('deploy', ar.rules_of(fam))
+            self.assertFalse(ar.applies('deploy', fam))
+        self.assertIs(ar.rules_of(self.other), ar.RULES)
+        self.assertNotIn('deploy', ar.TOPICS)
+        family_skill(self.other, 'proc', DEPLOY)    # named like a skill of the package: which one would count?
+        with self.assertRaises(ValueError):
+            ar.rules_of(self.other)
+        third = os.path.join(self.tmp.name, 'plans', 'third')
+        family_skill(third, 'daemon-x', 'order: 5\nbrief: b\nwhen: w\n', body='x', trigger='trigger: daemon wake\n')
+        with self.assertRaises(ValueError):         # the sender, not a family, decides what is sent
+            ar.rules_of(third)
+
+    def test_each_trigger_needs_one_paragraph_per_line(self):
+        # R6087: `each: trigger` gives the paragraph of the matched line only; the counts must agree
+        two = 'trigger:\n  - PreToolUse Bash command \\bdeploy\\b\n  - PreToolUse Bash command \\bship\\b\n'
+        family_skill(self.fam, 'deploy', DEPLOY + 'each: trigger\n', body='One.\n\nTwo.', trigger=two)
+        r = ar.rules_of(self.fam)['deploy']
+        self.assertEqual(r['blocks'], ['One.', 'Two.'])
+        self.assertEqual(ar.text('deploy', family=self.fam, part=1), 'Two.')
+        family_skill(self.fam, 'deploy', DEPLOY + 'each: trigger\n', body='Only one.', trigger=two)
+        with self.assertRaises(ValueError):
+            ar.rules_of(self.fam)
+
+    def test_reflect_card_skills_are_added_only_for_their_families(self):
+        # R3081/R3438: a family's own direction of reflection is a skill in its folder (`trigger: ab-reflect card`)
+        self.assertEqual(ar.reflect_text(self.fam), '')                 # the package has none
+        for name, order in (('b', 2), ('a', 9)):
+            family_skill(self.fam, name, f'order: {order}\nbrief: you reflect\nwhen: In the Reflect card.\n',
+                         body=f'Look at {name}.\nTwice.', trigger='trigger:\n  - ab-reflect card\n')
+        self.assertEqual(ar.reflect_text(self.fam), 'Look at b. Twice. Look at a. Twice. ')   # in `order`
+        for fam in (self.other, 'fam', None):
+            self.assertEqual(ar.reflect_text(fam), '')
+
+    def test_family_name_is_the_family_folder(self):
+        self.assertEqual(ar.family_of({'AB_FAMILY_DIR': self.fam + os.sep}), 'fam')
+        self.assertEqual(ar.family_of({'AB_BOARD': os.path.join(self.other, '_board')}), 'other')
+        self.assertEqual(ar.family_of({'AB_FAMILY_DIR': self.fam}, os.path.join(self.other, '_board')), 'other')
+        self.assertIsNone(ar.family_of({}))
+        self.assertEqual(ar.family_dir_of({'AB_FAMILY_DIR': self.fam + os.sep}), os.path.normpath(self.fam))
+        self.assertEqual(ar.family_dir_of({}, os.path.join(self.other, '_board')), os.path.normpath(self.other))
+        self.assertIsNone(ar.family_dir_of({}))
+        self.assertEqual((ar.family_name(self.fam), ar.family_name('fam'), ar.family_name(None)), ('fam', 'fam', None))
+
+    def test_hook_gives_a_family_skill_only_in_its_family(self):
+        family_skill(self.fam, 'deploy', DEPLOY)
+        family_skill(self.fam, 'hold', 'order: 6\nbrief: you ship\nwhen: Before a ship.\nhead: You ship\n',
+                     body='Wait.', trigger='trigger:\n  - PreToolUse Bash command \\bship\\b\n')
+        out = self.hook(self.fam, command='./deploy now')['hookSpecificOutput']['additionalContext']
+        self.assertIn('You deployed (shown once):\nCheck ', out)
+        self.assertIsNone(self.hook(self.other, command='./deploy now'))
+        self.assertIn('You ship (shown once):\nWait.', self.hook(self.fam, 'PreToolUse', command='ship it')
+                      ['hookSpecificOutput']['additionalContext'])
+        self.assertIsNone(self.hook(self.other, 'PreToolUse', command='ship it'))
+        commit = {'command': 'git -C /wt commit -m "R1: x"'}       # the package's topics are given all the same
+        self.assertIn(ar.COMMIT_RULE, self.hook(self.fam, **commit)['hookSpecificOutput']['additionalContext'])
+
+    def test_brief_names_a_family_skill_only_in_its_family(self):
+        family_skill(self.fam, 'deploy', DEPLOY)
+        pol, cmds = {'require_approval': ['irreversible']}, {'ab': 'ab', 'handoff': 'hb'}
+        self.assertIn('`deploy` (you deploy)', ar.pointer(family=self.fam))
+        self.assertIn('`plan` (', ar.pointer(family=self.fam))
+        self.assertEqual(ar.pointer(family=self.other), ar.pointer())
+        for hand in (False, True):
+            self.assertIn('`deploy` (', briefs.start_brief(pol, cmds, [], self.fam, 'w', '/b', '/plan', hand))
+            self.assertNotIn('`deploy` (', briefs.start_brief(pol, cmds, [], self.other, 'w', '/b', '/plan', hand))
+        self.assertIn('`deploy` (', briefs.peer_brief(pol, cmds, [], self.fam, 'w', '/b', '/plan'))
+        # the folder or the name: the brief says the same (`{family}` is the name)
+        self.assertEqual(briefs.peer_brief(pol, cmds, [], self.other, 'w', '/b', '/plan'),
+                         briefs.peer_brief(pol, cmds, [], 'other', 'w', '/b', '/plan'))
+
+    def test_ab_rules_lists_and_prints_a_family_skill_with_its_scope(self):
+        family_skill(self.fam, 'deploy', DEPLOY)
+        with mock.patch.dict(os.environ, {'AB_FAMILY_DIR': self.fam}):
+            rc, out, _ = run_cli('rules', 'deploy', 'plan')
+            self.assertEqual(rc, 0)
+            self.assertTrue(out.startswith('[`deploy` is for only plan family fam, from '), out[:200])
+            self.assertIn('Check ', out)
+            self.assertEqual(out.count('[`'), 1)                     # `plan` (every family) has no note
+            self.assertIn('deploy: you deploy [only plan family fam]', run_cli('rules')[1])
+        with mock.patch.dict(os.environ, {'AB_FAMILY_DIR': self.other}):
+            self.assertEqual(run_cli('rules', 'deploy')[0], 2)
+            self.assertNotIn('deploy', run_cli('rules')[1])
+
+    def test_a_topic_without_families_reads_the_same_in_every_family(self):
+        self.assertEqual(ar.pointer(family='fam'), ar.pointer())
+        self.assertEqual(ar.pointer(), briefs.ACTION_POINTER)
+        self.assertEqual(ar.hook_triggers('fam', scoped=True), ar.hook_triggers())
+        bg = {'command': 'python serve.py', 'run_in_background': True}
+        want = h.decide({'tool_name': 'Bash', 'tool_input': bg, 'hook_event_name': 'PostToolUse'},
+                        {'AB_PLAN_DIR': self.fam, 'AB_INSTANCE': 'nofam'}, self.state)      # no family known
+        self.assertEqual(self.hook(self.fam, **bg), want)
+        pol, cmds = {}, {'ab': 'ab', 'handoff': 'hb'}
+        self.assertEqual(briefs.peer_brief(pol, cmds, [], 'fam', 'w', '/b', '/plan').replace('`fam`', '`other`'),
+                         briefs.peer_brief(pol, cmds, [], 'other', 'w', '/b', '/plan'))
+        with mock.patch.dict(os.environ, {'AB_FAMILY_DIR': self.fam}):
+            for topic in (t for t in ar.TOPICS if ar.RULES[t]['families'] is None):
+                self.assertEqual(run_cli('rules', topic, '--plan-dir', '/plan')[1].rstrip('\n'),
+                                 ar.text(topic, '/plan', os.environ.get('AB_PLAN_LINT') or None))
+
+
+class StartSkills(unittest.TestCase):
+    """R2049: the start brief is the skills with `trigger: start` and nothing else (the texts word for word:
+    tests/test_brief_baseline.py)."""
+    POL, CMDS = {'require_approval': ['irreversible']}, {'ab': 'ab', 'handoff': 'hb'}
+
+    def skill(self, front='part: step\n', body='Say {workload}.', trigger='trigger: start\n'):
+        d = tempfile.mkdtemp(dir=self.tmp.name)
+        os.makedirs(os.path.join(d, 'start-x'))
+        with open(os.path.join(d, 'start-x', 'RULE.md'), 'w', encoding='utf-8') as fh:
+            fh.write(f'---\norder: 5\nbrief: a piece\n{front}{trigger}---\n{body}\n')
+        return ar.load(d)['start-x']
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        cfg = os.path.join(self.tmp.name, 'config.toml')        # not this machine's principles and ask list
+        open(cfg, 'w').close()
+        self.cfg = mock.patch.dict(os.environ, {'AB_USER_CONFIG': cfg})
+        self.cfg.start()
+
+    def tearDown(self):
+        self.cfg.stop()
+        self.tmp.cleanup()
+
+    def test_a_start_skill_that_asks_or_names_something_unknown_is_an_error(self):
+        r = self.skill('part: step\nif:\n  - no handoff\n  - modify yes|none\n',
+                       'Say {workload}{if plan} in {plan}{end}.')
+        self.assertTrue(r['start'])
+        self.assertEqual(r['if'], (('handoff', False), ('modify', ('yes', 'none'))))
+        for front, body in (('part: step\nif:\n  - sunny\n', 'x'),             # not a fact
+                            ('part: step\nif:\n  - not handoff\n', 'x'),
+                            ('part: step\n', 'Say {wrkload}.'),               # not a value
+                            ('part: step\n', 'Say {if sunny}x{end}.'),
+                            ('part: step\n', 'Say {if plan}x.'),              # not closed
+                            ('part: footer\n', 'x'), ('', 'x')):              # not a part, none
+            with self.assertRaises(ValueError, msg=(front, body)):
+                self.skill(front, body)
+        with self.assertRaises(ValueError):                                   # `start` stands alone
+            self.skill(trigger='trigger:\n  - start\n  - ab-post part\n')
+        d = tempfile.mkdtemp(dir=self.tmp.name)                               # `if:` / `part:` on a moment's skill
+        os.makedirs(os.path.join(d, 'deploy'))
+        with open(os.path.join(d, 'deploy', 'RULE.md'), 'w', encoding='utf-8') as fh:
+            fh.write('---\norder: 5\nbrief: b\nwhen: w\nhead: h\npart: step\n'
+                     'trigger:\n  - PostToolUse Bash command x\n---\nText.\n')
+        with self.assertRaises(ValueError):
+            ar.load(d)
+
+    def test_a_sent_skill_is_checked_like_a_start_skill_and_cannot_be_narrowed(self):
+        # R2084: a message of the daemon / a hook: same body rules; no families (a rotation without its text)
+        def sent(front='when: w\n', body='Say {workload}{if plan} in {plan}{end}.', trigger='trigger: daemon wake\n'):
+            return self.skill(front, body, trigger=trigger)
+        r = sent()
+        self.assertTrue(r['sent'] and not r['start'])
+        self.assertEqual(r['triggers'], [('daemon', (), 'wake', '')])
+        self.assertEqual(sent(trigger='trigger:\n  - daemon rotate\n  - hook x\n')['triggers'],
+                         [('daemon', (), 'rotate', ''), ('hook', (), 'x', '')])
+        for kw in ({'body': 'Say {wrkload}.'}, {'body': 'Say {if sunny}x{end}.'}, {'front': ''},
+                   {'front': 'when: w\nfamilies: [a]\n'}, {'front': 'when: w\npart: step\n'},
+                   {'front': 'when: w\nif:\n  - plan\n'}, {'trigger': 'trigger:\n  - daemon wake\n  - ab-post part\n'},
+                   {'trigger': 'trigger: daemon\n'}):
+            with self.assertRaises(ValueError, msg=kw):
+                sent(**kw)
+
+    def test_conditions(self):
+        conds = [ar.parse_cond(c) for c in ('preclaim', 'no handoff', 'modify yes|none')]
+        self.assertTrue(ar.holds(conds, {'preclaim': True, 'modify': 'none'}))       # a fact not given = no
+        self.assertFalse(ar.holds(conds, {'preclaim': True, 'modify': 'no'}))
+        self.assertFalse(ar.holds(conds, {'preclaim': True, 'modify': 'yes', 'handoff': True}))
+        self.assertFalse(ar.holds(conds, {'modify': 'yes'}))
+
+    def test_a_value_is_filled_in_once_and_an_items_text_is_never_read_as_one(self):
+        item = ['id: R1', '---', 'Text with {plan}, {ab} and {if plan}x{end} in it.']
+        b = briefs.start_brief(self.POL, self.CMDS, [], 'fam', 'w', '/b', '/plan', False,
+                               preclaim={'id': 'R1', 'lines': item, 'hints': []})
+        self.assertIn('\n'.join(item) + '\n\n## Handing in the result\n', b)    # R6802: start-fields comes last
+        self.assertNotIn('{', b.split('## Your item')[0])                     # every value was given
+        self.assertNotIn('{', b.split('## Handing in the result')[1])
+
+    def test_the_brief_is_the_start_skills_in_order(self):
+        wt = {'info': {'repo': '/r', 'path': '/r-wt', 'branch': 'b', 'base': 'master'}, 'merge_queue': True,
+              'fix': 'R7'}
+        b = briefs.start_brief(self.POL, self.CMDS, ['Set up.'], 'fam', 'w', '/b', '/plan', False, worktree=wt,
+                               preclaim={'id': 'R1', 'lines': ['id: R1', 'modify: yes (…)'],
+                                         'hints': [('a.md', 't')]})
+        facts, values = briefs._start(self.POL, self.CMDS, ['Set up.'], 'fam', 'w', '/b', '/plan', modify='yes',
+                                      preclaim={'id': 'R1', 'lines': ['id: R1', 'modify: yes (…)'],
+                                                'hints': [('a.md', 't')]}, answer=None, worktree=wt)
+        self.assertLessEqual(set(facts), set(ar.FACTS))
+        self.assertLessEqual(set(values), set(ar.VALUES))
+        used = [k for k in ar.START if ar.holds(ar.RULES[k]['if'], facts)]
+        self.assertEqual(used, ['start-head', 'start-setup', 'start-claim', 'start-split',
+                                'start-code', 'start-sort-change', 'start-done', 'start-live', 'start-answer',
+                                'start-skills',
+                                'start-end-turn', 'start-headless', 'start-item', 'start-item-knowledge',
+                                'start-worktree', 'start-worktree-fix', 'start-fields'])
+        at = 0
+        for k in used:                                   # each one's text, one after the other, nothing between
+            for t in ar.render(k, facts, values):
+                self.assertIn(t, b[at:], k)
+                at = b.index(t, at) + len(t)
+                self.assertLessEqual(len(b[at:]) - len(b[at:].lstrip('\n')), 2)
+        self.assertEqual(at, len(b))
+        left = b
+        for k in used:
+            for t in ar.render(k, facts, values):
+                left = left.replace(t, '', 1)
+        self.assertEqual(left.replace('\n', '').replace('. ', ''), '12345678910')   # only the step numbers
+
+    def test_a_familys_own_start_skill_is_in_its_brief_only(self):
+        # R3438: a start skill in <family dir>/skills/ is a piece of that family's brief, nobody else's
+        fam, other = (os.path.join(self.tmp.name, 'plans', n) for n in ('fam', 'other'))
+        family_skill(fam, 'start-zz', 'order: 999\nbrief: a piece\npart: step\n', body='Say {family} things.',
+                     trigger='trigger: start\n')
+        self.assertIn('Say fam things.', briefs.start_brief(self.POL, self.CMDS, [], fam, 'w', '/b', None, False))
+        self.assertIn('Say fam things.', briefs.peer_brief(self.POL, self.CMDS, [], fam, 'w', '/b', None))
+        self.assertNotIn('Say fam', briefs.start_brief(self.POL, self.CMDS, [], other, 'w', '/b', None, False))
+
+    def test_ab_rules_is_for_a_moments_skill_not_a_start_skill(self):
+        rc, out, err = run_cli('rules', 'start-head')               # `ab rules` is for a moment's skill
+        self.assertEqual(rc, 2)
+        self.assertNotIn('start-', run_cli('rules')[1])
+
+
+ASK_DEP = 'post every task that needs this answer with `--after'      # R242, in ask/RULE.md
+SPLIT = 'Independent parts go out together as siblings (R2642)'         # R585, in split/RULE.md
+
+
+class RulesCommandAndBrief(unittest.TestCase):
+    def setUp(self):    # R3438: not the family of the shell the tests run in (its own skills would be topics)
+        env = mock.patch.dict(os.environ, {k: v for k, v in os.environ.items()
+                                           if k not in ('AB_FAMILY_DIR', 'AB_BOARD')}, clear=True)
+        env.start()
+        self.addCleanup(env.stop)
+
+    def run_cli(self, *argv):
+        return run_cli(*argv)
+
+    def line_of(self, topic, case):
+        """The line of an `ab-post` topic's RULE.md for one case, without that case's `{if …}` and `{end}`."""
+        line, = [ln for ln in ar.RULES[topic]['body'].split('\n') if ln.startswith(f'{{if {case}}}')]
+        head, _, rest = line[len(f'{{if {case}}}'):].partition('{end}')
+        return head + rest
+
+    def test_ab_rules_prints_every_topic(self):
+        # the way to the rules for a runtime without hooks
+        rc, out, _ = self.run_cli('rules')
+        self.assertEqual(rc, 0)
+        self.assertEqual([ln.split(':')[0] for ln in out.splitlines()], list(ar.TOPICS))
+        for topic, want in (('plan', '-- task_plan.md'), ('proc', ar.PROC_RULE), ('refused', ar.UNBLOCK_RULE),
+                            ('commit', ar.COMMIT_RULE), ('commit', ar.TEST_RULE), ('ask', ASK_DEP)):
+            rc, out, _ = self.run_cli('--board', '/nowhere', '--as', 'fam', 'rules', topic, '--plan-dir', '/plan')
+            self.assertEqual(rc, 0)
+            self.assertIn(want, out)
+        self.assertIn('git -C /plan commit', self.run_cli('rules', 'plan', '--plan-dir', '/plan')[1])
+        rc, _, err = self.run_cli('rules', 'nope')
+        self.assertEqual(rc, 2)
+        self.assertIn('topics: plan, proc, refused, commit, recheck, ask, split, knowledge', err)
+        # R1252: the knowledge writing rules are a topic too; `ab plan knowledge rules` prints the same text
+        from brickyard import knowledge as kn
+        self.assertEqual(self.run_cli('rules', 'knowledge', '--plan-dir', '/plan')[1].strip(),
+                         kn.write_rules('/plan', os.environ.get('AB_PLAN_LINT') or None))
+        self.assertIn(SPLIT, self.run_cli('rules', 'split')[1])          # R585
+
+    def test_brief_names_every_topic_and_no_longer_carries_the_texts(self):
+        pol, cmds = {'require_approval': ['irreversible']}, {'ab': 'ab', 'handoff': 'hb'}
+        for b in (briefs.peer_brief(pol, cmds, [], 'fam', 'fam', '/b', '/plan'),
+                  briefs.start_brief(pol, cmds, [], 'fam', 'fam', '/b', '/plan', False),
+                  briefs.start_brief(pol, cmds, [], 'fam', 'fam', '/b', '/plan', True)):
+            self.assertIn('`ab rules <topic>`', b)
+            for topic in ar.TOPICS:
+                self.assertEqual(f'`{topic}` (' in b, ar.RULES[topic]['pointer'], topic)
+            for gone in (ar.PROC_RULE, ar.UNBLOCK_RULE, ar.COMMIT_RULE, ar.TEST_RULE, ASK_DEP,
+                         'do not rewrite task_plan.md', 'SKILL.md', 'none for a free-text question'):
+                self.assertNotIn(gone, b)
+
+    def test_worktree_note_keeps_where_to_work_and_drops_the_queue_details(self):
+        info = {'repo': '/code/repo', 'path': '/code/repo-wt-1', 'branch': 'fam/1', 'base': 'master'}
+        n = worktrees.brief_note(info, merge_queue=True)
+        for keep in ('/code/repo-wt-1', 'Make every code change and commit there, never in /code/repo',
+                     'Do not merge'):
+            self.assertIn(keep, n)
+        for gone in ('ff-only', 'restart:daemon', 'rebases', 'never run the full suite'):    # R6275 (#10)
+            self.assertNotIn(gone, n)
+            self.assertIn(gone, ar.text('commit'))
+
+    def test_post_to_user_prints_how_to_go_on(self):
+        with tempfile.TemporaryDirectory() as d:
+            bdir = os.path.join(d, '_board')
+            base = ['--board', bdir, '--as', 'fam', '--instance', 'i1']
+            self.run_cli(*base, 'init')
+            ask = ('post', '--to', 'user', '--title', 'which one?', '--option', 'A|one|cheap', '--option',
+                   'B|two|fast', '--recommend', 'A')
+            # R5556 (R5567 A): a card whose options are alternatives is posted at the first call, also as the
+            # first question of its instance (R5442 refused that one once, whatever it said)
+            rc, out, err = self.run_cli(*base, *ask)
+            qid = out.strip()
+            self.assertTrue(qid)
+            self.assertEqual(rc, 0)
+            for want in (f'--after {qid}', f'--on after:{qid}`','--on user', 'end your turn'):
+                self.assertIn(want, err)
+            self.assertNotIn('has no --option', err)
+            # R2187: what is printed is a line of ask/RULE.md (the page shows the same file), nothing of cli.py's
+            # R7652: a plain card's question carries `{if grant}` (Allow changes), not `{if discuss}`
+            import re
+            line = re.sub(r'\{if discuss\}.*?\{end\}', '', self.line_of('ask', 'question'))
+            line = re.sub(r'\{if grant\}(.*?)\{end\}', lambda m: m.group(1), line)
+            self.assertIn('ticking Allow changes', line)
+            self.assertEqual(err.strip(), 'ab: ' + line[:line.index('{if no-option}')].replace('{new-id}', qid))
+            self.assertNotIn('Discuss only', err)
+            rc, out, err = self.run_cli(*base, 'post', '--to', 'user', '--title', 'what name?')
+            self.assertIn('has no --option', err)
+            self.assertIn('--recommend KEY', err)
+            self.assertEqual(err.strip(), 'ab: ' + line.replace('{if no-option}', '').replace('{end}', '')
+                             .replace('{new-id}', out.strip()))
+            # R5556: an option that names another option of the card as something to do on top is not posted;
+            # the reason is the `{if gate}` line of ask/RULE.md, naming the option and the words found. The same
+            # options again are posted (it may not be a bundle); other bundled options are checked afresh
+            bundle = ('post', '--to', 'user', '--title', 'which one?', '--option', 'A|one|cheap', '--option',
+                      'B|A 全部，加上 two|fast')
+            rc, out, err = self.run_cli(*base, *bundle)
+            self.assertNotEqual(rc, 0)
+            self.assertEqual(out.strip(), '')
+            self.assertEqual(err.strip(), 'ab: ' + self.line_of('ask', 'gate').replace('{bundled}', 'B ("A 全部")'))
+            for want in ('one card asks one question', 'never "A plus something else"', 'a card each',
+                         'send the same command again'):
+                self.assertIn(want, err)
+            rc, out, err = self.run_cli(*base, *bundle)
+            self.assertEqual(rc, 0)
+            self.assertIn(f'--after {out.strip()}', err)
+            again = bundle[:-1] + ('B|same as A, plus two|fast',)
+            self.assertNotEqual(self.run_cli(*base, *again)[0], 0)
+            self.assertEqual(self.run_cli(*base, *again)[0], 0)
+            # a card with a --type has a shape of its own: never held back
+            other = ['--board', bdir, '--as', 'fam', '--instance', 'i2']
+            rc, out, err = self.run_cli(*other, 'post', '--to', 'user', '--type', 'unblock', '--title', 'rm it',
+                                        '--option', 'A|one', '--option', 'B|A 和 C 都做', '--option', 'C|three')
+            self.assertEqual(rc, 0)
+            self.assertIn('--on children` on the item you hold', err)
+            self.assertIn('do not retry', err)
+            self.assertEqual(err.strip(), 'ab: ' + self.line_of('ask', 'unblock').replace('{new-id}', out.strip()))
+            rc, out, err = self.run_cli(*base, 'post', '--to', 'user', '--kind', 'notice', '--title', 'fyi')
+            self.assertEqual(err, '')
+
+    def test_post_of_a_part_prints_the_split_rules(self):
+        # R585: the brief keeps one sentence on splitting; the rest arrives when a part is posted
+        with tempfile.TemporaryDirectory() as d:
+            base = ['--board', os.path.join(d, '_board'), '--as', 'fam', '--instance', 'i1']
+            self.run_cli(*base, 'init')
+            rc, out, err = self.run_cli(*base, 'post', '--to', 'fam', '--title', 'the task')
+            task = out.strip()
+            self.assertEqual(err, '')                         # holds nothing: no reminder
+            self.run_cli(*base, 'claim', task)
+            rc, out, err = self.run_cli(*base, 'post', '--to', 'other', '--title', 'a fix it needs')
+            self.assertIn(f'{out.strip()} has no --parent, and you hold {task}', err)
+            rc, out, err = self.run_cli(*base, 'post', '--to', 'fam', '--parent', task, '--title', 'part one')
+            self.assertEqual(rc, 0)
+            self.assertIn(f'{out.strip()} is a part of {task}', err)
+            self.assertIn(SPLIT, err)
+            self.assertEqual(err.strip(), 'ab: ' + self.line_of('split', 'first-part')    # the file's own line
+                             .replace('{new-id}', out.strip()).replace('{parent-id}', task))
+            rc, out, err = self.run_cli(*base, 'post', '--to', 'fam', '--parent', task, '--title', 'part two')
+            self.assertIn(f'part 2 of {task}', err)
+            self.assertIn(f'ab wait {task} --on children`', err)
+            self.assertNotIn('--settle', err)                 # R601: gone
+            self.assertNotIn(SPLIT, err)
+            q = ('post', '--to', 'user', '--parent', task, '--title', 'q?', '--option', 'A|a|x', '--option', 'B|b|y')
+            rc, out, err = self.run_cli(*base, *q)
+            self.assertEqual(rc, 0)
+            self.assertNotIn('is a part of', err)
+
+
+if __name__ == '__main__':
+    unittest.main()

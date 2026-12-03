@@ -1,0 +1,151 @@
+"""`python -m brickyard.ui`: serve the local console.
+
+Exit codes: 0 ok (Ctrl-C), 2 usage.
+"""
+import argparse
+import json
+import os
+import sys
+import webbrowser
+
+from ..control.common import family_from_plan
+
+
+def _opt(kv):
+    k, sep, v = kv.partition('=')
+    if not sep:
+        raise argparse.ArgumentTypeError(f'want key=value, got {kv!r}')
+    try:
+        return k, json.loads(v)
+    except ValueError:
+        return k, v
+
+
+def _parser():
+    p = argparse.ArgumentParser(prog='python -m brickyard.ui',
+                                description='Local web console over a family: tasks, approvals, sessions, attach.')
+    p.add_argument('--family-dir', help='<project>/.planning/<family> (default: from $AB_PLAN_DIR, else cwd)')
+    p.add_argument('--host', default='127.0.0.1', help='bind address (default 127.0.0.1; anything else exposes '
+                                                       'the board to your network)')
+    p.add_argument('--port', type=int, default=8765)
+    p.add_argument('--runtime', help='attach pane runtime: fake | module:Class | path/to/adapter.py:Class '
+                                     '(default: runtime.adapter in policy.json; none = attach disabled)')
+    p.add_argument('--runtime-opt', action='append', type=_opt, metavar='KEY=VALUE',
+                   help='adapter option (JSON value), overrides policy runtime.options')
+    p.add_argument('--no-attach', action='store_true', help='never load a runtime (attach pane disabled)')
+    p.add_argument('--open', action='store_true', help='open the page in the default browser')
+    p.add_argument('--window', action='store_true',
+                   help='open the page in a window of its own (Edge/Chromium app mode: no tabs, no address bar; '
+                        'else the default browser). With --open or --window, a console that already runs for this '
+                        'family is only opened, not started again')
+    p.add_argument('--launch', action='store_true',
+                   help='one-click entry (what the shortcut runs): start the daemon and the console detached when '
+                        'they are down (as `daemon start`), then open the console in its own window')
+    p.add_argument('--make-shortcut', choices=('startmenu', 'desktop'),
+                   help='Windows: write a shortcut to `pythonw -m brickyard.ui --family-dir <dir> --launch` into '
+                        "the user's Start menu or desktop (writes into the user's profile: only when asked)")
+    p.add_argument('--shortcut-name', default='brickyard', help='shortcut name (default brickyard)')
+    p.add_argument('--icon', help='shortcut icon, path[,index] (default: the python icon)')
+    return p
+
+
+_OPEN_FLAGS = ('--open', '--window', '--launch')   # not kept in console.json: a restart by the daemon must not pop a window
+
+
+def _show(url, window):
+    if window:
+        from .window import open_window
+        return open_window(url)
+    webbrowser.open(url)
+    return 'default browser'
+
+
+def load_runtime_for(fdir, spec=None, opts=None):
+    """-> (runtime or None, why-not or None). Same resolution as the daemon (`--runtime`, else policy.json)."""
+    from ..daemon.cli import make_runtime
+    from ..daemon.policy import load_policy
+    try:
+        pol = load_policy(fdir)
+    except Exception as e:
+        return None, f'policy.json: {e}'
+    if not spec and not (pol.get('runtime') or {}).get('adapter'):
+        return None, None
+    try:
+        return make_runtime(argparse.Namespace(runtime=spec, runtime_opt=opts or []), pol), None
+    except Exception as e:
+        return None, f'runtime could not be loaded: {e}'
+
+
+def main(argv=None):
+    from ..detach import adopt_log
+    adopt_log()   # started detached (R464): stdout/stderr go to the log it was given
+    try:
+        sys.stdout.reconfigure(encoding='utf-8')
+    except Exception:
+        pass
+    argv = sys.argv[1:] if argv is None else list(argv)
+    a = _parser().parse_args(argv)
+    fdir = a.family_dir or (family_from_plan(os.environ['AB_PLAN_DIR'])[0] if os.environ.get('AB_PLAN_DIR')
+                            else os.getcwd())
+    fdir = os.path.abspath(fdir)
+    if not os.path.isdir(fdir):
+        print(f'ui: no such folder {fdir}', file=sys.stderr)
+        return 2
+    if a.make_shortcut:   # R1814
+        from .launch import make_shortcut
+        ok, msg = make_shortcut(fdir, a.make_shortcut, a.shortcut_name, a.icon,
+                                a.port if '--port' in argv else None)
+        print(msg, file=sys.stdout if ok else sys.stderr)
+        return 0 if ok else 1
+    if a.launch:   # R1814: the shortcut's entry
+        from .launch import launch, tell
+        code, lines = launch(fdir, a.port)
+        tell(lines, code != 0)
+        return code
+    if a.open or a.window:   # R1085: the console runs already (e.g. started detached by `daemon start`): just show it
+        from ..daemon.console import find_record, is_running
+        rec = find_record(fdir)
+        if rec and rec.get('url') and is_running(rec):
+            print(f'brickyard console already runs (pid {rec["pid"]}): {rec["url"]}; opened in '
+                  f'{_show(rec["url"], a.window)}', flush=True)
+            return 0
+    rt, why = (None, 'attach disabled (--no-attach)') if a.no_attach else load_runtime_for(fdir, a.runtime, a.runtime_opt)
+    if why:
+        print(f'ui: {why}', file=sys.stderr)
+    from .server import App, make_server
+
+    def sibling(d):   # R1537/R2584: another board family (sibling or a registered family_root), its runtime from families.<name>
+        srt, swhy = (None, 'attach disabled (--no-attach)') if a.no_attach else load_runtime_for(d)
+        return App(d, srt, swhy)
+    try:
+        srv = make_server(fdir, a.host, a.port, rt, why, family_factory=sibling)
+    except OSError as e:   # R7782: the port is taken (most often by the console already running): do not run twice
+        print(f'ui: cannot bind {a.host}:{a.port} ({e}); another console (or program) holds it. '
+              f'Not starting a second one.', file=sys.stderr, flush=True)
+        return 1
+    host, port = srv.server_address[:2]
+    url = f'http://{"127.0.0.1" if host in ("0.0.0.0", "::") else host}:{port}/'
+    print(f'brickyard console for {fdir}\n  {url}\n  runtime: {getattr(rt, "name", None) or "none (attach disabled)"}'
+          f'; Ctrl-C to stop', flush=True)
+    try:   # lets the daemon restart this console when the user approves it (daemon/console.py)
+        from ..daemon.console import keep_modules_fresh, write_record
+        keep_modules_fresh(fdir, write_record(fdir, [x for x in argv if x not in _OPEN_FLAGS], host, port, url))
+    except OSError as e:
+        print(f'ui: could not write _runtime/console.json ({e}); the daemon cannot restart this console', file=sys.stderr)
+    from ..daemon.cli import mark_live      # items waiting on a console restart are live now (board R300)
+    mark_live(fdir, 'console')
+    if a.host not in ('127.0.0.1', 'localhost', '::1'):
+        print('  WARNING: bound beyond loopback; anyone who can reach this port can post and approve.', flush=True)
+    if a.open or a.window:
+        print(f'  opened in {_show(url, a.window)}', flush=True)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        srv.server_close()
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

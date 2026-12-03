@@ -1,0 +1,739 @@
+"""Core protocol tests. Zero tokens: real CLI in subprocesses + fake agents.
+
+Run: python -m unittest discover -s tests -v   (from the repo root)
+"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SRC = os.path.join(os.path.dirname(HERE), 'src')
+sys.path.insert(0, SRC)
+
+from brickyard import identity  # noqa: E402
+from brickyard.board import Board, BoardError, Conflict  # noqa: E402
+from brickyard.inbox import compute  # noqa: E402
+
+FAKE = os.path.join(HERE, 'fake_agent.py')
+
+
+def ab(board, wl, inst, *args, now=None):
+    env = dict(os.environ, PYTHONPATH=SRC)
+    env.pop('AB_CONFIG', None)
+    if now is not None:
+        env['AB_NOW'] = str(now)
+    r = subprocess.run([sys.executable, '-m', 'brickyard', '--board', board, '--as', wl, '--instance', inst] + list(args),
+                       capture_output=True, text=True, encoding='utf-8', env=env, stdin=subprocess.DEVNULL)
+    return r.returncode, (r.stdout + r.stderr).strip()
+
+
+def fake(board, wl, inst, steps, now=None):
+    env = dict(os.environ, PYTHONPATH=SRC)
+    if now is not None:
+        env['AB_NOW'] = str(now)
+    r = subprocess.run([sys.executable, FAKE, '--board', board, '--as', wl, '--instance', inst, '--scenario', '-'],
+                       input=json.dumps({'steps': steps}), capture_output=True, text=True, encoding='utf-8', env=env)
+    return [json.loads(x) for x in r.stdout.splitlines() if x.strip()]
+
+
+class Clock:
+    def __init__(self, t=1_000_000.0):
+        self.t = t
+
+    def __call__(self):
+        return self.t
+
+
+class BoardTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = os.path.join(self.tmp.name, '_board')
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_intent_is_gone(self):
+        """R4035: `--intent` is no option any more, and an old event's `intent` is not read (nor shown)."""
+        code, _ = ab(self.dir, 'user', 'console', 'post', '--to', 'scripts', '--title', 'why x', '--intent', 'ask')
+        self.assertNotEqual(code, 0)
+        b = Board(self.dir)
+        b.post('request', 'x', 'user', 'new one', instance='ui')
+        seq = b.last_seq(b.events())
+        old = {'seq': seq + 1, 't': 1.0, 'op': 'post', 'id': f'R{seq + 1}', 'kind': 'request', 'to': 'x',
+               'from': 'user', 'title': 'old ask', 'intent': 'ask'}       # as written before R4035
+        with open(b.log, 'a', encoding='utf-8', newline='\n') as fh:
+            fh.write(json.dumps(old) + '\n')
+        self.assertNotIn('intent', b.fold()[old['id']])
+        self.assertNotIn('intent:', ab(self.dir, 'x', 'x1', 'show', old['id'])[1])
+
+    def test_cancelled_question_releases_after(self):
+        """R7525 = A: a card --after a question to the user that gets cancelled starts as if it were answered;
+        one --after a cancelled task card still waits, and `ab cancel` lists it."""
+        from brickyard.board import deps_done
+        from brickyard.inbox import compute as _c  # noqa: F401  (inbox's _ready goes through deps_done)
+        _, q = ab(self.dir, 'w', 'w1', 'post', '--to', 'user', '--title', 'which one?')
+        _, task = ab(self.dir, 'w', 'w1', 'post', '--to', 'x', '--title', 'prep')
+        q, task = q.split()[0], task.split()[0]
+        _, a = ab(self.dir, 'w', 'w1', 'post', '--to', 'x', '--title', 'after q', '--after', q)
+        _, c = ab(self.dir, 'w', 'w1', 'post', '--to', 'x', '--title', 'after task', '--after', task)
+        a, c = a.split()[0], c.split()[0]
+        items = Board(self.dir).fold()
+        self.assertFalse(deps_done(items[a], items))
+        code, out = ab(self.dir, 'w', 'w1', 'cancel', q, '--reason', 'not needed')
+        self.assertEqual(code, 0)
+        self.assertNotIn('wait on', out)
+        code, out = ab(self.dir, 'w', 'w1', 'cancel', task, '--reason', 'dropped')
+        self.assertEqual(code, 0)
+        self.assertIn(f'1 open card(s) wait on {task}', out)
+        self.assertIn(c, out)
+        items = Board(self.dir).fold()
+        self.assertTrue(deps_done(items[a], items))
+        self.assertFalse(deps_done(items[c], items))
+
+    def test_old_change_words_renamed(self):
+        """R3939 / R3954: kind `change` is now `changed` (FYI). A new post with the old word is refused with what
+        to use instead; events from before the rename read with the new word."""
+        code, out = ab(self.dir, 'w', 'w1', 'post', '--to', 'x', '--kind', 'change', '--title', 'fix it')
+        self.assertNotEqual(code, 0)
+        self.assertIn('work for someone = `--kind request`', out)
+        code, cid = ab(self.dir, 'w', 'w1', 'post', '--to', 'x', '--kind', 'changed', '--title', 'did it')
+        self.assertEqual((code, cid[0]), (0, 'C'))
+        b = Board(self.dir)
+        seq = b.last_seq(b.events())
+        old = {'seq': seq + 1, 't': 1.0, 'op': 'post', 'id': f'C{seq + 1}', 'kind': 'change', 'to': 'x', 'from': 'w',
+               'title': 'old fyi'}       # as written before the rename
+        with open(b.log, 'a', encoding='utf-8', newline='\n') as fh:
+            fh.write(json.dumps(old) + '\n')
+        items = b.fold()
+        self.assertEqual(items[old['id']]['kind'], 'changed')
+        self.assertIn(old['id'], ab(self.dir, 'x', 'x1', 'list', '--state', 'all', '--kind', 'change')[1])
+
+    def test_modify_is_inherited_never_self_granted(self):
+        """R3556: only a person's post states `modify`; a worker's card takes what the item it holds has."""
+        b = Board(self.dir)
+        no = b.post('request', 'scripts', 'user', 'why x', instance='ui', modify=False)['id']
+        yes = b.post('request', 'scripts', 'user', 'fix y', instance='ui', modify=True)['id']
+        old = b.post('request', 'scripts', 'user', 'old z', instance='ui')['id']
+        b.claim(no, 'scripts', 's1')
+        b.claim(yes, 'scripts', 's2')
+        b.claim(old, 'scripts', 's3')
+        mod = lambda ev: b.fold()[ev['id']]['modify']   # noqa: E731
+        self.assertIs(mod(b.post('request', 'scripts', 'scripts', 'part', instance='s1', parent=no)), False)
+        # naming an authorized item as the parent, or passing modify, does not lift it
+        self.assertIs(mod(b.post('request', 'scripts', 'scripts', 'part', instance='s1', parent=yes, modify=True)),
+                      False)
+        self.assertIs(mod(b.post('request', 'scripts', 'scripts', 'part', instance='s1', modify=True)), False)
+        self.assertIs(mod(b.post('request', 'scripts', 'scripts', 'part', instance='s2', parent=yes)), True)
+        self.assertIs(mod(b.post('request', 'scripts', 'scripts', 'part', instance='s2')), True)
+        self.assertIsNone(mod(b.post('request', 'scripts', 'scripts', 'part', instance='s3', parent=old)))
+        self.assertIsNone(mod(b.post('request', 'user', 'scripts', 'may I?', instance='s1', refs=[no])))
+        # the daemon's own card (no instance holds anything): the parent's
+        self.assertIs(mod(b.post('request', 'scripts', 'daemon', '[merge] x', parent=no)), False)
+        # R3578: what the daemon itself states is kept (Python callers only); a worker's stated value is not
+        self.assertIs(mod(b.post('request', 'scripts', 'daemon', '[merge] y', modify=True)), True)
+        self.assertIs(mod(b.post('request', 'scripts', 'daemon', 'answer for x', parent=yes, modify=False)), False)
+        self.assertIs(mod(b.post('request', 'scripts', 'daemon', 'as s1', instance='s1', modify=True)), False)
+        self.assertIn('modify: no (not authorized', ab(self.dir, 'scripts', 's1', 'show', no)[1])
+        self.assertIn('modify: yes', ab(self.dir, 'scripts', 's2', 'show', yes)[1])
+        self.assertNotIn('modify:', ab(self.dir, 'scripts', 's3', 'show', old)[1])
+        self.assertNotEqual(ab(self.dir, 'scripts', 's1', 'grant', no)[0], 0)      # no such command
+        self.assertIsNotNone(b.grant(no, 'ui'))
+        self.assertIsNone(b.grant(no, 'ui'))                                        # already authorized
+        self.assertIs(b.fold()[no]['modify'], True)
+        self.assertIs(mod(b.post('request', 'scripts', 'scripts', 'part', instance='s1', parent=no)), True)
+        b.done(yes, 's2', 'ok', force=True)
+        with self.assertRaises(Conflict):
+            b.grant(yes, 'ui')
+
+    def test_discuss_only_is_inherited_and_never_granted(self):
+        """R7652: a person's Discuss only post is modify False + discuss; a worker's card from an instance holding
+        it is Discuss only too (a question to the user: discuss, no modify); Board.grant never lifts it."""
+        b = Board(self.dir)
+        d = b.post('request', 'scripts', 'user', 'talk x', instance='ui', modify=True, discuss=True)['id']
+        it = b.fold()[d]
+        self.assertEqual((it['modify'], it.get('discuss')), (False, True))
+        b.claim(d, 'scripts', 's1')
+        part = b.post('request', 'scripts', 'scripts', 'part', instance='s1', modify=True)['id']
+        part = b.fold()[part]
+        self.assertEqual((part['modify'], part.get('discuss')), (False, True))
+        q = b.post('request', 'user', 'scripts', 'which?', instance='s1', refs=[d])['id']
+        q = b.fold()[q]
+        self.assertTrue(q.get('discuss'))
+        self.assertIsNone(q.get('modify'))
+        self.assertIsNone(b.grant(d, 'ui'))
+        self.assertIs(b.fold()[d]['modify'], False)
+        self.assertIn('modify: discuss', ab(self.dir, 'scripts', 's1', 'show', d)[1])
+
+    def test_user_note_after_claim_must_be_answered(self):
+        """R532: a note the user adds after the claim is shown with !! and blocks done/wait until answered."""
+        _, rid = ab(self.dir, 'user', 'console', 'post', '--to', 'scripts', '--title', 'fix it')
+        ab(self.dir, 'user', 'console', 'note', rid, '--text', 'before the claim')          # seq 2: seen at claim
+        self.assertEqual(ab(self.dir, 'scripts', 's1', 'claim', rid)[0], 0)
+        ab(self.dir, 'user', 'console', 'note', rid, '--text', 'and also the docs')        # seq 4: late
+        ab(self.dir, 'scripts', 's1', 'note', rid, '--text', 'progress: halfway')          # an instance's own note
+        _, out = ab(self.dir, 'scripts', 's1', 'show', rid)
+        self.assertIn('!! note 4 (user): and also the docs', out)
+        self.assertIn('note 2 (user): before the claim', out)
+        self.assertNotIn('!! note 2', out)
+        _, inbox = ab(self.dir, 'scripts', 's1', 'inbox')
+        self.assertIn('!! user note 4 on ' + rid, inbox)
+        ok = '\n怎么验证: run the tool'
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, '--result', 'fixed' + ok)
+        self.assertNotEqual(rc, 0)
+        self.assertIn('note 4: and also the docs', out)
+        rc, out = ab(self.dir, 'scripts', 's1', 'wait', rid, '--on', 'user', '--result', 'asked' + ok)
+        self.assertNotEqual(rc, 0)
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, '--result', 'fixed\nnote 4: docs updated too' + ok)
+        self.assertEqual(rc, 0, out)
+        _, inbox = ab(self.dir, 'scripts', 's1', 'inbox')
+        self.assertNotIn('!!', inbox)
+
+    def test_knowledge_line_required_next_to_findings(self):
+        """R1025: a family board next to findings.md refuses done/wait (also --qa) without a 'knowledge:' line."""
+        _, rid = ab(self.dir, 'user', 'console', 'post', '--to', 'scripts', '--title', 'fix it')
+        ab(self.dir, 'scripts', 's1', 'claim', rid)
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, '--result', 'fixed', '--qa')
+        self.assertEqual(rc, 0, out)                       # no findings.md: nowhere to put knowledge, no check
+        with open(os.path.join(self.tmp.name, 'findings.md'), 'w', encoding='utf-8') as fh:
+            fh.write('# Findings\n')
+        _, rid = ab(self.dir, 'user', 'console', 'post', '--to', 'scripts', '--title', 'fix more')
+        ab(self.dir, 'scripts', 's1', 'claim', rid)
+        for args in (('done', rid, '--result', 'fixed', '--qa'), ('wait', rid, '--on', 'user', '--result', 'asked')):
+            rc, out = ab(self.dir, 'scripts', 's1', *args)
+            self.assertNotEqual(rc, 0)
+            self.assertIn('--knowledge is empty', out)
+            self.assertIn('This field: - `--knowledge', out)     # R6802: that field's line of the brief, no other
+            self.assertNotIn('`--sources', out)
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, '--result', 'fixed\n知识：无')
+        self.assertEqual(rc, 0, out)                       # not a plan family: a line in --result still counts
+        _, rid = ab(self.dir, 'user', 'console', 'post', '--to', 'scripts', '--title', 'once more')
+        ab(self.dir, 'scripts', 's1', 'claim', rid)
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, '--result', 'fixed', '--knowledge', 'none')
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(Board(self.dir).fold()[rid]['result'], 'fixed\n\n[details]\nknowledge: none\n[/details]')
+        _, rid = ab(self.dir, 'user', 'console', 'post', '--to', 'scripts', '--title', 'again')
+        ab(self.dir, 'scripts', 's1', 'claim', rid)
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, '--result', 'fixed\nknowledge: ### Board compaction')
+        self.assertEqual(rc, 0, out)
+        from brickyard.board import knowledge_missing
+        self.assertEqual(knowledge_missing(self.tmp.name, 'x'), '')    # not a _board directory
+
+    def test_qa_needs_sources_line_on_plan_family_board(self):
+        """R1876: next to task_plan.md, `done --qa` refuses a --result without a '来源:'/'sources:' line."""
+        from brickyard.board import sources_missing
+        self.assertFalse(sources_missing(self.dir, 'x'))                  # no task_plan.md: not a plan family
+        with open(os.path.join(self.tmp.name, 'task_plan.md'), 'w', encoding='utf-8') as fh:
+            fh.write('# Plan\n')
+        self.assertTrue(sources_missing(self.dir, 'x\n参考来源很多'))
+        for ok in ('来源: https://a.example', '来源：不需外查（纯现状）', 'sources: cli.py:404', '- Source: x'):
+            self.assertFalse(sources_missing(self.dir, 'answer\n' + ok), ok)
+        _, rid = ab(self.dir, 'user', 'console', 'post', '--to', 'scripts', '--title', 'how do others do X?')
+        ab(self.dir, 'scripts', 's1', 'claim', rid)
+        C = ('--conclusion', 'so', '--basis', 'none (a lookup)')   # R6927 / R7936: needed on a family's board
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, '--result', 'like this', '--qa', *C)
+        self.assertNotEqual(rc, 0)
+        self.assertIn('needs --sources', out)
+        self.assertIn('This field: - `--sources', out)       # R6802: only that field's line
+        self.assertIn('none needed (<why>)', out)
+        self.assertNotIn('`--changes', out)
+        # R6802: on a plan family's board the sources go in their field; a labelled line in --result is refused
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, '--result', 'like this\n来源: https://a.example', '--qa', *C)
+        self.assertNotEqual(rc, 0)
+        self.assertIn('--result has a line labelled sources', out)
+        self.assertIn('This field: - `--result', out)
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, '--result', 'like this', '--sources',
+                     'https://a.example', '--qa', *C)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(Board(self.dir).fold()[rid]['result'],
+                         'so\n\nlike this\n\n[details]\nbasis: none (a lookup)\nsources: https://a.example\n[/details]')
+        _, rid = ab(self.dir, 'user', 'console', 'post', '--to', 'scripts', '--title', 'fix it')
+        ab(self.dir, 'scripts', 's1', 'claim', rid)
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, '--result', 'fixed', *C)   # not --qa: no check
+        self.assertEqual(rc, 0, out)
+
+    def test_result_holds_no_records_on_plan_family_board(self):
+        """R6802: `--result` is what the user reads. On a plan family's board a file name, a function name or a
+        commit id in it is refused (they go in --changes / --sources), unless the card's own words use the name
+        or it sits in a fenced code block; the record fields are stored in the details block under the answer."""
+        from brickyard.board import compose_fields, records_in_answer, split_details
+        self.assertEqual(compose_fields(' a ', {}), 'a')
+        whole = compose_fields('改好了', {'changes': 'c0ffee12 cli.py\ntests: 3 passed', 'recheck': 'x | now 1\n| expected 0',
+                                        'knowledge': 'none'})
+        self.assertEqual(whole, '改好了\n\n[details]\nchanges: c0ffee12 cli.py\ntests: 3 passed\n'
+                                'recheck: x | now 1 | expected 0\nknowledge: none\n[/details]')
+        from brickyard.board import has_recheck_line
+        self.assertTrue(has_recheck_line(whole))           # the readers of a result still find their line
+        self.assertEqual(split_details(whole + '\n\n第二轮\n\n' + compose_fields('', {'sources': 's'})),
+                         ('改好了\n\n第二轮', 'changes: c0ffee12 cli.py\ntests: 3 passed\n'
+                          'recheck: x | now 1 | expected 0\nknowledge: none\nsources: s'))
+        self.assertEqual(records_in_answer('结论先行。数了 2026 年 11 月的 186 条，e.g. 这样；见 https://a.example/x.html'),
+                         ([], []))
+        self.assertEqual(records_in_answer('改了 src/ui/app.js:102 的 resMd()，提交 d38a636，量 board_compact_after\n'
+                                           '```\npython tool.py --x\n```'),
+                         ([], ['src/ui/app.js:102', 'resMd()', 'board_compact_after', 'd38a636']))
+        self.assertEqual(records_in_answer('ok\n复查: 数 | 现在 1\n- **knowledge**: none\n[details]')[0],
+                         ['recheck', 'knowledge', 'details'])
+        card = {'title': '为什么 app.js 慢', 'body': 'resMd() 是什么\n\nQuoting R1: old_name', 'notes': []}
+        self.assertEqual(records_in_answer('app.js 里的 resMd() 和 old_name', card), ([], ['old_name']))
+        with open(os.path.join(self.tmp.name, 'task_plan.md'), 'w', encoding='utf-8') as fh:
+            fh.write('# Plan\n')
+        _, rid = ab(self.dir, 'user', 'console', 'post', '--to', 'scripts', '--title', '为什么结果难懂')
+        ab(self.dir, 'scripts', 's1', 'claim', rid)
+        C = ('--conclusion', '改好了', '--basis', '无（照用户的话改）')
+        rc, out = ab(self.dir, 'scripts', 's1', 'wait', rid, '--on', 'user', '--result', '改了 cli.py 的 main()', *C)
+        self.assertNotEqual(rc, 0)
+        self.assertIn('--result names 2 thing(s)', out)
+        self.assertIn('cli.py, main()', out)
+        self.assertIn('This field: - `--result', out)
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, '--result', '提交结果的命令现在分开收回答和记录',
+                     '--changes', 'cli.py main(); tests/test_board.py 1 passed', *C)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(Board(self.dir).fold()[rid]['result'], '改好了\n\n提交结果的命令现在分开收回答和记录\n\n[details]\n'
+                         'basis: 无（照用户的话改）\nchanges: cli.py main(); tests/test_board.py 1 passed\n[/details]')
+
+    def test_result_file_keeps_code_blocks(self):
+        """R7512: --result-file hands the result in from a file, so backticks and $ reach the board untouched (a
+        shell in double quotes ran the code block of pc-family R76 as a command and stored it empty)."""
+        _, rid = ab(self.dir, 'user', 'console', 'post', '--to', 'scripts', '--title', 'q')
+        ab(self.dir, 'scripts', 's1', 'claim', rid)
+        text = '查看命令：\n\n```\nGet-CimInstance Win32_PageFileUsage | Select $x\n```'
+        fp = os.path.join(self.tmp.name, 'res.md')
+        with open(fp, 'w', encoding='utf-8') as fh:
+            fh.write(text + '\n')
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, '--result', 'x', '--result-file', fp)
+        self.assertNotEqual(rc, 0)
+        self.assertIn('not both', out)
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid)
+        self.assertNotEqual(rc, 0)
+        self.assertIn('is required', out)
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, '--result-file', fp + '.missing')
+        self.assertNotEqual(rc, 0)
+        self.assertIn('cannot read', out)
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, '--result-file', fp)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(Board(self.dir).fold()[rid]['result'], text)
+
+    def test_conclusion_field_is_what_other_cards_show(self):
+        """R6927 (the user, R6957 A): on a plan family's board done / wait need a one-line --conclusion; it heads
+        the stored result, and the parent's child-result note and a later card's Thread so far carry it alone."""
+        from brickyard.board_text import conclusion_problem, conclusions, short_result
+        from brickyard.thread_context import thread_lines
+        self.assertEqual(conclusion_problem('一句话'), '')
+        self.assertIn('more than one line', conclusion_problem('a\nb'))
+        self.assertIn('at most 200', conclusion_problem('x' * 201))
+        self.assertIsNone(short_result({'id': 'R1', 'state': 'done', 'result': 'old whole'}))
+        with open(os.path.join(self.tmp.name, 'task_plan.md'), 'w', encoding='utf-8') as fh:
+            fh.write('# Plan\n')
+        _, pid = ab(self.dir, 'user', 'console', 'post', '--to', 'scripts', '--title', 'parent')
+        ab(self.dir, 'scripts', 's1', 'claim', pid)
+        cid = ab(self.dir, 'scripts', 's1', 'post', '--to', 'scripts', '--title', 'child', '--parent', pid)[1].split()[0]
+        ab(self.dir, 'scripts', 's2', 'claim', cid)
+        for c, why in (('', 'is empty'), ('a\nb', 'more than one line')):
+            rc, out = ab(self.dir, 'scripts', 's2', 'done', cid, '--result', '要点', '--conclusion', c)
+            self.assertNotEqual(rc, 0)
+            self.assertIn(why, out)
+            self.assertIn('This field: - `--conclusion', out)
+        # R7936: and a --basis (the premises), at most BASIS_MAX chars
+        for bs, why in (('', 'is empty'), ('x' * 601, 'at most 600')):
+            rc, out = ab(self.dir, 'scripts', 's2', 'done', cid, '--result', '要点', '--conclusion', '一句',
+                         '--basis', bs)
+            self.assertNotEqual(rc, 0)
+            self.assertIn(why, out)
+            self.assertIn('This field: - `--basis', out)
+        rc, out = ab(self.dir, 'scripts', 's2', 'wait', cid, '--on', 'user', '--result', '第一轮要点',
+                     '--conclusion', '第一轮结论', '--basis', '出图约 1.5~7 小时（R163）')
+        self.assertEqual(rc, 0, out)
+        it = Board(self.dir).fold()[cid]
+        self.assertEqual(it['waiting']['conclusion'], '第一轮结论')
+        self.assertEqual(it['waiting']['basis'], '出图约 1.5~7 小时（R163）')
+        self.assertEqual(conclusions(it), ['第一轮结论'])
+        cid = ab(self.dir, 'scripts', 's1', 'post', '--to', 'scripts', '--title', 'child2', '--parent', pid)[1].split()[0]
+        ab(self.dir, 'scripts', 's2', 'claim', cid)
+        rc, out = ab(self.dir, 'scripts', 's2', 'done', cid, '--result', '长长的要点\n- 一\n- 二',
+                     '--conclusion', '能做，已改好', '--basis', '推翻 R163 的“出图要几小时”：实测 30 分钟',
+                     '--knowledge', 'none')
+        self.assertEqual(rc, 0, out)
+        items = Board(self.dir).fold()
+        self.assertTrue(items[cid]['result'].startswith('能做，已改好\n\n长长的要点'))
+        self.assertEqual(items[cid]['basis'], '推翻 R163 的“出图要几小时”：实测 30 分钟')
+        note = [n['text'] for n in items[pid]['child_results'] if n.get('child') == cid][-1]
+        self.assertIn('能做，已改好', note)
+        self.assertNotIn('长长的要点', note)                       # the parent gets the line, not the whole
+        self.assertNotIn('实测 30 分钟', note)                     # R7891: the parent still shows the line alone
+        _, mid = ab(self.dir, 'user', 'console', 'post', '--to', 'scripts', '--title', 'mid', '--ref', cid)
+        _, nid = ab(self.dir, 'user', 'console', 'post', '--to', 'scripts', '--title', 'next', '--ref', mid)
+        items = Board(self.dir).fold()
+        text = '\n'.join(thread_lines(items[nid], items)[0])
+        self.assertIn('能做，已改好', text)                         # two rounds back: conclusion + basis
+        self.assertIn('依据：推翻 R163 的“出图要几小时”：实测 30 分钟', text)
+        self.assertNotIn('长长的要点', text)
+        self.assertIn(f'ab show {cid}', text)
+        text = '\n'.join(thread_lines(items[mid], items)[0])
+        self.assertIn('长长的要点', text)                           # the quoted round: its full result
+
+    def test_knowledge_dir_line_must_name_an_entry(self):
+        """R1351: with knowledge/, a knowledge line must name an entry (slug or title under knowledge/, or a
+        findings.md ### heading) or say none; without findings.md the dir alone turns the check on."""
+        from brickyard.board import knowledge_missing
+        kd = os.path.join(self.tmp.name, 'knowledge')
+        os.makedirs(kd)
+        with open(os.path.join(kd, 'board-compaction.md'), 'w', encoding='utf-8') as fh:
+            fh.write('---\ntitle: "Board compaction (R700, 2026-11-01)"\nevidence: R700\n---\nbody\n')
+        with open(os.path.join(kd, 'quoted.md'), 'w', encoding='utf-8') as fh:     # JSON-quoted (R1350 tool)
+            fh.write('---\ntitle: "The \\"ab\\" CLI \\u2192 board"\nevidence: R1\n---\n')
+        with open(os.path.join(self.tmp.name, 'findings.md'), 'w', encoding='utf-8') as fh:
+            fh.write('# Findings\n\n### Old heading kept\n')
+        root = self.dir
+        self.assertEqual(knowledge_missing(root, 'x'), kd)
+        self.assertEqual(knowledge_missing(root, 'x\nknowledge: made up title'), kd)
+        for ok in ('knowledge: board-compaction', 'knowledge: board-compaction.md',
+                   'knowledge: Board compaction (R700, 2026-11-01)', 'knowledge: ### Board compaction',
+                   'knowledge: Old heading kept', 'knowledge: none', 'knowledge: The "ab" CLI → board', '知识：无', 'knowledge: none (pure fix)',
+                   'knowledge: made up\nknowledge: board-compaction'):
+            self.assertEqual(knowledge_missing(root, 'done\n' + ok), '', ok)
+        os.remove(os.path.join(self.tmp.name, 'findings.md'))
+        self.assertEqual(knowledge_missing(root, 'x'), kd)                 # knowledge/ alone turns it on
+        _, rid = ab(self.dir, 'user', 'console', 'post', '--to', 'scripts', '--title', 'k')
+        ab(self.dir, 'scripts', 's1', 'claim', rid)
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, '--result', 'fixed\nknowledge: nope nope')
+        self.assertNotEqual(rc, 0)
+        self.assertIn('knowledge/', out)
+        self.assertIn('plan knowledge near', out)       # R6802: the knowledge field's line of the brief
+        self.assertIn('Choose one: merge into an entry above', out)     # R6636: merge / new / none
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, '--result', 'fixed', '--knowledge', 'nope nope')
+        self.assertNotEqual(rc, 0)
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, '--result', 'fixed', '--knowledge', 'board-compaction')
+        self.assertEqual(rc, 0, out)
+
+    def test_late_user_notes_helper(self):
+        from brickyard.board import late_user_notes
+        it = {'state': 'claimed', 'claim_t': 10, 'waiting': None,
+              'notes': [{'t': 5, 'seq': 2, 'from': 'user', 'text': 'early'},
+                        {'t': 11, 'seq': 4, 'from': 'user', 'text': 'late'},
+                        {'t': 12, 'seq': 5, 'from': 'human', 'text': 'later'},
+                        {'t': 13, 'seq': 6, 'from': 'scripts', 'text': 'note 5: done that'}]}
+        self.assertEqual([n['seq'] for n in late_user_notes(it)], [4])
+        self.assertEqual(late_user_notes(it, '备注 4：改了'), [])
+        self.assertEqual(late_user_notes(dict(it, state='done')), [])
+
+    def test_answer_left_in_note(self):
+        """R2630 repro (R2512): the design answer sat in an agent note; done said only '设计思路已在 note 里回答'."""
+        from brickyard.board import answer_left_in_note
+        long = '回答你的问题：' + '它是这样设计的。' * 40
+        it = {'notes': [{'seq': 7, 'from': 'user', 'text': '4 这个功能设计的时候是怎么想的' * 20},
+                        {'seq': 9, 'from': None, 'text': long},
+                        {'seq': 11, 'from': 'scripts', 'text': 'short'}]}
+        for ptr in ('4) PR 审查没删，设计思路已在 note 里回答', '详见 note 9', 'answered in the note above',
+                    'see note 9 for the design'):
+            self.assertEqual([n['seq'] for n in answer_left_in_note(it, ptr)], [9], ptr)
+        for ok in ('note 7: 已回答，设计是……', '4) PR 审查没删。设计思路：守护进程轮询发卡……', ''):
+            self.assertEqual(answer_left_in_note(it, ok), [], ok)   # R532 note lines and real answers pass
+        self.assertEqual(answer_left_in_note({'notes': it['notes'][::2]}, '已在 note 里回答'), [])  # no long agent note
+        _, rid = ab(self.dir, 'user', 'console', 'post', '--to', 'scripts', '--title', 'q')
+        ab(self.dir, 'scripts', 's1', 'claim', rid)
+        ab(self.dir, 'scripts', 's1', 'note', rid, '--text', long)
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, '--result', '设计思路已在 note 里回答\nknowledge: none')
+        self.assertNotEqual(rc, 0)
+        self.assertIn('R2630', out)
+        rc, out = ab(self.dir, 'scripts', 's1', 'wait', rid, '--on', 'user', '--result', 'see the note')
+        self.assertNotEqual(rc, 0)
+        self.assertIn('not wait', out)
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, '--result', '设计思路：' + long + '\nknowledge: none')
+        self.assertEqual(rc, 0, out)
+
+    def test_delete_words_are_the_users_own(self):
+        """R3054: the sentences of the user's own words (before a Quote's block) that ask to remove something."""
+        from brickyard.board import delete_words
+        body = ('AI-handled by type:\n#triage 27\n#codify-review 1这个也要删掉；你的skill候选是什么意思\n\n'
+                'Quoting R2860 (x), its result:\n> 现在已经整套删掉，delete all')
+        self.assertEqual(delete_words({'from': 'user', 'title': 't', 'body': body}), ['#codify-review 1这个也要删掉；'])
+        self.assertEqual(delete_words({'from': 'user', 'title': 'Please remove the X page. Keep Y.', 'body': ''}),
+                         ['Please remove the X page.'])
+        self.assertEqual(delete_words({'from': 'brickyard', 'title': '删掉 X', 'body': '删掉 X'}), [])  # not the user's
+        self.assertEqual(delete_words({'from': 'user', 'title': 'q', 'body': body.split('#codify')[0]}), [])
+
+    def test_reflect_card_template_is_not_a_delete_ask(self):
+        """R3109: a Reflect card's body is the generated template (`delete` candidates, "remove mechanism", each
+        skill's stale_if), posted as from=user; it is not the user asking to delete, so done is not held back."""
+        from brickyard.board import delete_words
+        from brickyard.plan import REFLECT_TYPE, reflect_request_body
+        from brickyard.control.planupkeep import WIKI_TYPE, TRIM_TYPE, BUDGET_TYPE
+        from brickyard.control.knowstale import REVIEW_TYPE
+        from brickyard.board_text import TEMPLATE_TYPES
+        self.assertLessEqual({REFLECT_TYPE, WIKI_TYPE, TRIM_TYPE, BUDGET_TYPE, REVIEW_TYPE}, TEMPLATE_TYPES)
+        body = reflect_request_body('C:/x/brickyard')
+        title = 'Reflect: review the records, propose what to delete, merge, then add (needs your approval)'
+        self.assertTrue(delete_words({'from': 'user', 'title': title, 'body': body}))   # the words alone would trip
+        self.assertEqual(delete_words({'from': 'user', 'title': title, 'body': body, 'type': REFLECT_TYPE}), [])
+        fam = os.path.join(self.tmp.name, 'brickyard', '_board')     # the family the gate applies to
+        rid = Board(fam).post('request', 'brickyard', 'user', title, body, type=REFLECT_TYPE)['id']
+        ab(fam, 'brickyard', 's1', 'claim', rid)
+        rc, out = ab(fam, 'brickyard', 's1', 'done', rid, '--result', '无可提议\nknowledge: none')
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(Board(fam).fold()[rid]['state'], 'done')
+
+    def test_delete_card_is_held_back_once_at_done(self):
+        """R3054: done (or a delivering wait) on a user's card asking to delete is refused once with the user's
+        sentence; the same call again goes through. Not for agent cards, cards without the words, other families.
+        R3438: the skill is the family's own (<family dir>/skills/), as the brickyard family has delete-scope."""
+        fam = os.path.join(self.tmp.name, 'brickyard', '_board')
+        skill = os.path.join(self.tmp.name, 'brickyard', 'skills', 'delete-scope')
+        os.makedirs(skill)
+        with open(os.path.join(skill, 'RULE.md'), 'w', encoding='utf-8') as fh:
+            fh.write('---\norder: 65\nbrief: you close a card that removes\nwhen: w\ntrigger:\n  - ab-done delete\n'
+                     '---\nnot closed yet, once (R3054): {item-id} asks to remove:\n{user-words}\nSay what went.\n')
+        res = '已删\nknowledge: none'
+        _, rid = ab(fam, 'user', 'console', 'post', '--to', 'brickyard', '--title', 'x',
+                    '--body', 'principles 过时了，删掉')
+        ab(fam, 'brickyard', 's1', 'claim', rid)
+        rc, out = ab(fam, 'brickyard', 's1', 'wait', rid, '--on', 'user', '--result', res)
+        self.assertEqual(rc, 0, out)                     # a wait on the user delivers nothing: not held
+        ab(fam, 'brickyard', 's1', 'claim', rid)
+        rc, out = ab(fam, 'brickyard', 's1', 'done', rid, '--result', res)
+        self.assertNotEqual(rc, 0)
+        self.assertIn('R3054', out)
+        self.assertIn('principles 过时了，删掉', out)
+        rc, out = ab(fam, 'brickyard', 's1', 'done', rid, '--result', res)
+        self.assertEqual(rc, 0, out)
+        _, rid = ab(fam, 'user', 'console', 'post', '--to', 'brickyard', '--title', 'y', '--body', 'remove page Z')
+        ab(fam, 'brickyard', 's2', 'claim', rid)
+        rc, out = ab(fam, 'brickyard', 's2', 'wait', rid, '--on', 'merges:1', '--result', res)
+        self.assertNotEqual(rc, 0)
+        self.assertIn('> remove page Z', out)
+        for poster, body, board in (('brickyard', '删掉 X', fam), ('user', '加一个 X', fam),
+                                    ('user', '删掉 X', os.path.join(self.tmp.name, 'other', '_board'))):
+            _, rid = ab(board, poster, 'p', 'post', '--to', 'brickyard', '--title', 'z', '--body', body)
+            ab(board, 'brickyard', 's3', 'claim', rid)
+            rc, out = ab(board, 'brickyard', 's3', 'done', rid, '--result', res)
+            self.assertEqual(rc, 0, (poster, body, board, out))
+
+    def test_concurrent_posts_gapless(self):
+        def worker(k):
+            return [ab(self.dir, f'w{k}', f'i{k}', 'post', '--to', 'x', '--kind', 'notice', '--title', f'{k}-{j}')[0]
+                    for j in range(25)]
+        with ThreadPoolExecutor(8) as ex:
+            rcs = [rc for rs in ex.map(worker, range(8)) for rc in rs]
+        self.assertEqual(set(rcs), {0})
+        evs = Board(self.dir).events()
+        self.assertEqual([e['seq'] for e in evs], list(range(1, 201)))
+        self.assertEqual(len({e['id'] for e in evs}), 200)
+        self.assertEqual(len({e['title'] for e in evs}), 200)
+
+    def test_claim_race_one_winner(self):
+        rc, rid = ab(self.dir, 'female', 'f1', 'post', '--to', 'scripts', '--title', 'add retry')
+        self.assertEqual(rc, 0)
+        with ThreadPoolExecutor(6) as ex:
+            res = list(ex.map(lambda k: ab(self.dir, 'scripts', f's{k}', 'claim', rid), range(6)))
+        self.assertEqual(sorted(r[0] for r in res), [0] + [3] * 5, res)
+
+    def test_wrong_addressee_cannot_claim(self):
+        _, rid = ab(self.dir, 'female', 'f1', 'post', '--to', 'scripts', '--title', 't')
+        self.assertEqual(ab(self.dir, 'male', 'm1', 'claim', rid)[0], 4)
+
+    def test_lease_expiry_returns_item_after_crash(self):
+        t0 = 1_000_000
+        _, rid = ab(self.dir, 'female', 'f1', 'post', '--to', 'scripts', '--title', 't', now=t0)
+        log = fake(self.dir, 'scripts', 'crashy', [{'claim': rid, 'lease': '60s'}, {'exit': 9}], now=t0)
+        self.assertEqual(log[0]['rc'], 0)
+        self.assertEqual(ab(self.dir, 'scripts', 's2', 'claim', rid, now=t0 + 30)[0], 3)   # lease still valid
+        self.assertEqual(ab(self.dir, 'scripts', 's2', 'claim', rid, now=t0 + 61)[0], 0)   # expired -> open
+        self.assertEqual(ab(self.dir, 'scripts', 'crashy', 'done', rid, '--result', 'x', now=t0 + 62)[0], 3)
+
+    def test_activity_renews_lease(self):
+        c = Clock()
+        b = Board(self.dir, clock=c)
+        rid = b.post('request', 'scripts', 'female', 't')['id']
+        b.claim(rid, 'scripts', 's1', lease_s=60)
+        c.t += 50
+        compute(b, 'scripts', 's1')          # a turn by the holder touches alive/
+        c.t += 50
+        self.assertEqual(b.fold()[rid]['state'], 'claimed')
+        c.t += 61
+        self.assertEqual(b.fold()[rid]['state'], 'open')
+
+    def test_offline_workload_gets_item_once(self):
+        _, rid = ab(self.dir, 'female', 'f1', 'post', '--to', 'scripts', '--title', 'mirror pathing')
+        rc, out1 = ab(self.dir, 'scripts', 'new-instance', 'inbox')
+        self.assertIn(rid, out1)
+        self.assertIn('new request', out1)
+        _, out2 = ab(self.dir, 'scripts', 'new-instance', 'inbox')
+        self.assertNotIn('new request', out2)
+        self.assertIn(f'1 open for scripts: {rid}', out2)   # level-triggered reminder stays
+        _, other = ab(self.dir, 'scripts', 'second-instance', 'inbox')
+        self.assertIn('new request', other)                  # cursors are per instance
+
+    def test_reply_reaches_poster_without_a_message(self):
+        log = fake(self.dir, 'female', 'f1', [{'post': {'to': 'scripts', 'title': 'restart bot'}}])
+        rid = log[0]['out']
+        fake(self.dir, 'scripts', 's1', [{'claim': 'first_open'}, {'done': 'held', 'result': '脚本/bot.py fixed'}])
+        _, out = ab(self.dir, 'female', 'f1', 'inbox')
+        self.assertIn(f'{rid} done: 脚本/bot.py fixed', out)
+
+    def test_dependencies_hide_unready_items(self):
+        _, r1 = ab(self.dir, 'main', 'm', 'post', '--to', 'scripts', '--title', 'calibrate')
+        _, r2 = ab(self.dir, 'main', 'm', 'post', '--to', 'scripts', '--title', 'ablation', '--after', r1)
+        _, out = ab(self.dir, 'scripts', 's1', 'inbox')
+        self.assertIn(f'1 open for scripts: {r1}', out)
+        self.assertIn(f'waits on {r1}', out)
+        ab(self.dir, 'scripts', 's1', 'claim', r1)
+        ab(self.dir, 'scripts', 's1', 'done', r1, '--result', 'ok')
+        _, out = ab(self.dir, 'scripts', 's1', 'inbox')
+        self.assertIn(f'1 open for scripts: {r2}', out)
+
+    def test_decision_read_tracking(self):
+        _, d = ab(self.dir, 'main', 'm', 'post', '--to', '*', '--kind', 'decision', '--title', 'freeze map edits')
+        _, out = ab(self.dir, 'female', 'f1', 'inbox')
+        self.assertIn('1 decision(s) not marked read', out)
+        ab(self.dir, 'female', 'f1', 'read', d)
+        _, out = ab(self.dir, 'female', 'f1', 'inbox')
+        self.assertNotIn('decision(s)', out)
+        _, own = ab(self.dir, 'main', 'm', 'inbox')
+        self.assertNotIn(d, own)   # the poster isn't told about its own broadcast
+
+    def test_user_answer_shown_only_to_the_asking_instance(self):   # R2035: R1934 + R1938 acted on one answer
+        b = Board(self.dir)
+        q = b.post('request', 'user', 'scripts', 'pick A or B?', instance='s1')['id']
+        compute(b, 'scripts', 's1')
+        compute(b, 'scripts', 's2')
+        b.claim(q, 'user', 'ui')
+        b.done(q, 'ui', 'A')
+        mine, _ = compute(b, 'scripts', 's1', advance=False)
+        other, _ = compute(b, 'scripts', 's2', advance=False)
+        self.assertIn(f'{q} done: A', '\n'.join(mine))
+        self.assertNotIn(q, '\n'.join(other))
+
+    def test_inbox_output_is_capped(self):
+        b = Board(self.dir)
+        for k in range(60):
+            b.post('request', 'scripts', 'female', f'item {k} ' + 'x' * 80)
+        lines, _ = compute(b, 'scripts', 's1')
+        self.assertLessEqual(len(lines), 13)
+        self.assertLessEqual(len('\n'.join(lines)), 1600)
+        self.assertIn('more: ab inbox --all', lines[-1])
+
+    def test_missing_board_is_silent(self):
+        nope = os.path.join(self.tmp.name, 'nope')
+        rc, out = ab(nope, 'scripts', 's1', 'inbox')
+        self.assertEqual((rc, out), (0, ''))
+        self.assertFalse(os.path.exists(nope), 'inbox must never create a board')
+
+    def test_core_has_no_vendor_names(self):
+        import re
+        bad = re.compile(r'claude|anthropic|gemini|google|vertex|openai|gpt|llama|mistral', re.I)
+        hits = []
+        for root, _, files in os.walk(os.path.join(SRC, 'brickyard')):
+            for f in files:
+                if f.endswith('.py'):
+                    with open(os.path.join(root, f), encoding='utf-8') as fh:
+                        for n, line in enumerate(fh, 1):
+                            if bad.search(line):
+                                hits.append(f'{f}:{n}: {line.strip()}')
+        self.assertEqual(hits, [])
+
+    def test_torn_last_line_is_ignored(self):
+        b = Board(self.dir)
+        b.post('notice', 'x', 'y', 'ok')
+        with open(b.log, 'a', encoding='utf-8') as fh:
+            fh.write('{"seq": 2, "op": "po')
+        self.assertEqual(len(b.fold()), 1)
+
+    def test_view_is_regenerated(self):
+        ab(self.dir, 'female', 'f1', 'post', '--to', 'scripts', '--title', 'visible in md')
+        with open(os.path.join(self.dir, 'board.md'), encoding='utf-8') as fh:
+            self.assertIn('visible in md', fh.read())
+
+    def test_cas_in_process(self):
+        b = Board(self.dir, clock=Clock())
+        rid = b.post('request', 'scripts', 'female', 't')['id']
+        b.claim(rid, 'scripts', 'a')
+        with self.assertRaises(Conflict):
+            b.claim(rid, 'scripts', 'b')
+
+
+class QuestionOwnerTests(unittest.TestCase):
+    """R4031: board.question_owner, the one 'whose question is this' every answer route uses."""
+
+    @staticmethod
+    def _items(*its):
+        return {it['id']: dict({'seq': n, 'state': 'open', 'kind': 'request', 'refs': [], 'after': []}, **it)
+                for n, it in enumerate(its, 1)}
+
+    def test_refs_parent_after_and_mentions(self):
+        from brickyard.board import question_owner
+        items = self._items({'id': 'R1', 'to': 'w', 'from': 'user'}, {'id': 'R2', 'to': 'w', 'from': 'user'},
+                            {'id': 'R5', 'to': 'w', 'from': 'user'},
+                            {'id': 'R3', 'to': 'user', 'from': 'w', 'parent': 'R1', 'refs': ['R2'],
+                             'title': 'about R5 and R3', 'body': ''})
+        q = items['R3']
+        self.assertEqual(question_owner(items, q), {'R1': ['parent'], 'R2': ['ref']})
+        # R5644: an id only in the text does not count while q names a card on purpose
+        self.assertEqual(question_owner(items, q, mentions=True), {'R1': ['parent'], 'R2': ['ref']})
+        items['R6'] = dict(items['R3'], id='R6', seq=9, parent=None, refs=[], title='about R5 and R6')
+        self.assertEqual(question_owner(items, items['R6'], mentions=True), {'R5': ['mention']})   # never q itself
+
+    def test_follow_up_chain_is_walked_to_the_task(self):   # R3714: R3687 -> R3679 -> R3676
+        from brickyard.board import question_owner
+        items = self._items({'id': 'R10', 'to': 'w', 'from': 'user', 'state': 'claimed'},
+                            {'id': 'R11', 'to': 'user', 'from': 'w', 'refs': ['R10'], 'state': 'done'},
+                            {'id': 'R12', 'to': 'user', 'from': 'w', 'refs': ['R11']},
+                            {'id': 'R13', 'to': 'user', 'from': 'user', 'refs': ['R10']},    # a user's own: not walked
+                            {'id': 'R14', 'to': 'user', 'from': 'w', 'refs': ['R13']})
+        self.assertEqual(question_owner(items, items['R12']), {'R11': ['ref'], 'R10': ['chain']})
+        self.assertEqual(question_owner(items, items['R14']), {'R13': ['ref']})
+
+    def test_parent_only_question_and_waits(self):   # R3877: a parent counts like a ref; R3865 waits
+        from brickyard.board import question_owner
+        items = self._items({'id': 'R20', 'to': 'w', 'from': 'user', 'state': 'claimed',
+                             'waiting': {'on': ['children']}},
+                            {'id': 'R21', 'to': 'w', 'from': 'user', 'state': 'claimed',
+                             'waiting': {'on': ['after:R23']}},
+                            {'id': 'R22', 'to': 'w', 'from': 'user', 'state': 'claimed',
+                             'waiting': {'on': ['user']}},                       # names nothing of q: not its
+                            {'id': 'R23', 'to': 'user', 'from': 'w', 'parent': 'R20'},
+                            {'id': 'R24', 'to': 'w', 'from': 'w', 'after': ['R23']})
+        own = question_owner(items, items['R23'])
+        self.assertEqual(own, {'R20': ['parent', 'wait'], 'R21': ['wait'], 'R24': ['queued']})
+        self.assertEqual(question_owner(items, items['R23'], scan=False), {'R20': ['parent']})
+
+
+class IdentityTests(unittest.TestCase):
+    def test_plan_dir_convention(self):
+        with tempfile.TemporaryDirectory() as t:
+            pdir = os.path.join(t, '.planning', 'demo--female')
+            old = dict(os.environ)
+            try:
+                for k in ('AB_BOARD', 'AB_WORKLOAD', 'AB_INSTANCE', 'AB_CONFIG'):
+                    os.environ.pop(k, None)
+                os.environ['AB_PLAN_DIR'] = pdir
+                os.environ['AB_CONFIG'] = os.path.join(t, 'none.toml')
+                w = identity.resolve()
+            finally:
+                os.environ.clear()
+                os.environ.update(old)
+            self.assertEqual(w['workload'], 'female')
+            self.assertEqual(os.path.normpath(w['board']), os.path.join(t, '.planning', 'demo', '_board'))
+
+    def test_top_plan_workload_is_family(self):
+        self.assertEqual(identity.split_plan_name('demo'), ('demo', 'demo'))
+
+    def test_instance_from_named_env_var(self):
+        with tempfile.TemporaryDirectory() as t:
+            cfg = os.path.join(t, 'c.toml')
+            with open(cfg, 'w', encoding='utf-8') as fh:
+                fh.write('instance_env = "SOME_RUNTIME_SESSION"\n')
+            old = dict(os.environ)
+            try:
+                os.environ.pop('AB_INSTANCE', None)
+                os.environ.update(AB_CONFIG=cfg, SOME_RUNTIME_SESSION='abc123', AB_BOARD=t, AB_WORKLOAD='w')
+                self.assertEqual(identity.resolve()['instance'], 'abc123')
+            finally:
+                os.environ.clear()
+                os.environ.update(old)
+
+
+if __name__ == '__main__':
+    unittest.main()

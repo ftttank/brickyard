@@ -1,0 +1,52 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "brickyard"
+version = "0.1.0"
+description = "Coordinator-free work board for long-running, multi-session coding agents: a shared append-only board, peer instances, a daemon and a web console"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "ftttank" }]
+requires-python = ">=3.11"
+keywords = ["agents", "multi-agent", "coordination", "claude-code", "orchestration"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development",
+]
+# the core (board, daemon, console) uses the standard library only
+dependencies = []
+
+[project.optional-dependencies]
+# pytest-xdist: the merge queue runs the full suite in parallel when it is importable (R2221); without it, serially
+test = ["pytest", "pytest-xdist"]
+# adapters/gemini and adapters/vertex only (Gemini client, Vertex runtime); they live outside the package
+gemini = ["requests", "google-auth"]
+
+[project.urls]
+Homepage = "https://github.com/ftttank/brickyard"
+Repository = "https://github.com/ftttank/brickyard"
+Changelog = "https://github.com/ftttank/brickyard/blob/main/CHANGELOG.md"
+
+[project.scripts]
+ab = "brickyard.cli:main"
+
+# R7221: files made from the code; a merge-queue rebase that conflicts only in these regenerates them
+# (the file is deleted first; "{python}" = the daemon's Python) instead of handing the branch back
+[tool.brickyard.regenerate]
+"tests/data/brief_baseline.txt" = ["{python}", "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests/test_brief_baseline.py"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+"brickyard.ui" = ["static/*"]
+"brickyard.actionrules" = ["*/*/RULE.md"]   # <kind>/<topic>/RULE.md (R1250, R4844); read at import

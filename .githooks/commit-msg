@@ -1,0 +1,16 @@
+#!/bin/sh
+# brickyard commit-msg hook (board R188): a commit made by an agent instance must name its board task id
+# (R123 / I45) in the subject, so a Rewind can find every commit of a task. Commits by people (no $AB_INSTANCE)
+# are not checked. Merge, revert, fixup and squash subjects pass.
+# Enable once per clone: git config core.hooksPath .githooks
+[ -n "$AB_INSTANCE" ] || exit 0
+subject=$(sed -n '/^[^#]/{p;q;}' "$1")
+case "$subject" in
+  Merge*|Revert*|fixup!*|squash!*|amend!*) exit 0 ;;
+esac
+if printf '%s\n' "$subject" | grep -Eq '(^|[^0-9A-Za-z])[RI][0-9]+([^0-9A-Za-z]|$)'; then
+  exit 0
+fi
+echo "commit-msg: agent commits must name their board task id in the subject, e.g. \"R123: fix the parser\"" >&2
+echo "  subject was: $subject" >&2
+exit 1

@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+runs/
+*.tmp
+.secrets/
+.pytest_cache/
+.venv/
+# pip install -e . metadata and setuptools build output
+*.egg-info/
+build/

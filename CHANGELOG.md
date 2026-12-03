@@ -1,0 +1,372 @@
+# Changelog
+Uploads to GitHub `main`, newest first, starting at the second upload (GitHub `49e2e0d`, 2026-11-22).
+There are no version tags yet; each section is keyed by the GitHub range it covers.
+
+From the upload after `beb420f` on, `ab publish` writes each section itself and uploads it with the code: one
+line per commit, its subject (the end state of that change) and its short sha. The sections up to `beb420f`
+were written by hand and summarise each change's end state. Up to `4a135ce` (2026-11-23), GitHub got one
+snapshot commit per upload; since then every local commit goes up as it is, so `git log <a>..<b>` lists the
+commits behind a section.
+
+<!-- ab publish adds the newest section below this line -->
+
+### 2026-12-01 (GitHub `af22248` → `e4c25b5`; 41 commits, 98 files, +3946 / −1608 lines)
+- publish rule and help: unmerged commit means ab wait --on merges:1 --resume (`de79951`)
+- ab post holds once a question nearly the same as one still standing for the same card (yhmud R988/R997); ab done holds once an unauthorized card whose user pick granted nothing (yhmud R877->R874) (`6f0ae23`)
+- morph keeps the focused node's children only for form fields, so a clicked button's text updates (`43dc489`)
+- drop the 10-minute time checkpoint (AB_CHECKPOINT_S/AB_TURN_T); keep only the 150k-token one (R6495: 0 mid-task splits from it in 3 days) (`3e30e0e`)
+- reconcile posts a knowledge review of more than 8 stale entries as several cards (grouped by anchor), so workers review them in parallel (`3026229`)
+- bundle gate also catches '…；另外/；同时 <another thing>' next to an 'only part, leave the rest' option (`2c65fc1`)
+- knowledge lint: tool: anchors need watch or expires; watch values need a <repo>: prefix (`8ed9cc5`)
+- a resumed card's result = what the user already read (given) + what is new, each once (R6617 B) (`d38a636`)
+- console given hint in English (static files are English only) (`f370406`)
+- knowledge/archive/ — archived entries out of every live path; ab plan knowledge find|list --archive (`c1ccd70`)
+- ConsoleRestartLiveTest tearDown waits for killed consoles to exit and retries the temp-dir delete (Windows WinError 32 on console.log) (`d7d180e`)
+- compare before writing knowledge: ab plan knowledge near lists the 1-3 closest entries (merge / new / none); brief step 7 and the write step say only what a later worker needs, none is normal; done's knowledge refusal shows the nearest entries (`a78e364`)
+- test_briefs_flush expects the near pointer in the brief (`ed16d98`)
+- (auto) changes left uncommitted at ab done (check on R6694: 20m vs eta 10m, stuck) (`c2d0b4e`)
+- reconcile posts small knowledge-condense cards per topic while idle (policy knowledge_condense, 2h cooldown, 3/day) (`659ba91`)
+- turnaudit parallel counts serial lookups (lone independent lookups sent one by one) and splits rows by model or by a text in the start brief; --since/--until windows (`4acc7d6`)
+- knowledge review flags unused entries as archive candidates (listed on 3+ items in 30 days, opened by none; transcripts cached per file, 8 s budget per review) and asks of every entry whether it is worth keeping, archive = git mv into knowledge/archive/; ab plan knowledge audit --unused (`b01f47c`)
+- claude_code briefs say again to send independent tool calls in one message (start-parallel, if: parallel; runtimes with parallel_calls only, R6750); the no-re-Read half stays out (`7c144ad`)
+- console shows the title of a card a result names beside its id (app.js refTitles, called from resMd; once per id, not the result's own card, not in code; GET /api/titles?ids= gives titles of any card, archived too; the page asks unknown ids in one batch and redraws) (`e8f17b8`)
+- a result is handed in as fields: ab done / ab wait take --result (what the user reads) and --sources / --changes / --recheck / --knowledge, stored as a [details] block under the answer; on a plan family's board --result is refused when it holds records (labelled lines, file / function names, commit ids); what goes in each field is the start skill start-fields (last section of the brief, and the one line printed when that field is refused); the console folds the block (`8eb8ee5`)
+- Reflect card is a review in the order delete, merge, add (R6889 A); title says so (`a458ecc`)
+- Clarify only notes a settled change during the interview and posts its task cards, one per change, when it ends (`7cef403`)
+- one-line --conclusion field; other cards show only it (Thread so far, child result note, console rows) (`8210edd`)
+- bundle gate also sees 两部分都做, ，并且/并把 + only-part option, A，并再加 (`b3e1383`)
+- Clarify keeps its round notes and to-change lines in {plan}/_scratch/clarify-<id>.md, deleted when it ends, not in task_plan.md (`7dcfab6`)
+- console result: details beside more, not inside it (R7061 A) (`24e8ce2`)
+- bundle gate back to the one shape 'another option plus more'; the all/only-part readings of R6056-R7040 removed (R7094 A) (`0cfee90`)
+- answer box gets Allow changes; a picked option no longer authorizes (R7096 A) (`fd162a8`)
+- modify guard test expects the Allow changes wording (`d9d2313`)
+- watch-prefix lint hint names the entry's own repo, not brickyard (`94db03a`)
+- no time counts and no slow/stuck check card while a claim's instance is held by the plan usage limit; time restarts at the resume (`bc8182a`)
+- remove the subagent gate (first sub-agent call held back once) and the gate: key (`8a558d7`)
+- remove stop_handoff and the daemon-pause hand-off message; a paused instance's cards go back to the queue (`633d8a5`)
+- console queue age counts from the last time a card went (back) to open (queued_t), not from its post (`76f1706`)
+- merge queue regenerates conflicting generated files (brief baseline) on rebase (`dbd4707`)
+- merge value-knowledge-step and value-knowledge-pointer into value-knowledge; the steps stay only in skill knowledge (`5059ef7`)
+- no instance without an item to claim; drop the preclaim switch, start-inbox and start-claim's own claim step (`659b8f1`)
+- docs/daemon.md settings table generated from daemon/policy.py; test fails when they differ (`89161bd`)
+- keep vendor names out of the core policy text (memory_snapshot_root row) (`2406517`)
+- policydoc keeps docs/daemon.md's own line ending (CRLF under core.autocrlf), so the table test passes on a fresh checkout (`cc336f6`)
+- warn when a worktrees key names no workload (daemon notice once, console Code row warning) (`e4c25b5`)
+
+### 2026-11-29 (GitHub `10d95aa` → `b410b92`; 19 commits, 37 files, +27945 / −818 lines)
+- commit/recheck hook fires only on a real git commit outside the plan folder (#1; not on knowledge commits or a text naming git commit) (`d59da21`)
+- Thread so far leaves out a Playbook card's rules, keeps its typed topic and result (#2) (`91b52ec`)
+- a runtime with the action rules hook gets no Just-in-time skill list at start (#3, R6328 A) (`a374519`)
+- the daemon's note on a Clarify answer names the card's step instead of retelling it (#4) (`0c21ff0`)
+- start-live no longer lists every wait condition; the skill of that moment names it (#5) (`26e6bd1`)
+- start-claim drops the pre-claimed item's do-not list the item title and start-end-turn already say (#7) (`3bec648`)
+- drop the start skill start-playbooks, the Playbook line in every brief (#8, R6329 A) (`460887c`)
+- start-code drops the bracket on knowledge entries the file knowledge hook says itself (#9) (`f2cf9a6`)
+- start-worktree keeps only 'Do not merge: the merge queue does'; tests and the full suite are the commit skill's (#10) (`98375d3`)
+- sort steps drop the sources-line bracket; ab done --qa's refusal says how (#11) (`2707d7a`)
+- sort steps drop 'unsure: decide yourself and write the reason', the user's preference sentence says it (#12) (`4bc83d1`)
+- start-split no longer says how to wait for the parts; ab post prints it (#13) (`e0d3088`)
+- sort steps say ab post prints how to wait instead of --on user, which jit/ask says otherwise (#14) (`698b0ad`)
+- daemon tests follow start-claim's shorter text (#7) (`e05c8b0`)
+- the file knowledge hook does not name again the entries the start brief listed (#15) (`00cbc4d`)
+- keep vendor names out of the hooks fact's text (#3) (`8e4eb34`)
+- denied skill patterns match the program run and its first word after options, not words inside arguments (R6366 A) (`869b4a8`)
+- daemon closes a still-open stuck_stop question once the checked item is done or claimed by another instance (`3c226ad`)
+- README opens with the research writeup (state of the art, idea, feasibility, preliminary prototype data, references); figures in docs/figures; usage sections kept (R6448 B) (`b410b92`)
+
+### 2026-11-29 (GitHub `87501f8` → `0f8d368`; 14 commits, 36 files, +1707 / −1186 lines)
+- an instance that handed off may not claim or renew any more (`15b44ff`)
+- Clarify writes a recommended answer only for a choice with grounds (R5733) (`d6cc2fe`)
+- fold earlier Clarify Q&A rounds to one line each (round n · you: "first 60 chars…") (`f2290b5`)
+- a parentless worker card's result is noted on the user task its links reach; Clarify task cards --ref the Q&A card (`967142c`)
+- do not note a parentless question to the user onto its task; compact test refs a gone card (`0dc65bf`)
+- one delivery path for a closed card's result (_deliver_result) (`e2983d6`)
+- Mark read folds the card as it moves to Done (`df64d4e`)
+- bundle gate also catches 'all of them' options next to an 'only part' option (`1389eca`)
+- permission denials: no question card; the daemon writes the kind and the way instead into the family's skills/jit/denied/RULE.md (`a97da4e`)
+- a Stop answer on the eta checker's question makes the daemon stop that instance (`3b1ca48`)
+- instances drop the commit attribution reminder and the statusline-setup, Plan sub-agents (`ded2de2`)
+- Claude runtime brief drops what CC's system prompt already says (start-parallel; irreversible bracket shortened) (`ab77170`)
+- keep vendor names out of core comments (`1f9f127`)
+- drop generic coding habits from the shared brief for every runtime (start-parallel gone, irreversible bracket shortened; vertex BASE_SYSTEM asks before hard-to-reverse actions) (`0f8d368`)
+
+### 2026-11-27 (GitHub `974bc84` → `5106553`; 65 commits, 174 files, +6362 / −7370 lines)
+- Quote button says Quote; per-task effort select next to every model select (default medium, falls back) (`8dd1dd4`)
+- test_console_ux expects effort in the quote payload (`1a444fb`)
+- rename lines split on the ASCII -> when present (an old label may hold a →) (`2e20c89`)
+- lay out a card's earlier rounds at claim (refs + parent, full ask + result, ~40k-token budget) (`02433fd`)
+- recheck conclusion also noted on the user's own card up the parent chain (R4298 A) (`6c61025`)
+- start rules go into the system prompt (shared 1-hour cache), item/worktree stay the first message (`507d063`)
+- a Quote of a just-finished card goes to the warm session (policy quote_resume_hot) (`cc35d91`)
+- a Quote does not go to a warm session whose rules or given moment skills changed since (`1bb6efb`)
+- file hook names symbol-anchored and watching entries only when they match the task (`bc15268`)
+- allow each instance to write knowledge/ of its own plan and family folders (`7e763f0`)
+- the daemon counts the adapters/ files it imported as loaded code (`b39b65b`)
+- follow-up questions hang on their task card; drop the held_by fallback (`ac40d09`)
+- recheck rule judges by when the goal shows, not by whether it was tested; commit trigger matches only the commit subcommand (R4548 A) (`452dc90`)
+- drop rotate_at_pct; vertex reports context_tokens (`53f16d4`)
+- a rotation successor reads its own predecessor's hand-off (AB_PREDECESSOR), not the newest of all (`88b42cf`)
+- one checkpoint said once (10 min, 150k tokens); remove ab eta and claim --eta (WIP: other tests left) (`54fa7c7`)
+- tests for the checkpoint (said once per turn / per crossing; --checkpoint; AB_TURN_T, AB_CHECKPOINT_S; new brief baseline) (`fbc43a9`)
+- drop --token-guard alias; README/daemon.md rotation at rotate_at_tokens (150k), not 85% (`bd063e2`)
+- remove the coordination simulator (src/brickyard/sim) and its benchmark tooling (`b1a1d80`)
+- power_state: never_ticked before paused, so a new all-paused family shows the hollow Not-started dot (`95ef544`)
+- ab recheck cancel: withdraw a closed card's pending recheck, noting why and who on the card (`ba1dd4a`)
+- hide console window of every helper subprocess (CREATE_NO_WINDOW) (`67a09ef`)
+- family picker (top-left ab menu) lists most recently used family first (`5b7a0e6`)
+- Code/Reference (worktrees, code_repos) read from the global policy file only (`fd1c33e`)
+- authorize a card only when every question of its round is answered by a picked option; --on user waits for all (`124bb9c`)
+- remove the per-family policy.json (user answer R4822=A) (`8e43c10`)
+- skills in three folders (jit / principle / manual); manual skills = a button that posts one card; Reflect and Wiki become manual skills in a Manual drawer (`8fa46cf`)
+- Manual is a dropdown under its button; each manual skill opens one generic page (RULE.md page: = the file it keeps) (`6f808b4`)
+- test_console_ux: the skill page's morph replaces the wiki drawer's (`6e9ba32`)
+- family picker sorts by newest real board event, not file mtime (daemon notices ignored; user answer R4944=A) (`9d6a4ad`)
+- I4962: an answer a card still waits on is not 'acted on' because a sibling result names it (`3347a65`)
+- eta alert names its daemon check card and verdict; progressing -> one grey line, not counted (R4978=A) (`49ad60c`)
+- rename manual skills to Playbooks; start brief says what a Playbook is (user answer R5003=C) (`2bc8b2f`)
+- keep vendor names out of core comments (`f4b3200`)
+- add Clarify Playbook (Socratic one-question-per-card interview for a family's goal) (`bfddea0`)
+- ui: remove the header 'Card id' box (`2253616`)
+- count actionrules RULE.md files as loaded by a process (restart detection) (`4878a0f`)
+- Clarify takes a topic, acts on typed answers, options only for fixed choices (`f900f36`)
+- remove the GitHub PR review feature entirely (pr_watch, prreview.py, ab pr, pr-review skill) (`1333111`)
+- ask/reflect skills: one question card per independent candidate, same-place candidates together (`4c252f2`)
+- Clarify: a typed answer is not an authorization; a settled change goes out as a one-option card, every round ends with a card (`8f4acaa`)
+- remove the work wake and the four wake.* switches (`a7669ae`)
+- resident and turn-audit tests wake the holder by a user note, not by new work (`fcf5852`)
+- remove the worker_one_task switch: one task per instance is fixed (`97acb6d`)
+- keep the idle-pause test on an instance the daemon did not start (`25d4ddc`)
+- test_operator: idle instances hold an item over their first turn's end (one task per instance is fixed since R5253) (`231b89a`)
+- one rule for where a record shows (board_text.host_tasks) and whether an answer was taken (answer_taken) (`ec8eeb5`)
+- Clarify asks on one clarify-qa card (one End option + typed answers, ab reask per round); it authorizes nothing (`3e6d759`)
+- policy panel group and docs say Playbooks, not Manual (`4f3c28f`)
+- every console card gets an Expand/Collapse toggle; non-done cards start open (R5381 A) (`cb7cafd`)
+- de-flake two timing tests the loaded merge-queue suite broke (`a5fd335`)
+- all task cards start folded in every column; drop S.closedCards (`12ba866`)
+- retry a failed worktree removal; drop the empty folder Windows leaves behind (`17c8fb6`)
+- a cancelled question card no longer shows its cancel reason as 'you · answer' (`c0ac523`)
+- long-lived daemon/console never run inside a linked worktree (`40a2c16`)
+- knowledge audit finds daemon instances whose first message is the item (R4334) and honors --since offsets (`d97bd23`)
+- ab post holds an instance's first question to the user once, with the card-writing rules (`18c6ef0`)
+- knowledge audit --hook-cost: unlisted entries the file hook's bar hid, and what a lower bar adds (`c7d1c05`)
+- knowledge hints score a Quote's quoted card, not its R4233 link boilerplate; audit reports per-item precision and replays the strong list (`7b1e6a4`)
+- question cards are refused only when an option bundles another one (`074fb78`)
+- knowledge audit counts the Grep tool and splits consulted reads from write-back (`b815f92`)
+- session rows: no turn 1 (start), no daemon: note, show model · effort (`76c76b4`)
+- session row shows the full model name (ui stays vendor-neutral) (`1d097c2`)
+- answers go to the card a question names, lost hand-overs are routed again, Quote drops manual: types (`b49c071`)
+- ask-user example option A: prefer deleting or fixing at the source over adding (`5106553`)
+
+### 2026-11-26 (GitHub `df34030` → `55e73c0`; 16 commits, 52 files, +2272 / −2876 lines)
+- user answers go back to the asking card; no forward items; reopen a done card; option on a --parent question authorizes it (R3877) (`6d240b5`)
+- modify guard keeps only a Code blocklist (Data / data_dirs removed); console warns when output sits in a Code repo (`59689be`)
+- rename card kind change -> changed and intent change -> do (R3954 C) (`026b23e`)
+- modify guard blocklist covers every family's Code, skills/wiki.md/policy.json and the global policy; wider git deny for Bash and PowerShell (`752c6e9`)
+- action-rules hook matcher also takes the tools a family skill's trigger names (WebSearch/WebFetch for the brickyard family's research skill) (`6d66e73`)
+- question_owner(q) - one 'whose question is this' for _askers, asker/orphan_replies, hand_after_items (`14508d4`)
+- knowstale: no pair scoring while a knowledge review is open or cooling down; cross_pairs back-scores each code entry once (`b58224b`)
+- remove the intent mechanism (--intent, the item field, intent start skills, console badge) (`198cd34`)
+- Reference (code_repos) read-only for every instance: hook refuses writes, git-write verbs denied; clone/fetch/pull/whole delete open (R4099=A) (`6e8ca88`)
+- knowledge entries in every family that still use a name brickyard renamed are marked stale (`91a0692`)
+- knowledge rule names the rename: staleness (`de045bd`)
+- console shows cross-family post-backs and recheck conclusions in the task thread (`98ea779`)
+- cross-family cards are written modify:yes (user's answer R4168) (`44c654a`)
+- console card drawer - open any card by id; card ids in agent text are links (`044c583`)
+- console - a notice/report to you that names none of your tasks is an info row in Waiting on you (`b21b41e`)
+- Quote no longer marks the quoted card read (R4203 answer A) (`55e73c0`)
+
+### 2026-11-25 (GitHub `beb420f` → `48afb83`; 35 commits, 83 files, +5668 / −1352 lines)
+- README changelog section for the 225f66b -> beb420f upload (`d84d1a4`)
+- wiki refresh reads Just-in-time skills then knowledge/, not every done item (`07ddc7b`)
+- family picker as a custom dropdown with power state + Needs-you pill; Manage behind a gear icon (`1ec033a`)
+- family picker: drop the state word (dot only, word as tooltip); New/Rename/Delete as icon buttons beside the picker instead of a gear menu (`6b95129`)
+- cancelling a task mid-work stops its turn and holds its branch out of the merge queue (`dd75962`)
+- mcp-gateway example config says to leave state_file out (shared file blanks the console box); tool-name example no longer zotero (`57ab3b8`)
+- drop ab plan adopt's manual-mode note once a workload is the daemon's (`c78724b`)
+- mcp-gateway README no longer names zotero as a backend example (`70f5d09`)
+- slow ticks: knowledge staleness check no longer recomputes every entry per merge; slow-tick line names steps; merge_secs poll/total by real clock (`a1df1a5`)
+- note a cross-family card's result back on the card it was posted for (`17375a5`)
+- list ab proc add --keep processes once, in the workload's long-running block, not also in Monitors (`287f1d0`)
+- a non-user note on a finished card makes it unread for the user again (`ae89f2a`)
+- name the knowledge entries on a code file when an instance reads/edits it (file_knowledge hook) (`2d13dfb`)
+- start brief lists weaker knowledge matches over an absolute score bar; ab plan knowledge list (`06172a4`)
+- code comments point to repo docs, not the plan's knowledge/ (`f884883`)
+- ab plan knowledge audit: did instances open the knowledge entries the brief / file hook listed (precision, recall, replay of thresholds) (`5351188`)
+- drop daemon activity drawer and per-session last daemon actions from the sessions column (`fed3c69`)
+- family-only skills live in <family dir>/skills/, not in the product package (`a843cc9`)
+- recheck card is a child of the card it checks; its conclusion goes back there and makes it unread (`59674cd`)
+- console instance row: one cost figure instead of today+total; ctx tooltip (`7b6d719`)
+- knowstale: after a merge look only at new commits, skip plain-watch-only moves, memoize git show; time knowledge apart in slow-tick line (`429ad04`)
+- item field modify (may the task change what its family maintains), inherited by worker posts; console grant action (`2b0ffa4`)
+- an item that is not authorized (modify: no) starts without a worktree; once granted a successor with one goes on; brief fact modify (`42755a1`)
+- console: Allow changes switch replaces the intent dropdown (New task, Quote); modify badge; Authorize changes button on results, live tasks and questions (`337610e`)
+- modify guard: file writes of an instance whose item is not authorized to modify are refused outside the family's data folders (policy data_dirs, settings drawer), knowledge/, _scratch/ and the board; repo-changing git rules dropped for it (`cb92c28`)
+- modifyguard docstring names no vendor path (core stays vendor-free) (`d08e821`)
+- ab publish writes this upload's CHANGELOG.md section and pushes it with the code; changelog moves from README to CHANGELOG.md (`d2195c9`)
+- items a hand-off released for the daemon's own successor are not backlog: no scale start, no preclaim, no hand-off brief for a scale start (`59eeb97`)
+- tests and docs for unauthorized starts (no worktree, grant -> successor with one), brief fact modify, daemon/Reflect modify values (`a703ec5`)
+- knowstale: cross_pairs only when entries change, one shared git log per HEAD move, one parse per file version, timing parts (`74790ab`)
+- drop the Authorize changes button; a picked option authorizes, an empty Quote with Allow changes makes the proposal (`6fa30ac`)
+- shorter unauthorized-step wording (brief length budget); brief baseline rewritten for it (`cd25bf0`)
+- rename settings sections to Code / Data / Reference (who may write in brackets) (`e135edf`)
+- an option on a follow-up question authorizes the task behind the earlier question (`7080644`)
+- drop policy max_per_workload and pr_watch_to; fold each policy group in the settings drawer (`48afb83`)
+
+### 2026-11-24 (GitHub `225f66b` → `beb420f`; 3 commits, 8 files, +565 / −42 lines)
+MCP gateway (`tools/mcp-gateway`):
+- On shutdown the gateway kills each backend's whole process tree, so no grandchild processes are left behind.
+- New `--harvest` command writes a backend's tool manifest; Playwright now runs inside the gateway (started
+  lazily, pinned 0.0.86, launched with node directly).
+- Each gateway keeps its own state file (`~/.mcp-gateway/state/<pid>.json`, removed on clean exit); an explicit
+  `state_file` / `MCP_GATEWAY_STATE` keeps the old single file. `--status` and the console settings page merge
+  the live gateways: running count, union of backends, older gateways flagged, files of dead pids removed.
+
+Docs: this Changelog was filled in for the uploads since `4a135ce` and gets a section per upload.
+
+### 2026-11-23 – 2026-11-24 (GitHub `4a135ce` → `225f66b`; 82 commits, 145 files, +11611 / −6171 lines)
+Went up in several pushes; the last one was `2d78d79` → `225f66b` (51 commits) on 2026-11-24.
+Daemon and merge queue:
+- The daemon wakes early instead of waiting a full interval: when a slot frees (done / wait / release /
+  cancel / resolve, a resident turn ends), when an item is queued, when a merge train ends or a round or
+  restart is due. Slow ticks are logged; merged rows log seconds per phase.
+- `merges:<n>` waits count from the card's own branch merge (`merges:1` = it landed) and need a
+  `--deadline` (`ab wait-deadline` fills it in for old ones). A card with a recheck gate closes at once; the
+  recheck runs on as a daemon monitor and posts a new card if it fails.
+- New `count:<board|actions>:<n>` wait gate (`--count-pattern`); the console shows "delivered · verifying x/n".
+- One shared rule decides what a card waits on (`board.wait_gate` / `card_waits`); `ab wait` records the
+  task's commits.
+- One delivery record per user answer (`delivered_to` on the question), checked on every route; an answer
+  given in the user's own words to an options question opens another round of discussion.
+- Rewind reverts by program: a `git merge-tree` dry run, then the merge queue; a conflict is a warning with
+  the lines, no agent redo.
+- A restart wait whose commit was dropped goes back to open, and its parent card names it.
+
+Briefs and rules:
+- The start brief is made only of start skills (`actionrules/start-*/RULE.md`); `briefs.py` works out the
+  values. The daemon's wake / rotate / pause texts and the token reminder are skills too. The skills in the
+  package are for every family; one family's own skills live in its plan folder (`<family>/skills/<topic>/RULE.md`,
+  R3438). Each says when it goes stale (`stale_if:`); Reflect checks each against `knowledge/`.
+- Principles are gone; what they said and no skill did moved into skills. Codify review is gone; Reflect
+  proposes only Just-in-time skills and may propose removing whole mechanisms. The brickyard family's
+  whole-mechanism review is the `reflect-mechanisms` skill.
+- New skills: `recheck` (a change whose effect shows only later), `subagent`, `split` (post the other parts
+  first, then do your own; a step that needs what you just read stays yours), a continue-or-split checkpoint
+  past the estimate (default eta 10 min).
+- `ab done` / `ab wait` refuse a `--result` that only points to a note; `ab precheck` runs the start-brief
+  tests when a `RULE.md` changed. Knowledge entries may be up to 6 KB.
+
+Console:
+- Task card reads as one timeline: sub-items at their post time, commits at the bottom in the card's font.
+- The Queue card is gone: family counts sit on the Workload line, ready cards and what each card waits for
+  are Monitors rows (fixed 1/3 | 2/3 columns), with the daemon's own reason when it does not start one.
+- Questions show their full body; a child question reads "asked you" / "your answer".
+- Settings: edit User preferences (`config.toml`); the Just-in-time skills row opens the source folder; the
+  policy panel leaves out rows with no effect in this plan; the acceptance.md row and button are gone.
+- Enter does not send on key repeat or right after IME input; each post records what sent it (shown in
+  `ab show` and the card meta).
+- Every item an instance posts folds into its task thread unless it is addressed to the user; a question
+  box stays in the round it was asked in.
+- Removed: the "AI-handled by type" line, the automatic wiki-refresh card, multi-workload routing
+  guesswork (keyword scoring, model classifier), the `triage` item type.
+
+Code layout: `board.py` split into `board_base` / `board_text` / `board_waits` / `board_options`, and
+`ui/views.py` into `views_*.py` (both still re-export every name). The unused job channel is removed.
+
+### 2026-11-23, last snapshot upload (GitHub `200484a` → `4a135ce`; 9 local commits, 27 files, +1362 / −61 lines)
+- `brickyard.ui --launch` starts whatever is down and opens the console as an app window;
+  `--make-shortcut` makes a Windows desktop shortcut for it.
+- GitHub pull requests show up as cards on the board (the daemon watches them); `ab pr show/act` reads and
+  acts on them.
+- The console reloads itself when new front-end code is in and nothing is being typed (drafts are kept),
+  and says "restarting" rather than "offline" while it restarts.
+- Console settings: edit the plan's Goal line in place.
+- `ab done --qa` on a plan family board needs a `来源:` / `sources:` line.
+- An idle conversation gets a cold wake after 5 minutes instead of 55 (the prompt cache lasts 5 minutes).
+- A refused POST to the console no longer resets the connection on Windows.
+
+### 2026-11-23 (GitHub `65329d5` → `200484a`)
+- A worker cut off by one account's plan limit no longer waits for that account's reset when another
+  account has been selected: the daemon writes the hand-off and starts a successor in the same worktree
+  under the selected account.
+- This changelog; its `49e2e0d` → `1ae0b0d` section lists what was new apart from what was improved.
+
+### 2026-11-23 02:18 (GitHub `1ae0b0d` → `65329d5`; 10 local commits, 31 files, +2995 / −133 lines)
+New agent backends, all experimental and tested only against fake servers:
+- **Codex CLI** (`adapters/codex`). Other backends' API keys are kept out of its environment; the options
+  that widen its permissions (sandbox, network, config, extra args) are named in the adapter description.
+- **DeepSeek** (`adapters/deepseek`, standard library only) and **Gemini with an API key**
+  (`adapters/gemini`; the client now takes `auth=auto|vertex|api_key`). Provider keys are not passed to the
+  agent's shell tool.
+- **Vertex, Gemini and DeepSeek turns run in their own worker process**, so a turn survives a daemon
+  restart. The daily budget and the request cap are now shared across processes (`llm.Budget`, `llm.Slots`).
+
+Running next to an editor:
+- Variables set by VS Code (`VSCODE_*`, its git askpass and editor, …) are no longer passed on to agents
+  or to the daemon's detached processes; they pointed at helpers that die with the editor window.
+- The Claude Code CLI is also found when it is only installed as the VS Code extension
+  (`.vscode`, `.vscode-insiders`, `.vscode-server`).
+
+Daemon:
+- A user's answer that arrives on a forwarded item is handed back to the task that was waiting for it;
+  before, that task could stay waiting.
+
+Plan knowledge upkeep:
+- An entry anchored to `path#symbol` is marked stale only when that symbol changes, not on any change to
+  the file; `ab plan knowledge stale <plan>` shows the verdict per entry without writing anything.
+- The knowledge review also pairs each user/environment/tool entry with the code entries on the same
+  topic, to catch the two disagreeing; `ab plan knowledge pairs <plan>` lists the pairs.
+
+Repository:
+- GitHub Actions CI on Windows (`.github/workflows/ci.yml`).
+- `.gitignore` covers `pip install -e` metadata, `build/`, `.venv/` and `.pytest_cache/`.
+
+The backends, the editor fixes, the CI and the `.gitignore` lines were ported from fork pull request #1.
+
+### 2026-11-23 01:23 (GitHub `49e2e0d` → `1ae0b0d`; 38 local commits, 70 files, +4457 / −1335 lines)
+New:
+- `console --window` opens the console as an app window (Edge/Chrome app mode); `--open` / `--window` on
+  a console that is already running only opens it.
+- **Policy panel** in the settings drawer: grouped rows with value, default and source; family or global
+  scope; Save changed keys, Reset to inherit. A save goes through the same validation as loading the
+  policy. `require_approval` is read-only there, because any local process can reach the console.
+- **`ab publish <repo> --item <id>`**: the one way an instance uploads to a cloud remote. It checks the
+  repo is one of the family's repos to change, the item was posted by the user, uploads the merged base
+  without force, and scans for personal paths and the committer email first.
+- **Repos to read**: a family can list repos its instances read but never commit in (`code_repos`).
+- Two settings warnings: a knowledge anchor that names a repo nothing maps (also in `ab plan lint`), and
+  a family without worktrees that lets instances commit in a shared checkout.
+- The user's principles (`config.toml`) and the family's `## Principles` go into every start brief, in
+  full.
+
+Improved:
+- **Console refresh.** A redraw patches only the nodes that changed (idiomorph 0.7.4, vendored as
+  `static/idiomorph.js`) instead of replacing whole columns, so a text selection, a focused field or a
+  held click survives it. `/api/state` answers with ETag/304 when nothing changed, the page polls every
+  second, and the clock numbers (ages, time left) tick on the page.
+- **Task thread folding.** Every daemon item folds to its head line; a board resume starts a new round,
+  so earlier wait/resume runs fold; the Quote card shows up to 6 rounds, all folded except this task's
+  ask.
+- **Questions to the user.** A question hangs on the task of the worker that asked it, not on every task
+  id its text cites; an answered question stops being a follow-up once the asker finishes that task.
+- **Settings drawer.** The repo lists are named Repos to change / Repos to read and are two separate
+  settings (as one setting, a read-only repo could be auto-committed in when its name matched a
+  workload). The roster drops rows other panels already cover, there is one action-rules page for all
+  families instead of a copy per family, and the anchor check is the same code `ab plan lint` runs.
+- **Briefs and rules.** Action rules are one folder per topic (`actionrules/<topic>/RULE.md`) and the
+  hook reads its triggers from those folders; the knowledge writing rules became the topic `knowledge`,
+  and `docs/rules.md` says how to add a rule. The done step carries a closing check (result against each
+  thing the item asked), the `plan` rules say where each kind of content belongs, and the `proc` rules
+  ask first whether the work can run in parallel. Reflect proposes new principles for either layer (the
+  user's or the family's). Removed the interactive-mode rules and what pointed at them
+  (`rules_interactive.md`, `ab_inbox.py`, `INSTALL.md`, `INSTALL_handoff.md` and the interactive half of
+  `handoff_hook.py`). Cards and docs named a command `ab log` that does not exist; they now say
+  `ab list --state done`.
+- **Accounts and models.** An account switch applies to new work only: every instance keeps the account
+  it started with, and an instance that continues another one's item runs under that one's account,
+  unless it was removed or is over its plan limit. When a first turn is refused for the model, the
+  (account, model) pair is remembered for 6 hours, the item is given back, and the next instance starts
+  with the default model; an idle instance left in that state is ended, checked on every daemon tick.
+- **CLI and merge queue.** `ab post` refuses `--to` a workload of another plan family (and names the
+  right board) and warns on a workload the spec does not list. A merge-conflict item names both sides
+  (commits and items) and asks its taker to judge the kind of conflict first. `ab plan knowledge rules`
+  also covers anchors, the stale check and `code_repos`.

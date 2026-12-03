@@ -1,0 +1,237 @@
+"""Board R343: stopping one instance (daemon `stop`, console Stop) ends as stopped, not failed; a failed one can
+be cleared from the console; a resident process that vanished says when it last answered and what it held.
+Zero tokens: FakeRuntime (with a scripted health answer), temp dirs, a fixed clock.
+
+Run: python -m unittest tests.test_operator -v   (from the repo root)
+"""
+import contextlib
+import io
+import os
+import sys
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+from test_daemon import Base  # noqa: E402
+
+from brickyard.control.common import ControlError, read_jsonl  # noqa: E402
+from brickyard.daemon import cli, operator  # noqa: E402
+from brickyard.runtime import FakeRuntime  # noqa: E402
+from brickyard.ui import actions, views  # noqa: E402
+
+
+class HealthRuntime(FakeRuntime):
+    """A resident-style runtime: health() answers from `self.health_of` (default: ok)."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.health_of = {}
+
+    def health(self, handle):
+        return self.health_of.get(handle['instance'], {'ok': True, 'process': True})
+
+
+class OperatorBase(Base):
+    backlog = ('scripts',)   # R7216: the instance starts with this item claimed for it (self.held)
+
+    def setUp(self):
+        super().setUp()
+        self.rt = HealthRuntime()
+
+    def started(self):
+        """One tick: the instance starts holding the backlog item, its first turn still running."""
+        self.tick()
+        a = self.rt.started()[0]['instance']
+        (self.held,) = [i['id'] for i in self.board.fold().values() if i.get('instance') == a]
+        return a
+
+    def started_busy(self):
+        """A started instance in its first turn, holding nothing (it let go of its item)."""
+        a = self.started()
+        self.board.release(self.held, a)
+        return a
+
+    def started_idle(self, keep_claim=False):
+        """A started instance whose first turn ended, idle. R5253 (one task per instance is fixed): it holds an
+        item (self.held) over its turn's end, else that end ends it; then it lets go of the item (release, no tick
+        in between) unless `keep_claim`, so the test sees an idle instance holding nothing. No tick between the
+        release and the action under test: that tick's stop_idle_workers would end it (symptom: operator.Conflict
+        '... is already stopped', or the instance missing from the list). A tick runs check_resident (gone ->
+        failed) before stop_idle_workers, and done_worker looks only at state 'active', so gone/stop still work."""
+        a = self.started()
+        self.rt.finish(a)
+        self.tick()
+        if not keep_claim:
+            self.board.release(self.held, a)
+        return a
+
+    def rec(self, inst):
+        return self.reg().data['instances'][inst]
+
+    def log(self):
+        return read_jsonl(os.path.join(self.fam, '_runtime', 'actions.jsonl'))
+
+
+class StopTests(OperatorBase):
+    def test_stop_idle_instance_ends_stopped_without_a_turn(self):
+        a = self.started_idle()
+        sent = len(self.rt.sent(a))
+        r = operator.stop(self.fam, a, by='user', now=self.now)
+        self.assertEqual(r['state'], 'stopping')
+        self.assertEqual(self.rec(a)['state'], 'stopping')
+        self.tick()
+        rec = self.rec(a)
+        self.assertEqual(rec['state'], 'stopped')
+        self.assertEqual(rec['stop_by'], 'user')
+        self.assertIn('stopped by user', rec['stop_reason'])
+        self.assertEqual(len(self.rt.sent(a)), sent)         # no claims: no hand-off turn
+        req = [e for e in self.log() if e['action'] == 'stop_requested' and e.get('instance') == a]
+        self.assertEqual(req[0]['by'], 'user')
+        self.assertNotIn('failed', [e['action'] for e in self.log() if e.get('instance') == a])
+
+    def test_stop_with_a_claim_puts_it_back_without_a_turn(self):
+        # R7214: no hand-off turn any more; the card goes back to the queue
+        a = self.started_idle(keep_claim=True)
+        r = {'id': self.held}
+        sent = len(self.rt.sent(a))
+        operator.stop(self.fam, a, now=self.now)
+        self.tick()
+        self.assertEqual(self.rec(a)['state'], 'stopped')
+        self.assertEqual(len(self.rt.sent(a)), sent)
+        self.assertEqual(self.board.fold()[r['id']]['state'], 'open')
+
+    def test_stop_waits_for_the_turn_in_flight(self):
+        a = self.started_busy()                       # turn 1 still running
+        r = operator.stop(self.fam, a, now=self.now)
+        self.assertIn('turn in flight', r['message'])
+        self.tick()
+        self.assertEqual(self.rec(a)['state'], 'stopping')
+        self.rt.finish(a)
+        self.tick()
+        self.assertEqual(self.rec(a)['state'], 'stopped')
+
+    def test_find_by_name_tail_and_id_prefix(self):
+        a = self.started_idle()
+        name = self.rec(a)['name']
+        tail = name.rsplit('/', 1)[-1]
+        self.assertEqual(operator.find(self.reg(), tail)['id'], a)
+        self.assertEqual(operator.find(self.reg(), '#' + tail.rsplit('#', 1)[-1])['id'], a)
+        self.assertEqual(operator.find(self.reg(), a[:6])['id'], a)
+        with self.assertRaises(ControlError):
+            operator.find(self.reg(), 'nobody#99')
+
+    def test_cli_stop(self):
+        a = self.started_idle()
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = cli.main(['--family-dir', self.fam, 'stop', a[:8], '--why', 'keep one'])
+            rc2 = cli.main(['--family-dir', self.fam, 'stop', 'nobody#99'])
+        self.assertEqual(rc, 0, err.getvalue())
+        self.assertIn('stopping', out.getvalue())
+        self.assertIn('keep one', self.rec(a)['stop_reason'])
+        self.assertEqual(rc2, 4)
+
+    def test_console_stop_route(self):
+        a = self.started_idle()
+        insts = views.sessions(views.Snapshot(self.fam, self.now))['workloads'][0]['instances']
+        self.assertTrue([i for i in insts if i['id'] == a][0]['stoppable'])
+        actions.stop_instance(self.fam, a, now=self.now)
+        self.assertEqual(self.rec(a)['stop_by'], 'user')
+
+
+class BackgroundTests(OperatorBase):
+    """R7702: an instance working through its own background jobs between the daemon's turns is not shown idle."""
+
+    def inst(self, a, now=None):
+        snap = views.Snapshot(self.fam, self.now if now is None else now)
+        return [i for w in views.sessions(snap)['workloads'] for i in w['instances'] if i['id'] == a][0]
+
+    def test_own_turns_after_our_turn_are_recorded_and_shown(self):
+        a = self.started_idle(keep_claim=True)
+        self.assertIsNone(self.inst(a)['bg'])
+        ended = self.rec(a)['turn']['ended_t']
+        self.rt.health_of[a] = {'ok': True, 'process': True, 'unsolicited_t': ended + 60, 'unsolicited_turns': 2,
+                                'unsolicited_busy': False}
+        self.tick()
+        self.assertEqual(self.rec(a)['bg'], {'t': ended + 60, 'turns': 2, 'busy': False})
+        self.assertEqual(self.inst(a, ended + 120)['bg'], {'t': ended + 60, 'turns': 2, 'busy': False, 'live': True})
+        self.assertFalse(self.inst(a, ended + 3 * 3600)['bg']['live'])     # nothing for hours: idle again
+        self.rt.health_of[a]['unsolicited_busy'] = True
+        self.tick()
+        self.assertTrue(self.inst(a, ended + 3 * 3600)['bg']['live'])      # one in flight counts whatever its age
+        self.assertEqual(self.board.fold()[self.held]['state'], 'claimed')
+
+    def test_output_before_our_turn_ended_does_not_count(self):
+        a = self.started_idle(keep_claim=True)
+        ended = self.rec(a)['turn']['ended_t']
+        self.rt.health_of[a] = {'ok': True, 'process': True, 'unsolicited_t': ended - 5, 'unsolicited_turns': 1,
+                                'unsolicited_busy': False}
+        self.tick()
+        self.assertNotIn('bg', self.rec(a))
+        self.assertIsNone(self.inst(a)['bg'])
+
+
+class GoneTests(OperatorBase):
+    def gone(self, a):
+        self.rt.health_of[a] = {'ok': False, 'error': 'agent process exited'}
+        return self.tick()
+
+    def test_gone_idle_says_last_answer_and_no_claims(self):
+        a = self.started_idle()
+        last_ok = self.now
+        acts = self.gone(a)
+        rec = self.rec(a)
+        self.assertEqual(rec['state'], 'failed')
+        self.assertEqual(rec['gone'], {'last_ok_t': last_ok, 'claims': [], 'idle': True})
+        reason = [e for e in acts if e['action'] == 'failed'][0]['reason']
+        self.assertIn('last answered', reason)
+        self.assertIn('no claim held', reason)
+
+    def test_gone_holding_a_claim_names_it(self):
+        a = self.started_idle(keep_claim=True)
+        r = {'id': self.held}
+        self.gone(a)
+        self.assertEqual(self.rec(a)['gone']['claims'], [r['id']])
+        self.assertIn(f'it held {r["id"]}', self.rec(a)['stop_reason'])
+        with self.assertRaises(operator.Conflict):     # not a clean stop: can't be relabelled
+            operator.stop(self.fam, a, now=self.now)
+
+    def test_gone_while_stopping_is_stopped(self):
+        a = self.started_busy()
+        operator.stop(self.fam, a, now=self.now)       # asked mid-turn
+        self.rt.finish(a)
+        self.rt.health_of[a] = {'ok': False, 'error': 'agent process exited'}
+        self.tick()
+        self.assertEqual(self.rec(a)['state'], 'stopped')
+        self.assertIn('stopped by user', self.rec(a)['stop_reason'])
+
+    def test_stop_on_failed_records_it_as_stopped(self):
+        a = self.started_idle()
+        self.gone(a)
+        r = operator.stop(self.fam, a, by='pln-open', now=self.now)
+        rec = self.rec(a)
+        self.assertEqual((r['state'], rec['state'], rec['stop_by']), ('stopped', 'stopped', 'pln-open'))
+        self.assertIn('resident process gone', rec['failed_reason'])
+
+    def test_clear_hides_a_failed_session_and_its_alert(self):
+        a = self.started_idle()
+        self.gone(a)
+        snap = views.Snapshot(self.fam, self.now)
+        inst = [i for w in views.sessions(snap)['workloads'] for i in w['instances'] if i['id'] == a][0]
+        self.assertTrue(inst['clearable'])
+        self.assertEqual(inst['gone']['claims'], [])
+        self.assertIn('failed:' + a, [x['id'] for x in views.alerts(snap)])
+        with self.assertRaises(operator.Conflict):
+            operator.clear(self.fam, self.rt.started()[-1]['instance'], now=self.now)   # the live replacement
+        actions.clear_instance(self.fam, a, now=self.now)
+        snap = views.Snapshot(self.fam, self.now)
+        ids = [i['id'] for w in views.sessions(snap)['workloads'] for i in w['instances']]
+        self.assertNotIn(a, ids)
+        self.assertNotIn('failed:' + a, [x['id'] for x in views.alerts(snap)])
+        self.assertEqual(self.rec(a)['state'], 'failed')                  # the record stays
+        self.assertIn('cleared', [e['action'] for e in self.log() if e.get('instance') == a])
+
+
+if __name__ == '__main__':
+    unittest.main()

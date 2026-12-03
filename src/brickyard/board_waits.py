@@ -1,0 +1,428 @@
+"""What the console shows and what a wait waits on: wait gates, count:/merges: progress, settled results; split
+out of board.py (R3063), which re-exports every name."""
+import json
+import re
+
+from .board_base import COUNT_BOARD_FIELDS, COUNT_PATTERN_MAX, COUNT_TEXT_MAX, HUMAN, ITEM_ID_RE, Conflict, _get
+from .board_text import links
+
+
+def shown_items(items, keep, hops=4):
+    """R83: of the finished items `keep`, the ones the console shows: the user's tasks, and items that hang on a
+    user task in `keep` or on a live item — through parent / refs / after or an id their title or body names,
+    up to `hops` steps (a superset of what ui.views.tasks links to a card, so nothing shown is dropped)."""
+    def task(i):
+        it = items[i]
+        return it['kind'] == 'request' and it.get('from') in HUMAN
+
+    def live(i):
+        return items[i]['state'] not in ('done', 'cancelled')
+
+    tasks = {i for i in keep if task(i)}
+    out = set(tasks)
+    for i in keep - tasks:
+        seen, todo, hit = {i}, [i], False
+        for _ in range(hops):
+            nxt = []
+            for j in todo:
+                o = items[j]
+                for k in links(o) | set(ITEM_ID_RE.findall((o.get('title') or '') + '\n' + (o.get('body') or ''))):
+                    if k in seen or k not in items:
+                        continue
+                    if k in tasks or live(k):
+                        hit = True
+                        break
+                    seen.add(k)
+                    if not task(k):       # a user task that folds is a dead end, not a way to another card
+                        nxt.append(k)
+                if hit:
+                    break
+            if hit or not nxt:
+                break
+            todo = nxt
+        if hit:
+            out.add(i)
+    return out
+
+
+def count_pattern_error(pattern):
+    """R2323: why `pattern` cannot drive a count: gate (missing, too long, not a regex) -> str, or None if ok."""
+    if not pattern:
+        return '--on count:<board|actions>:<n> needs --count-pattern <regex> (what a counted record matches)'
+    if len(pattern) > COUNT_PATTERN_MAX:
+        return f'--count-pattern is {len(pattern)} chars; keep it under {COUNT_PATTERN_MAX}'
+    try:
+        re.compile(pattern)
+    except re.error as e:
+        return f'--count-pattern is not a valid regex: {e}'
+    return None
+
+
+def count_record_text(source, rec):
+    """R2323: the text a count: gate searches in one record. `board`: an event's title/body/result/text/
+    reason; `actions`: the whole action-log line as JSON (e.g. match `"action": "daemon_restart"`). Clipped
+    to COUNT_TEXT_MAX so a backtracking pattern stays bounded."""
+    if source == 'board':
+        # R2376: also `op=<op>` and, for a wait, `on=<conditions>`, so adoption of a wait form is countable
+        # (e.g. `on=.*count:` = cards parked on a count gate); R2323 could not count its own review without it.
+        head = [f'op={rec["op"]}'] if rec.get('op') else []
+        if rec.get('on'):
+            head.append('on=' + ' '.join(map(str, rec['on'])))
+        txt = '\n'.join(head + [str(rec[k]) for k in COUNT_BOARD_FIELDS if rec.get(k)])
+    else:
+        txt = json.dumps(rec, ensure_ascii=False, sort_keys=True)
+    return txt[:COUNT_TEXT_MAX]
+
+
+def merges_after(actions, t, inst=None, instances=None):
+    """R2577: progress of a `merges:<n>` gate -> (merges counted, branch still to land or None).
+    `merges:<n>` means "n merges once this change is live": when the waiting instance `inst` has its own
+    worktree branch, the count starts at that branch's own 'merged' record (it counts as the first), and is 0
+    while the branch has not landed yet (its worktree not released, no 'merged' for it after `t`) — another
+    branch merging first used to fire the recheck before the change was on base (R2570). No own branch (no
+    worktree, released with nothing to land, instance unknown / old record): every merge after `t` counts.
+    `actions`: the daemon action log; `instances`: registry instance records by id. Registry-only, no git."""
+    merged = [a for a in actions if a.get('action') == 'merged' and (a.get('t') or 0) > (t or 0)]
+    rec = (instances or {}).get(inst) if inst else None
+    if not rec:
+        return len(merged), None
+    own = [a.get('t') or 0 for a in merged if a.get('instance') == inst]
+    if own:
+        return sum(1 for a in merged if (a.get('t') or 0) >= own[0]), None
+    wt = rec.get('worktree') or {}
+    if wt and not rec.get('worktree_released'):
+        return 0, wt.get('branch') or '?'
+    return len(merged), None
+
+
+def count_since(source, records, pattern, t):
+    """R2323: how many `records` of `source` newer than `t` match `pattern` (the count: gate's progress;
+    the daemon and the console both use it). Raises re.error on a bad pattern; the caller logs it."""
+    rx = re.compile(pattern)
+    return sum(1 for r in records if (r.get('t') or 0) > (t or 0) and rx.search(count_record_text(source, r)))
+
+
+# ---------------------------------------------------------------- what a card waits on (R2667)
+# One rule set for "what is this card waiting on, and is it met". The board's fold (pending_waits), the daemon's
+# judgements (resolve_gates, fire_rechecks, resolve_expired_waits; daemon/core gate_waits / deadline_waits) and
+# the console (ui/views gate_progress, _waiting, wait_short, monitors) all go through card_waits / wait_gate.
+
+class WaitFacts:
+    """What a wait's judgement needs from outside the board file. Each part is optional; a gate whose fact is
+    missing is judged from the stored state only (`resolved`).
+    - merges_since(t, inst) -> merges counted (int) or (count, own branch still to land | None) (merges_after)
+    - count_since(source, pattern, t) -> matching records; may raise on a bad pattern (shown as `error`)
+    - merge_status(it) -> where a restart wait's commit stands: merged | merging | queued | missing | None
+    - default_deadline_s: policy wait_deadline_default (only for a wait with a merges: gate)"""
+
+    def __init__(self, merges_since=None, count_since=None, merge_status=None, default_deadline_s=None):
+        self.merges_since, self.count_since = merges_since, count_since
+        self.merge_status, self.default_deadline_s = merge_status, default_deadline_s
+
+    def merges(self, t, inst):
+        if self.merges_since is None:
+            return None
+        r = self.merges_since(t, inst)
+        return r if isinstance(r, tuple) else (r, None)
+
+
+def dep_met(o, human=HUMAN):
+    """R7525 = A: does the --after dependency `o` (an item, or None when missing) let its card start? Done, or a
+    question to the user that was cancelled: cancelling a question means nobody waits for the answer any more.
+    A cancelled task card still holds its card (cancelling a task often means what follows is not wanted
+    either); `ab cancel` lists the cards it holds (waiting_on)."""
+    if not o:
+        return False
+    return o.get('state') == 'done' or (o.get('state') == 'cancelled' and o.get('to') in human)
+
+
+def deps_done(it, items, human=HUMAN):
+    """An open card posted with --after may start once every dependency is met (dep_met)."""
+    return all(dep_met(items.get(d), human) for d in it.get('after') or [])
+
+
+def unmet_deps(it, items, human=HUMAN):
+    """The --after ids of `it` that still hold it (dep_met false), in order."""
+    return [d for d in it.get('after') or [] if not dep_met(items.get(d), human)]
+
+
+def waiting_on(items, dep_id, human=HUMAN):
+    """R7525: the open cards still held by `dep_id` through --after (what `ab cancel` lists)."""
+    return [i for i in sorted(items.values(), key=lambda i: i['seq'])
+            if i['state'] == 'open' and dep_id in (i.get('after') or []) and not dep_met(items.get(dep_id), human)]
+
+
+def wait_deadline_s(w, default_deadline_s=None):
+    """R2885/R2353: how long a wait (or a recheck) may stay unmet: its own deadline_s, else the policy default but
+    only when it has a `merges:` gate (user/restart/children never lapse without an explicit one), else None."""
+    dl = w.get('deadline_s')
+    if dl is None and default_deadline_s and any(o.startswith('merges:') for o in w.get('on') or []):
+        dl = int(default_deadline_s)
+    return dl
+
+
+def wait_deadline_at(w, default_deadline_s=None):
+    """-> when the wait expires (epoch), or None."""
+    dl = wait_deadline_s(w, default_deadline_s)
+    return None if dl is None else (w.get('t') or 0) + dl
+
+
+def child_blocks(items, parent, cid):
+    """Does item `cid` still hold `parent`'s child:/children wait? Open/claimed/missing, or a user question
+    answered but not acted on yet (R886)."""
+    o = items.get(cid)
+    if o is None or o['state'] in ('open', 'claimed'):
+        return True
+    return unread_answer(o, parent)
+
+
+def wait_gate(items, it, on, w, facts=None):
+    """One condition `on` of the wait or recheck `w` on card `it` ->
+    {on, kind, ref, resolved, met, pending, text, done, total, branch, error}:
+    resolved = a stored resolve event met it; met = it is met now (live count where the facts allow);
+    pending = the entries it puts in the fold's waiting.pending (stored state only, e.g. 'child:R12 (claimed)');
+    text/done/total = the progress line and bar (English, R435; text None for `user`: only a person meets it);
+    branch = the card's own branch a merges: gate waits on before it counts (R2577); error = a count: gate
+    whose pattern could not be run."""
+    facts = facts or WaitFacts()
+    kind, _, ref = on.partition(':')
+    resolved = on in (w.get('resolved') or {})
+    g = {'on': on, 'kind': kind, 'ref': ref, 'resolved': resolved, 'met': resolved, 'pending': [],
+         'text': None, 'done': 0, 'total': 1, 'branch': None, 'error': None}
+    if on == 'children':
+        kids = it.get('children') or []
+        for c in kids:
+            o = items.get(c)
+            if o is None or o['state'] in ('open', 'claimed'):
+                g['pending'].append(f'child:{c} ({o["state"] if o else "missing"})')
+            elif unread_answer(o, it):
+                g['pending'].append(f'user:{c} (answered, not acted on)')
+        met = sum(1 for c in kids if not child_blocks(items, it, c))
+        text = f'children {met}/{len(kids)} done'
+        unacted = answers_not_acted_on(g['pending'])
+        if unacted:   # R2988: say which answer holds it, not just 'waiting on children'
+            text += f'; your answer to {", ".join(unacted)} not acted on yet (`ab read <id>` once handled)'
+        g.update(met=not g['pending'], done=met, total=len(kids), text=text)
+    elif kind in ('child', 'after'):
+        o = items.get(ref)
+        if o is None or o['state'] in ('open', 'claimed'):
+            g['pending'].append(f'{on} ({o["state"] if o else "missing"})')
+        elif kind == 'child' and unread_answer(o, it):
+            g['pending'].append(f'user:{o["id"]} (answered, not acted on)')
+        met = not g['pending']
+        # the bar of an after: gate counts done/cancelled; a child: one also waits for an answer to be acted on
+        shown = met if kind == 'child' else bool(o and o['state'] in ('done', 'cancelled'))
+        text = f'{kind} {ref} {"done" if shown else (o["state"] if o else "missing")}'
+        if answers_not_acted_on(g['pending']):   # R2988
+            text = f'{kind} {ref} answered, not acted on yet (`ab read {ref}` once handled)'
+        g.update(met=met, done=int(shown), text=text)
+    else:
+        if not resolved:
+            g['pending'].append(on)
+        if kind == 'merges':
+            need = int(ref)
+            m = facts.merges(w.get('t'), w.get('instance'))
+            if m is not None:
+                have, branch = m
+                g['met'] = resolved or have >= need
+                g.update(total=need, branch=branch)
+                if branch:      # R2577: the count starts once the card's own change is on base
+                    g.update(done=0, text=f'merged 0/{need} (waiting for own branch {branch} to merge)')
+                else:
+                    have = min(need, have)
+                    g.update(done=have, text=f'merged {have}/{need}')
+            else:
+                g.update(total=need, text=f'{need} more merges')
+        elif kind == 'count':      # R2323: code delivered, collecting acceptance data
+            source, _, need = ref.partition(':')
+            need = int(need)
+            g['total'] = need
+            if facts.count_since is not None:
+                try:
+                    have = facts.count_since(source, w.get('count_pattern'), w.get('t'))
+                except Exception as e:
+                    g.update(error=repr(e)[:200], text=f'verifying: {source} count unreadable (bad pattern?)')
+                else:
+                    g['met'] = resolved or have >= need
+                    have = min(need, have)
+                    g.update(done=have, text=f'verifying: {have}/{need} {source} records match')
+            else:
+                g['text'] = f'verifying: {need} {source} records to match'
+        elif kind == 'restart':
+            m = facts.merge_status(it) if facts.merge_status else None
+            lbl = {'merged': 'commit merged, restart pending', 'merging': 'commit merging',
+                   'queued': 'commit queued to merge', 'missing': 'commit not on master',
+                   None: 'waiting for the commit to merge'}.get(m, str(m))
+            g.update(done=1 if m == 'merged' else 0, text=f'restart {ref}: {lbl}')
+        else:                      # `user` (or an unknown form): only a person meets it
+            g.update(total=0)
+    return g
+
+
+def card_waits(items, it, facts=None):
+    """R2667: everything card `it` is waiting on, one dict per condition (wait_gate's fields) plus
+    stage    'paused' (claimed, `ab wait`), 'recheck' (closed card's unfired recheck, R2388) or
+             'not started' (open card whose --after dependency is not done);
+    since    when the wait started (the card's post time for 'not started');
+    deadline_at / on_expiry  when it gives up and what happens then ('release': back to open; 'recheck': a
+             recheck card is posted; None: never).
+    A card waiting on nothing -> []. A ready card nobody claimed and kept processes are not card conditions:
+    the console derives those from the queue view and the process registry."""
+    facts = facts or WaitFacts()
+    if it['state'] == 'claimed' and it.get('waiting'):
+        w, stage, expiry = it['waiting'], 'paused', 'release'
+    elif it['state'] == 'done' and it.get('recheck') and not it['recheck'].get('fired'):
+        w, stage, expiry = it['recheck'], 'recheck', 'recheck'
+    elif it['state'] == 'open' and it.get('after') and not deps_done(it, items):
+        out = []
+        for dep in it['after']:
+            o = items.get(dep)
+            met = dep_met(o)
+            out.append({'on': f'after:{dep}', 'kind': 'after', 'ref': dep, 'resolved': False, 'met': met,
+                        'pending': [] if met else [f'after:{dep} ({o["state"] if o else "missing"})'],
+                        'text': f'{dep} {o["state"] if o else "missing"}', 'done': int(met), 'total': 1,
+                        'branch': None, 'error': None, 'stage': 'not started', 'since': it.get('t'),
+                        'deadline_at': None, 'on_expiry': None})
+        return out
+    else:
+        return []
+    at = wait_deadline_at(w, facts.default_deadline_s)
+    out = []
+    for on in w['on']:
+        g = wait_gate(items, it, on, w, facts)
+        g.update(stage=stage, since=w.get('t'), deadline_at=at, on_expiry=expiry if at is not None else None)
+        out.append(g)
+    return out
+
+
+def waits_for(on, own=None):
+    """R2541: one plain 'waits for …' phrase per condition, the same wording whether the card is paused
+    (`ab wait`) or not started yet (posted with --after). The console's Monitors and dashboard.md (R2668) show it
+    as their first column. R2575: `own` = the card's own branch a `merges:` gate waits on before it counts."""
+    kind, _, ref = on.partition(':')
+    if kind == 'merges' and own:
+        return f'its branch {own} to merge' + ('' if ref == '1' else f', then {int(ref) - 1} more merges')
+    if on == 'children':
+        return 'all its sub-cards to finish'
+    if kind == 'child':
+        return f'sub-card {ref} to finish'
+    if kind == 'after':
+        return f'{ref} to finish'
+    if kind == 'merges':
+        return 'one more merge' if ref == '1' else f'{ref} more merges'
+    if kind == 'restart':
+        return f'{ref} restart'
+    if kind == 'count':
+        return 'enough matching records'
+    if on == 'keep':
+        return 'process exit'
+    return on
+
+
+def pending_waits(items, it):
+    """-> the waits of `it` not met yet, e.g. 'restart:daemon', 'child:R12 (claimed)' (stored state only)."""
+    w = it['waiting']
+    return [p for on in w['on'] for p in wait_gate(items, it, on, w)['pending']]
+
+
+def woken_by_answers(items, w):
+    """R2988: the questions to the user, answered, named by the after:/child: gates of the met wait `w` —
+    the answers a resumed instance is shown and acts on."""
+    out = []
+    for x in w.get('on') or []:
+        kind, _, ref = x.partition(':')
+        o = items.get(ref) if kind in ('after', 'child') else None
+        if o is not None and o.get('to') in HUMAN and o['state'] in ('done', 'cancelled'):
+            out.append(ref)
+    return out
+
+
+def answers_not_acted_on(pending):
+    """R2988: the question ids a wait's pending list holds as 'answered, not acted on'."""
+    return [p.split(' ', 1)[0].partition(':')[2] for p in pending or [] if p.endswith('(answered, not acted on)')]
+
+
+def unread_answer(child, parent):
+    """R886: `child` is a question to the user, answered (done / cancelled), that the parent's workload has not
+    read yet. The answer may call for work (an option pick), so the parent must not settle on it: it stays
+    waiting until an instance acts on the answer (`ab done` the parent, or `ab read` the question)."""
+    return (child.get('to') in HUMAN and child['state'] in ('done', 'cancelled')
+            and parent.get('by') not in (child.get('readers') or []))
+
+
+class _Already(Exception):
+    """hand_over: the answer is already handed to that same taker (nothing to write)."""
+
+
+def _mark_delivered(items, owned, snap, qid, to, via, t):
+    """Fold helper (R3056): record on question `qid` that its answer was handed to `to`."""
+    if qid not in items:
+        return
+    if qid in snap and qid not in owned:     # own a copy before writing (as fold does for its own events)
+        items[qid] = dict(json.loads(json.dumps(snap[qid])), children=items[qid].get('children') or [])
+        owned.add(qid)
+    items[qid]['delivered_to'] = {'to': to, 'via': via, 't': t}
+
+
+def delivered_to(q):
+    """R3056: who the user's answer to question `q` was handed to ('R123' an item, 'instance:<id>' a live
+    instance woken with it), or None."""
+    d = (q or {}).get('delivered_to')
+    return d.get('to') if d else None
+
+
+def check_undelivered(items, qids, to, retake=False):
+    """R3056 CAS check (under the board lock): each answer in `qids` is not handed to anyone yet, or already to
+    `to`. A user's answer goes to exactly one taker; every delivery route (daemon wakes / orphan_replies /
+    user_waits, the board's settle of a resume wait) writes through this. `retake`: an earlier hand-over to an
+    instance (not an item) may be replaced — that instance is gone without resuming the item (user_waits)."""
+    for q in qids or ():
+        cur = delivered_to(items.get(q))
+        if cur and cur != to and not (retake and cur.startswith('instance:')):
+            raise Conflict(f'the answer to {q} was already handed to {cur}')
+
+
+def _holds_card(on):
+    """R2388: a wait condition that means the card's own work is not finished (other items, or the user)."""
+    return on in ('children', 'user') or on.startswith(('child:', 'after:'))
+
+
+def _still_waiting(items, item_id):
+    """Check for a resume release: the item is still claimed and waiting (no one released / finished it)."""
+    it = _get(items, item_id)
+    if not (it['state'] == 'claimed' and it.get('waiting')):
+        raise Conflict(f'{item_id} is no longer waiting')
+
+
+def user_has_read(child):
+    """R412: the user has seen `child`'s result: they marked it read, or it was their own answer (a question to
+    them they finished)."""
+    return (any(r in HUMAN for r in child.get('readers') or [])
+            or (child.get('to') in HUMAN and child['state'] in ('done', 'cancelled')))
+
+
+def _children_only(w):
+    """R412: the wait `w` was on child items only (its note is just the hand-off, the children hold the news)."""
+    return bool(w['on']) and all(o == 'children' or o.startswith('child:') for o in w['on'])
+
+
+def children_all_read(items, it):
+    """R412: `it` has children, all finished, and the user has read every one's result."""
+    kids = [items[c] for c in it.get('children') or [] if c in items]
+    return bool(kids) and all(c['state'] in ('done', 'cancelled') and user_has_read(c) for c in kids)
+
+
+def settled_result(it, items=None):
+    """The result of an item the board settles: what was met, the children's results, then the wait note
+    (which ends with its 'how to verify' line). R412: a child result the user has already read is folded to
+    one line (id + title) instead of being pasted again; only unread ones are written out in full."""
+    w = it['waiting']
+    lines = [f'(settled by the board once {", ".join(w["on"])} was met)']
+    for r in it.get('child_results') or []:
+        c = (items or {}).get(r.get('child'))
+        if c is not None and user_has_read(c):
+            lines.append(f'{c["id"]} 已读: {c.get("title") or ""}'.rstrip())
+        else:
+            lines.append(r['text'])
+    lines.append(w['note'])
+    return '\n'.join(x for x in lines if x)

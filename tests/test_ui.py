@@ -1,0 +1,1686 @@
+"""Local web console (brickyard.ui): router rules, JSON views, POST writes, server binding.
+Zero tokens: temp family dirs, FakeRuntime, a server on 127.0.0.1 with an ephemeral port.
+R3058: the power / wiki tests are in test_ui_power.py and the settings drawer's in test_ui_settings.py; the
+fixtures they share (SPEC, UP, make_family, Client, ServerBase) stay here.
+
+Run: python -m unittest discover -s tests -v   (from the repo root)
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(HERE)
+SRC = os.path.join(REPO, 'src')
+sys.path.insert(0, SRC)
+
+from brickyard.board import Board  # noqa: E402
+from brickyard.control.common import read_json, read_jsonl  # noqa: E402
+from brickyard.control.reconcile import decide, reconcile  # noqa: E402
+from brickyard.control.spec import parse_spec  # noqa: E402
+from brickyard.control.status import write_status  # noqa: E402
+from unittest import mock  # noqa: E402
+
+from brickyard.daemon import power, tick  # noqa: E402
+from brickyard.daemon.registry import Registry  # noqa: E402
+from brickyard.inbox import compute  # noqa: E402
+from brickyard.runtime import FakeRuntime  # noqa: E402
+from brickyard.ui import router, views  # noqa: E402
+from brickyard.ui.server import make_server  # noqa: E402
+from polfile import read_policy, write_policy  # noqa: E402
+
+UP = 'User preferences (config.toml)'   # R2458: the settings row of the user's config.toml
+SPEC = """# fam
+## Workloads
+| Workload | Kind | Executor | Desired | Max | Owns | Notes |
+|---|---|---|---|---|---|---|
+| scripts | long | ai | running | 2 | `scripts/`, bot config | shared scripts, mirror bot, 共享脚本 |
+| female | long | ai | running | 1 | `chars/female/` | character route, 女号路线 |
+| analysis | long | ai | paused | 2 | | one-off analyses, reports, 统计 |
+| upkeep | long | ai | paused | 1 | `docs/` | repo upkeep, tests |
+| me | long | human | running | 1 | | the user |
+"""
+
+
+def spec():
+    return parse_spec(SPEC)
+
+
+# ====================================================================== router
+class RouterTest(unittest.TestCase):
+    def r(self, text, **kw):
+        return router.route(text, spec(), **kw)
+
+    def test_prefix_wins(self):
+        r = self.r('@female fix the mirror bot in scripts/')
+        self.assertEqual((r['workload'], r['how']), ('female', 'prefix'))
+        self.assertEqual(r['text'], 'fix the mirror bot in scripts/')
+
+    def test_prefix_case_and_separator(self):
+        r = self.r('@Scripts: do it')
+        self.assertEqual((r['workload'], r['text']), ('scripts', 'do it'))
+        self.assertEqual(self.r('@scripts，中文分隔')['text'], '中文分隔')
+
+    def test_prefix_unknown_or_human_is_unrouted(self):
+        r = self.r('@nobody do it')
+        self.assertEqual((r['workload'], r['how']), (None, 'unrouted'))
+        self.assertIn('unknown workload @nobody', r['reason'])
+        self.assertIsNone(self.r('@me do it')['workload'])
+        self.assertIsNone(self.r('@user do it')['workload'])
+
+    def test_prefix_known_from_board(self):
+        r = self.r('@extra do it', known=['extra'])
+        self.assertEqual((r['workload'], r['how']), ('extra', 'prefix'))
+
+    def test_type_tag(self):
+        r = self.r('#route-table @scripts regenerate it')
+        self.assertEqual((r['workload'], r['type'], r['text']), ('scripts', 'route-table', 'regenerate it'))
+        self.assertEqual(self.r('@scripts #x go')['type'], 'x')
+
+    def test_no_prefix_is_not_guessed_from_the_text(self):
+        """R2837: no keyword scoring (names, Owns, Notes) and no classifier: without `@` the top workload gets it,
+        without a top workload in the spec the user picks among all targets."""
+        for t in ('the scripts need a retry', '女号今天做支线', 'rewrite docs/setup.md'):
+            r = self.r(t)
+            self.assertEqual((r['workload'], r['how']), (None, 'unrouted'), t)
+            self.assertEqual(r['candidates'], ['scripts', 'female', 'analysis', 'upkeep'])
+            self.assertEqual(self.r(t, fallback='upkeep')['workload'], 'upkeep')
+        self.assertFalse(hasattr(router, 'score') or hasattr(router, 'Classifier'))
+
+    def test_humans_are_never_targets(self):
+        self.assertNotIn('me', [w['name'] for w in router.targets(spec())])
+        self.assertIsNone(self.r('ask the user')['workload'])
+
+
+# ====================================================================== server + views
+def make_family(root, policy=None):
+    fdir = os.path.join(root, '.planning', 'fam')
+    os.makedirs(fdir)
+    with open(os.path.join(fdir, 'task_plan.md'), 'w', encoding='utf-8') as fh:
+        fh.write(SPEC)
+    if policy is not None:
+        write_policy(fdir, policy)
+    Board(os.path.join(fdir, '_board')).ensure()
+    return fdir
+
+
+class Client:
+    def __init__(self, srv):
+        self.base = f'http://127.0.0.1:{srv.server_address[1]}'
+
+    def get(self, path, headers=None):
+        req = urllib.request.Request(self.base + path, headers=headers or {})
+        return self._do(req)
+
+    def post(self, path, body=None, headers=None):
+        h = {'Content-Type': 'application/json', 'X-AB-UI': '1'}
+        h.update(headers or {})
+        h = {k: v for k, v in h.items() if v is not None}
+        req = urllib.request.Request(self.base + path, data=json.dumps(body or {}).encode('utf-8'), headers=h,
+                                     method='POST')
+        return self._do(req)
+
+    def _do(self, req):
+        try:
+            with urllib.request.urlopen(req, timeout=20) as r:
+                data = r.read()
+                ctype = r.headers.get('Content-Type', '')
+                return r.status, (json.loads(data) if 'json' in ctype else data.decode('utf-8')), ctype
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, json.loads(e.read() or b'{}'), e.headers.get('Content-Type', '')
+
+
+class SecondConsoleTest(unittest.TestCase):
+    def test_second_console_on_same_port_fails_to_bind(self):
+        """R7782: a duplicate console (restart/watchdog race) must not share the port with the registered one."""
+        with tempfile.TemporaryDirectory() as tmp:
+            fdir = make_family(tmp)
+            srv = make_server(fdir, port=0)
+            try:
+                with self.assertRaises(OSError):
+                    make_server(fdir, port=srv.server_address[1]).server_close()
+            finally:
+                srv.server_close()
+
+
+class ServerBase(unittest.TestCase):
+    runtime = True
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.fdir = make_family(self.tmp.name, {'max_total': 4, 'usd_per_day': 10,
+                                                     'scale_by_backlog': False})
+        self.board = Board(os.path.join(self.fdir, '_board'))
+        self.rt = FakeRuntime() if self.runtime else None
+        self.srv = make_server(self.fdir, port=0, runtime=self.rt)
+        self.th = threading.Thread(target=self.srv.serve_forever, daemon=True)
+        self.th.start()
+        self.c = Client(self.srv)
+
+    def tearDown(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+        self.tmp.cleanup()
+
+    def items(self):
+        return self.board.fold()
+
+    def start_scripts(self):
+        """One daemon tick with the FakeRuntime: starts `scripts` (and `female`); their first turns end, each
+        holding an item (self.held[instance]): R5253, one task per instance, else the turn's end ends it."""
+        for wl in ('scripts', 'female'):   # R7216: an instance starts only with an item the daemon claims for it
+            self.board.post('request', wl, 'user', f'held by {wl}')
+        tick(self.fdir, self.rt)
+        self.held = {it['instance']: it['id'] for it in self.board.fold().values()
+                     if it.get('state') == 'claimed' and it.get('instance')}
+        for inst in list(self.rt.turns):
+            self.rt.finish(inst, cost_usd=0.25, context_pct=30.0, result=f'hello from {inst}')
+        tick(self.fdir, self.rt)
+        reg = Registry(self.fdir)
+        return next(r['id'] for r in reg.active() if r['workload'] == 'scripts')
+
+
+class LiveUpdateTest(ServerBase):
+    """R1816: /api/state names the page files' version and this console process, so an open page reloads
+    itself on new front-end code and says "restarting" (not "offline") while the daemon restarts the console."""
+
+    def test_state_carries_ui_version_boot_and_stale(self):
+        from brickyard.ui import server
+        st = self.c.get('/api/state')[1]['console']
+        self.assertEqual((st['boot'], st['ui'], st['stale']), (server.BOOT, server.ui_version(), False))
+        self.assertRegex(st['ui'], r'^[0-9a-f]{12}$')
+
+    def test_ui_version_follows_file_content_not_mtime(self):
+        from brickyard.ui import server
+        with tempfile.TemporaryDirectory() as d:
+            for n in set(server.STATIC_FILES.values()):
+                with open(os.path.join(d, n), 'w', encoding='utf-8') as fh:
+                    fh.write('x ' + n)
+            with mock.patch.object(server, 'STATIC', d):
+                v1 = server.ui_version()
+                p = os.path.join(d, 'app.js')
+                os.utime(p, ns=(1, 1))   # only touched: the same version
+                self.assertEqual(server.ui_version(), v1)
+                with open(p, 'w', encoding='utf-8') as fh:
+                    fh.write('changed')
+                self.assertNotEqual(server.ui_version(), v1)
+
+    def test_stale_only_for_this_process_with_changed_code(self):
+        from brickyard.daemon import console
+        from brickyard.ui import server
+        self.assertFalse(server.console_stale(self.fdir))   # no record
+        rec = {'pid': os.getpid(), 'started_t': 1.0, 'modules': ['ui/server.py']}
+        console.save_record(self.fdir, rec)
+        self.assertTrue(server.console_stale(self.fdir))     # server.py is newer than t=1
+        console.save_record(self.fdir, dict(rec, pid=os.getpid() + 1))
+        self.assertFalse(server.console_stale(self.fdir))    # another console's record
+        console.save_record(self.fdir, dict(rec, started_t=time.time() + 60))
+        self.assertFalse(server.console_stale(self.fdir))    # nothing changed since it started
+
+    def test_page_reloads_when_idle_and_says_restarting(self):
+        from brickyard.ui import server
+        with open(os.path.join(server.STATIC, 'app.js'), encoding='utf-8') as fh:
+            js = fh.read()
+        for s in ('function liveState', 'function reloadHold', 'saveDrafts(); location.reload()', 'restoreDrafts()',
+                  "badge('restarting', 'running')", 'composing ||'):
+            self.assertIn(s, js)
+
+
+class FamiliesTest(ServerBase):
+    """R1537: one console shows every board family in the same .planning folder."""
+
+    def add_sibling(self, name, board=True):
+        d = os.path.join(os.path.dirname(self.fdir), name)
+        os.makedirs(d)
+        with open(os.path.join(d, 'task_plan.md'), 'w', encoding='utf-8') as fh:
+            fh.write(SPEC.replace('# fam', '# ' + name))
+        if board:
+            Board(os.path.join(d, '_board')).ensure()
+        return d
+
+    def touch_board(self, d, t, **ev):
+        """Append one board event at time `t` (R4942: the sort reads event times, not the file's mtime)."""
+        e = dict({'op': 'note', 'from': 'user'}, t=t, **ev)
+        with open(os.path.join(d, '_board', 'board.jsonl'), 'a', encoding='utf-8') as fh:
+            fh.write(json.dumps(e) + '\n')
+
+    def test_daemon_notices_do_not_count_as_use(self):
+        """R4942: a daemon notice (auto-restart) or a later file write does not move a family up."""
+        idle = self.add_sibling('idle')
+        self.touch_board(self.fdir, 2_000_000)
+        self.touch_board(idle, 1_000_000)
+        for i in range(3):   # pad so the scan crosses a 64 KiB chunk boundary
+            self.touch_board(idle, 5_000_000 + i, op='post', kind='notice', **{'from': 'daemon'},
+                             body='x' * 40_000)
+        os.utime(os.path.join(idle, '_board', 'board.jsonl'), (9_000_000, 9_000_000))
+        code, st, _ = self.c.get('/api/families')
+        self.assertEqual([f['name'] for f in st['families']], ['fam', 'idle'])
+        self.touch_board(idle, 3_000_000, op='post', kind='request', **{'from': 'daemon'})   # daemon request counts
+        code, st, _ = self.c.get('/api/families')
+        self.assertEqual([f['name'] for f in st['families']], ['idle', 'fam'])
+
+    def test_lists_board_families_most_recently_used_first(self):
+        """R4731: newest board event first; equal times keep home first, then by name."""
+        zeta = self.add_sibling('zeta')
+        alpha = self.add_sibling('alpha')
+        self.add_sibling('noboard', board=False)
+        self.add_sibling('fam--scripts')                 # a workload plan dir, not a family
+        for d in (self.fdir, zeta, alpha):
+            self.touch_board(d, 1_000_000)
+        code, st, _ = self.c.get('/api/state')
+        self.assertEqual(code, 200)
+        self.assertEqual([f['name'] for f in st['families']], ['fam', 'alpha', 'zeta'])
+        self.assertEqual([f['current'] for f in st['families']], [True, False, False])
+        self.assertTrue(st['families'][0]['home'])
+        self.touch_board(zeta, 3_000_000)
+        self.touch_board(self.fdir, 2_000_000)
+        code, st, _ = self.c.get('/api/families?family=alpha')
+        self.assertEqual([f['name'] for f in st['families']], ['zeta', 'fam', 'alpha'])
+        self.assertEqual([f['current'] for f in st['families']], [False, False, True])
+        self.assertEqual([f['home'] for f in st['families']], [False, True, False])
+
+    def test_needs_you_count_per_family(self):
+        """R179: the picker shows each family's Needs-you count; a sibling's is recounted when its board changes."""
+        other = self.add_sibling('other')
+        self.srv.families.sync = True
+        self.c.post('/api/submit', {'text': 'no prefix, nobody routes this'})   # unrouted -> needs you
+        code, st, _ = self.c.get('/api/state')
+        got = {f['name']: f['needs_you'] for f in st['families']}
+        self.assertEqual(got, {'fam': st['tasks']['counts']['needs_you'], 'other': 0})
+        self.c.post('/api/submit?family=other', {'text': 'no prefix either'})
+        code, st2, _ = self.c.get('/api/state?family=other')
+        self.assertGreater(st2['tasks']['counts']['needs_you'], 0)
+        code, st, _ = self.c.get('/api/state')
+        self.assertEqual({f['name']: f['needs_you'] for f in st['families']}['other'],
+                         st2['tasks']['counts']['needs_you'])
+
+    def test_power_state_per_family(self):
+        """R3277: the picker shows each family's power state; the shutdown marker shows as terminated."""
+        from brickyard.daemon import power
+        other = self.add_sibling('other')
+        self.srv.families.sync = True
+        code, st, _ = self.c.get('/api/state')
+        got = {f['name']: f['power'] for f in st['families']}
+        self.assertEqual(got['fam'], st['power']['state'])
+        self.assertIn(got['other'], ('running', 'paused', 'never_ticked'))
+        power.write_shutdown(other)
+        code, st, _ = self.c.get('/api/state')
+        self.assertEqual({f['name']: f['power'] for f in st['families']}['other'], 'terminated')
+        with open(os.path.join(os.path.dirname(__file__), '..', 'src', 'brickyard', 'ui', 'static', 'app.js'),
+                  encoding='utf-8') as fh:
+            js = fh.read()
+        for s in ('id="family-menu"', 'id="family-manage"', 'data-famop="add"', 'FAM_POWER', 'FAM_ICONS'):
+            self.assertIn(s, js)
+        # R3296: no gear menu and no state word next to the dot (the word is the dot's tooltip)
+        for s in ('family-manage-menu', 'GEAR_ICON', 'fam-state'):
+            self.assertNotIn(s, js)
+
+    def test_family_param_switches_reads_and_writes(self):
+        other = self.add_sibling('other')
+        code, st, _ = self.c.get('/api/state?family=other')
+        self.assertEqual((code, st['family'], st['family_dir']), (200, 'other', other))
+        self.assertFalse(st['attach']['enabled'])          # default factory: no runtime for siblings
+        code, res, _ = self.c.post('/api/submit?family=other', {'text': '@scripts in the other family'})
+        self.assertEqual(code, 200)
+        self.assertIn(res['id'], Board(os.path.join(other, '_board')).fold())
+        self.assertEqual(self.items(), {})                  # home board untouched
+        code, res2, _ = self.c.post('/api/submit', {'text': '@scripts home', 'family': 'fam'})
+        self.assertIn(res2['id'], self.items())
+        code, st, _ = self.c.get('/api/tasks?family=other')
+        self.assertEqual(code, 200)
+        self.assertIn(res['id'], json.dumps(st))
+
+    # ---- R563: add / rename / delete a family from the picker (POST /api/family, ui/famadmin.py)
+    def fam(self, **body):
+        return self.c.post('/api/family', body)
+
+    def names(self):
+        return sorted(f['name'] for f in self.c.get('/api/families')[1]['families'])   # R4731: shown newest first
+
+    def test_family_add_creates_a_board_family_with_the_goal(self):
+        code, res, _ = self.fam(op='add', name='newproj', goal='Ship the thing.')
+        self.assertEqual(code, 200, res)
+        d = os.path.join(os.path.dirname(self.fdir), 'newproj')
+        self.assertEqual(res['dir'], d)
+        self.assertTrue(Board(os.path.join(d, '_board')).exists())
+        with open(os.path.join(d, 'task_plan.md'), encoding='utf-8') as fh:
+            text = fh.read()
+        self.assertIn('Ship the thing.', text)
+        self.assertIn('| newproj | long | ai | paused |', text)
+        self.assertEqual(self.names(), ['fam', 'newproj'])
+        self.assertEqual(self.c.get('/api/state?family=newproj')[0], 200)
+        self.assertEqual(self.fam(op='add', name='NewProj')[0], 409)          # taken (case-insensitive)
+
+    def test_family_bad_names_and_ops(self):
+        for name in ('', '..', 'a/b', 'a--b', '_x', 'con', 'a b', 'x' * 65):
+            self.assertEqual(self.fam(op='add', name=name)[0], 400, name)
+        self.assertEqual(self.fam(op='nope', name='x')[0], 400)
+        self.assertEqual(self.fam(op='remove', name='ghost')[0], 404)
+        self.assertEqual(os.listdir(os.path.dirname(self.fdir)), ['fam'])
+
+    def test_family_rename_moves_dir_plan_dirs_and_workload_row(self):
+        self.fam(op='add', name='old', goal='g')
+        parent = os.path.dirname(self.fdir)
+        os.makedirs(os.path.join(parent, 'old--side'))
+        self.c.get('/api/state?family=old')                                    # builds its App (dropped by the rename)
+        code, res, _ = self.fam(op='rename', name='old', new='fresh')
+        self.assertEqual(code, 200, res)
+        self.assertEqual(self.names(), ['fam', 'fresh'])
+        self.assertFalse(os.path.exists(os.path.join(parent, 'old')))
+        self.assertTrue(os.path.isdir(os.path.join(parent, 'fresh--side')))
+        with open(os.path.join(parent, 'fresh', 'task_plan.md'), encoding='utf-8') as fh:
+            self.assertIn('| fresh | long | ai | paused |', fh.read())
+        code, st, _ = self.c.get('/api/state?family=fresh')
+        self.assertEqual((code, st['family']), (200, 'fresh'))
+        self.assertEqual(self.c.get('/api/state?family=old')[0], 404)
+
+    def test_family_rename_refused_home_taken_open_items(self):
+        self.assertEqual(self.fam(op='rename', name='fam', new='other')[0], 409)   # the console's home
+        self.fam(op='add', name='aa')
+        self.fam(op='add', name='bb')
+        self.assertEqual(self.fam(op='rename', name='aa', new='bb')[0], 409)
+        self.assertEqual(self.fam(op='rename', name='aa', new='a--b')[0], 400)
+        self.c.post('/api/submit?family=aa', {'text': '@aa do it'})
+        code, res, _ = self.fam(op='rename', name='aa', new='cc')
+        self.assertEqual(code, 409)
+        self.assertIn('open task', res['error'])
+        self.assertEqual(self.names(), ['aa', 'bb', 'fam'])
+
+    def test_family_remove_moves_to_trash_and_refuses_a_live_one(self):
+        self.fam(op='add', name='gone')
+        parent = os.path.dirname(self.fdir)
+        d = os.path.join(parent, 'gone')
+        self.assertEqual(self.fam(op='remove', name='fam')[0], 409)             # the console's home
+        os.makedirs(os.path.join(d, '_runtime'), exist_ok=True)
+        with open(os.path.join(d, '_runtime', 'daemon.json'), 'w', encoding='utf-8') as fh:
+            json.dump({'pid': 999999, 'ctime': 1.0}, fh)                         # a daemon ran here, not terminated
+        code, res, _ = self.fam(op='remove', name='gone')
+        self.assertEqual(code, 409)
+        self.assertIn('Terminate', res['error'])
+        power.write_shutdown(d)
+        write_policy(d, {'code_repos': {'x': 'C:/x'}})                           # R7685: its policy section
+        released = []
+        with open(os.path.join(d, '_runtime', 'instances.json'), 'w', encoding='utf-8') as fh:
+            json.dump({'instances': {'a': {'worktree': {'path': self.tmp.name, 'repo': 'r', 'branch': 'b', 'base': 'm'}},
+                                     'b': {'worktree': {'path': self.tmp.name, 'repo': 'r'}, 'worktree_released': True}}},
+                      fh)
+        with mock.patch('brickyard.daemon.worktrees.release',
+                        lambda wt: released.append(wt['path']) or (True, f'removed worktree {wt["path"]}')), \
+                mock.patch('brickyard.daemon.watchdog.remove_task', lambda fdir: (True, 'scheduled task removed')):
+            code, res, _ = self.fam(op='remove', name='gone')
+        self.assertEqual(code, 200, res)
+        self.assertFalse(os.path.exists(d))
+        self.assertTrue(os.path.isfile(os.path.join(res['trash'], 'gone', 'task_plan.md')))
+        self.assertEqual(os.path.dirname(res['trash']), os.path.join(parent, '_trash'))
+        self.assertEqual(self.names(), ['fam'])                                  # _trash is not a family
+        self.assertEqual(read_policy(d), {})
+        self.assertEqual(read_policy(self.fdir)['max_total'], 4)                # other families kept
+        self.assertEqual(read_json(os.path.join(res['trash'], 'policy-section.json')),
+                         {'gone': {'code_repos': {'x': 'C:/x'}}})
+        self.assertEqual(released, [self.tmp.name])                                    # the released one skipped
+        self.assertIn('scheduled task removed', res['message'])
+
+    def test_family_rename_moves_its_policy_section(self):
+        self.fam(op='add', name='old2')
+        parent = os.path.dirname(self.fdir)
+        write_policy(os.path.join(parent, 'old2'), {'code_repos': {'x': 'C:/x'}})
+        self.assertEqual(self.fam(op='rename', name='old2', new='new2')[0], 200)
+        self.assertEqual(read_policy(os.path.join(parent, 'old2')), {})
+        self.assertEqual(read_policy(os.path.join(parent, 'new2')), {'code_repos': {'x': 'C:/x'}})
+
+    def test_family_post_needs_ui_header(self):
+        self.assertEqual(self.c.post('/api/family', {'op': 'add', 'name': 'x'}, headers={'X-AB-UI': None})[0], 403)
+
+    def test_picker_page_has_the_family_actions(self):
+        js = self.c.get('/app.js')[1]
+        for s in ('data-famop="add"', 'data-famop="rename"', 'data-famop="remove"', "'/api/family'"):
+            self.assertIn(s, js)
+        self.assertIn('id="fam-dlg"', self.c.get('/')[1])
+
+    def test_unknown_family_is_404_and_no_path_escape(self):
+        for name in ('nope', '..', '../fam'):
+            self.assertEqual(self.c.get('/api/state?family=' + urllib.request.quote(name))[0], 404, name)
+            self.assertEqual(self.c.post('/api/submit?family=' + urllib.request.quote(name), {'text': 'x'})[0],
+                             404, name)
+        self.assertEqual(self.items(), {})
+
+    def test_factory_builds_sibling_once(self):
+        from brickyard.ui.server import App
+        self.add_sibling('other')
+        built = []
+        self.srv.families.factory = lambda d: built.append(d) or App(d)
+        self.c.get('/api/state?family=other')
+        self.c.get('/api/waiting?family=other')
+        self.assertEqual(len(built), 1)
+
+    def _ext_family(self, parent, name):
+        d = os.path.join(parent, name)
+        os.makedirs(d)
+        Board(os.path.join(d, '_board')).ensure()
+        return d
+
+    def test_registered_family_root_cross_directory(self):
+        """R2584: config family_roots pulls in families outside the console's own .planning folder."""
+        import shutil
+        from brickyard.ui.server import board_families
+        other = tempfile.mkdtemp()
+        self.addCleanup(lambda: shutil.rmtree(other, ignore_errors=True))
+        self._ext_family(other, 'extra')                  # a registered path that is itself a family
+        planning = os.path.join(other, 'proj', '.planning')
+        os.makedirs(planning)
+        self._ext_family(planning, 'beta')                  # a registered parent root, scan its children
+        self._ext_family(planning, 'gamma--wl')             # workload plan dir: not a family
+        cfg = {'family_roots': [os.path.join(other, 'extra'), planning]}
+        fams = board_families(self.fdir, cfg)
+        names = [n for n, _ in fams]
+        self.assertEqual(names[0], 'fam')                   # home always first
+        self.assertEqual(set(names), {'fam', 'extra', 'beta'})
+        self.assertEqual(names[1:], sorted(names[1:]))      # rest sorted by name
+        self.assertEqual(dict(fams)['extra'], os.path.join(other, 'extra'))
+
+    def test_registered_roots_dedup_and_shapes(self):
+        from brickyard.ui.server import registered_roots
+        self.assertEqual(registered_roots({}), [])
+        self.assertEqual(registered_roots({'family_roots': os.path.join('a', 'b')}),
+                         [os.path.abspath(os.path.join('a', 'b'))])
+        self.assertEqual(registered_roots({'console': {'family_roots': ['x']}}), [os.path.abspath('x')])
+
+    def test_home_wins_over_registered_duplicate(self):
+        """A registered family whose path or name duplicates the home is not listed twice."""
+        from brickyard.ui.server import board_families
+        cfg = {'family_roots': [self.fdir]}                  # register the home itself
+        names = [n for n, _ in board_families(self.fdir, cfg)]
+        self.assertEqual(names.count('fam'), 1)
+
+
+class ServerTest(ServerBase):
+    def test_binds_loopback_by_default(self):
+        self.assertEqual(self.srv.server_address[0], '127.0.0.1')
+
+    def test_static_page(self):
+        code, html, ctype = self.c.get('/')
+        self.assertEqual(code, 200)
+        self.assertIn('text/html', ctype)
+        self.assertIn('Waiting on you', html)
+        code, js, ctype = self.c.get('/app.js')
+        self.assertEqual((code, ctype.split(';')[0]), (200, 'text/javascript'))
+        self.assertNotRegex(js + html, r'https?://(?!127\.0\.0\.1)')   # no CDN
+        self.assertEqual(self.c.get('/../server.py')[0], 404)
+
+    def test_app_js_has_no_dangling_identifier(self):
+        # R950: R885 removed `urg`'s declaration but left `urg.addEventListener(...)` in addComposer, so
+        # + New task threw a ReferenceError. Every name app.js reads a member of must be declared somewhere in
+        # the file (or be a browser global); plus a syntax check when node is installed.
+        import shutil
+        path = os.path.join(SRC, 'brickyard', 'ui', 'static', 'app.js')
+        with open(path, encoding='utf-8') as f:
+            js = f.read()
+        self.assertNotRegex(js, r'\burg\b|\burgent\b')
+        ident = r'[A-Za-z_$][\w$]*'
+        declared = set(re.findall(r'(?<![.\w$])(%s)\s*(?:=(?!=)|=>|\+\+|--|[-+*/|&]=)' % ident, js))
+        declared |= set(re.findall(r'\bfunction\s*\*?\s*(%s)' % ident, js))
+        declared |= set(re.findall(r'\b(?:const|let|var|class)\s+(%s)' % ident, js))
+        for params in re.findall(r'\(([^()]*)\)\s*(?:=>|\{)', js):                   # (a, b) => / function f(a, b) {
+            declared |= set(re.findall(ident, params))
+        for names in re.findall(r'\b(?:const|let|var)\s*[\[{]([^=;]*?)[\]}]\s*(?:=|of\b)', js):   # destructuring
+            declared |= set(re.findall(ident, names))
+        known = {'document', 'window', 'location', 'localStorage', 'sessionStorage', 'navigator', 'history',
+                 'console', 'JSON', 'Math', 'Object', 'Array', 'String', 'Number', 'Date', 'Promise', 'CSS',
+                 'URL', 'Intl', 'Set', 'Map', 'RegExp', 'Symbol', 'Error', 'this', 'performance', 'crypto',
+                 'event', 'arguments', 'globalThis', 'Notification', 'matchMedia', 'Boolean',
+                 'Idiomorph'}   # static/idiomorph.js, loaded before app.js (R1220)
+        code = re.sub(r'/\*.*?\*/', '', js, flags=re.S)
+        code = re.sub(r'(?m)(^|\s)//.*$', '', code)
+        kw = {'return', 'await', 'typeof', 'new', 'in', 'of', 'else', 'throw', 'case', 'delete', 'void', 'yield'}
+        used = {m.group(2) for m in re.finditer(      # `word name.x` after a non-keyword is prose in a string
+            r'(?:\b([A-Za-z]+) +)?(?<![.\w$\'"/#-])(%s)\.(?!(?:json|md|py|js|txt)\b)(?=[A-Za-z_$])' % ident, code)
+            if not m.group(1) or m.group(1) in kw}
+        self.assertIn('ta', used)
+        self.assertEqual(sorted(used - declared - known), [])
+        node = shutil.which('node')
+        if node:
+            r = subprocess.run([node, '--check', path], capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stderr)
+
+    def _state(self, etag=None):
+        """-> (status, ETag, parsed body or None) of one GET /api/state, conditional when `etag` is given."""
+        req = urllib.request.Request(self.c.base + '/api/state', headers={'If-None-Match': etag} if etag else {})
+        try:
+            with urllib.request.urlopen(req, timeout=20) as r:
+                return r.status, r.headers.get('ETag'), json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, e.headers.get('ETag'), None
+
+    def test_state_etag_and_304(self):   # R1220: the page's poll costs nothing while the state is the same
+        from brickyard.ui import server
+        code, tag, st = self._state()
+        self.assertEqual(code, 200)
+        self.assertRegex(tag, r'^"[0-9a-f]{40}"$')
+        self.assertEqual(next(iter(st)), 'now')
+        builds = []
+        real = self.srv.families.state
+        self.srv.families.state = lambda app: (builds.append(1), real(app))[1]
+        self.assertEqual(self._state(tag)[:2], (304, tag))            # same state: no body
+        self.assertEqual(self._state(tag)[:2], (304, tag))
+        self.assertEqual(builds, [])                                   # ... and no rebuild (files unchanged)
+        self.assertEqual(self._state()[0], 200)                        # no etag (forced refresh, curl): rebuilt
+        self.assertEqual(builds, [1])
+        self.assertEqual(self._state('"stale"')[:2], (200, tag))       # another etag: the full state
+        old = (server.STATE_COST_X, server.STATE_MAX_AGE)
+        self.addCleanup(lambda: setattr(server, 'STATE_COST_X', old[0]) or setattr(server, 'STATE_MAX_AGE', old[1]))
+        server.STATE_COST_X = 0                                        # no busy-board floor: a change shows at once
+        new = self.c.post('/api/submit', {'text': '@scripts a new task'})[1]['id']
+        code, tag2, st = self._state(tag)
+        self.assertEqual(code, 200)
+        self.assertNotEqual(tag2, tag)
+        self.assertIn(new, [t['id'] for t in st['tasks']['tasks']])
+        n = len(builds)
+        self.assertEqual(self._state(tag2)[:2], (304, tag2))
+        self.assertEqual(len(builds), n)
+        server.STATE_MAX_AGE = 0                                       # past the max age: rebuilt (what no file
+        self._state(tag2)                                              # shows: processes, clock-derived fields)
+        self.assertEqual(len(builds), n + 1)
+
+    def test_state_has_no_clock_numbers(self):
+        # R1236: the state carries timestamps only; "x ago" / "x left" are counted by the page (app.js tick()).
+        # A number that moves with the clock (an age, a lease_left) would make every rebuild a new ETag, i.e.
+        # a full body and a redraw for a board on which nothing happened.
+        from brickyard.ui.server import App
+        self.start_scripts()
+        a = self.board.post('request', 'scripts', 'user', 'a claimed task')['id']
+        self.board.claim(a, 'scripts', 'inst-1')   # R4440: no claim --eta; the card shows the default
+        w = self.board.post('request', 'scripts', 'user', 'a waiting task')['id']
+        self.board.claim(w, 'scripts', 'inst-2')
+        self.board.wait(w, 'inst-2', ['restart:daemon'], 'waits for the restart', deadline_s=3600)
+        self.board.post('request', 'female', 'user', 'a ready task')
+        t = time.time() + 30
+        one, two = (App(self.fdir, runtime=self.rt, now=t + dt).state() for dt in (0, 7))
+        self.assertEqual(two.pop('now') - one.pop('now'), 7)
+        self.assertEqual(json.dumps(one, sort_keys=True, indent=1).splitlines(),
+                         json.dumps(two, sort_keys=True, indent=1).splitlines())
+        eta = next(c for c in one['tasks']['tasks'] if c['id'] == a)['claim']['eta']
+        self.assertEqual(eta['claim_t'], self.items()[a]['claim_t'])
+        tag = self._state()[1]                         # ... so a rebuild of the same board is a 304
+        from brickyard.ui import server
+        old = server.STATE_MAX_AGE
+        self.addCleanup(lambda: setattr(server, 'STATE_MAX_AGE', old))
+        server.STATE_MAX_AGE = 0
+        time.sleep(0.05)
+        self.assertEqual(self._state(tag)[:2], (304, tag))
+        js = self.c.get('/app.js')[1]
+        self.assertIn("setInterval(() => { if (!document.hidden) tick(); }, 1000);", js)
+        self.assertNotIn('Math.floor(S.now / 30)', js)  # no column redraw just because time passed
+
+    def test_state_and_each_endpoint(self):
+        code, st, _ = self.c.get('/api/state')
+        self.assertEqual(code, 200)
+        for k in ('family', 'now', 'tasks', 'waiting', 'sessions', 'workloads', 'attach', 'power'):
+            self.assertIn(k, st)
+        self.assertEqual(st['family'], 'fam')
+        for path, key in (('/api/tasks', 'tasks'), ('/api/waiting', 'items'), ('/api/sessions', 'workloads'),
+                          ('/api/workloads', 'targets')):
+            code, body, _ = self.c.get(path)
+            self.assertEqual(code, 200, path)
+            self.assertIn(key, body, path)
+        names = [w['name'] for w in self.c.get('/api/workloads')[1]['targets']]
+        self.assertEqual(names, ['scripts', 'female', 'analysis', 'upkeep'])
+        code, r, _ = self.c.get('/api/route?text=' + urllib.request.quote('@female 今天做支线'))
+        self.assertEqual((code, r['workload'], r['how']), (200, 'female', 'prefix'))
+        self.assertEqual(self.c.get('/api/nope')[0], 404)
+
+    def test_post_needs_header_and_loopback_host(self):
+        code, body, _ = self.c.post('/api/submit', {'text': 'x'}, headers={'X-AB-UI': None})
+        self.assertEqual(code, 403)
+        code, _, _ = self.c.post('/api/submit', {'text': 'x'}, headers={'Host': 'evil.example:80'})
+        self.assertEqual(code, 403)
+        code, _, _ = self.c.get('/api/state', headers={'Host': 'evil.example'})
+        self.assertEqual(code, 403)
+        self.assertEqual(self.items(), {})
+
+    def test_refused_post_with_a_body_still_gets_its_reply(self):
+        """R1755: a 403 sent with the body unread made Windows reset the connection: the client saw WinError
+        10053/10054 instead of the reply. A body far larger than the socket buffer makes that certain."""
+        big = {'text': 'x' * (4 << 20)}
+        for headers in ({'X-AB-UI': None}, {'Host': 'evil.example:80'}):
+            for _ in range(5):
+                self.assertEqual(self.c.post('/api/submit', big, headers=headers)[0], 403, headers)
+        self.assertEqual(self.items(), {})
+
+    def test_submit_routed(self):
+        code, res, _ = self.c.post('/api/submit', {'text': '@scripts the scripts need a retry\nsecond line'})
+        self.assertEqual(code, 200)
+        self.assertEqual((res['to'], res['route']['how']), ('scripts', 'prefix'))
+        it = self.items()[res['id']]
+        self.assertEqual((it['kind'], it['from'], it['to'], it['wait']), ('request', 'user', 'scripts', True))
+        self.assertEqual(it['title'], 'the scripts need a retry')
+        self.assertEqual(it['body'], 'the scripts need a retry\nsecond line')
+        ev = [e for e in self.board.events() if e.get('id') == res['id']][0]
+        self.assertEqual(ev['instance'], 'ui')
+        card = self.c.get('/api/tasks')[1]['tasks'][0]
+        self.assertEqual((card['id'], card['state'], card['route']['how']), (res['id'], 'open', 'prefix'))
+
+    def test_submit_override_and_type(self):
+        # R885: an old page's `urgent` in the body is ignored (no such flag any more)
+        code, res, _ = self.c.post('/api/submit', {'text': '#fix whatever', 'to': 'female', 'urgent': True})
+        it = self.items()[res['id']]
+        self.assertEqual((it['to'], it.get('urgent'), it['type'], it['title']), ('female', None, 'fix', 'whatever'))
+        self.assertEqual(self.c.post('/api/submit', {'text': 'x', 'to': 'me'})[0], 400)
+        self.assertEqual(self.c.post('/api/submit', {'text': 'x', 'to': 'ghost'})[0], 400)
+        self.assertEqual(self.c.post('/api/submit', {'text': '  '})[0], 400)
+
+    def test_submit_intent_is_ignored(self):   # R4035: the field is gone; an old page's `intent` is dropped
+        code, res, _ = self.c.post('/api/submit', {'text': 'the scripts need a retry', 'intent': 'discuss'})
+        self.assertEqual(code, 200)
+        self.assertNotIn('intent', res)
+        self.assertNotIn('intent', self.items()[res['id']])
+        self.assertNotIn('intent', self.c.get('/api/tasks')[1]['tasks'][0])
+
+    def test_submit_and_quote_modify(self):   # R3556: the task's `modify` is the page's own choice, never inherited
+        code, res, _ = self.c.post('/api/submit', {'text': 'the scripts need a retry', 'modify': False})
+        self.assertEqual((code, res['modify']), (200, False))
+        self.assertIs(self.items()[res['id']]['modify'], False)
+        self.assertIs(self.c.get('/api/tasks')[1]['tasks'][0]['modify'], False)
+        _, yes, _ = self.c.post('/api/submit', {'text': 'the scripts again', 'modify': True})
+        self.assertIs(self.items()[yes['id']]['modify'], True)
+        _, old, _ = self.c.post('/api/submit', {'text': 'the scripts, old page'})
+        self.assertIsNone(self.items()[old['id']]['modify'])           # not stated: as before the field
+        self.assertEqual(self.c.post('/api/submit', {'text': 'x', 'modify': 'yes'})[0], 400)
+        self.board.claim(yes['id'], yes['to'], 's1')
+        self.board.done(yes['id'], 's1', 'ok')
+        q = self.c.post('/api/quote', {'id': yes['id'], 'text': 'go on', 'modify': False})[1]
+        self.assertIs(self.items()[q['id']]['modify'], False)
+
+    def test_empty_quote_with_allow_changes_authorizes_the_proposal(self):   # R3663: no Authorize button
+        _, res, _ = self.c.post('/api/submit', {'text': '@scripts add a retry', 'modify': False})
+        self.board.claim(res['id'], res['to'], 's1')
+        self.board.done(res['id'], 's1', 'plan: add a retry to run.py')
+        self.assertEqual(self.c.post('/api/quote', {'id': res['id'], 'text': ' ', 'modify': False})[0], 400)
+        code, g, _ = self.c.post('/api/quote', {'id': res['id'], 'text': '', 'modify': True})
+        self.assertEqual(code, 200, g)
+        new = self.items()[g['id']]
+        self.assertEqual((new['modify'], new['to'], new['refs'], new['from']), (True, res['to'], [res['id']], 'user'))
+        self.assertTrue(new['body'].startswith('Authorized: make the change proposed'))
+        from brickyard.itemview import item_lines   # R4233: the proposal reaches the instance at claim
+        self.assertIn('plan: add a retry to run.py', '\n'.join(item_lines(new, self.items())))
+
+    def test_images_only_submit_and_quote(self):   # R7440: an image with no words is enough for both
+        import base64
+        png = 'data:image/png;base64,' + base64.b64encode(b'img').decode()
+        code, res, _ = self.c.post('/api/submit', {'text': '', 'to': 'scripts', 'images': [{'data': png}]})
+        self.assertEqual(code, 200, res)
+        it = self.items()[res['id']]
+        self.assertTrue(it['title'].startswith('See the attached image'), it['title'])
+        self.assertIn('Attached images', it['body'])
+        self.assertEqual(self.c.post('/api/submit', {'text': ' ', 'to': 'scripts'})[0], 400)
+        self.board.claim(res['id'], res['to'], 's1')
+        self.board.done(res['id'], 's1', 'ok')
+        code, q, _ = self.c.post('/api/quote', {'id': res['id'], 'text': '', 'modify': False,
+                                                'images': [{'data': png}]})
+        self.assertEqual(code, 200, q)
+        new = self.items()[q['id']]
+        self.assertTrue(new['body'].startswith('See the attached image'), new['body'])
+        self.assertIn('Attached images', new['body'])
+        self.assertIs(new['modify'], False)
+        self.assertEqual(self.c.post('/api/grant', {'id': res['id']})[0], 404)   # the endpoint is gone
+
+    def _asked(self, text='may I change run.py?'):
+        _, res, _ = self.c.post('/api/submit', {'text': '@scripts add a retry', 'modify': False})
+        self.board.claim(res['id'], res['to'], 's1')
+        q = self.board.post('request', 'user', res['to'], text, refs=[res['id']], instance='s1',
+                            options=[{'key': 'A', 'label': 'change run.py', 'desc': ''},
+                                     {'key': 'B', 'label': 'leave it', 'desc': ''}])
+        self.board.wait(res['id'], 's1', ['user'], 'asked')
+        return res, q
+
+    def test_picking_an_option_alone_authorizes_nothing(self):   # R7096 A: only Allow changes authorizes
+        res, q = self._asked()
+        self.assertIsNone(self.items()[q['id']]['modify'])             # a question to the user carries none
+        code, a, _ = self.c.post('/api/answer', {'id': q['id'], 'option': 'A'})
+        self.assertEqual(code, 200, a)
+        items = self.items()
+        self.assertIs(items[res['id']]['modify'], False)
+        self.assertEqual(items[q['id']]['picked'], 'A')                # the pick is recorded, not guessed from text
+        self.assertNotIn('allow', items[q['id']])
+        self.assertEqual(items[q['id']]['state'], 'done')
+
+    def test_option_with_allow_changes_authorizes_the_task_that_asked(self):   # R7096 A
+        res, q = self._asked()
+        code, a, _ = self.c.post('/api/answer', {'id': q['id'], 'option': 'A', 'modify': True})
+        self.assertEqual(code, 200, a)
+        items = self.items()
+        self.assertIs(items[res['id']]['modify'], True)
+        self.assertEqual(items[res['id']]['granted']['via'], q['id'])
+        self.assertIs(items[q['id']]['allow'], True)
+
+    def test_typed_answer_with_allow_changes_authorizes(self):   # R7096 A: typed words count once the box is ticked
+        res, q = self._asked()
+        code, a, _ = self.c.post('/api/answer', {'id': q['id'], 'text': 'only change run.py, not the wrapper',
+                                                 'modify': True})
+        self.assertEqual(code, 200, a)
+        self.assertIs(self.items()[res['id']]['modify'], True)
+
+    def test_typed_reply_without_allow_changes_does_not_authorize(self):   # R7096 A
+        res, q = self._asked()
+        code, a, _ = self.c.post('/api/answer', {'id': q['id'], 'text': 'why run.py and not the wrapper?',
+                                                 'modify': False})
+        self.assertEqual(code, 200, a)
+        self.assertIs(self.items()[res['id']]['modify'], False)
+        self.assertEqual(self.c.post('/api/answer', {'id': self._asked()[1]['id'], 'option': 'A',
+                                                     'modify': 'yes'})[0], 400)
+
+    def test_submit_and_quote_discuss_only(self):   # R7652: modify "discuss" -> modify False + discuss
+        code, res, _ = self.c.post('/api/submit', {'text': '@scripts talk about the retry', 'modify': 'discuss'})
+        self.assertEqual(code, 200, res)
+        it = self.items()[res['id']]
+        self.assertEqual((it['modify'], it.get('discuss')), (False, True))
+        self.board.claim(res['id'], res['to'], 's1')
+        self.board.done(res['id'], 's1', 'here is what I think')
+        code, q, _ = self.c.post('/api/quote', {'id': res['id'], 'text': 'say more', 'modify': 'discuss'})
+        self.assertEqual(code, 200, q)
+        new = self.items()[q['id']]
+        self.assertEqual((new['modify'], new.get('discuss')), (False, True))
+        code, q2, _ = self.c.post('/api/quote', {'id': res['id'], 'text': 'now do it', 'modify': True})
+        self.assertEqual(code, 200, q2)
+        new = self.items()[q2['id']]
+        self.assertEqual((new['modify'], new.get('discuss')), (True, None))
+        self.assertEqual(self.c.post('/api/submit', {'text': '@scripts x', 'modify': 'maybe'})[0], 400)
+
+    def test_allow_changes_on_a_discuss_only_question_authorizes_nothing(self):   # R7652
+        _, res, _ = self.c.post('/api/submit', {'text': '@scripts talk about the retry', 'modify': 'discuss'})
+        self.board.claim(res['id'], res['to'], 's1')
+        q = self.board.post('request', 'user', res['to'], 'A or B?', refs=[res['id']], instance='s1',
+                            options=[{'key': 'A', 'label': 'a', 'desc': ''}, {'key': 'B', 'label': 'b', 'desc': ''}])
+        self.board.wait(res['id'], 's1', ['user'], 'asked')
+        self.assertTrue(self.items()[q['id']].get('discuss'))
+        self.assertIsNone(self.items()[q['id']].get('modify'))
+        code, a, _ = self.c.post('/api/answer', {'id': q['id'], 'option': 'A', 'modify': True})
+        self.assertEqual(code, 200, a)
+        items = self.items()
+        self.assertEqual(items[q['id']]['state'], 'done')
+        self.assertNotIn('allow', items[q['id']])
+        self.assertIs(items[res['id']]['modify'], False)
+        self.assertNotIn('granted', items[res['id']])
+
+    def test_itemview_shows_modify_discuss(self):   # R7652
+        from brickyard.itemview import item_lines
+        _, res, _ = self.c.post('/api/submit', {'text': '@scripts talk it over', 'modify': 'discuss'})
+        lines = '\n'.join(item_lines(self.items()[res['id']]))
+        self.assertIn('modify: discuss (', lines)
+        self.assertNotIn('modify: no', lines)
+
+    def test_allow_on_a_follow_up_question_authorizes_the_original_task(self):   # R3714: R3687 -> R3679 -> R3676
+        res, q = self._asked()
+        code, a, _ = self.c.post('/api/answer', {'id': q['id'], 'text': 'why run.py?'})   # typed, unticked: not yet
+        self.assertEqual(code, 200, a)
+        q2 = self.board.post('request', 'user', res['to'], 'because; pick one', refs=[q['id']], instance='s1',
+                             options=[{'key': 'A', 'label': 'change run.py', 'desc': ''}])
+        code, a, _ = self.c.post('/api/answer', {'id': q2['id'], 'option': 'A', 'modify': True})
+        self.assertEqual(code, 200, a)
+        items = self.items()
+        self.assertIs(items[res['id']]['modify'], True)
+        self.assertEqual(items[res['id']]['granted']['via'], q2['id'])
+
+    def test_allow_on_a_question_posted_with_parent_authorizes_that_task(self):   # R3877 (R3855 had only --parent)
+        _, res, _ = self.c.post('/api/submit', {'text': '@scripts add a retry', 'modify': False})
+        self.board.claim(res['id'], res['to'], 's1')
+        q = self.board.post('request', 'user', res['to'], 'may I?', parent=res['id'], instance='s1',
+                            options=[{'key': 'A', 'label': 'change run.py', 'desc': ''}])
+        self.board.wait(res['id'], 's1', ['children'], 'asked')
+        code, a, _ = self.c.post('/api/answer', {'id': q['id'], 'option': 'A', 'modify': True})
+        self.assertEqual(code, 200, a)
+        self.assertIs(self.items()[res['id']]['modify'], True)
+
+    def test_one_allowed_answer_authorizes_even_with_another_question_open(self):   # R7096 A: no round rule
+        res, q = self._asked()
+        self.board.post('request', 'user', res['to'], 'and may I change cli.py?', refs=[res['id']], instance='s1',
+                        options=[{'key': 'A', 'label': 'yes', 'desc': ''}, {'key': 'B', 'label': 'no', 'desc': ''}])
+        code, a, _ = self.c.post('/api/answer', {'id': q['id'], 'option': 'A', 'modify': True})
+        self.assertEqual(code, 200, a)
+        self.assertIs(self.items()[res['id']]['modify'], True)
+
+    def test_page_has_the_modify_switch_and_no_authorize_button(self):   # R3576 / R3663: the page side of R3556
+        js, html = self.c.get('/app.js')[1], self.c.get('/')[1]
+        # R7652: a three-way select (Default / Discuss only / Allow changes) replaced the checkbox
+        self.assertIn('<select class="modify small"', html)
+        for opt in ('<option value="">Default</option>', '<option value="discuss">Discuss only</option>',
+                    '<option value="allow">Allow changes</option>'):
+            self.assertIn(opt, html)
+        self.assertNotIn('<input type="checkbox" class="modify">', html)
+        self.assertNotIn('class="intent"', html)                       # the four-way dropdown is gone
+        self.assertNotIn('select.intent', js)
+        self.assertIn("modify: modifyValue($('select.modify', el).value)", js)   # true / false / 'discuss'
+        self.assertIn("function modifyValue(v) { return v === 'allow' ? true : v === 'discuss' ? 'discuss' : false; }",
+                      js)
+        self.assertIn("mod.value = c.modify === true ? 'allow' : (c.modify || '')", js)   # Default unless the draft set it
+        self.assertIn("if (m) { quoteModify[m.dataset.qmod] = m.value; return; }", js)   # the Quote switch is recorded
+        self.assertIn("const modify = modifyValue(quoteModify[id]);", js)
+        self.assertIn("if (am) { answerModify[am.dataset.amod] = am.checked; return; }", js)   # R7096: the answer's
+        self.assertIn("{ id: d.pick, option: d.key, modify,", js)     # a pick sends the switch with it
+        self.assertIn("{ id: d.answer, text, modify,", js)             # so does a typed answer
+        for gone in ('grantButton', '/api/grant', 'Authorize changes', 'd.grant'):
+            self.assertNotIn(gone, js)
+        self.assertIn("if (!text.trim() && modify !== true && !(quoteImages[id] || []).length) {", js)   # an empty Quote goes when Allow changes is on
+
+    def test_submit_records_trigger(self):   # R2717: what in the page sent it is kept on the post / done event
+        from brickyard.itemview import item_lines
+        tr = {'how': 'enter', 'isTrusted': True, 'repeat': False, 'ms_since_compositionend': 37,
+              'composer_age_ms': 5000, 'visibility': 'visible', 'junk': {'x': 1}, 'text_len': 8}
+        code, res, _ = self.c.post('/api/submit', {'text': 'the scripts need a retry', 'trigger': tr})
+        self.assertEqual(code, 200)
+        ev = [e for e in self.board.events() if e.get('id') == res['id'] and e['op'] == 'post'][0]
+        self.assertEqual(ev['trigger'], {k: v for k, v in tr.items() if k != 'junk'})   # unknown keys dropped
+        it = self.items()[res['id']]
+        self.assertIn('trigger: enter isTrusted=True repeat=False ms_since_compositionend=37', '\n'.join(item_lines(it)))
+        self.assertEqual(self.c.get('/api/tasks')[1]['tasks'][0]['trigger']['how'], 'enter')
+        # no trigger (an old page) or a bad one: posted as before, no field
+        _, r2, _ = self.c.post('/api/submit', {'text': 'the scripts again', 'trigger': 'click'})
+        self.assertNotIn('trigger', [e for e in self.board.events() if e.get('id') == r2['id']][0])
+        # an answer keeps it on its done event
+        q = self.board.post('request', 'user', 'female', 'which first?')
+        self.c.post('/api/answer', {'id': q['id'], 'text': 'mine', 'trigger': {'how': 'click', 'detail': 1}})
+        self.assertEqual(self.items()[q['id']]['done_trigger'], {'how': 'click', 'detail': 1})
+
+    def test_submit_model(self):   # R883: the model picked under the New task box is stored on the item and the card
+        from brickyard.adapters import account_models
+        m = account_models(None)[0]
+        self.assertIn(m, self.c.get('/api/state')[1]['sessions']['daemon']['models'])
+        code, res, _ = self.c.post('/api/submit', {'text': 'the scripts need a retry', 'model': m})
+        self.assertEqual((code, res['model']), (200, m))
+        self.assertEqual(self.items()[res['id']]['model'], m)
+        self.assertEqual(self.c.get('/api/tasks')[1]['tasks'][0]['model'], m)
+        _, res2, _ = self.c.post('/api/submit', {'text': 'the scripts again', 'model': ''})
+        self.assertIsNone(self.items()[res2['id']]['model'])           # '' = the default
+        self.assertEqual(self.c.post('/api/submit', {'text': 'x', 'model': 'no-such-model'})[0], 400)
+        self.board.claim(res['id'], res['to'], 's1')
+        self.board.done(res['id'], 's1', 'ok')
+        q = self.c.post('/api/quote', {'id': res['id'], 'text': 'go on'})[1]
+        self.assertIsNone(self.items()[q['id']]['model'])              # a Quote sends its own pick, not the quoted one's
+        q2 = self.c.post('/api/quote', {'id': res['id'], 'text': 'go on again', 'model': m})[1]
+        self.assertEqual(self.items()[q2['id']]['model'], m)
+        js, html = self.c.get('/app.js')[1], self.c.get('/')[1]
+        self.assertIn('select class="model"', html)                    # the composer's option row
+        self.assertIn("d.src + '-model'", js)                          # the Quote box sends its select
+
+    def test_submit_effort(self):   # R4221: the effort picked next to the model; one it can't take = the default
+        d = self.c.get('/api/state')[1]['sessions']['daemon']
+        self.assertEqual(d['effort_default'], 'medium')
+        self.assertIn('xhigh', d['efforts']['*'])
+        code, res, _ = self.c.post('/api/submit', {'text': 'the scripts need a retry', 'effort': 'high'})
+        self.assertEqual((code, res['effort']), (200, 'high'))
+        self.assertEqual(self.items()[res['id']]['effort'], 'high')
+        self.assertEqual(self.c.get('/api/tasks')[1]['tasks'][0]['effort'], 'high')
+        code, r2, _ = self.c.post('/api/submit', {'text': 'the scripts again', 'effort': 'turbo'})
+        self.assertEqual(code, 200)                                    # not an error: falls back
+        self.assertIsNone(self.items()[r2['id']]['effort'])            # None = the default (medium)
+        self.board.claim(res['id'], res['to'], 's1')
+        self.board.done(res['id'], 's1', 'ok')
+        q = self.c.post('/api/quote', {'id': res['id'], 'text': 'go on'})[1]
+        self.assertIsNone(self.items()[q['id']]['effort'])             # the Quote box's own pick only
+        q2 = self.c.post('/api/quote', {'id': res['id'], 'text': 'go on again', 'effort': 'low'})[1]
+        self.assertEqual(self.items()[q2['id']]['effort'], 'low')
+        js, html = self.c.get('/app.js')[1], self.c.get('/')[1]
+        self.assertIn('select class="effort"', html)
+        self.assertIn("d.src + '-effort'", js)
+        self.assertNotIn('Quote → new task', js)                       # the button just says Quote
+        self.assertNotIn('model-select', js)                           # gone from the settings drawer's Account
+        self.assertIn('worktrees-add', js)                             # Worktrees: a blank row only on Add
+
+    def test_submit_with_images(self):   # R2820: attached images are saved as files, body references their paths
+        import base64
+        png = 'data:image/png;base64,' + base64.b64encode(b'not-really-a-png-but-valid-b64').decode()
+        code, res, _ = self.c.post('/api/submit', {'text': 'look at this', 'to': 'scripts',
+                                                   'images': [{'name': 'shot.png', 'data': png}]})
+        self.assertEqual(code, 200)
+        att = os.path.join(self.fdir, '_board', 'attachments')
+        files = sorted(os.listdir(att))
+        self.assertEqual(len(files), 1)
+        self.assertTrue(files[0].endswith('.png'))
+        with open(os.path.join(att, files[0]), 'rb') as fh:
+            self.assertEqual(fh.read(), b'not-really-a-png-but-valid-b64')
+        body = self.items()[res['id']]['body']
+        self.assertIn('Attached images', body)
+        self.assertIn(files[0], body)
+        self.assertIn(os.path.abspath(att), body)
+        # images-only (R7440: empty text -> actions.IMAGE_TEXT): still posts
+        code2, res2, _ = self.c.post('/api/submit', {'text': '', 'to': 'scripts',
+                                                     'images': [{'data': png}]})
+        self.assertEqual(code2, 200)
+        self.assertIn('Attached images', self.items()[res2['id']]['body'])
+
+    def test_submit_bad_images_rejected(self):   # R2820: validation before any board write
+        before = len(self.items())
+        self.assertEqual(self.c.post('/api/submit', {'text': 'x', 'to': 'scripts',
+                                                     'images': [{'data': 'data:image/tiff;base64,AAAA'}]})[0], 400)
+        self.assertEqual(self.c.post('/api/submit', {'text': 'x', 'to': 'scripts',
+                                                     'images': [{'data': 'not-a-data-url'}]})[0], 400)
+        self.assertEqual(self.c.post('/api/submit', {'text': 'x', 'to': 'scripts',
+                                                     'images': [{'data': 'data:image/png;base64,@@bad@@'}]})[0], 400)
+        self.assertEqual(self.c.post('/api/submit', {'text': 'x', 'to': 'scripts', 'images': 'nope'})[0], 400)
+        self.assertEqual(len(self.items()), before)   # nothing posted on a bad attachment
+
+    def test_submit_two_questions_is_an_ordinary_task(self):   # R2007: no type=triage any more (was R370)
+        code, res, _ = self.c.post('/api/submit', {'text': '@scripts 的重试为什么没生效？日志在哪里看？'})
+        self.assertEqual((code, res['to'], res['route']['type']), (200, 'scripts', None))
+        self.assertNotIn('triage', res['route'])
+        self.assertIsNone(self.items()[res['id']].get('type'))
+
+    def test_unrouted_then_route(self):
+        code, res, _ = self.c.post('/api/submit', {'text': 'what changed last week?'})
+        self.assertEqual(res['to'], 'user')
+        old = res['id']
+        w = self.c.get('/api/waiting')[1]['items']
+        un = [x for x in w if x['type'] == 'unrouted']
+        self.assertEqual([x['id'] for x in un], [old])
+        self.assertEqual(un[0]['candidates'], ['scripts', 'female', 'analysis', 'upkeep'])
+        self.assertTrue(self.c.get('/api/tasks')[1]['tasks'][0]['unrouted'])
+        code, r, _ = self.c.post('/api/route', {'id': old, 'to': 'upkeep'})
+        self.assertEqual(code, 200)
+        items = self.items()
+        self.assertEqual(items[old]['state'], 'cancelled')
+        new = items[r['id']]
+        self.assertEqual((new['to'], new['from'], new['refs'], new['wait']), ('upkeep', 'user', [old], True))
+        cards = self.c.get('/api/tasks')[1]['tasks']
+        self.assertEqual([c['id'] for c in cards], [r['id']])          # the old card folds into the new one
+        self.assertEqual(cards[0]['route']['how'], 'chosen')
+        self.assertEqual(self.c.post('/api/route', {'id': old, 'to': 'scripts'})[0], 409)   # already routed (CAS)
+        self.assertFalse([x for x in self.c.get('/api/waiting')[1]['items'] if x['type'] == 'unrouted'])
+
+    def test_question_bounced_back_and_answered(self):
+        res = self.c.post('/api/submit', {'text': '@female do the side quest'})[1]
+        tid = res['id']
+        self.board.claim(tid, 'female', 'f1')
+        self.board.post('report', 'user', 'female', f'{tid}: halfway', 'two of four done', refs=[tid], instance='f1')
+        q = self.board.post('request', 'user', 'female', 'merchant or mine first?', 'merchant has a deadline',
+                            refs=[tid], instance='f1', wait=True)
+        card = self.c.get('/api/tasks')[1]['tasks'][0]
+        self.assertEqual(card['claim']['instance'], 'f1')
+        self.assertEqual([n['title'] for n in card['notes']], [f'{tid}: halfway'])
+        self.assertEqual([x['id'] for x in card['questions']], [q['id']])
+        self.assertEqual(card['open_questions'], 1)
+        wq = [x for x in self.c.get('/api/waiting')[1]['items'] if x['type'] == 'question']
+        self.assertEqual([x['id'] for x in wq], [q['id']])
+        code, _, _ = self.c.post('/api/answer', {'id': q['id'], 'text': 'mine first'})
+        self.assertEqual(code, 200)
+        it = self.items()[q['id']]
+        self.assertEqual((it['state'], it['result'], it['by']), ('done', 'mine first', 'user'))
+        lines, stats = compute(self.board, 'female', 'f1', advance=False)
+        self.assertIn(q['id'], stats['reply_ids'])                  # the asker sees the answer in its inbox
+        self.assertEqual(self.c.post('/api/answer', {'id': q['id'], 'text': 'again'})[0], 409)
+        self.assertEqual(self.c.post('/api/answer', {'id': tid, 'text': 'x'})[0], 400)   # not addressed to the user
+        self.assertEqual(self.c.get('/api/tasks')[1]['tasks'][0]['questions'][0]['answer'], 'mine first')
+
+    def test_question_cancelled_by_asker_has_no_answer(self):   # R5473: a cancel's reason is not your answer
+        tid = self.c.post('/api/submit', {'text': '@female do the side quest'})[1]['id']
+        self.board.claim(tid, 'female', 'f1')
+        q = self.board.post('request', 'user', 'female', 'A or B?', 'x', refs=[tid], instance='f1', parent=tid)
+        self.board.cancel(q['id'], 'f1', reason='bundled; reposting as two cards')
+        card = self.c.get('/api/tasks')[1]['tasks'][0]
+        got = card['questions'][0]
+        self.assertIsNone(got['answer'])
+        self.assertEqual(got['cancelled']['by'], 'female')
+        self.assertEqual(got['cancelled']['reason'], 'bundled; reposting as two cards')
+        self.assertEqual([c['cancelled_by'] for c in card['children']], ['female'])
+
+    def test_cancel_task(self):
+        tid = self.c.post('/api/submit', {'text': '@scripts x'})[1]['id']
+        self.assertEqual(self.c.post('/api/cancel', {'id': tid})[0], 200)
+        self.assertEqual(self.items()[tid]['state'], 'cancelled')
+        other = self.board.post('request', 'scripts', 'female', 'not yours')
+        self.assertEqual(self.c.post('/api/cancel', {'id': other['id']})[0], 400)
+
+    def test_decide_proposal(self):
+        self.board.post('request', 'upkeep', 'female', 'fix the docs')
+        reconcile(self.fdir)
+        w = self.c.get('/api/waiting')[1]['items']
+        props = [x for x in w if x['type'] == 'proposal']
+        self.assertIn('start:upkeep', [p['id'] for p in props])
+        code, res, _ = self.c.post('/api/decide', {'id': 'start:upkeep', 'decision': 'approve', 'note': 'go'})
+        self.assertEqual((code, res['decision']), (200, 'approve'))
+        last = read_jsonl(os.path.join(self.fdir, '_board', 'decisions.jsonl'))[-1]
+        self.assertEqual((last['id'], last['decision'], last['by'], last['note']), ('start:upkeep', 'approve', 'user', 'go'))
+        doc = read_json(os.path.join(self.fdir, '_board', 'proposals.json'))
+        self.assertEqual([p['state'] for p in doc['proposals'] if p['id'] == 'start:upkeep'], ['approved'])
+        self.assertNotIn('start:upkeep', [x['id'] for x in self.c.get('/api/waiting')[1]['items']])
+        self.assertEqual(self.c.post('/api/decide', {'id': 'nope:x', 'decision': 'approve'})[0], 404)
+        self.assertEqual(self.c.post('/api/decide', {'id': 'start:upkeep', 'decision': 'maybe'})[0], 400)
+
+    def test_ticking_daemon_shows_only_held_proposals(self):
+        """R709: with the daemon ticking, an open proposal it has not held (it approves in-policy ones at that
+        same tick) is not a request; one it held is; one decided in decisions.jsonl is gone at once."""
+        import time
+        self.board.post('request', 'upkeep', 'female', 'fix the docs')
+        reconcile(self.fdir)
+        reg = Registry(self.fdir)
+        reg.data['last_tick'] = time.time()
+        reg.save()
+        waiting = lambda: [x['id'] for x in self.c.get('/api/waiting')[1]['items'] if x['type'] in ('proposal', 'held')]
+        self.assertNotIn('start:upkeep', waiting())
+        reg = Registry(self.fdir)
+        reg.set_held('start:upkeep', 'over_cap: 3 live + 1 > max_total 3', 'start `upkeep`', time.time())
+        reg.save()
+        self.assertIn('start:upkeep', waiting())
+        decide(self.fdir, 'start:upkeep', 'approve', by='policy', refresh=False)   # proposals.json still says open
+        self.assertNotIn('start:upkeep', waiting())
+
+    def test_decide_held_daemon_action(self):
+        reg = Registry(self.fdir)
+        reg.set_held('wake:scripts', 'spend_over_budget: $10 spent today', 'wake `scripts`: new request R1', 100.0)
+        reg.save()
+        w = [x for x in self.c.get('/api/waiting')[1]['items'] if x['type'] == 'held']
+        self.assertEqual([(x['id'], x['actions']) for x in w], [('wake:scripts', ['approve', 'reject'])])
+        code, _, _ = self.c.post('/api/decide', {'id': 'wake:scripts', 'decision': 'reject'})
+        self.assertEqual(code, 200)
+        last = read_jsonl(os.path.join(self.fdir, '_board', 'decisions.jsonl'))[-1]
+        self.assertEqual((last['id'], last['decision'], last['by']), ('wake:scripts', 'reject', 'user'))
+        w = [x for x in self.c.get('/api/waiting')[1]['items'] if x['type'] == 'held']
+        self.assertEqual(w, [])   # R440: a reject leaves Waiting on you at once, not at the daemon's next tick
+
+    def test_reconcile_endpoint_and_stale_hint(self):
+        self.board.post('request', 'upkeep', 'female', 'fix the docs')
+        alerts = [x for x in self.c.get('/api/waiting')[1]['items'] if x['type'] == 'alert']
+        self.assertIn('reconcile', [a['id'] for a in alerts])          # live view has a proposal not yet recorded
+        code, res, _ = self.c.post('/api/reconcile')
+        self.assertEqual(code, 200)
+        self.assertGreaterEqual(res['open'], 1)
+        self.assertTrue(os.path.isfile(os.path.join(self.fdir, 'dashboard.md')))
+
+    def test_budget_alert(self):
+        reg = Registry(self.fdir)
+        import time
+        reg.add_spend('x', 1, 12.0, time.time())
+        reg.save()
+        alerts = [x for x in self.c.get('/api/waiting')[1]['items'] if x['type'] == 'alert']
+        self.assertIn(('budget', 'error'), [(a['id'], a['level']) for a in alerts])
+
+    def test_sessions_registry_status_and_pids(self):
+        inst = self.start_scripts()
+        tid = self.c.post('/api/submit', {'text': '@scripts x'})[1]['id']
+        self.board.claim(tid, 'scripts', inst)
+        dead = subprocess.Popen([sys.executable, '-c', 'pass'])
+        dead.wait()
+        for name, pid in (('alive', os.getpid()), ('dead', dead.pid)):
+            st = write_status(self.fdir, 'mirror', name, 'running')
+            st['pid'] = pid
+            with open(os.path.join(self.fdir, '_status', 'mirror', name + '.json'), 'w', encoding='utf-8') as fh:
+                json.dump(st, fh)
+        s = self.c.get('/api/sessions')[1]
+        wl = {w['name']: w for w in s['workloads']}
+        self.assertNotIn('me', wl)                                    # people are not sessions
+        i = [x for x in wl['scripts']['instances'] if x['id'] == inst][0]
+        self.assertEqual((i['source'], i['state'], i['claims'], i['usd_today'], i['context_pct']),
+                         ('daemon', 'active', sorted([self.held[inst], tid]), 0.25, 30.0))
+        self.assertTrue(i['attachable'])
+        mirror = {x['id']: [(p['how'], p['alive']) for p in x['processes']] for x in wl['mirror']['instances']}
+        self.assertEqual(mirror['alive'][0], ('status', True))
+        self.assertEqual(mirror['dead'], [('status', False)])
+        self.assertIsNotNone(s['daemon']['last_tick'])
+        self.assertAlmostEqual(s['daemon']['spent_today'], 0.5)
+        self.assertEqual(s['daemon']['console']['pid'], os.getpid())
+        self.assertNotIn('processes', s)                               # no flat process list any more
+        self.assertEqual([a['text'] for a in i['actions']][:1], ['turn 1 ended'])
+        self.assertIn(tid, [c['id'] for c in s['queue']['claims']])
+        card = self.c.get('/api/tasks')[1]['tasks'][0]
+        self.assertEqual(card['claim']['instance_name'], 'fam/scripts#1')
+
+    def test_queue_splits_waiting_claims_from_working(self):
+        """R767: an item in `ab wait` is not shown as a claim with instance/lease, and is counted as waiting."""
+        inst = self.start_scripts()
+        a = self.c.post('/api/submit', {'text': '@scripts work'})[1]['id']
+        b = self.c.post('/api/submit', {'text': '@scripts parked'})[1]['id']
+        self.board.claim(a, 'scripts', inst)
+        self.board.claim(b, 'scripts', inst)
+        self.board.wait(b, inst, ['restart:daemon'], 'done; 怎么验证: x')
+        held = sorted(self.held.values())     # the start items each instance holds (start_scripts)
+        q = self.c.get('/api/sessions')[1]['queue']
+        self.assertEqual([c['id'] for c in q['claims']], held + [a])
+        c = self.c.post('/api/submit', {'text': '@scripts nobody took this'})[1]['id']
+        s = self.c.get('/api/sessions')[1]
+        q = s['queue']
+        # R2665: queue is the counts and the working claims; parked and ready cards are Monitors rows
+        self.assertEqual(set(q), {'counts', 'claims', 'expired', 'unread_decisions'})
+        rows = {m['card']['id']: m for m in s['monitors'] if m['card']}
+        self.assertEqual((rows[b]['waits_for'], rows[b]['status']), ('daemon restart', 'paused'))
+        self.assertEqual((rows[c]['kind'], rows[c]['waits_for'], rows[c]['status']),
+                         ('ready', 'a session to claim it', 'ready, unclaimed · → scripts'))
+        self.assertIn('why', rows[c]['qline'])                 # the queue line is the row's progress
+        self.assertNotIn(a, rows)                              # a card being worked on waits for nothing
+        self.assertEqual((q['counts'].get('working'), q['counts'].get('waiting')), (len(held) + 1, 1))
+        self.assertNotIn('claimed', q['counts'])
+        card = [t for t in self.c.get('/api/tasks')[1]['tasks'] if t['id'] == b][0]
+        self.assertEqual(card['waiting']['pending'][0]['why'], 'restart on the next tick')
+
+    def test_restart_when_says_when(self):
+        """R818: a restart wait says when: the hold's eta/latest once merged, 'timer starts after merge' before."""
+        import time
+        import types
+        snap = types.SimpleNamespace(now=9100.0, fdir=os.devnull, _restart=None, reg=types.SimpleNamespace(
+            instances={}, data={'restart_hold': {'console': {'why': 'quiet', 'changed_t': 9050, 'quiet': 180.0,
+                                                             'eta': 9230, 'latest': 10800}}}))
+        it = {'id': 'R1', 'waiting': {'pending': ['restart:console']}}
+        when = views.restart_when(snap, it, 'console')
+        self.assertIn(f'auto-restart at {time.strftime("%H:%M", time.localtime(9230))}', when)
+        self.assertIn(f'{time.strftime("%H:%M", time.localtime(10800))} at the latest', when)
+        self.assertEqual(views.restart_when(snap, it, 'daemon'), 'restart on the next tick')
+        snap.wait_missing = lambda key: {'R1': ['abc1234']} if key == 'unmerged' else {}
+        it['waiting']['commit'] = 'abc1234'
+        self.assertEqual(views.restart_when(snap, it, 'console'), 'timer starts after merge')
+        self.assertIn('queued to merge, timer starts after merge', views.wait_short(snap, it))
+
+    def test_attach_send_and_reply(self):
+        inst = self.start_scripts()
+        v = self.c.get('/api/attach?instance=' + inst)[1]
+        self.assertEqual(v['turns'][0]['kind'], 'start')
+        self.assertEqual(v['turns'][-1]['reply'], f'hello from {inst}')
+        self.assertTrue(v['can_send'])
+        code, res, _ = self.c.post('/api/attach', {'instance': inst, 'text': 'what are you doing? 你在做什么？'})
+        self.assertEqual(code, 200, res)
+        sent = self.rt.sent(inst)
+        self.assertEqual(sent[-1]['text'], 'what are you doing? 你在做什么？')
+        self.assertEqual(sent[-1]['env']['AB_INSTANCE'], inst)
+        rec = Registry(self.fdir).instances[inst]
+        self.assertEqual((rec['turn']['kind'], rec['turn']['running']), ('attach', True))
+        n = rec['turn']['n']
+        bdir = os.path.join(self.fdir, '_runtime', 'briefs')
+        with open(os.path.join(bdir, f'{inst}-{n}.md'), encoding='utf-8') as fh:
+            self.assertEqual(fh.read(), 'what are you doing? 你在做什么？')
+        self.assertTrue(os.path.isfile(os.path.join(bdir, f'{inst}-{n - 1}.reply.md')))   # earlier reply kept
+        acts = read_jsonl(os.path.join(self.fdir, '_runtime', 'actions.jsonl'))
+        self.assertEqual((acts[-1]['action'], acts[-1]['kind']), ('send', 'attach'))
+        # a turn in flight: no second send
+        code, err, _ = self.c.post('/api/attach', {'instance': inst, 'text': 'again'})
+        self.assertEqual(code, 409, err)
+        v = self.c.get('/api/attach?instance=' + inst)[1]
+        self.assertTrue(v['running'])
+        self.assertFalse(v['can_send'])
+        # the turn ends: its reply shows, the next send settles it (cost recorded like a daemon tick)
+        self.rt.finish(inst, cost_usd=0.5, context_pct=40.0, result='working on R1')
+        v = self.c.get('/api/attach?instance=' + inst)[1]
+        self.assertEqual((v['turns'][-1]['kind'], v['turns'][-1]['reply']), ('attach', 'working on R1'))
+        self.assertEqual(self.c.post('/api/attach', {'instance': inst, 'text': 'thanks'})[0], 200)
+        rec = Registry(self.fdir).instances[inst]
+        self.assertEqual((rec['turn']['n'], rec['context_pct'], rec['cost_usd']), (n + 1, 40.0, 0.75))
+        self.assertEqual(self.c.post('/api/attach', {'instance': 'ghost', 'text': 'x'})[0], 404)
+        self.assertEqual(self.c.get('/api/attach?instance=ghost')[0], 404)
+
+    def test_attach_refuses_stopped_instance(self):
+        inst = self.start_scripts()
+        reg = Registry(self.fdir)
+        reg.instances[inst]['state'] = 'stopped'
+        reg.save()
+        self.assertEqual(self.c.post('/api/attach', {'instance': inst, 'text': 'x'})[0], 409)
+        self.assertEqual(self.rt.sent(inst), [])
+
+
+class NoRuntimeTest(ServerBase):
+    runtime = False
+
+    def test_attach_disabled_with_reason(self):
+        st = self.c.get('/api/state')[1]
+        self.assertFalse(st['attach']['enabled'])
+        self.assertIn('--runtime', st['attach']['reason'])
+        code, err, _ = self.c.post('/api/attach', {'instance': 'x', 'text': 'hi'})
+        self.assertEqual(code, 400)
+        self.assertIn('no runtime', err['error'])
+
+
+class MiscTest(unittest.TestCase):
+    def test_runtime_from_policy_and_cli(self):
+        from brickyard.ui.__main__ import load_runtime_for
+        with tempfile.TemporaryDirectory() as d:
+            fdir = make_family(d)
+            self.assertEqual(load_runtime_for(fdir), (None, None))          # nothing configured: disabled
+            rt, why = load_runtime_for(fdir, 'fake')
+            self.assertEqual((rt.name, why), ('fake', None))
+            write_policy(fdir, {'runtime': {'adapter': 'brickyard.ui.demo:EchoRuntime'}})
+            self.assertEqual(load_runtime_for(fdir)[0].name, 'echo')
+            rt, why = load_runtime_for(fdir, 'nope.py:X')
+            self.assertIsNone(rt)
+            self.assertIn('could not be loaded', why)
+
+    def test_demo_family_builds_and_views_work(self):
+        from brickyard.ui.demo import build_demo
+        with tempfile.TemporaryDirectory() as d:
+            fdir = build_demo(d)
+            snap = views.Snapshot(fdir)
+            t = views.tasks(snap)
+            self.assertGreaterEqual(t['live'], 3)
+            kinds = {x['type'] for x in views.waiting(snap)['items']}
+            self.assertTrue({'proposal', 'unrouted', 'question'} <= kinds, kinds)
+            s = views.sessions(snap)
+            self.assertTrue(any(i['source'] == 'daemon' for w in s['workloads'] for i in w['instances']))
+
+    def test_queue_line_and_notify_proposals_not_waiting(self):   # board R465
+        import time
+        with tempfile.TemporaryDirectory() as d:
+            fdir = make_family(d, {'max_total': 3})
+            b = Board(os.path.join(fdir, '_board'))
+            a = b.post('request', 'female', 'user', 'first')['id']
+            c = b.post('request', 'female', 'user', 'second')['id']
+
+            def card(tid, snap=None):
+                return next(x for x in views.tasks(snap or views.Snapshot(fdir))['tasks'] if x['id'] == tid)
+
+            q = card(c)['queue']   # daemon never ticked: that is the reason, and one item is ahead
+            self.assertEqual(q['ahead'], 1)
+            self.assertTrue(any('never ticked' in w for w in q['why']), q)
+            alerts = [x for x in views.waiting(views.Snapshot(fdir))['items'] if x['type'] == 'alert']
+            self.assertTrue(any(x['id'] == 'daemon-down' for x in alerts))
+            from brickyard.daemon import power   # R46: terminated on purpose -> no daemon-down error
+            power.write_shutdown(fdir, by='user', reason='test')
+            snap = views.Snapshot(fdir)
+            alerts = [x for x in views.waiting(snap)['items'] if x['type'] == 'alert']
+            self.assertFalse(any(x['id'] == 'daemon-down' for x in alerts))
+            self.assertTrue(any('terminated' in w for w in card(c, snap)['queue']['why']))
+            os.remove(power.marker_path(fdir))
+            reg = Registry(fdir)
+            reg.data['last_tick'] = time.time()
+            reg.data['instances']['i1'] = {'id': 'i1', 'workload': 'female', 'state': 'active', 'turn': {}}
+            reg.save()
+            q = card(a)['queue']
+            self.assertEqual(q['ahead'], 0)
+            self.assertEqual(q['why'], ['`female` at its max 1/1'])
+            self.assertIsNone(q['stuck'])
+            # a saved unowned / unread proposal: never an approve/reject card; unowned is a warn alert
+            snap = views.Snapshot(fdir)
+            snap.saved = {'proposals': [
+                {'id': f'unowned:{a}', 'kind': 'unowned', 'subject': a, 'state': 'open', 'summary': 'idle i1 not claiming',
+                 'reason': 'r', 'action': 'look', 'first_t': time.time()},
+                {'id': 'unread:D1', 'kind': 'unread', 'subject': 'D1', 'state': 'open', 'summary': 's', 'reason': 'r',
+                 'action': 'x', 'first_t': time.time()}]}
+            snap.reg.data['held'] = {'unowned:R9': {'summary': 'old', 'reason': 'notify', 'since': 1}}
+            items = views.waiting(snap)['items']
+            self.assertFalse([x for x in items if x['type'] in ('proposal', 'held')], items)
+            self.assertTrue(any(x['type'] == 'alert' and x['id'] == f'unowned:{a}' and x['level'] == 'warn'
+                                for x in items))
+            self.assertEqual(card(a, snap)['queue']['stuck'], 'idle i1 not claiming')
+            b.claim(a, 'female', 'i1')
+            self.assertIsNone(card(a)['queue'])   # claimed: the line is gone
+
+    def test_orphan_notice_to_user_waits_until_read(self):   # board R4183
+        with tempfile.TemporaryDirectory() as d:
+            fdir = make_family(d, {})
+            b = Board(os.path.join(fdir, '_board'))
+            task = b.post('request', 'female', 'user', 'my task')['id']
+            own = b.post('request', 'female', 'female', 'alert script card')['id']    # an agent's card to itself
+            orphan = b.post('notice', 'user', 'female', f'see {own}', 'the alert fired')['id']
+            hosted = b.post('notice', 'user', 'female', f'about {task}', 'x')['id']   # lives in the task thread
+            b.post('notice', 'user', 'daemon', 'R1 merged', 'bookkeeping')            # the daemon's own: never here
+            b.post('notice', 'female', 'female', 'to itself', 'x')                    # not to you
+
+            def rows():
+                return [x for x in views.waiting(views.Snapshot(fdir))['items'] if x.get('actions') == ['read']]
+            r = rows()
+            self.assertEqual([x['id'] for x in r], [orphan], r)
+            self.assertEqual((r[0]['level'], r[0]['card'], r[0]['names']), ('info', orphan, [own]))
+            self.assertNotIn(hosted, [x['id'] for x in rows()])
+            from brickyard.ui import actions
+            self.assertIn('seq', actions.mark_read(fdir, orphan))
+            self.assertEqual(rows(), [])
+            self.assertTrue(actions.mark_read(fdir, orphan)['already'])
+
+    def test_no_budget_no_spent_today(self):   # board R264: an unset limit is not shown
+        with tempfile.TemporaryDirectory() as d:
+            fdir = make_family(d, {'usd_per_day': None, 'max_total': 2})
+            dm = views.sessions(views.Snapshot(fdir))['daemon']
+            self.assertNotIn('spent_today', dm)
+            self.assertNotIn('usd_per_day', dm)
+            self.assertNotIn('usd_per_day', dm['policy'])
+            self.assertEqual(dm['policy']['max_total'], 2)
+
+    def test_answered_question_keeps_task_active_until_acted_on(self):   # board R202
+        with tempfile.TemporaryDirectory() as d:
+            fdir = make_family(d)
+            import time
+            clock = [time.time() - 3600]
+            b = Board(os.path.join(fdir, '_board'), clock=lambda: clock[0])
+
+            def card(tid):
+                t = views.tasks(views.Snapshot(fdir))
+                c = next(x for x in t['tasks'] if x['id'] == tid)
+                return c, c in t['tasks'][:t['live']]
+
+            def step():
+                clock[0] += 10
+
+            task = b.post('request', 'wl', 'user', 'do two things')['id']
+            b.claim(task, 'wl', 'i1'); step()
+            q = b.post('request', 'user', 'wl', 'A or B?', refs=[task], instance='i1', wait=True)['id']; step()
+            b.done(task, 'i1', 'answered, asked ' + q); step()
+            b.read(task, 'user'); step()
+            self.assertEqual(card(task)[0]['followups'], [])          # question still open: open_questions keeps it
+            b.claim(q, 'user', 'ui'); b.done(q, 'ui', 'A'); step()
+            c, live = card(task)
+            self.assertEqual(c['followups'], [{'id': q, 'from': 'wl'}])
+            self.assertTrue(live)
+            b.post('notice', 'user', 'wl', f'did A for {q}', instance='i1'); step()   # names the question: acted on
+            c, live = card(task)
+            self.assertEqual(c['followups'], [])
+            self.assertFalse(live)
+            q2 = b.post('request', 'user', 'wl', 'C?', refs=[task], instance='i1')['id']; step()
+            b.claim(q2, 'user', 'ui'); b.done(q2, 'ui', 'yes'); step()
+            self.assertTrue(card(task)[1])
+            b.read(q2, 'wl')                                           # `ab read` by the asker
+            self.assertFalse(card(task)[1])
+
+    def test_asker_finishing_the_linked_task_clears_followup(self):   # R1014
+        with tempfile.TemporaryDirectory() as d:
+            fdir = make_family(d)
+            import time
+            clock = [time.time() - 3600]
+            b = Board(os.path.join(fdir, '_board'), clock=lambda: clock[0])
+
+            def step():
+                clock[0] += 10
+
+            def card(tid):
+                t = views.tasks(views.Snapshot(fdir))
+                return next(x for x in t['tasks'] if x['id'] == tid)
+
+            task = b.post('request', 'wl', 'user', 'fix it')['id']
+            b.claim(task, 'wl', 'i1'); step()
+            q = b.post('request', 'user', 'wl', 'stop the stuck one?', refs=[task], instance='i1')['id']; step()
+            b.claim(q, 'user', 'ui'); b.done(q, 'ui', 'switched model'); step()
+            self.assertEqual(card(task)['followups'], [{'id': q, 'from': 'wl'}])
+            b.done(task, 'i1', 'fixed'); step()                         # result does not name q
+            b.read(task, 'user'); step()
+            c = card(task)
+            self.assertEqual(c['followups'], [])
+            self.assertEqual(c['bucket'], 'done')
+            self.assertNotEqual(c['stage'], 'working')
+
+    def test_reply_to_answer_shows_in_question_box(self):   # board R962: answered where you asked
+        with tempfile.TemporaryDirectory() as d:
+            fdir = make_family(d)
+            import time
+            clock = [time.time() - 3600]
+            b = Board(os.path.join(fdir, '_board'), clock=lambda: clock[0])
+
+            def step():
+                clock[0] += 10
+
+            def card(tid):
+                return next(x for x in views.tasks(views.Snapshot(fdir))['tasks'] if x['id'] == tid)
+
+            task = b.post('request', 'wl', 'user', 'why?')['id']
+            b.claim(task, 'wl', 'i1'); step()
+            q = b.post('request', 'user', 'wl', 'A or B?', refs=[task], instance='i1')['id']; step()
+            self.assertEqual(next(x for x in card(task)['questions'] if x['id'] == q)['replies'], [])
+            b.claim(q, 'user', 'ui'); b.done(q, 'ui', 'neither'); step()
+            # the asker had stopped: the daemon forwards the answer; it names the question and the task
+            fwd = b.post('request', 'wl', 'daemon', f'user answered your question {q}', 'act on it',
+                         refs=[q, task])['id']; step()
+            c = card(task)
+            box = next(x for x in c['questions'] if x['id'] == q)
+            self.assertEqual([(r['id'], r['state']) for r in box['replies']], [(fwd, 'open')])
+            self.assertNotIn(fwd, [n['id'] for n in c['notes']])        # not shown a second time in the thread
+            b.claim(fwd, 'wl', 'i2'); b.done(fwd, 'i2', 'did C instead'); step()
+            box = next(x for x in card(task)['questions'] if x['id'] == q)
+            self.assertEqual(box['replies'][0]['result'], 'did C instead')
+            self.assertEqual(len(box['replies']), 1)
+
+    def test_tasks_scans_each_item_once(self):   # R168: no per-question rescan of the whole board
+        with tempfile.TemporaryDirectory() as d:
+            fdir = make_family(d)
+            b = Board(os.path.join(fdir, '_board'))
+            for n in range(30):
+                task = b.post('request', 'wl', 'user', f'task {n}')['id']
+                b.claim(task, 'wl', 'i1')
+                q = b.post('request', 'user', 'wl', f'A or B {n}?', refs=[task], instance='i1')['id']
+                b.claim(q, 'user', 'ui'); b.done(q, 'ui', 'A')
+                b.post('notice', 'user', 'wl', f'did A for {q}', instance='i1')
+                b.done(task, 'i1', f'done after {q}')
+            snap = views.Snapshot(fdir)
+            calls = [0]
+            real = views._ID
+
+            class Counting:
+                def findall(self, s):
+                    calls[0] += 1
+                    return real.findall(s)
+
+            from brickyard.ui import views_snapshot   # R3058: Snapshot (the only _ID user) lives there now
+            with mock.patch.object(views_snapshot, '_ID', Counting()):
+                out = views.tasks(snap)
+            self.assertEqual(out['total'], 30)
+            self.assertTrue(all(c['followups'] == [] for c in out['tasks']))
+            # each item's text and result are parsed once, however many questions there are (was ~items x questions)
+            self.assertLessEqual(calls[0], 2 * len(snap.items))
+
+    def test_tasks_parses_snapshot_json_once(self):   # R178: archived cards shared one parse, not one each
+        import brickyard.board as board_mod
+        with tempfile.TemporaryDirectory() as d:
+            fdir = make_family(d)
+            b = Board(os.path.join(fdir, '_board'))
+            for n in range(12):
+                task = b.post('request', 'wl', 'user', f'task {n}')['id']
+                b.claim(task, 'wl', 'i1')
+                q = b.post('request', 'user', 'wl', f'A or B {n}?', refs=[task], instance='i1')['id']
+                b.claim(q, 'user', 'ui'); b.done(q, 'ui', 'A')
+                b.done(task, 'i1', f'done after {q}')
+            b.post('request', 'wl', 'user', 'still open')
+            self.assertGreater(b.compact(0, now=time.time() + 60)['items'], 20)
+            board_mod._SNAP_CACHE.clear()
+            loads = [0]
+            real = board_mod.json.load
+
+            def counting(fh, *a, **kw):
+                if os.path.basename(getattr(fh, 'name', '')) == 'snapshot.json':
+                    loads[0] += 1
+                return real(fh, *a, **kw)
+
+            with mock.patch.object(board_mod.json, 'load', counting):
+                out = views.tasks(views.Snapshot(fdir))
+            self.assertEqual(out['total'], 13)
+            self.assertEqual(loads[0], 1)
+
+    def test_ui_has_no_vendor_names(self):
+        bad = re.compile(r'claude|anthropic|gemini|google|vertex|openai|gpt|llama|mistral', re.I)
+        root = os.path.join(SRC, 'brickyard', 'ui')
+        hits = []
+        for dp, _, files in os.walk(root):
+            for f in files:
+                if f.endswith(('.py', '.js', '.css', '.html')):
+                    with open(os.path.join(dp, f), encoding='utf-8') as fh:
+                        hits += [f'{f}:{n}' for n, line in enumerate(fh, 1) if bad.search(line)]
+        self.assertEqual(hits, [])
+
+    def test_pid_alive(self):
+        from brickyard.ui.procs import pid_alive
+        self.assertTrue(pid_alive(os.getpid()))
+        self.assertIsNone(pid_alive(None))
+        self.assertIsNone(pid_alive('x'))
+
+
+class GatewayStatusTest(unittest.TestCase):
+    """R2625: the read-only MCP gateway status view (views.gateway) over R2624's state.json interface."""
+
+    def _write(self, data):
+        fd, path = tempfile.mkstemp(suffix='.json')
+        os.close(fd)
+        self.addCleanup(lambda: os.path.isfile(path) and os.remove(path))
+        with open(path, 'w', encoding='utf-8') as fh:
+            json.dump(data, fh)
+        return path
+
+    def test_missing_file_is_not_present(self):
+        g = views.gateway(path=os.path.join(tempfile.gettempdir(), 'no-such-gateway-state-xyz.json'))
+        self.assertFalse(g['present'])
+        self.assertIn('path', g)
+
+    def test_running_with_live_pid(self):
+        path = self._write({'schema_version': 1,
+                            'gateway': {'status': 'running', 'pid': os.getpid(), 'updated_at': '2026-11-20T00:00:00Z',
+                                        'last_error': None},
+                            'backends': [
+                                {'name': 'zotero', 'status': 'hot', 'pid': os.getpid(),
+                                 'tools': ['a', 'b', 'c'], 'call_count': 2, 'last_error': None},
+                                {'name': 'outlook', 'status': 'lazy', 'pid': None,
+                                 'tools': ['x'], 'call_count': 0, 'last_error': None}]})
+        g = views.gateway(path=path)
+        self.assertTrue(g['present'])
+        self.assertEqual(g['status'], 'running')
+        self.assertFalse(g['crashed'])
+        by = {b['name']: b for b in g['backends']}
+        self.assertEqual(by['zotero']['status'], 'hot')
+        self.assertEqual(by['zotero']['tools'], 3)
+        self.assertEqual(by['zotero']['tool_names'], ['a', 'b', 'c'])  # R2719: 抽屉展开列工具名
+        self.assertEqual(by['zotero']['calls'], 2)
+        self.assertEqual(by['outlook']['status'], 'lazy')
+
+    def test_running_but_dead_pid_shows_crashed(self):
+        # a hard crash cannot write status->stopped; UI trusts 'running' only when the pid is alive
+        dead = 2 ** 31 - 1
+        path = self._write({'gateway': {'status': 'running', 'pid': dead}, 'backends': []})
+        g = views.gateway(path=path)
+        self.assertEqual(g['status'], 'stopped')
+        self.assertTrue(g['crashed'])
+
+    def test_stopped_status(self):
+        path = self._write({'gateway': {'status': 'stopped', 'pid': None, 'last_error': 'boom'}, 'backends': []})
+        g = views.gateway(path=path)
+        self.assertEqual(g['status'], 'stopped')
+        self.assertFalse(g['crashed'])
+        self.assertEqual(g['last_error'], 'boom')
+
+    def _gwfile(self, d, pid, started, backends, status='running'):
+        with open(os.path.join(d, f'{pid}.json'), 'w', encoding='utf-8') as fh:
+            json.dump({'schema_version': 1, 'gateway': {'status': status, 'pid': pid, 'started_at': started,
+                                                        'updated_at': started},
+                       'backends': backends}, fh)
+        return os.path.join(d, f'{pid}.json')
+
+    def test_merged_per_pid_files(self):
+        """R3202: per-gateway files merged — newest gateway's manifest leads, hot if any is hot, older list
+        flagged, a dead pid's file ignored and removed."""
+        d = tempfile.mkdtemp(prefix='gwstate-')
+        self.addCleanup(shutil.rmtree, d, True)
+        be = lambda n, s='lazy', c=0: {'name': n, 'status': s, 'tools': ['t'], 'call_count': c}
+        old = os.getppid()          # alive, started "earlier": 2 backends, zotero hot
+        new = os.getpid()           # alive, newest: 3 backends incl. playwright, all lazy
+        self._gwfile(d, old, '2026-11-24T01:00:00Z', [be('zotero', 'hot', 2), be('outlook'), be('legacyonly')])
+        self._gwfile(d, new, '2026-11-24T02:00:00Z', [be('zotero', c=1), be('outlook'), be('playwright')])
+        dead = self._gwfile(d, 2 ** 31 - 1, '2026-11-24T03:00:00Z', [be('ghost')])
+        g = views.gateway_merged(state_dir=d, legacy=os.path.join(d, 'no-legacy.json'))
+        self.assertTrue(g['present'])
+        self.assertEqual(g['status'], 'running')
+        self.assertEqual(g['count'], 2)
+        self.assertEqual([b['name'] for b in g['backends']], ['zotero', 'outlook', 'playwright', 'legacyonly'])
+        by = {b['name']: b for b in g['backends']}
+        self.assertEqual(by['zotero']['status'], 'hot')
+        self.assertEqual(by['zotero']['calls'], 3)
+        self.assertFalse(by['playwright']['stale'])
+        self.assertTrue(by['legacyonly']['stale'])
+        self.assertEqual({x['pid']: x['differs'] for x in g['gateways']}, {new: False, old: True})
+        self.assertFalse(os.path.exists(dead))
+        self.assertEqual(g['cleaned'], 1)
+
+    def test_merged_nothing_running(self):
+        d = tempfile.mkdtemp(prefix='gwstate-')
+        self.addCleanup(shutil.rmtree, d, True)
+        self._gwfile(d, 2 ** 31 - 1, '2026-11-24T03:00:00Z', [])
+        g = views.gateway_merged(state_dir=d, legacy=os.path.join(d, 'no-legacy.json'))
+        self.assertEqual((g['status'], g['count'], g['crashed']), ('stopped', 0, True))
+        g = views.gateway_merged(state_dir=os.path.join(d, 'missing'), legacy=os.path.join(d, 'no.json'))
+        self.assertFalse(g['present'])
+
+    def test_bad_json_is_not_present(self):
+        fd, path = tempfile.mkstemp(suffix='.json')
+        os.write(fd, b'{ not json')
+        os.close(fd)
+        self.addCleanup(lambda: os.path.isfile(path) and os.remove(path))
+        g = views.gateway(path=path)
+        self.assertFalse(g['present'])
+
+
+class McpServersTest(unittest.TestCase):
+    """R3134: the MCP card lists the gateway and the servers beside it from policy's --mcp-config."""
+
+    def _cfg(self, data):
+        fd, path = tempfile.mkstemp(suffix='.json')
+        os.close(fd)
+        self.addCleanup(lambda: os.path.isfile(path) and os.remove(path))
+        with open(path, 'w', encoding='utf-8') as fh:
+            json.dump(data, fh)
+        return path
+
+    def test_gateway_and_direct_server(self):
+        path = self._cfg({'mcpServers': {
+            'gateway': {'command': 'python', 'args': ['-I', 'C:/x/tools/mcp-gateway/mcp_gateway.py', '--config', 'b.json']},
+            'playwright': {'command': 'cmd', 'args': ['/c', 'npx', '@playwright/mcp@latest', '--extension']}}})
+        m = views.mcp_servers({'runtime': {'options': {'extra_args': ['--mcp-config', path]}}})
+        by = {s['name']: s for s in m['servers']}
+        self.assertTrue(by['gateway']['gateway'])
+        self.assertFalse(by['playwright']['gateway'])
+        self.assertEqual(by['playwright']['command'], 'cmd /c npx @playwright/mcp@latest --extension')
+        self.assertEqual(m['errors'], [])
+
+    def test_no_policy_or_unreadable_config(self):
+        self.assertEqual(views.mcp_servers(None), {'servers': [], 'errors': []})
+        missing = os.path.join(tempfile.gettempdir(), 'no-such-mcp-config-xyz.json')
+        m = views.mcp_servers({'runtime': {'options': {'extra_args': [f'--mcp-config={missing}']}}})
+        self.assertEqual(m['servers'], [])
+        self.assertEqual(m['errors'][0]['path'], missing)
+
+
+class CardViewTest(ServerBase):
+    """R4160: GET /api/card shows any card by id, so a notice's 'see R477' reaches a card an agent posted to
+    itself (the Tasks column lists only the user's own requests); app.js links card ids to it."""
+    runtime = False
+
+    def test_notice_reaches_the_self_posted_card_and_its_result(self):
+        own = self.board.post('request', 'scripts', 'scripts', 'look into the failed run', 'read the log')['id']
+        self.board.claim(own, 'scripts', 's1')
+        self.board.done(own, 's1', 'cause: no path from the prison back to the hall')
+        n = self.board.post('notice', 'user', 'scripts', 'training stopped, looking into it',
+                            f'{own}: exit code 1')['id']
+        code, v, _ = self.c.get('/api/card?id=' + n.lower())
+        self.assertEqual(code, 200)
+        self.assertEqual((v['id'], v['kind'], v['to']), (n, 'notice', 'user'))
+        self.assertIn(f'{own}: exit code 1', v['body'])
+        self.assertEqual([r['id'] for r in v['names']], [own])
+        self.assertEqual(v['names'][0]['result'], 'cause: no path from the prison back to the hall')
+        code, r, _ = self.c.get('/api/card?id=' + own)
+        self.assertEqual(code, 200)
+        self.assertEqual((r['state'], r['result']), ('done', 'cause: no path from the prison back to the hall'))
+        self.assertEqual([x['id'] for x in r['named_by']], [n])
+        self.assertEqual(self.c.get('/api/card?id=R99999')[0], 404)
+        self.assertEqual(self.c.get('/api/card?id=bogus')[0], 400)
+
+    def test_titles_of_named_cards_archived_too(self):
+        """R6841: GET /api/titles gives the title of every asked id that is a card of this board (the page shows
+        it beside the id in a result), also of one compaction took out of board.jsonl; other ids are left out."""
+        old = self.board.post('request', 'scripts', 'scripts', 'turnaudit counts\n  serial lookups', 'body')['id']
+        self.board.claim(old, 'scripts', 's1')
+        self.board.done(old, 's1', 'counted')
+        new = self.board.post('notice', 'user', 'scripts', 'x' * 300, f'see {old}')['id']
+        self.assertGreater(self.board.compact(0, now=time.time() + 60)['items'], 0)
+        self.assertNotIn(old, {e.get('id') for e in self.board.events()})     # only the snapshot has it now
+        code, v, _ = self.c.get(f'/api/titles?ids={old.lower()},{new},R99999,bogus,{old}')
+        self.assertEqual(code, 200)
+        self.assertEqual(set(v['titles']), {old, new})
+        self.assertEqual(v['titles'][old], 'turnaudit counts serial lookups')   # one line
+        self.assertEqual(len(v['titles'][new]), 120)                            # a long title is cut
+        self.assertEqual(self.c.get('/api/titles')[1], {'titles': {}})
+
+    def test_app_js_links_card_ids(self):
+        with open(os.path.join(os.path.dirname(__file__), '..', 'src', 'brickyard', 'ui', 'static', 'app.js'),
+                  encoding='utf-8') as fh:
+            js = fh.read()
+        self.assertIn("return cardLinks(ticks(s)", js)          # every md() text links its card ids
+        self.assertIn("api('/api/card?id='", js)
+        self.assertIn('[RDCPNI]', js)                            # the same id letters as board.ITEM_ID_RE
+
+
+if __name__ == '__main__':
+    unittest.main()

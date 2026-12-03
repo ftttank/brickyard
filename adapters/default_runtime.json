@@ -1,0 +1,5 @@
+{
+  "_about": "The runtime `python -m brickyard.daemon init-policy` writes into a new policy.json. Resident: one long-lived agent process per instance, each behind a supervisor on its own 127.0.0.1 port (docs/daemon.md). mode \"per_turn\" = one process per turn.",
+  "adapter": "adapters/claude_code/runtime_claude.py:ClaudeCode",
+  "options": {"mode": "resident", "ports": "47200-47299"}
+}

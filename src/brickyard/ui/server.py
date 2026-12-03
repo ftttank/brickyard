@@ -1,0 +1,751 @@
+"""The console's HTTP server: stdlib ThreadingHTTPServer, 127.0.0.1 by default, JSON in and out.
+
+GET  /                          the page (static/index.html, app.js, app.css)
+GET  /api/state                 everything below in one poll: tasks, waiting, sessions, attach targets;
+                                sends an ETag, answers If-None-Match with 304 (R1220, STATE_MAX_AGE below);
+                                `console` = {boot, ui, stale}: the page's live update (R1816, BOOT below)
+GET  /api/tasks | /api/waiting | /api/sessions | /api/workloads
+GET  /api/route?text=…          what the router would do with this text (no write)
+GET  /api/attach?instance=ID    the conversation with one daemon instance (its turn history; stopped ones too)
+GET  /api/steps?instance=ID&n=N what the instance said and did during turn N (Runtime.turn_steps)
+GET  /api/wiki                  the family's wiki.md: state none|behind|fresh, open refresh request, text (R1690)
+GET  /api/manual?topic=wiki     the page of one manual skill: open card, the card it posts, its `page:` file (R4893)
+GET  /api/card?id=R477          any card on this board: text, result, notes, cards it names / named by (R4160)
+GET  /api/titles?ids=R1,N2      {titles: {id: title}} of the ids that are cards of this board, archived ones too:
+                                the page shows a named card's title beside its id in a result (R6841)
+GET  /api/settings              read-only roster of the files that govern this board, grouped, with paths (R2766);
+                                `policy`: the policy panel's rows (value, default, source, applies; R1311)
+POST /api/submit   {text, to?, model?, modify?}   -> board post from `user` (modify: true|false|"discuss", may it
+                                                     change what the family maintains, R3556; "discuss" = Discuss
+                                                     only, R7652; the same for /api/quote)
+POST /api/route    {id, to}                       -> unrouted task sent to a workload
+POST /api/answer   {id, text, option?, modify?}   -> question answered (claim + done); option = a picked choice;
+                                                     modify = the answer box's Allow changes switch: true also
+                                                     authorizes the tasks that asked (R7096 A; a pick alone does not)
+POST /api/cancel   {id, reason?}                  -> one of your tasks cancelled
+POST /api/read     {id}                           -> a finished task marked read (leaves Active)
+POST /api/quote    {id, text, images?, model?, modify?}   -> new task to the same workload, quoting a finished one
+POST /api/rewind   {id}                           -> git revert of that task's commits (merge queue), or a conflict warning
+POST /api/rewind_read {id}                        -> a finished rewind's warning / result marked read
+POST /api/decide   {id, decision, note?}          -> approve / reject (proposal or held daemon action)
+POST /api/reconcile {}                            -> reconcile re-run, proposals recorded
+POST /api/attach   {instance, text}               -> one more turn (runtime.send)
+     (R2717: /api/submit, /api/quote, /api/answer and /api/attach also take `trigger`: what in the page sent it,
+      actions.clean_trigger; kept on the post / done event, or as an attach_trigger line in the daemon log)
+POST /api/stop     {instance}                     -> stop one daemon instance (ends as stopped, not failed)
+POST /api/clear    {instance}                     -> a failed daemon instance leaves Sessions (log kept)
+POST /api/manual   {topic, text?}                      -> `ab plan run <family> <topic>`: a manual skill's card (R4844)
+POST /api/wiki     {create?}                      -> = /api/manual {topic: wiki}
+POST /api/reflect  {}                             -> = /api/manual {topic: reflect} (R783)
+POST /api/reveal   {path}                       -> open a settings file in the OS file explorer (allow-listed, R2766)
+POST /api/account  {op: use|add|remove, name, token?} -> select / store / delete a worker account (R478)
+POST /api/worktrees {rows: [{workload, repo, base}]} -> the family's worktree repos (global policy, R730)
+POST /api/code_repos {rows: [{name, repo}]} -> the family's read-only code_repos (global policy, R1109)
+POST /api/policy   {scope?: family|global, changes: {key: value | {"reset": true}}} -> policy keys of the
+                                                     settings panel, validated before saving (R1311; only the
+                                                     keys daemon.policy.POLICY_PANEL marks editable)
+POST /api/goal     {goal}                          -> replace task_plan.md's `## Goal` body (one line) and commit,
+                                                     citing a done item from the user that records it (R1891)
+POST /api/userprefs {text, base}                   -> save the user's config.toml (User preferences box, R2458):
+                                                     valid TOML, only [user] language/explain_in/style
+                                                     may change; 409 when the file changed since `base`
+POST /api/pause    {}                             -> family power (R2267): pause (every workload Desired=paused)
+POST /api/terminate {}                            -> family power: terminate (stop the daemon, marker set)
+POST /api/start    {}                             -> family power: start / resume (remove marker, un-pause, start)
+POST /api/family   {op: add|rename|remove, name, goal?, new?} -> the picker's add / rename / delete of a
+                                                     plan family (R563, ui/famadmin.py; delete = move to _trash/)
+
+POSTs must carry the header `X-AB-UI: 1` and a JSON body (a web page on another origin cannot send
+that without a CORS preflight, which this server never answers), and every request's Host must be a
+loopback name or the bound host (DNS-rebinding guard).
+"""
+import hashlib
+import json
+import os
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
+
+from .. import identity
+from ..board import ITEM_ID_RE, Board, BoardError
+from ..control.common import paths
+from ..control.status import mark_keepers, retire_marks
+from . import actions, famadmin, router, views
+
+STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'static')
+STATIC_FILES = {'/': 'index.html', '/index.html': 'index.html', '/app.js': 'app.js', '/app.css': 'app.css',
+                '/idiomorph.js': 'idiomorph.js'}   # R1220: vendored DOM morph (idiomorph 0.7.4, 0BSD), no CDN
+# R1220: the page's poll is conditional (If-None-Match). Such a poll may be answered from the last built state
+# while the family's files are unchanged, for at most STATE_MAX_AGE (what no file shows: the process table,
+# runtime telemetry, other families' counts, a flag that turns with the clock such as `late`), and a busy board
+# is rebuilt at most once per STATE_COST_X build times (capped at STATE_FLOOR_MAX). A request without
+# If-None-Match always rebuilds.
+STATE_MAX_AGE = 5.0
+STATE_COST_X = 8
+STATE_FLOOR_MAX = 3.0
+LOOPBACK = ('127.0.0.1', 'localhost', '::1', '[::1]')
+MAX_BODY = 48 << 20   # headroom for base64 image attachments on /api/submit & /api/quote (R2820, R2855); plain actions are tiny
+CODE_HTTP = {2: 400, 3: 409, 4: 404}
+CTYPES = {'.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css'}   # not the OS registry
+# R1816: /api/state's `console` = {boot, ui, stale}. boot names this console process (a new one after a restart);
+# ui = content hash of the page files above, read from disk on every request: a merge into the checkout this
+# console runs from changes it at once and the open page reloads itself when the user is idle (app.js
+# liveState); stale = this process loaded .py files that changed since it started, so the daemon restarts it
+# soon (autorestart.py) and a lost connection then reads "restarting", not "offline".
+BOOT = f'{os.getpid()}-{time.time():.0f}'
+_ui_lock = threading.Lock()
+_ui_seen = [None, None]   # (name, mtime_ns, size) of each page file, its hash
+
+
+def ui_version():
+    """R1816: -> a short hash of the page files' contents (re-hashed only when a file's mtime or size moved, so a
+    checkout that only touches them does not reload open pages)."""
+    stat = []
+    for name in sorted(set(STATIC_FILES.values())):
+        try:
+            s = os.stat(os.path.join(STATIC, name))
+            stat.append((name, s.st_mtime_ns, s.st_size))
+        except OSError:
+            stat.append((name, None, None))
+    stat = tuple(stat)
+    with _ui_lock:
+        if _ui_seen[0] != stat:
+            h = hashlib.sha1()
+            for name, _, _ in stat:
+                try:
+                    with open(os.path.join(STATIC, name), 'rb') as fh:
+                        h.update(name.encode() + b'\0' + fh.read() + b'\0')
+                except OSError:
+                    h.update(name.encode() + b'\0-\0')
+            _ui_seen[:] = [stat, h.hexdigest()[:12]]
+        return _ui_seen[1]
+
+
+def console_stale(home_dir):
+    """R1816: -> True when this process is the console recorded in `home_dir` and a .py file it loaded changed
+    after it started (the daemon's own test, daemon/console.changed): it is about to be restarted."""
+    try:
+        from ..daemon import console as _console
+        rec = _console.read_record(home_dir)
+        if not rec or rec.get('pid') != os.getpid():
+            return False
+        return bool(_console.changed(rec))
+    except Exception:
+        return False
+
+
+class App:
+    """What the handlers need: the family dir and the runtime (or None)."""
+
+    def __init__(self, family_dir, runtime=None, runtime_error=None, now=None):
+        self.fdir = os.path.abspath(family_dir)
+        self.runtime = runtime
+        self.runtime_error = runtime_error
+        self.now = now               # tests pin the clock; None = real time / $AB_NOW
+        self.lock = threading.Lock()  # one write at a time from this console (the modules also lock files)
+        self.proc_table = None        # tests: a callable -> ProcTable used instead of the OS table
+        self.marks_day = None         # R402: day this console last retired stale marks of this family
+        self.marks_sync = False       # tests: retire in the request thread
+        self.state_lock = threading.Lock()   # R1220: one rebuild at a time for the conditional polls
+        self.state_cache = None       # (files signature, built at (monotonic), build seconds, etag,
+        #                               state json without `now`, its `now`, build start (monotonic))
+
+    def state_sig(self):
+        """R1220: a cheap signature of the files a state is built from: name, mtime and size of what sits
+        directly in the family dir, _board/, _board/alive/, _runtime/, _status/ and each _status/<workload>/.
+        Unchanged = a conditional poll may get the cached state (see STATE_MAX_AGE for what it cannot see)."""
+        p = paths(self.fdir)
+        dirs = [self.fdir, p['board'], os.path.join(p['board'], 'alive'), os.path.join(self.fdir, '_runtime'),
+                p['status']]
+        try:
+            dirs += sorted(e.path for e in os.scandir(p['status']) if e.is_dir() and e.name != '_old')
+        except OSError:
+            pass
+        out = []
+        for i, d in enumerate(dirs):
+            try:
+                ents = sorted(os.scandir(d), key=lambda e: e.name)
+            except OSError:
+                out.append(None)
+                continue
+            for e in ents:
+                try:   # a fresh stat for the few top-level files (a Windows dir entry lags behind an open
+                    # file); the per-instance mark dirs (hundreds of files) use the listing's own stat
+                    s = os.stat(e.path) if i in (0, 1, 3) else e.stat()
+                except OSError:
+                    continue
+                out.append((e.name, s.st_mtime_ns, s.st_size))
+        return tuple(out)
+
+    def retire_marks(self, snap):
+        """R402: once a day per family (and on the first request after a console start), move the alive/ and
+        _status/ marks of long-silent instances to _old/, as the daemon's tick does (R333). The console's
+        home family may have no daemon running (skills-setup was switched off, so its ~2300 marks were never
+        retired and the first /api/state after each of the ~15 daily console restarts took ~20 s). Runs in a
+        background thread so this request is not slowed; never fails the request."""
+        day = time.strftime('%Y-%m-%d', time.localtime(snap.now))
+        if self.marks_day == day or (self.now is not None and not self.marks_sync):   # pinned clock = a test
+            return
+        self.marks_day = day
+        keep = mark_keepers(snap.reg.active(), snap.items)
+        fdir, now = self.fdir, snap.now
+
+        def run():
+            try:
+                retire_marks(fdir, Board(paths(fdir)['board']), now, keep)
+            except Exception as e:
+                print(f'ui: retire marks for {fdir}: {e!r}', file=sys.stderr)
+        if self.marks_sync:
+            run()
+        else:
+            threading.Thread(target=run, daemon=True).start()
+
+    def snap(self):
+        return views.Snapshot(self.fdir, self.now, runtime=self.runtime,
+                              proc_table=self.proc_table() if self.proc_table else None)
+
+    def attach_status(self):
+        if self.runtime is not None:
+            return {'enabled': True, 'runtime': getattr(self.runtime, 'name', type(self.runtime).__name__)}
+        why = self.runtime_error or ('no runtime configured: start the console with --runtime <adapter> '
+                                     '(or set runtime.adapter in policy.json) to talk to instances')
+        return {'enabled': False, 'reason': why}
+
+    def workloads(self, snap):
+        return {'targets': [{'name': w['name'], 'kind': w['kind'], 'executor': w['executor'], 'owns': w['owns'],
+                             'notes': w['notes']} for w in router.targets(snap.spec)],
+                'known': snap.known, 'spec_found': snap.spec['found']}
+
+    def state(self):
+        snap = self.snap()
+        self.retire_marks(snap)
+        return {'family': paths(self.fdir)['name'], 'family_dir': self.fdir, 'now': snap.now,
+                'tasks': views.tasks(snap), 'waiting': views.waiting(snap),
+                'sessions': views.sessions(snap, self.runtime), 'workloads': self.workloads(snap),
+                'attach': dict(self.attach_status(), instances=views.attachable(snap, self.runtime)),
+                'wiki': views.wiki(snap), 'reflect': views.reflect(snap), 'manual': views.manual(snap),'power': views.power_state(snap), 'gateway': views.gateway(),
+                'mcp': views.mcp_servers(snap.dpol)}
+
+    def cache_reply(self, inst, n, text):
+        try:
+            actions.save_reply(self.fdir, inst, n, text)
+        except OSError:
+            pass
+
+
+def registered_roots(cfg=None):
+    """R2584: family roots the user registered in config.toml, so the console can switch to
+    families outside its own .planning folder. Config: a top-level `family_roots = [...]`
+    (also accepted under a `[console]` table). Each entry is either a family dir (has a board)
+    or a parent dir whose child families are scanned. -> [abs path, ...]"""
+    if cfg is None:
+        try:
+            cfg = identity.load_config()
+        except Exception:
+            cfg = {}
+    roots = cfg.get('family_roots') or (cfg.get('console') or {}).get('family_roots') or []
+    if isinstance(roots, str):
+        roots = [roots]
+    return [os.path.abspath(os.path.expanduser(str(r))) for r in roots if str(r).strip()]
+
+
+def board_families(home, cfg=None):
+    """R1537/R2584: the home family first, then its board-carrying siblings (same .planning
+    folder), then every family reachable from a root registered in config.toml (a registered
+    path that is itself a family is added directly; otherwise its children are scanned). The
+    rest are deduped by path and name and sorted by name. `<family>--<workload>` plan dirs are
+    not families. -> [(name, abs dir)]"""
+    home = os.path.abspath(home)
+    homename = paths(home)['name']
+    seen = {os.path.normcase(home)}
+    names_seen = {homename}
+    rest = []
+
+    def add(d):
+        d = os.path.abspath(d)
+        key = os.path.normcase(d)
+        name = paths(d)['name']
+        if key in seen or name in names_seen:
+            return
+        seen.add(key)
+        names_seen.add(name)
+        rest.append((name, d))
+
+    def scan(parent):
+        try:
+            names = sorted(os.listdir(parent))
+        except OSError:
+            return
+        for n in names:
+            d = os.path.join(parent, n)
+            if '--' in n or not os.path.isdir(d):
+                continue
+            if Board(paths(d)['board']).exists():
+                add(d)
+
+    scan(os.path.dirname(home.rstrip('\\/')))
+    for r in registered_roots(cfg):
+        if os.path.isdir(r) and Board(paths(r)['board']).exists():
+            add(r)
+        else:
+            scan(r)
+    rest.sort(key=lambda t: t[0])
+    return [(homename, home)] + rest
+
+
+class Families:
+    """The console's home family plus its board-carrying siblings (R1537) and any families registered
+    in config.toml `family_roots` (R2584). Requests pick one with `?family=<name>`; no name = home.
+    Another family's App is built on first use by `factory(dir)` (the real console loads that family's
+    own runtime from the policy file's families.<name>, wherever the family lives on disk)."""
+
+    def __init__(self, home_app, factory=None):
+        self.home = home_app
+        self.factory = factory or (lambda d: App(d, None, 'attach is only wired for the family this '
+                                                 'console was started for', home_app.now))
+        self.apps = {os.path.normcase(home_app.fdir): home_app}
+        self.lock = threading.Lock()
+        # R179: each family's "needs you" count for the picker. Counting a big board takes ~1-2 s
+        # (console-family-switch-latency), so it runs in a background thread and is cached per family
+        # until its board files change; a poll returns the last known count (None before the first one).
+        self.counts = {}        # normcase(dir) -> (board files signature, count or None)
+        self.counting = set()
+        self.sync = False       # tests: count in the request thread
+
+    @staticmethod
+    def _sig(d):
+        """What a cached count/power state depends on: the board files, plus (R3277) the plan (Pause edits
+        its Desired) and the _runtime shutdown marker / daemon record (Terminate / Start)."""
+        from ..daemon import power, selfrestart
+        p = paths(d)
+        out = []
+        for f in (os.path.join(p['board'], 'board.jsonl'), os.path.join(p['board'], 'snapshot.json'), p['plan'],
+                  power.marker_path(d), selfrestart.record_path(d)):
+            try:
+                s = os.stat(f)
+                out.append((s.st_mtime_ns, s.st_size))
+            except OSError:
+                out.append(None)
+        return tuple(out)
+
+    def _count(self, d, key, sig):
+        try:
+            snap = views.Snapshot(d, self.home.now)
+            n = views.tasks(snap)['counts'].get('needs_you', 0)
+            pw = views.power_state(snap)['state']
+        except Exception as e:   # a broken sibling must not break the console
+            print(f'ui: needs-you count for {d}: {e!r}', file=sys.stderr)
+            n = pw = None
+        with self.lock:
+            self.counts[key] = (sig, n, pw)
+            self.counting.discard(key)
+
+    def summary(self, d, known=None):
+        """R179/R3277: (needs-you count, power state) of family `d`, each None while not counted yet.
+        `known` = (count, power) the caller has just computed for that family (the current one's
+        /api/state), stored without recounting. Counting is in a background thread (sync: in this one)."""
+        key, sig = os.path.normcase(d), self._sig(d)
+        with self.lock:
+            if known is not None:
+                self.counts[key] = (sig,) + tuple(known)
+                return tuple(known)
+            have = self.counts.get(key)
+            if have and have[0] == sig:
+                return have[1:]
+            start = key not in self.counting
+            if start:
+                self.counting.add(key)
+        if start:
+            if self.sync:
+                self._count(d, key, sig)
+                return self.counts[key][1:]
+            threading.Thread(target=self._count, args=(d, key, sig), daemon=True).start()
+        return have[1:] if have else (None, None)
+
+    def needs_you(self, d, known=None):
+        """R179: how many of family `d`'s tasks are in Needs you (None while still counting)."""
+        return self.summary(d, None if known is None else (known, None))[0]
+
+    def listing(self):
+        return board_families(self.home.fdir)
+
+    def get(self, name):
+        if not name or name == paths(self.home.fdir)['name']:
+            return self.home
+        for n, d in self.listing():
+            if n == name:
+                key = os.path.normcase(d)
+                with self.lock:
+                    if key not in self.apps:
+                        a = self.factory(d)
+                        a.proc_table = self.home.proc_table
+                        self.apps[key] = a
+                    return self.apps[key]
+        raise actions.ControlError(f'no board family {name!r} (home {self.home.fdir}, siblings, or '
+                                   f'a registered family_root)')
+
+    _LAST_USED = {}   # board.jsonl path -> ((mtime_ns, size), t), see last_used
+
+    @staticmethod
+    def real_use(ev):
+        """R4942: an event that counts as using the family: anything but a notice the daemon posts by itself
+        (its "auto-restarted the daemon" notice lands on every family's board after each restart)."""
+        return not (ev.get('op') == 'post' and ev.get('kind') == 'notice' and ev.get('from') == 'daemon')
+
+    @classmethod
+    def last_used(cls, d):
+        """R4731/R4942: when family `d` was last used = the time `t` of the newest real_use event in its
+        board.jsonl, read backwards from the end and cached by (mtime, size); 0 when it has none. Not the
+        file's mtime: daemon notices and compact() rewrites move that on families nobody touched."""
+        f = os.path.join(paths(d)['board'], 'board.jsonl')
+        try:
+            stt = os.stat(f)
+        except OSError:
+            return 0
+        sig = (stt.st_mtime_ns, stt.st_size)
+        hit = cls._LAST_USED.get(f)
+        if hit and hit[0] == sig:
+            return hit[1]
+        t = 0
+        try:
+            with open(f, 'rb') as fh:
+                end, rest = stt.st_size, b''
+                while end > 0 and not t:
+                    start = max(0, end - 65536)
+                    fh.seek(start)
+                    buf = fh.read(end - start) + rest
+                    lines = buf.split(b'\n')
+                    rest = lines.pop(0) if start > 0 else b''   # maybe a partial line: finish it next chunk
+                    for ln in reversed(lines):
+                        try:
+                            ev = json.loads(ln)
+                        except ValueError:
+                            continue
+                        if isinstance(ev, dict) and cls.real_use(ev):
+                            t = float(ev.get('t') or 0)
+                            if t:
+                                break
+                    end = start
+        except OSError:
+            return 0
+        cls._LAST_USED[f] = (sig, t)
+        return t
+
+    def info(self, current, current_known=None):
+        """Each family for the picker: name, dir, home, current, needs_you and (R3277) power =
+        running / paused / terminated / never_ticked (views.power_state; None while not counted yet).
+        `current_known` = (needs_you, power) of the current family, from its own fresh state.
+        R4731: most recently used first (last_used); ties keep the listing order (home, then by name)."""
+        out = []
+        for i, (n, d) in enumerate(self.listing()):
+            cur = os.path.normcase(d) == os.path.normcase(current.fdir)
+            ny, pw = self.summary(d, current_known if cur else None)
+            out.append({'name': n, 'dir': d, 'home': i == 0, 'current': cur, 'needs_you': ny, 'power': pw})
+        out.sort(key=lambda f: -self.last_used(f['dir']))   # stable: ties keep the listing order
+        return out
+
+    def state(self, app):
+        st = app.state()
+        known = (st['tasks']['counts'].get('needs_you', 0), (st.get('power') or {}).get('state'))
+        return dict(st, families=self.info(app, known),
+                    console={'boot': BOOT, 'ui': ui_version(), 'stale': console_stale(self.home.fdir)})
+
+    def state_reply(self, app, etag=None):
+        """R1220: /api/state as (etag, body bytes), or (etag, None) = 304 when the caller's `etag` (its
+        If-None-Match) still names the current state. The ETag is a hash of the state without `now`. R1236:
+        the state holds no number that moves with the clock (only timestamps; the page counts "x ago" and
+        "x left" itself), so a rebuild of an unchanged board has the same ETag and is a 304 too. Only a
+        conditional request may be served from the cache (rules at STATE_MAX_AGE); one without an etag (the
+        page after the user's own action, curl, tests) always rebuilds. `now` in a body is the time of the
+        reply, also when the rest comes from the cache."""
+        def body(now, core):
+            return b'{"now": ' + json.dumps(now).encode('ascii') + b', ' + core[1:]
+
+        def build(sig):
+            t0 = time.monotonic()
+            st = self.state(app)
+            now = st.pop('now')
+            core = json.dumps(st, ensure_ascii=False).encode('utf-8')
+            tag = '"' + hashlib.sha1(core).hexdigest() + '"'
+            end = time.monotonic()
+            app.state_cache = (sig, end, end - t0, tag, core, now, t0)
+            return tag, body(now, core)
+
+        if not etag:
+            return build(app.state_sig())
+        with app.state_lock:
+            sig, c = app.state_sig(), app.state_cache
+            if c:
+                age = time.monotonic() - c[1]
+                if age < min(STATE_COST_X * c[2], STATE_FLOOR_MAX) or (sig == c[0] and age < STATE_MAX_AGE):
+                    tag = c[3]
+                    reply = None if tag == etag else body(c[5] + (time.monotonic() - c[6]), c[4])
+                    return tag, reply
+            tag, reply = build(sig)
+        return (tag, None) if tag == etag else (tag, reply)
+
+
+def make_handler(fams):
+    if isinstance(fams, App):
+        fams = Families(fams)
+
+    class Handler(BaseHTTPRequestHandler):
+        server_version = 'brickyard-ui'
+        protocol_version = 'HTTP/1.1'
+
+        def log_message(self, fmt, *args):   # quiet; errors still go to stderr below
+            pass
+
+        # ---------------------------------------------------------------- plumbing
+        def _host_ok(self):
+            host = (self.headers.get('Host') or '').strip().lower()
+            name = host.rsplit(':', 1)[0] if not host.endswith(']') else host
+            bound = self.server.server_address[0]
+            return name in LOOPBACK or name == str(bound).lower()
+
+        def _send(self, code, body, ctype='application/json; charset=utf-8', etag=None):
+            data = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode('utf-8')
+            self.send_response(code)
+            if etag:
+                self.send_header('ETag', etag)
+            if code == 304:   # R1220: no body, no Content-Type
+                self.send_header('Cache-Control', 'no-store')
+                self.end_headers()
+                return
+            self.send_header('Content-Type', ctype)
+            self.send_header('Content-Length', str(len(data)))
+            self.send_header('Cache-Control', 'no-store')
+            self.send_header('X-Content-Type-Options', 'nosniff')
+            self.send_header('Referrer-Policy', 'no-referrer')
+            self.end_headers()
+            if self.command != 'HEAD':
+                self.wfile.write(data)
+
+        def _err(self, code, msg):
+            self._send(code, {'error': msg})
+
+        def _guard(self, fn):
+            try:
+                fn()
+            except BoardError as e:
+                self._err(CODE_HTTP.get(getattr(e, 'code', 4), 400), str(e))
+            except Exception as e:   # never kill the server over one request
+                print(f'ui: {self.command} {self.path}: {e!r}', file=sys.stderr)
+                self._err(500, f'{type(e).__name__}: {e}')
+
+        # ---------------------------------------------------------------- GET
+        def do_GET(self):
+            if not self._host_ok():
+                return self._err(403, 'bad Host header')
+            u = urlsplit(self.path)
+            q = {k: v[0] for k, v in parse_qs(u.query).items()}
+            if u.path in STATIC_FILES:
+                return self._static(STATIC_FILES[u.path])
+            if u.path == '/api/state':   # R1220: ETag / 304, cached for conditional polls
+
+                def state():
+                    tag, body = fams.state_reply(fams.get(q.get('family')), self.headers.get('If-None-Match'))
+                    self._send(304 if body is None else 200, body or b'', etag=tag)
+                return self._guard(state)
+            routes = {
+                '/api/families': lambda app: {'families': fams.info(app)},
+                '/api/tasks': lambda app: self._tasks(app, q),
+                '/api/waiting': lambda app: views.waiting(app.snap()),
+                '/api/sessions': lambda app: views.sessions(app.snap(), app.runtime),
+                '/api/workloads': lambda app: app.workloads(app.snap()),
+                '/api/route': lambda app: self._route_preview(app, q),
+                '/api/attach': lambda app: self._attach_view(app, q),
+                '/api/steps': lambda app: self._steps(app, q),
+                '/api/wiki': lambda app: views.wiki(app.snap(), text=True),
+                '/api/manual': lambda app: self._manual_page(app, q),
+                '/api/settings': lambda app: views.settings(app.snap()),
+                '/api/card': lambda app: self._card(app, q),
+                '/api/titles': lambda app: self._titles(app, q),
+            }
+            fn = routes.get(u.path)
+            if fn is None:
+                return self._err(404, 'not found')
+            self._guard(lambda: self._send(200, fn(fams.get(q.get('family')))))
+
+        do_HEAD = do_GET
+
+        def _static(self, name):
+            path = os.path.join(STATIC, name)
+            try:
+                with open(path, 'rb') as fh:
+                    data = fh.read()
+            except OSError:
+                return self._err(404, 'not found')
+            ctype = CTYPES.get(os.path.splitext(name)[1], 'application/octet-stream')
+            self._send(200, data, f'{ctype}; charset=utf-8')
+
+        def _tasks(self, app, q):
+            """R1036: no page= -> live cards + the first page of Done; page=done (R2064: old 'cancelled' = done)
+            with offset= / limit= -> one more page of that bucket (the console's 'more' button)."""
+            page = q.get('page') or None
+            page = views.OLD_PAGES.get(page, page)
+            if page is not None and page not in views.FINISHED_READ:
+                raise actions.UsageError(f'page must be one of {", ".join(views.FINISHED_READ)}')
+            nums = {}
+            for k in ('offset', 'limit'):
+                if q.get(k) is not None:
+                    if not q[k].isdigit():
+                        raise actions.UsageError(f'{k}= must be a whole number')
+                    nums[k] = int(q[k])
+            return views.tasks(app.snap(), page=page, **nums)
+
+        def _route_preview(self, app, q):
+            snap = app.snap()
+            return router.route(q.get('text', ''), snap.spec, snap.known, fallback=snap.family)
+
+        def _attach_view(self, app, q):
+            inst = q.get('instance')
+            if not inst:
+                raise actions.UsageError('instance= is required')
+            v = views.attach_view(app.snap(), inst, app.runtime, app.cache_reply)
+            if v is None:
+                raise actions.ControlError(f'no instance {inst} in the daemon registry')
+            v['attach'] = app.attach_status()
+            return v
+
+        def _manual_page(self, app, q):
+            topic = (q.get('topic') or '').strip()
+            v = views.manual_page(app.snap(), topic) if topic else None
+            if v is None:
+                raise actions.ControlError(f'no manual skill `{topic}` for this plan')
+            return v
+
+        def _card(self, app, q):
+            cid = (q.get('id') or '').strip().upper()
+            if not ITEM_ID_RE.fullmatch(cid):
+                raise actions.UsageError('id= must be a card id like R123 or N45')
+            v = views.card_view(app.snap(), cid)
+            if v is None:
+                raise actions.ControlError(f'no card {cid} on this board')
+            return v
+
+        def _titles(self, app, q):
+            ids = [i for i in (q.get('ids') or '').upper().split(',') if ITEM_ID_RE.fullmatch(i)]
+            return views.card_titles(app.snap(), ids)
+
+        def _steps(self, app, q):
+            inst, n = q.get('instance'), q.get('n')
+            if not inst or not (n or '').isdigit():
+                raise actions.UsageError('instance= and n= are required')
+            steps = views.turn_steps(app.snap(), inst, int(n), app.runtime)
+            if steps is None:
+                raise actions.ControlError(f'no step detail for {inst} turn {n} (runtime keeps none)')
+            return {'instance': inst, 'n': int(n), 'steps': steps}
+
+        # ---------------------------------------------------------------- POST
+        def _refuse(self, msg):
+            """403 before the body was read. Read it off first (R1755): Windows resets a connection closed with
+            unread data, and the client gets WinError 10053 instead of this reply. Over MAX_BODY: not read."""
+            try:
+                left = int(self.headers.get('Content-Length') or 0)
+            except ValueError:
+                left = 0
+            while 0 < left <= MAX_BODY:
+                chunk = self.rfile.read(min(left, 1 << 16))
+                if not chunk:
+                    break
+                left -= len(chunk)
+            self._err(403, msg)
+
+        def do_POST(self):
+            if not self._host_ok():
+                return self._refuse('bad Host header')
+            if self.headers.get('X-AB-UI') != '1':
+                return self._refuse('missing X-AB-UI header')
+            n = int(self.headers.get('Content-Length') or 0)
+            if n > MAX_BODY:
+                return self._err(413, 'body too large')
+            raw = self.rfile.read(n) if n else b'{}'
+            try:
+                body = json.loads(raw.decode('utf-8') or '{}')
+                if not isinstance(body, dict):
+                    raise ValueError
+            except ValueError:
+                return self._err(400, 'body must be a JSON object')
+            g = body.get
+            u = urlsplit(self.path)
+            if u.path == '/api/family':   # R563: acts on the set of families, not inside one (`name` = which)
+                def admin():
+                    with fams.home.lock:
+                        res = famadmin.run(fams, g('op', ''), g('name'), g('new'), g('goal'), fams.home.now)
+                    self._send(200, dict(res, ok=True))
+                return self._guard(admin)
+            fam = g('family') or {k: v[0] for k, v in parse_qs(u.query).items()}.get('family')
+            try:
+                app = fams.get(fam)
+            except BoardError as e:
+                return self._err(CODE_HTTP.get(getattr(e, 'code', 4), 400), str(e))
+            f = app.fdir
+            routes = {
+                '/api/submit': lambda: actions.submit(f, g('text', ''), g('to') or None, app.now, g('images') or None,
+                                                      g('model') or None, g('trigger'), g('modify'),
+                                                      g('effort') or None),
+                '/api/route': lambda: actions.route_task(f, g('id', ''), g('to', ''), app.now),
+                '/api/answer': lambda: actions.answer(f, g('id', ''), g('text', ''), app.now, g('option') or None,
+                                                            g('trigger'), g('modify')),
+                '/api/read': lambda: actions.mark_read(f, g('id', ''), app.now),
+                '/api/quote': lambda: actions.quote(f, g('id', ''), g('text', ''), app.now,
+                                                    g('images') or None, g('model') or None, g('trigger'),
+                                                    g('modify'), g('effort') or None),
+                '/api/rewind': lambda: actions.rewind(f, g('id', ''), app.now),
+                '/api/rewind_read': lambda: actions.rewind_read(f, g('id', '')),
+                '/api/cancel': lambda: actions.cancel(f, g('id', ''), g('reason', ''), app.now),
+                '/api/decide': lambda: actions.decide(f, g('id', ''), g('decision', ''), g('note')),
+                '/api/reconcile': lambda: actions.reconcile(f),
+                '/api/attach': lambda: actions.attach(f, app.runtime, g('instance', ''), g('text', ''), app.now,
+                                                      trigger=g('trigger')),
+                '/api/stop': lambda: actions.stop_instance(f, g('instance', ''), app.now),
+                '/api/clear': lambda: actions.clear_instance(f, g('instance', ''), app.now),
+                '/api/manual': lambda: actions.request_manual(f, g('topic', ''), g('text', '')),
+                '/api/wiki': lambda: actions.request_wiki(f, g('create')),
+                '/api/reflect': lambda: actions.request_reflect(f),
+                '/api/reveal': lambda: actions.reveal(f, g('path', ''), app.now),
+                '/api/adapter': lambda: actions.set_adapter(f, g('adapter', ''), g('options'), app.now),
+                '/api/worktrees': lambda: actions.set_worktrees(f, g('rows'), app.now),
+                '/api/code_repos': lambda: actions.set_code_repos(f, g('rows'), app.now),
+                '/api/policy': lambda: actions.set_policy(f, g('scope'), g('changes'), app.now),
+                '/api/goal': lambda: actions.set_goal(f, g('goal', ''), app.now),
+                '/api/userprefs': lambda: actions.set_userprefs(f, g('text'), g('base', ''), app.now),
+                '/api/account': lambda: actions.set_account(f, g('op', ''), g('name'), g('token'), app.now),
+                '/api/pause': lambda: actions.pause_family(f, app.now),
+                '/api/terminate': lambda: actions.terminate_family(f, app.now),
+                '/api/start': lambda: actions.start_family(f, app.now),
+            }
+            fn = routes.get(u.path)
+            if fn is None:
+                return self._err(404, 'not found')
+
+            def run():
+                with app.lock:
+                    res = fn()
+                self._send(200, dict(res, ok=True))
+            self._guard(run)
+
+    return Handler
+
+
+class ConsoleServer(ThreadingHTTPServer):
+    # R7782: on Windows SO_REUSEADDR (the stdlib default here) lets a second console bind the same port and
+    # answer instead of the registered one (R7775: an orphan from a restart/watchdog race served stale code for
+    # hours). Without it the second bind fails, so a duplicate console exits at once. POSIX SO_REUSEADDR never
+    # allows two listeners, and is needed there to rebind past TIME_WAIT, so it stays on there.
+    allow_reuse_address = os.name != 'nt'
+
+
+def make_server(family_dir, host='127.0.0.1', port=8765, runtime=None, runtime_error=None, now=None,
+                family_factory=None):
+    """family_factory(dir) -> App for a sibling board family (R1537); default: no attach runtime there."""
+    app = App(family_dir, runtime, runtime_error, now)
+    fams = Families(app, family_factory)
+    srv = ConsoleServer((host, port), make_handler(fams))
+    srv.daemon_threads = True
+    srv.app = app
+    srv.families = fams
+    return srv

@@ -1,0 +1,976 @@
+"""Board R727: reconcile writes the progress log and keeps the plan files under budget (planupkeep.py)."""
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from datetime import datetime
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(os.path.dirname(HERE), 'src'))
+sys.path.insert(0, HERE)
+
+from brickyard.control import planupkeep as pu  # noqa: E402
+from brickyard.control.common import paths, read_json  # noqa: E402
+from test_control import T0, Family  # noqa: E402
+
+PROGRESS = '# Progress\n\n## Session 2020-01-01 (someone)\n- old work\n'
+
+
+def _id(r):
+    return r['id'] if isinstance(r, dict) else r
+
+
+def _day(t):
+    return datetime.fromtimestamp(t).strftime('%Y-%m-%d')
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.f = Family(self.tmp.name)
+        self.prog = os.path.join(self.f.dir, 'progress.md')
+        self.write(self.prog, PROGRESS)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def write(self, path, text):
+        with open(path, 'w', encoding='utf-8', newline='') as fh:
+            fh.write(text)
+
+    def read(self, path=None):
+        with open(path or self.prog, encoding='utf-8', newline='') as fh:
+            return fh.read()
+
+    def state(self):
+        return read_json(os.path.join(self.f.dir, '_board', pu.STATE_FILE), {})
+
+    def finish(self, t, title, result, inst='abcdef12-3456'):
+        b = self.f.at(t)
+        i = _id(b.post('request', 'scripts', 'user', title))
+        b.claim(i, 'scripts', inst)
+        b.done(i, inst, result)
+        return i
+
+
+class ProgressLogTests(Base):
+    def setUp(self):
+        super().setUp()
+        # R2312: plan_log defaults to 0 now; the progress-log feature still exists, so turn it on here.
+        import json
+        with open(os.path.join(self.f.dir, 'control.json'), 'w', encoding='utf-8') as fh:
+            json.dump({'plan_log': 1}, fh)
+
+    def test_first_run_is_baseline_then_one_line_per_done(self):
+        old = self.finish(T0, 'old item', 'old result')
+        self.f.run(T0 + 10)
+        self.assertEqual(self.read(), PROGRESS)              # no back-fill
+        self.assertIn('log_seq', self.state())
+        i = self.finish(T0 + 60, 'fix the thing', 'commit abc123 fixed it\n怎么验证: console shows X')
+        self.f.run(T0 + 70)
+        txt = self.read()
+        hm = datetime.fromtimestamp(T0 + 60).strftime('%H:%M')
+        self.assertTrue(txt.startswith(PROGRESS))
+        self.assertIn(f'## Session {_day(T0 + 60)} (board log)\n- {i} [abcdef12] done {hm} — fix the thing'
+                      f' → commit abc123 fixed it\n', txt)
+        self.assertNotIn('怎么验证', txt)
+        self.assertNotIn(old, txt)
+
+    def test_no_duplicates_across_runs_and_after_archiving(self):
+        self.f.run(T0)
+        i = self.finish(T0 + 60, 'a', 'r')
+        self.f.run(T0 + 70)
+        self.f.run(T0 + 80)
+        self.assertEqual(self.read().count(f'- {i} ['), 1)
+        self.write(self.prog, PROGRESS)                      # the block was archived away
+        self.f.run(T0 + 90)
+        self.assertEqual(self.read(), PROGRESS)
+        # an id already in the day's block is skipped even if the seq mark is lost
+        txt = PROGRESS + f'\n## Session {_day(T0 + 60)} (board log)\n- {i} [x] done 00:00 — a\n'
+        self.write(self.prog, txt)
+        out = pu.splice_log(txt, [(_day(T0 + 60), i, f'- {i} [y] done 01:00 — a')])
+        self.assertEqual(out, txt)
+
+    def test_appends_into_existing_day_block_and_new_block_next_day(self):
+        self.f.run(T0)
+        a = self.finish(T0 + 60, 'first', 'r1')
+        self.f.run(T0 + 70)
+        self.write(self.prog, self.read() + '\n## Session 2099-01-01 (worker)\n- later stuff\n')
+        b = self.finish(T0 + 120, 'second', 'r2')
+        self.f.run(T0 + 130)
+        txt = self.read()
+        blk = txt[txt.index('(board log)'):txt.index('## Session 2099')]
+        self.assertIn(f'- {a} [', blk)
+        self.assertIn(f'- {b} [', blk)
+        self.assertTrue(txt.endswith('- later stuff\n'))
+        c = self.finish(T0 + 86400, 'tomorrow', 'r3')
+        self.f.run(T0 + 86400 + 10)
+        txt = self.read()
+        self.assertEqual(txt.count('(board log)'), 2)
+        self.assertTrue(txt.rstrip().endswith(c + ' [abcdef12] done '
+                                              + datetime.fromtimestamp(T0 + 86400).strftime('%H:%M')
+                                              + ' — tomorrow → r3'))
+
+    def test_settled_wait_logs_the_wait_note_and_claimant(self):
+        self.f.run(T0)
+        b = self.f.at(T0 + 60)
+        i = _id(b.post('request', 'scripts', 'user', 'needs restart'))
+        b.claim(i, 'scripts', '9c4e29e8-aaaa')
+        b.wait(i, '9c4e29e8-aaaa', ['user'], 'merged abc; live after answer\n怎么验证: look')
+        self.f.run(T0 + 70)
+        self.assertNotIn(f'- {i} [', self.read())
+        self.f.at(T0 + 80).append({'op': 'resolve', 'id': i, 'on': 'user', 'instance': 'ui'})
+        self.f.at(T0 + 80).settle()
+        self.f.run(T0 + 90)
+        self.assertIn(f'- {i} [9c4e29e8] done ', self.read())
+        self.assertIn('→ merged abc; live after answer', self.read())
+
+    def test_concurrent_edit_kept_and_crlf_kept(self):
+        self.write(self.prog, PROGRESS.replace('\n', '\r\n'))
+        hits = []
+
+        def human():
+            if not hits:
+                hits.append(1)
+                self.write(self.prog, self.read().replace('- old work', '- old work, edited'))
+        res = pu.append_log(self.prog, [('2026-11-18', 'R9', '- R9 [x] done 10:00 — t')], _before_replace=human)
+        self.assertEqual(res, 'written')
+        txt = self.read()
+        self.assertIn('- old work, edited', txt)
+        self.assertIn('## Session 2026-11-18 (board log)\r\n- R9 [x] done 10:00 — t\r\n', txt)
+        self.assertNotIn('\n', txt.replace('\r\n', ''))
+
+    def test_policy_off_and_no_progress_file(self):
+        self.f.run(T0)
+        self.finish(T0 + 60, 'a', 'r')
+        self.f.run(T0 + 70, plan_log=0)
+        self.assertEqual(self.read(), PROGRESS)
+        os.remove(self.prog)
+        self.f.run(T0 + 80)
+        self.assertFalse(os.path.exists(self.prog))
+
+    def test_result_line(self):
+        self.assertEqual(pu.result_line('(settled by the board once user was met)\n\nfoo\nbar'), 'foo')
+        self.assertEqual(pu.result_line('how to verify: x'), '')
+        self.assertEqual(pu.result_line(None), '')
+
+
+class _R:
+    def __init__(self, rc, out=''):
+        self.returncode, self.stdout, self.stderr = rc, out, ''
+
+
+class BudgetTests(Base):
+    def pol(self, **kw):
+        p = {'plan_budget_kb': 1, 'plan_archive_cmd': ['python', 'archiver.py', '{plan_dir}'],
+             'plan_archive_retry': 3600.0, 'plan_trim_cooldown': 86400.0}
+        p.update(kw)
+        return p
+
+    def test_archive_runs_when_over_and_backs_off_after_failure(self):
+        self.write(self.prog, PROGRESS + 'x' * 2000)
+        calls = []
+
+        def fail(argv):
+            calls.append(argv)
+            return _R(1, 'boom')
+        st = {}
+        self.assertEqual(pu.run_archive(self.f.dir, self.pol(), st, T0, fail), 'failed')
+        self.assertEqual(calls[0], [sys.executable, 'archiver.py', self.f.dir])
+        self.assertEqual(pu.run_archive(self.f.dir, self.pol(), st, T0 + 60, fail), 'backoff')
+        self.assertEqual(len(calls), 1)
+        log = self.read(os.path.join(self.f.dir, '_runtime', 'plan_upkeep.log'))
+        self.assertEqual(log.count('archive failed'), 1)
+        self.assertIn('boom', log)
+
+        def ok(argv):
+            calls.append(argv)
+            self.write(self.prog, PROGRESS)
+            return _R(0)
+        self.assertEqual(pu.run_archive(self.f.dir, self.pol(), st, T0 + 3601, ok), 'archived')
+        self.assertEqual(pu.run_archive(self.f.dir, self.pol(), st, T0 + 3602, ok), 'ok')
+        self.assertEqual(len(calls), 2)
+
+    def test_archive_cmd_variants(self):
+        self.assertEqual(pu.archive_argv('tool --x', 'D'), ['tool', '--x', 'D'])
+        self.assertIsNone(pu.archive_argv('', 'D'))
+        self.assertEqual(pu.archive_argv(['~/a.py'], 'D')[0], os.path.expanduser('~/a.py'))
+        self.write(self.prog, PROGRESS + 'x' * 2000)
+        self.assertEqual(pu.run_archive(self.f.dir, self.pol(plan_archive_cmd=None), {}, T0), 'no-cmd')
+
+    def test_archive_end_to_end_through_reconcile(self):
+        script = os.path.join(self.tmp.name, 'arch.py')
+        self.write(script, 'import sys, os\np = os.path.join(sys.argv[1], "progress.md")\n'
+                           'open(p, "w").write("# Progress\\n")\n')
+        self.write(self.prog, PROGRESS + 'x' * 2000)
+        _, view, _ = self.f.run(T0, plan_budget_kb=1, plan_archive_cmd=f'python {script}')
+        self.assertEqual(view['plan_upkeep']['archive'], 'archived')
+        self.assertEqual(self.read().rstrip('\r\n'), '# Progress')
+
+    def test_findings_over_budget_posts_one_plan_trim(self):
+        fp = os.path.join(self.f.dir, 'findings.md')
+        self.write(fp, '# Findings\n' + 'y' * 2000)
+        _, view, _ = self.f.run(T0, plan_budget_kb=1)
+        self.assertEqual(view['plan_upkeep']['trim'], 'posted')
+        items = [i for i in self.f.board.fold(now=T0).values() if i.get('type') == pu.TRIM_TYPE]
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]['to'], 'scripts')         # family 'fam' is no workload: first ai workload
+        self.assertIn('--invalidate', items[0]['body'])
+        _, view, _ = self.f.run(T0 + 60, plan_budget_kb=1)
+        self.assertEqual(view['plan_upkeep']['trim'], 'open')
+        b = self.f.at(T0 + 100)
+        b.claim(items[0]['id'], 'scripts', 'w1')
+        b.done(items[0]['id'], 'w1', 'kept all\n怎么验证: x')
+        _, view, _ = self.f.run(T0 + 200, plan_budget_kb=1)
+        self.assertEqual(view['plan_upkeep']['trim'], 'cooldown')
+        _, view, _ = self.f.run(T0 + 100 + 86401, plan_budget_kb=1)
+        self.assertEqual(view['plan_upkeep']['trim'], 'posted')
+        n = [i for i in self.f.board.fold(now=T0).values() if i.get('type') == pu.TRIM_TYPE]
+        self.assertEqual(len(n), 2)
+
+    def test_knowledge_dir_budget_replaces_findings(self):
+        """R1351: with knowledge/, the trim rule is a file > FILE_BUDGET (R2137: no dir cap); findings.md size no longer counts."""
+        kd = os.path.join(self.f.dir, 'knowledge')
+        os.makedirs(kd)
+        self.write(os.path.join(self.f.dir, 'findings.md'), '# Findings\n' + 'y' * 2000)   # over 1KB, ignored
+        self.write(os.path.join(kd, 'a.md'), '---\ntitle: A\nevidence: x\n---\nbody\n')
+        _, view, _ = self.f.run(T0, plan_budget_kb=1)
+        self.assertEqual(view['plan_upkeep']['trim'], 'ok')
+        self.write(os.path.join(kd, 'big.md'), '---\ntitle: Big\nevidence: x\n---\n' + 'z' * 7000)
+        _, view, _ = self.f.run(T0 + 10, plan_budget_kb=1)
+        self.assertEqual(view['plan_upkeep']['trim'], 'posted')
+        it = [i for i in self.f.board.fold(now=T0).values() if i.get('type') == pu.TRIM_TYPE][0]
+        self.assertIn('big.md', it['title'])
+        self.assertIn('git -C', it['body'])
+        self.assertNotIn('--invalidate', it['body'])
+
+    def test_knowledge_dir_total_has_no_cap(self):
+        """R2137: a big knowledge/ dir no longer asks for a trim; only a file over FILE_BUDGET does."""
+        kd = os.path.join(self.f.dir, 'knowledge')
+        os.makedirs(kd)
+        for n in range(15):                                    # ~58KB, over the old 40KB cap
+            self.write(os.path.join(kd, f'e{n}.md'), '---\ntitle: E\nevidence: x\n---\n' + 'z' * 3900)
+        self.assertIsNone(pu._knowledge_trim(self.f.dir))
+        self.assertFalse(pu._knowledge_trim(self.tmp.name))   # no knowledge/: the findings.md rule
+        _, view, _ = self.f.run(T0)
+        self.assertEqual(view['plan_upkeep']['trim'], 'ok')
+        self.write(os.path.join(kd, 'big.md'), '---\ntitle: Big\nevidence: x\n---\n' + 'z' * 7000)
+        title, body = pu._knowledge_trim(self.f.dir)
+        self.assertTrue(title.startswith('knowledge/'))        # the per-subject cooldown keys on this prefix
+        self.assertIn('big.md', title)
+        self.assertNotIn('40KB', title + body)
+
+    def test_board_log_trimmed_line_by_line_and_index_compacted(self):
+        """R1499: two day blocks, keep 3 -> archive_plan moved nothing; reconcile now trims the board log itself."""
+        idx = ('## Archived Sessions\nMoved to `progress_archive.md`.\n- Session: 2026-09-20 (x)\n'
+               '- Session 2026-11-18 (worker)\n- 5-Question check (updated 2026-09-21)\n- undated\n\n')
+        old = ''.join(f'- R{n} [abc] done 10:00 — {"t" * 80}\n' for n in range(1, 21))
+        new = ''.join(f'- R{n} [abc] done 11:00 — {"t" * 80}\n' for n in range(21, 31))
+        txt = ('# Progress\n\n' + idx + '## Test Results\n| a |\n\n## Session 2026-11-18 (board log)\n' + old
+               + '\n## Session 2026-11-19 (board log)\n' + new)
+        self.write(self.prog, txt)
+        calls = []
+        st = {}
+        res = pu.run_archive(self.f.dir, self.pol(plan_budget_kb=2), st, T0, lambda a: calls.append(a) or _R(0))
+        self.assertEqual(res, 'trimmed')
+        self.assertEqual(calls, [])                        # the external archiver was not needed
+        out = self.read()
+        self.assertLessEqual(len(out.encode('utf-8')), 2 * 1024 * pu.TRIM_TARGET)
+        self.assertIn('- 2026-09: 2026-09-20 … 2026-09-21\n', out)
+        self.assertIn('- 2026-11: 2026-11-18 … 2026-11-18\n', out)
+        self.assertNotIn('undated', out)
+        self.assertIn('## Test Results\n| a |\n', out)       # hand-written sections untouched
+        self.assertIn('- R30 [', out)                       # newest lines stay
+        self.assertNotIn('- R1 [', out)
+        arch = self.read(os.path.join(self.f.dir, 'progress_archive.md'))
+        for n in range(1, 31):                              # every line is either still live or archived
+            self.assertEqual((f'- R{n} [' in out) + (f'- R{n} [' in arch), 1, n)
+        self.assertIn('## Session 2026-11-18 (board log)\n- R1 [', arch)
+        if '- R21 [' not in out:                            # a fully moved day block loses its heading
+            self.assertNotIn('2026-11-18 (board log)', out)
+        again, _ = pu.plan_trim_progress(out, 4096)        # idempotent index under budget
+        self.assertEqual(again, out)
+
+    def test_still_over_after_archive_posts_one_plan_budget(self):
+        self.write(self.prog, PROGRESS + 'x' * 2000)        # hand-written: nothing reconcile may move
+        _, view, _ = self.f.run(T0, plan_budget_kb=1, plan_archive_cmd='python -c pass')
+        self.assertEqual(view['plan_upkeep']['archive'], 'still-over')
+        self.assertEqual(view['plan_upkeep']['budget'], 'posted')
+        its = [i for i in self.f.board.fold(now=T0).values() if i.get('type') == pu.BUDGET_TYPE]
+        self.assertEqual(len(its), 1)
+        self.assertIn('Session 2020-01-01', its[0]['body'])
+        _, view, _ = self.f.run(T0 + 60, plan_budget_kb=1, plan_archive_cmd='python -c pass')
+        self.assertEqual(view['plan_upkeep']['archive'], 'backoff')
+        self.assertEqual(view['plan_upkeep']['budget'], 'open')
+
+    def test_findings_trim_cooldown_does_not_block_knowledge_trim(self):
+        b = self.f.at(T0)
+        r = b.post('request', 'scripts', 'reconcile', 'findings.md over budget (31KB > 30KB): archive stale entries',
+                   'x', type=pu.TRIM_TYPE)
+        b.claim(_id(r), 'scripts', 'w1')
+        b.done(_id(r), 'w1', 'trimmed')
+        kd = os.path.join(self.f.dir, 'knowledge')
+        os.makedirs(kd)
+        self.write(os.path.join(kd, 'big.md'), '---\ntitle: Big\nevidence: x\n---\n' + 'z' * 7000)
+        _, view, _ = self.f.run(T0 + 60, plan_budget_kb=1)
+        self.assertEqual(view['plan_upkeep']['trim'], 'posted')
+
+    def test_under_budget_and_off(self):
+        _, view, _ = self.f.run(T0)
+        self.assertEqual(view['plan_upkeep']['archive'], 'ok')
+        self.assertEqual(view['plan_upkeep']['trim'], 'ok')
+        _, view, _ = self.f.run(T0, plan_log=0, plan_budget=0, plan_wiki=0, plan_codify=0,
+                                plan_knowledge_stale=0)
+        self.assertNotIn('plan_upkeep', view)
+
+
+class WikiRefreshTests(Base):
+    """R2553: reconcile no longer posts wiki-refresh requests (the R1010 auto refresh is gone); only the user's
+    `ab plan wiki` / Wiki button does. Old policy.json keys for it are ignored."""
+    DAY = 86400
+
+    def test_stale_wiki_posts_nothing_and_old_keys_are_ignored(self):
+        fp, wp = os.path.join(self.f.dir, 'findings.md'), os.path.join(self.f.dir, 'wiki.md')
+        self.write(fp, '# Findings\n')
+        self.write(wp, '# Wiki\n')
+        os.utime(wp, (T0, T0))
+        os.utime(fp, (T0 + 100, T0 + 100))
+        self.write(os.path.join(self.f.dir, 'control.json'),
+                   '{"plan_wiki": 1, "plan_wiki_after": "1h", "plan_wiki_guide": "x.md"}')
+        _, view, _ = self.f.run(T0 + 5 * self.DAY, plan_wiki=1, plan_wiki_after='1h')
+        self.assertNotIn('wiki', view.get('plan_upkeep') or {})
+        self.assertEqual([i for i in self.f.board.fold(now=T0 + 10 ** 7).values()
+                          if i.get('type') == pu.WIKI_TYPE], [])
+
+
+class GoalDriftTests(Base):
+    """The goal-drift request (R1005) was removed together with the Goal Ledger (R445)."""
+
+    def ledger(self, rows):
+        plan = os.path.join(self.f.dir, 'task_plan.md')
+        text = self.read(plan)
+        head = text.split('\n## Goal Ledger', 1)[0].rstrip('\n')
+        table = '\n'.join(f'| {a} | {b} | {c} |' for a, b, c in rows)
+        self.write(plan, f'{head}\n\n## Goal Ledger\n| Item | Status | Evidence |\n|---|---|---|\n{table}\n')
+
+    def test_no_goal_drift_question_even_with_a_finished_ledger(self):
+        """R445 (R449 = B): the Goal Ledger and its drift check are gone; a leftover table triggers nothing."""
+        self.ledger([('thing one', 'done', 'R1'), ('thing two', 'done', 'x.py')])
+        for k in range(25):
+            self.finish(T0 + k, f'other work {k}', 'ok')
+        _, view, _ = self.f.run(T0 + 100)
+        self.assertNotIn('drift', view['plan_upkeep'])
+        self.assertEqual([i for i in self.f.board.fold(now=T0 + 10 ** 6).values() if i.get('type') == 'goal-drift'], [])
+
+
+def _git(cwd, *args):
+    r = subprocess.run(['git', '-C', cwd] + list(args), capture_output=True, text=True, encoding='utf-8')
+    assert r.returncode == 0, r.stderr
+    return r.stdout.strip()
+
+
+def _repo(path):
+    os.makedirs(path, exist_ok=True)
+    _git(path, 'init', '-q')
+    _git(path, 'config', 'user.email', 't@example.invalid')
+    _git(path, 'config', 'user.name', 't')
+    _git(path, 'config', 'core.autocrlf', 'false')
+
+
+class KnowledgeStaleTests(Base):
+    """R2155 (R2132-2): reconcile marks knowledge entries stale, asks for a review, deletes unreviewed ones."""
+    DAY = 86400
+
+    def setUp(self):
+        Base.setUp(self)     # not super(): KnowledgeCondenseTests borrows this setUp
+        self.code = os.path.join(self.tmp.name, 'code')
+        _repo(self.code)
+        os.makedirs(os.path.join(self.code, 'src'))
+        self.write(os.path.join(self.code, 'src', 'a.py'), 'x = 1\n')
+        self.write(os.path.join(self.code, 'src', 'b.py'), 'y = 1\n')
+        _git(self.code, 'add', '-A')
+        _git(self.code, 'commit', '-q', '-m', 'init')
+        self.base = _git(self.code, 'rev-parse', '--short', 'HEAD')
+        _repo(self.f.dir)
+        from polfile import write_policy
+        write_policy(self.f.dir, {'code_repos': {'code': self.code.replace('\\', '/')}})
+        self.kd = os.path.join(self.f.dir, 'knowledge')
+        os.makedirs(self.kd)
+        from unittest import mock
+        from brickyard.control import knowstale
+        self.engine = ''     # R4115: no engine repo unless a test makes one (the real checkout's renames stay out)
+        p = mock.patch.object(knowstale, 'engine_root', lambda: self.engine)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def entry(self, name, commit=True, **fm):
+        lines = ['---', f'title: {name} entry', 'evidence: R100'] + [f'{k}: {v}' for k, v in fm.items()] + ['---', 'body', '']
+        self.write(os.path.join(self.kd, name + '.md'), '\n'.join(lines))
+        if commit:
+            _git(self.f.dir, 'add', '--', f'knowledge/{name}.md')
+            _git(self.f.dir, 'commit', '-q', '-m', 'add', '--', f'knowledge/{name}.md')
+
+    def change(self, path, msg):
+        with open(os.path.join(self.code, path), 'a', encoding='utf-8') as fh:
+            fh.write('z = 2\n')
+        _git(self.code, 'commit', '-q', '-am', msg)
+
+    def run_(self, t, **pol):
+        pol.setdefault('plan_knowledge_every', 0)
+        _, view, _ = self.f.run(t, **pol)
+        return view['plan_upkeep'].get('knowledge')
+
+    def fm(self, name):
+        from brickyard.plan import front_matter
+        return front_matter(self.read(os.path.join(self.kd, name + '.md')))
+
+    def reviews(self):
+        return [i for i in self.f.board.fold().values() if i.get('type') == 'knowledge-review']
+
+    def test_code_change_marks_stale_commits_and_asks_for_review(self):
+        from brickyard import knowledge as kn
+        self.entry('a', anchor='code:src/a.py', as_of=self.base)
+        self.entry('b', anchor='code:src/b.py', as_of=self.base, watch='[code:src/c.py]')
+        self.entry('own', anchor='code:src/', as_of=self.base)   # its own change (cites R100) does not count
+        self.assertEqual(self.run_(T0), 'ok')
+        self.change('src/a.py', 'R100: the change own.md is about')
+        self.assertEqual(self.run_(T0 + 10), 'ok')
+        self.change('src/a.py', 'R200: someone else changes a.py')
+        out = self.run_(T0 + 20)
+        self.assertTrue(out.startswith('marked 2'), out)     # a.md (anchor) and own.md (dir anchor covers a.py)
+        fm = self.fm('a')
+        self.assertIn('1 commit(s) on code:src/a.py since ' + self.base, fm['stale'])
+        self.assertIn('R200', fm['stale'])
+        self.assertEqual(fm['stale_since'], _day(T0 + 20))
+        self.assertNotIn('stale', self.fm('b'))
+        self.assertEqual(_git(self.f.dir, 'status', '--porcelain', '--', 'knowledge'), '')   # committed
+        self.assertIn('is stale', _git(self.f.dir, 'log', '-1', '--format=%s'))
+        names = kn.names(self.f.dir)
+        self.assertNotIn('a', names)
+        self.assertIn('b', names)
+        self.assertFalse(kn.cites_known('a entry', names))
+        rs = self.reviews()
+        self.assertEqual(len(rs), 1)
+        self.assertEqual(rs[0]['to'], 'scripts')
+        self.assertIn('knowledge/a.md', rs[0]['body'])
+        self.assertIn('R2128', rs[0]['body'])
+        self.assertIn('review open', self.run_(T0 + 30))     # never two open
+        self.assertEqual(len(self.reviews()), 1)
+
+    def test_big_review_goes_out_in_parts(self):
+        """R6536: more than REVIEW_PART stale entries -> several review cards (grouped by anchor, even sizes), the
+        cross-check pairs only on the first; no new review while any part is open."""
+        from brickyard.control.knowstale import REVIEW_PART, review_parts
+        self.assertEqual(review_parts([]), [[]])
+        rows = [(f'e{i}.md', {'anchor': f'code:src/{"b" if i % 2 else "a"}.py'}) for i in range(REVIEW_PART * 2 + 1)]
+        parts = review_parts(rows)
+        self.assertEqual([len(p) for p in parts], [6, 6, 5])
+        self.assertTrue(all(fm['anchor'].endswith('a.py') for _, fm in parts[0]))
+        for i in range(REVIEW_PART + 2):
+            self.entry(f'k{i}', anchor='code:src/a.py', as_of=self.base)
+        self.assertEqual(self.run_(T0), 'ok')
+        self.change('src/a.py', 'R200: someone else changes a.py')
+        self.assertTrue(self.run_(T0 + 20).startswith(f'marked {REVIEW_PART + 2}'))
+        rs = sorted(self.reviews(), key=lambda i: i['title'])
+        self.assertEqual(len(rs), 2)
+        self.assertEqual([r['title'][-10:] for r in rs], ['(part 1/2)', '(part 2/2)'])
+        self.assertTrue(all('Part ' in r['body'] and 'knowledge/k' in r['body'] for r in rs))
+        self.assertEqual(sum(r['body'].count('- knowledge/k') for r in rs), REVIEW_PART + 2)
+        self.assertIn('review open', self.run_(T0 + 30))
+        self.assertEqual(len(self.reviews()), 2)
+
+    def test_unused_entries_are_archive_candidates(self):
+        """R6642: an entry listed on >= UNUSED_MIN_ITEMS items and opened by none (review/Reflect instances left
+        out) is an archive candidate: its stale row is marked, a non-stale one gets a section of its own once per
+        UNUSED_DAYS; every review carries the archive step."""
+        from unittest import mock
+        from brickyard import knowaudit
+        from brickyard.control import knowstale
+        self.entry('a', anchor='code:src/a.py', as_of=self.base)      # will go stale, unused
+        self.entry('c', anchor='code:src/b.py', as_of=self.base)      # not stale, unused
+        self.entry('u', anchor='code:src/b.py', as_of=self.base)      # used once
+        self.entry('r', anchor='code:src/b.py', as_of=self.base)      # opened only by a review instance
+        recs = [{'file': f'{i}.jsonl', 'item': f'R{i}', 'listed': ['a.md', 'c.md', 'u.md', 'r.md'],
+                 'used': ['u.md'] if i == 1 else []} for i in range(1, 4)]
+        recs.append({'file': 'rv.jsonl', 'item': 'R9', 'listed': [], 'used': ['r.md']})
+        view = {'items': {'R9': {'type': knowstale.REVIEW_TYPE}}}
+        with mock.patch.object(knowaudit, 'usage', lambda *a, **k: (recs, True)):
+            self.assertEqual(knowstale.unused(self.f.dir, view, T0), {'a.md': 3, 'c.md': 3, 'r.md': 3})
+            self.assertEqual(knowstale.unused(self.f.dir, {'items': {}}, T0), {'a.md': 3, 'c.md': 3})
+            self.assertEqual(self.run_(T0), 'ok')
+            self.change('src/a.py', 'R200: someone else changes a.py')
+            self.assertTrue(self.run_(T0 + 20).startswith('marked 1'))
+        rs = self.reviews()
+        self.assertEqual(len(rs), 1)
+        body = rs[0]['body']
+        self.assertRegex(body, r'knowledge/a\.md: .*ARCHIVE CANDIDATE \(listed on 3 items')
+        self.assertIn('knowledge/c.md: ARCHIVE CANDIDATE', body)
+        self.assertNotIn('knowledge/u.md', body)
+        self.assertIn('knowledge/archive/<file>', body)
+        self.assertNotIn('knowledge/r.md', body)        # R9 is no review item on this board: its open counts
+        self.assertIn('1 unused entry to archive or keep', rs[0]['title'])
+        self.assertRegex(rs[0]['title'], r'knowledge: \d+ stale entr(y|ies) to review')
+        extra = knowstale.unused_extra({'c.md': 3, 'a.md': 3}, [], {'unused_seen': {'c.md': T0}}, T0 + 86400)
+        self.assertEqual(extra, [('a.md', 3)])          # c.md was listed a day ago: not again within 30 days
+        self.assertEqual(knowstale.unused_extra({'c.md': 3}, [], {'unused_seen': {'c.md': T0}}, T0 + 31 * 86400),
+                         [('c.md', 3)])
+        # without transcripts (None) the review is as before, still with the archive question
+        body = knowstale.review_body(self.f.dir, [('a.md', {'stale': 'x'})], 7)
+        self.assertNotIn('ARCHIVE CANDIDATE (', body)
+        self.assertIn('worth keeping', body)
+
+    def test_head_move_recomputes_only_entries_whose_paths_it_touched(self):
+        """R3342: a new HEAD alone (every merge) no longer recomputes every entry (~30 s in a daemon tick): only
+        the ones a commit since their cached HEAD touched."""
+        from unittest import mock
+        from brickyard.control import knowstale
+        self.entry('a', anchor='code:src/a.py', as_of=self.base)
+        self.entry('b', anchor='code:src/b.py', as_of=self.base)
+        self.assertEqual(self.run_(T0), 'ok')
+        real, seen = knowstale.code_reason, []
+
+        def spy(fm, *a):
+            seen.append(fm.get('anchor'))
+            return real(fm, *a)
+        with mock.patch.object(knowstale, 'code_reason', spy):
+            self.change('src/b.py', 'R300: b only')
+            self.assertTrue(self.run_(T0 + 10).startswith('marked 1'))
+            self.assertEqual(seen, ['code:src/b.py'])
+            self.assertIn('R300', self.fm('b')['stale'])
+            del seen[:]
+            self.change('src/a.py', 'R301: a only')
+            self.assertTrue(self.run_(T0 + 20).startswith('marked 1'))
+            self.assertEqual(seen, ['code:src/a.py'])
+            del seen[:]
+            self.run_(T0 + 30)
+            self.assertEqual(seen, [])                  # nothing moved: no git log per entry
+
+    def test_head_move_scans_only_new_commits_and_skips_plain_watch(self):
+        """R3501: a moved HEAD looks at old..new only (not as_of..HEAD again); a commit on a plain watch path
+        without the anchor's file sends no entry to git at all."""
+        from unittest import mock
+        from brickyard.control import knowstale
+        self.entry('a', anchor='code:src/a.py', watch='[code:src/b.py]', as_of=self.base)
+        self.change('src/a.py', 'R100: own change before the first check')
+        self.assertEqual(self.run_(T0), 'ok')
+        real, seen, logs = knowstale.code_reason, [], []
+        real_git = knowstale._git
+
+        def spy(fm, *a):
+            seen.append(a[2] if len(a) > 2 else None)
+            return real(fm, *a)
+
+        def git(args, cwd):
+            if args[0] == 'log':
+                logs.append(args)
+            return real_git(args, cwd)
+        with mock.patch.object(knowstale, 'code_reason', spy), mock.patch.object(knowstale, '_git', git):
+            self.change('src/b.py', 'R300: watch path alone')
+            self.assertEqual(self.run_(T0 + 10), 'ok')
+            self.assertEqual(seen, [])                  # plain watch alone: the cached '' stands
+            old = _git(self.code, 'rev-parse', 'HEAD')
+            self.change('src/a.py', 'R301: the anchor')
+            del logs[:]
+            self.assertTrue(self.run_(T0 + 20).startswith('marked 1'))
+            self.assertEqual(seen, [{'code': old}])     # only old..new
+            self.assertTrue(any(f'{old}..' in ' '.join(a) for a in logs), logs)
+            self.assertFalse(any(f'{self.base}..' in ' '.join(a) for a in logs), logs)
+        stale = self.fm('a')['stale']
+        self.assertIn('1 commit(s) on code:src/a.py, code:src/b.py since ' + self.base, stale)
+        self.assertIn('R301', stale)
+
+    def test_symbol_git_show_runs_once_per_commit_and_file(self):
+        """R3501: entries watching symbols of the same file share the git show of each commit (and later checks
+        reuse it)."""
+        from unittest import mock
+        from brickyard.control import knowstale
+        base = self.commit_file('src/a.py', 'def f():\n    return 1\n\n\ndef g():\n    return 1\n', 'R1: defs')
+        self.entry('f', anchor='code:src/a.py#f', as_of=base)
+        self.entry('g', anchor='code:src/a.py#g', as_of=base)
+        self.entry('fg', anchor='code:src/b.py', watch='[code:src/a.py#f, code:src/a.py#g]', as_of=base)
+        sha = self.commit_file('src/a.py', 'def f():\n    return 1\n\n\ndef g():\n    return 1\n\nq = 1\n', 'R200: neither')
+        real_git, shows = knowstale._git, []
+
+        def git(args, cwd):
+            if args[0] == 'show' and ':' in args[-1]:
+                shows.append(args[-1])
+            return real_git(args, cwd)
+        with mock.patch.object(knowstale, '_git', git):
+            self.assertEqual(self.run_(T0), 'ok')
+            self.assertEqual(sorted(shows), sorted([f'{sha}^:src/a.py', f'{sha}:src/a.py']))
+            del shows[:]
+            self.entry('f2', anchor='code:src/a.py#f', as_of=base)   # a new entry, same commit: no git show
+            self.assertEqual(self.run_(T0 + 10), 'ok')
+            self.assertEqual(shows, [])
+
+    def test_fragment_anchor_not_found_goes_stale_with_its_file(self):
+        """R442/R1488: a `path#symbol` the symbol finder cannot find on either side ages by the file."""
+        self.entry('frag', anchor='code:src/a.py#f', as_of=self.base)
+        self.entry('colon', anchor='code:src/a.py:g', as_of=self.base)
+        self.entry('other', anchor='code:src/b.py#f', as_of=self.base)
+        self.assertEqual(self.run_(T0), 'ok')
+        self.change('src/a.py', 'R200: a.py changes')
+        self.assertTrue(self.run_(T0 + 10).startswith('marked 2'))
+        self.assertIn('code:src/a.py since', self.fm('frag')['stale'])
+        self.assertIn('stale', self.fm('colon'))
+        self.assertNotIn('stale', self.fm('other'))
+
+    def commit_file(self, path, text, msg):
+        self.write(os.path.join(self.code, path), text)
+        _git(self.code, 'add', '-A')
+        _git(self.code, 'commit', '-q', '-m', msg)
+        return _git(self.code, 'rev-parse', '--short', 'HEAD')
+
+    def test_symbol_anchor_goes_stale_only_when_its_symbol_changes(self):
+        """R1488: a commit on the file that leaves the symbol's text alone does not count; one that changes it does."""
+        base = self.commit_file('src/a.py', 'def f():\n    return 1\n\n\ndef g():\n    return 1\n\nX = {1: 2}\n', 'R1: defs')
+        self.write(os.path.join(self.code, 'src', 'app.js'), 'function mcp() {\n  return 1;\n}\nconst toast = () => 1;\n')
+        base = self.commit_file('src/app.js', 'function mcp() {\n  return 1;\n}\nconst toast = () => 1;\n', 'R2: js')
+        self.entry('f', anchor='code:src/a.py#f', as_of=base)
+        self.entry('g', anchor='code:src/a.py#g', as_of=base)
+        self.entry('x', anchor='code:src/a.py#X', as_of=base)
+        self.entry('mcp', anchor='code:src/app.js#mcp', as_of=base)
+        self.entry('toast', anchor='code:src/app.js#toast', as_of=base)
+        self.commit_file('src/a.py', 'def f():\n    return 1\n\n\ndef g():\n    return 2\n\nX = {1: 2}\n', 'R200: g only')
+        self.commit_file('src/app.js', 'function mcp() {\n  return 2;\n}\nconst toast = () => 1;\n', 'R201: mcp only')
+        out = self.run_(T0)
+        self.assertTrue(out.startswith('marked 2'), out)
+        self.assertIn('R200', self.fm('g')['stale'])
+        self.assertIn('R201', self.fm('mcp')['stale'])
+        for n in ('f', 'x', 'toast'):
+            self.assertNotIn('stale', self.fm(n), n)
+        self.commit_file('src/a.py', 'def f():\n    return 1\n\n\ndef g():\n    return 2\n\nX = {1: 3}\n', 'R202: X')
+        self.assertTrue(self.run_(T0 + 10).startswith('marked 1'))
+        self.assertIn('R202', self.fm('x')['stale'])
+        self.assertNotIn('stale', self.fm('f'))
+
+    def test_plain_watch_counts_only_with_the_anchor_file(self):
+        """R1488: a watch path alone does not age an entry with a code anchor; with the anchor's file in the same
+        commit it does; a watch `path#symbol` counts by its symbol; a non-code anchor keeps watch as before."""
+        base = self.commit_file('src/c.py', 'def h():\n    return 1\n\n\ndef k():\n    return 1\n', 'R1: c')
+        self.entry('w', anchor='code:src/a.py', watch='[code:src/b.py]', as_of=base)
+        self.entry('ws', anchor='code:src/a.py#nope', watch='[code:src/c.py#h]', as_of=base)
+        self.entry('tool', anchor='tool:git', watch='[code:src/b.py]', as_of='2020-01-01')
+        self.change('src/b.py', 'R200: b alone')
+        self.commit_file('src/c.py', 'def h():\n    return 1\n\n\ndef k():\n    return 2\n', 'R201: c.k only')
+        out = self.run_(T0)
+        self.assertTrue(out.startswith('marked 1'), out)
+        self.assertIn('stale', self.fm('tool'))
+        self.assertNotIn('stale', self.fm('w'))
+        self.assertNotIn('stale', self.fm('ws'))
+        self.commit_file('src/c.py', 'def h():\n    return 2\n\n\ndef k():\n    return 2\n', 'R202: c.h')
+        self.assertTrue(self.run_(T0 + 10).startswith('marked 1'))
+        self.assertIn('R202', self.fm('ws')['stale'])
+        with open(os.path.join(self.code, 'src', 'a.py'), 'a', encoding='utf-8') as fh:
+            fh.write('q = 1\n')
+        self.change('src/b.py', 'R203: a and b together')
+        self.assertTrue(self.run_(T0 + 20).startswith('marked 1'))
+        self.assertIn('R203', self.fm('w')['stale'])
+
+    def test_old_file_level_mark_is_cleared(self):
+        """R1488: a code mark the current rule no longer gives is removed and committed; expires marks stay."""
+        base = self.commit_file('src/a.py', 'def f():\n    return 1\n\n\ndef g():\n    return 1\n', 'R1: defs')
+        self.commit_file('src/a.py', 'def f():\n    return 1\n\n\ndef g():\n    return 2\n', 'R200: g only')
+        self.entry('f', anchor='code:src/a.py#f', as_of=base, stale='"1 commit(s) on code:src/a.py since x: first y"',
+                   stale_since=_day(T0))
+        self.entry('e', anchor='user:x', expires='never', stale='"expires 2020-01-01 passed"', stale_since=_day(T0))
+        out = self.run_(T0)
+        self.assertIn('cleared 1', out)
+        self.assertNotIn('stale', self.fm('f'))
+        self.assertNotIn('stale_since', self.fm('f'))
+        self.assertIn('stale', self.fm('e'))
+        self.assertEqual(_git(self.f.dir, 'status', '--porcelain', '--', 'knowledge'), '')
+        self.assertIn('no longer stale', _git(self.f.dir, 'log', '-1', '--format=%s'))
+
+    def test_stale_command_reports_without_writing(self):
+        from brickyard import plan as pl
+        import io
+        from contextlib import redirect_stdout
+        self.entry('a', anchor='code:src/a.py', as_of=self.base)
+        self.entry('b', anchor='code:src/b.py', as_of=self.base)
+        self.change('src/a.py', 'R200: change')
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            self.assertEqual(pl.knowledge_main(['stale', self.f.dir]), 0)
+        self.assertIn('knowledge/a.md\tSTALE 1 commit(s)', buf.getvalue())
+        self.assertIn('1 of 2 entries stale', buf.getvalue())
+        self.assertNotIn('stale', self.fm('a'))
+
+    def test_watch_path_and_date_as_of(self):
+        self.entry('w', anchor='tool:git', as_of='2020-01-01', watch='[code:src/b.py]')
+        self.change('src/b.py', 'R300: b moves')
+        self.assertTrue(self.run_(T0).startswith('marked 1'))
+        self.assertIn('code:src/b.py', self.fm('w')['stale'])
+
+    def test_expires_and_until(self):
+        b = self.f.at(T0)
+        rid = _id(b.post('request', 'scripts', 'user', 'temp workaround'))
+        self.entry('exp', anchor='user:habits', expires=_day(T0 - 2 * self.DAY))
+        self.entry('never', anchor='env:windows', expires='never')
+        self.entry('until', anchor='tool:git', until=rid)
+        self.assertTrue(self.run_(T0).startswith('marked 1'))
+        self.assertIn('expires', self.fm('exp')['stale'])
+        self.assertNotIn('stale', self.fm('until'))
+        b.claim(rid, 'scripts', 'w1')
+        b.done(rid, 'w1', 'gone')
+        self.assertTrue(self.run_(T0 + 10).startswith('marked 1'))
+        self.assertIn(f'until {rid}', self.fm('until')['stale'])
+        self.assertNotIn('stale', self.fm('never'))
+
+    def test_stamp_clears_the_mark(self):
+        from brickyard import plan as pl
+        self.entry('a', anchor='code:src/a.py', as_of=self.base)
+        self.change('src/a.py', 'R200: change')
+        self.run_(T0)
+        self.assertIn('stale', self.fm('a'))
+        self.assertTrue(any('stale' in w for w in pl.knowledge_warnings(self.kd)))
+        self.assertEqual(pl.knowledge_main(['stamp', self.f.dir, 'knowledge/a.md']), 0)
+        fm = self.fm('a')
+        self.assertNotIn('stale', fm)
+        self.assertNotIn('stale_since', fm)
+        self.assertEqual(fm['as_of'], _git(self.code, 'rev-parse', '--short', 'HEAD'))
+        self.assertEqual(self.run_(T0 + 10), 'ok')
+
+    def test_unreviewed_for_seven_days_is_deleted(self):
+        old = _day(T0 - 8 * self.DAY)
+        self.entry('old', anchor='user:x', expires='never', stale='"was stale"', stale_since=old)
+        self.entry('young', anchor='user:y', expires='never', stale='"was stale"', stale_since=_day(T0 - 2 * self.DAY))
+        self.entry('untracked', commit=False, anchor='user:z', expires='never', stale='"was stale"', stale_since=old)
+        out = self.run_(T0)
+        self.assertIn('deleted 1', out)
+        self.assertFalse(os.path.exists(os.path.join(self.kd, 'old.md')))
+        self.assertTrue(os.path.exists(os.path.join(self.kd, 'young.md')))
+        self.assertTrue(os.path.exists(os.path.join(self.kd, 'untracked.md')))   # never deleted without git history
+        self.assertIn('delete knowledge/old.md', _git(self.f.dir, 'log', '-1', '--format=%s'))
+        self.assertEqual(_git(self.f.dir, 'ls-files', 'knowledge/old.md'), '')
+
+    def test_throttle_and_review_cooldown(self):
+        self.entry('a', anchor='code:src/a.py', as_of=self.base)
+        self.assertEqual(self.run_(T0, plan_knowledge_every=300), 'ok')
+        self.assertEqual(self.run_(T0 + 100, plan_knowledge_every=300), 'wait')
+        self.change('src/a.py', 'R200: change')
+        self.assertTrue(self.run_(T0 + 400).startswith('marked 1'))
+        r = self.reviews()[0]
+        self.f.board.claim(r['id'], 'scripts', 'w1')
+        self.f.at(T0 + 500).done(r['id'], 'w1', 'kept for now')
+        self.assertIn('review cooldown', self.run_(T0 + 600))
+        self.assertIn('review posted', self.run_(T0 + 600 + 6 * 3600))
+
+    def test_user_entry_cross_checked_against_same_topic_code_entry(self):
+        """R1491: a user:/env:/tool: entry never goes stale by a commit; a new code entry on its topic is put next
+        to it in a review (even with nothing stale), once per pairing; a rewrite makes the pairing new again."""
+        def put(name, fm, body):
+            self.write(os.path.join(self.kd, name + '.md'), f'---\n{fm}---\n{body}\n')
+        put('sizing', 'title: Keep claim ETA estimates small, minutes not thirty\nanchor: user:habits\nexpires: never\n',
+            'Pick a small eta estimate at claim time; padding defeats the stuck detection.')
+        put('other', f'title: Merge queue bisect\nanchor: code:src/b.py\nas_of: {self.base}\n', 'Bisect failing tests.')
+        self.assertEqual(self.run_(T0), 'ok')                  # no code entry on that topic yet
+        put('threshold', f'title: ETA no estimate needed at claim, one thirty minute threshold\nanchor: code:src/a.py\n'
+                         f'as_of: {self.base}\n', 'No eta estimate at claim; stuck after twice the threshold.')
+        self.assertIn('review posted', self.run_(T0 + 10))
+        r = self.reviews()[0]
+        self.assertIn('cross-check', r['title'])
+        self.assertNotIn('stale entr', r['title'])
+        self.assertIn('knowledge/sizing.md', r['body'])
+        self.assertIn('vs knowledge/threshold.md', r['body'])
+        self.assertNotIn('vs knowledge/other.md', r['body'])
+        self.f.board.claim(r['id'], 'scripts', 'w1')
+        self.f.at(T0 + 20).done(r['id'], 'w1', 'agree')
+        self.assertEqual(self.run_(T0 + 30 + 7 * 3600), 'ok')   # that pairing was listed already
+        put('sizing', 'title: Keep claim ETA estimates small, minutes not thirty\nanchor: user:habits\nexpires: never\n',
+            'Pick a small eta estimate at claim time; rewritten.')
+        self.assertIn('review posted', self.run_(T0 + 40 + 7 * 3600))
+
+    def test_cross_pairs_scored_only_when_entries_change_or_a_review_posts(self):
+        """R3634: cross_pairs (~3 s on 116 entries) ran on every check; now only when an entry file changed, or to
+        write the review that is really posted (not while one is open)."""
+        from unittest import mock
+        from brickyard import knowhints
+        def put(name, fm, body):
+            self.write(os.path.join(self.kd, name + '.md'), f'---\n{fm}---\n{body}\n')
+        put('sizing', 'title: Keep claim ETA estimates small, minutes not thirty\nanchor: user:habits\nexpires: never\n',
+            'Pick a small eta estimate at claim time; padding defeats the stuck detection.')
+        real, calls = knowhints.cross_pairs, []
+
+        def spy(*a, **k):
+            calls.append(1)
+            return real(*a, **k)
+        with mock.patch.object(knowhints, 'cross_pairs', spy):
+            self.assertEqual(self.run_(T0), 'ok')
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(self.run_(T0 + 10), 'ok')
+            self.assertEqual(len(calls), 1)               # nothing changed: the keys come from state
+            put('threshold', f'title: ETA no estimate needed at claim, one thirty minute threshold\nanchor: code:src/a.py\n'
+                             f'as_of: {self.base}\n', 'No eta estimate at claim; stuck after twice the threshold.')
+            self.assertIn('review posted', self.run_(T0 + 20))
+            self.assertEqual(self.run_(T0 + 30), 'ok')    # listed now
+            n = len(calls)
+            put('threshold2', f'title: Claim ETA threshold minutes, no estimate small\nanchor: code:src/b.py\n'
+                              f'as_of: {self.base}\n', 'ETA estimate at claim time: thirty minute stuck threshold.')
+            self.assertEqual(self.run_(T0 + 40), 'ok')
+            self.assertEqual(self.run_(T0 + 50), 'ok')
+            # R4043: an entry changed (fingerprint miss) while a review is open: still no scoring
+            self.assertEqual(len(calls), n)
+            r = self.reviews()[0]
+            self.f.board.claim(r['id'], 'scripts', 'w1')
+            self.f.at(T0 + 60).done(r['id'], 'w1', 'agree')
+            self.assertEqual(self.run_(T0 + 70), 'ok')    # cooling down: no scoring either
+            self.assertEqual(len(calls), n)
+            self.assertIn('review posted', self.run_(T0 + 70 + 7 * 3600))   # after it, the new pairing is posted
+            self.assertEqual(len(calls), n + 2)           # the keys (fingerprint changed) + the posted review
+
+    def test_head_move_runs_one_git_log_for_all_entries_and_reports_parts(self):
+        """R3634: entries sent to git by a new HEAD read one shared `git log old..new` (no per-entry pathspec log);
+        the check's parts show up in secs for the slow-tick line."""
+        from unittest import mock
+        from brickyard.control import knowstale
+        for n in 'abc':
+            self.entry(n, anchor='code:src/a.py', as_of=self.base)
+        self.assertEqual(self.run_(T0), 'ok')
+        real_git, logs = knowstale._git, []
+
+        def git(args, cwd):
+            if args[0] == 'log':
+                logs.append(args)
+            return real_git(args, cwd)
+        with mock.patch.object(knowstale, '_git', git):
+            self.change('src/a.py', 'R300: a')
+            self.assertTrue(self.run_(T0 + 10).startswith('marked 3'))
+        self.assertEqual(len(logs), 1, logs)
+        self.assertNotIn('--', logs[0])
+        secs, state = {}, {}
+        view = {'items': {}}
+        knowstale.check(self.f.dir, 'x', self.f.board.root, view, {}, T0, state, secs=secs)
+        self.assertEqual(sorted(secs), ['knowledge.commit', 'knowledge.entries', 'knowledge.heads', 'knowledge.pairs'])
+
+    def test_rename_line_marks_entries_using_the_old_name_once(self):
+        """R4115: an engine commit with `rename: <old> -> <new>` marks every entry (any anchor) that still uses the
+        old name and not the new one; once per (entry, commit, name), so a re-stamped entry is not marked again."""
+        from brickyard import plan as pl
+        from brickyard.control import knowstale
+        self.engine = os.path.join(self.tmp.name, 'engine')
+        _repo(self.engine)
+        self.write(os.path.join(self.engine, 'app.js'), 'x\n')
+        _git(self.engine, 'add', '-A')
+        _git(self.engine, 'commit', '-q', '-m', 'R1: rename the drawer section\n\nrename: Repos to read -> Reference (read only)\n'
+             '- rename: `ab foo` -> `ab bar`')
+
+        def put(name, body):
+            self.write(os.path.join(self.kd, name + '.md'),
+                       f'---\ntitle: {name}\nanchor: env:setup\nexpires: never\nas_of: 2026-01-01\n---\n{body}\n')
+            _git(self.f.dir, 'add', '--', f'knowledge/{name}.md')
+            _git(self.f.dir, 'commit', '-q', '-m', 'add', '--', f'knowledge/{name}.md')
+        put('old', 'The settings drawer section "Repos to read" lists outside repos.')
+        put('both', 'Repos to read was renamed to Reference (read only).')
+        put('cmd', 'Run `ab foo` first.')
+        put('none', 'Repos to reading is a different phrase; repos to read in lower case too.')
+        now = time.time()
+        out = self.run_(now)
+        self.assertTrue(out.startswith('marked 2'), out)
+        self.assertIn('renamed in brickyard', self.fm('old')['stale'])
+        self.assertIn('"Repos to read" is now "Reference (read only)"', self.fm('old')['stale'])
+        self.assertIn('"ab foo" is now "ab bar"', self.fm('cmd')['stale'])
+        self.assertNotIn('stale', self.fm('both'))
+        self.assertNotIn('stale', self.fm('none'))
+        self.assertIn('still uses a name brickyard renamed', self.reviews()[0]['body'])
+        self.assertEqual(pl.knowledge_main(['stamp', self.f.dir, 'knowledge/old.md']), 0)
+        self.assertNotIn('stale', self.fm('old'))
+        self.assertFalse(self.run_(now + 10).startswith('marked'))     # fired once
+        self.assertEqual(knowstale.parse_renames('rename: "A b" → C\nrename: ab -> ab\nrename: x -> y'), [('A b', 'C')])
+        # R4273: an old label that holds a → itself: the ASCII -> is the separator
+        self.assertEqual(knowstale.parse_renames('rename: Quote → new task -> Quote'), [('Quote → new task', 'Quote')])
+        self.assertEqual(knowstale.parse_renames('rename: no arrow here'), [])
+
+    def test_no_knowledge_dir_reports_nothing(self):
+        os.rmdir(self.kd)
+        _, view, _ = self.f.run(T0)
+        self.assertNotIn('knowledge', view['plan_upkeep'])
+
+
+class KnowledgeCondenseTests(Base):
+    """R6643: while idle, reconcile posts one small knowledge-condense card per topic (3+ live entries on one
+    code file), at most knowledge_condense_per_day a day, knowledge_condense_cooldown apart, never two open."""
+    setUp = KnowledgeStaleTests.setUp
+    entry = KnowledgeStaleTests.entry
+
+    def cards(self):
+        return [i for i in self.f.board.fold().values() if i.get('type') == 'knowledge-condense']
+
+    def up(self, t, **pol):
+        pol.setdefault('plan_knowledge_every', 0)
+        _, view, _ = self.f.run(t, **pol)
+        return view['plan_upkeep'].get('condense')
+
+    def test_topic_card_gates_and_cooldowns(self):
+        from brickyard.control.knowcondense import CONDENSE_PART
+        for i in range(CONDENSE_PART + 1):
+            self.entry(f'a{i}', anchor=f'code:src/a.py#f{i}', as_of=self.base)
+        for i in range(3):
+            self.entry(f'b{i}', anchor='code:src/b.py', as_of=self.base)
+        self.entry('c0', anchor='code:src/c.py', as_of=self.base)      # 1 entry: no topic
+        self.entry('u0', anchor='user:likes', expires='never')          # not code: no topic
+        self.assertEqual(self.up(T0, knowledge_condense=0), None)
+        self.assertEqual(self.cards(), [])
+        b = self.f.at(T0)
+        busy = _id(b.post('request', 'scripts', 'user', 'user work'))  # ready backlog: no condense
+        self.assertEqual(self.up(T0 + 1), 'busy')
+        b.claim(busy, 'scripts', 'w-1')
+        b.done(busy, 'w-1', 'ok')
+        self.assertEqual(self.up(T0 + 2), 'posted src/a.py')            # biggest topic first, capped
+        cs = self.cards()
+        self.assertEqual(len(cs), 1)
+        self.assertEqual(cs[0]['title'], f'knowledge: condense {CONDENSE_PART} entries on src/a.py')
+        self.assertEqual(cs[0]['body'].count('- knowledge/a'), CONDENSE_PART)
+        self.assertIn('context collapse', cs[0]['body'])
+        self.assertIn('condensed: merged', cs[0]['body'])
+        self.assertEqual(self.up(T0 + 3), 'open')
+        self.f.at(T0 + 4).claim(cs[0]['id'], 'scripts', 'w-2')
+        self.f.at(T0 + 5).done(cs[0]['id'], 'w-2', 'condensed: merged 0, deleted 0, archived 0, moved 0, kept 8')
+        self.assertEqual(self.up(T0 + 6), 'cooldown')
+        self.assertEqual(self.up(T0 + 7300), 'posted src/b.py')         # a.py waits TOPIC_COOLDOWN
+        c = [x for x in self.cards() if x['state'] == 'open'][0]
+        self.assertIn('- knowledge/b0.md', c['body'])
+        self.assertEqual(self.up(T0 + 7301), 'open')
+        self.f.at(T0 + 7302).claim(c['id'], 'scripts', 'w-3')
+        self.f.at(T0 + 7303).done(c['id'], 'w-3', 'ok')
+        self.assertEqual(self.up(T0 + 7300 * 3), 'none')               # c.py too small, a.py and b.py cooling down
+        self.assertEqual(len(self.cards()), 2)
+
+    def test_day_cap(self):
+        from brickyard.control.knowcondense import gate
+        view = {'items': {}, 'workloads': [{'name': 'w', 'ready': [], 'claimed': [], 'max': 2}]}
+        pol = {'knowledge_condense_cooldown': 0, 'knowledge_condense_per_day': 2}
+        self.assertIsNone(gate(view, pol, T0, {'posted': [T0 - 10]}, 'w'))
+        self.assertEqual(gate(view, pol, T0, {'posted': [T0 - 10, T0 - 20]}, 'w'), 'day-cap')
+        self.assertIsNone(gate(view, pol, T0, {'posted': [T0 - 90000, T0 - 20]}, 'w'))
+        view['workloads'][0]['claimed'] = [1, 2]
+        self.assertEqual(gate(view, pol, T0, {}, 'w'), 'busy')
+
+
+class CodifyRemovedTests(Base):
+    """R2937: the codify review (R2299) is gone: a type AI-handled many times posts no card, and the old policy
+    keys plan_codify / codify_after / codify_cooldown are ignored, not an error."""
+
+    def test_no_card_and_old_keys_ignored(self):
+        for k in range(4):
+            b = self.f.at(T0 + k)
+            i = _id(b.post('request', 'scripts', 'user', f'route {k}', type='route-table'))
+            b.claim(i, 'scripts', 'w-x')
+            b.done(i, 'w-x', 'ok')
+        _, view, _ = self.f.run(T0 + 10, plan_codify=1, codify_after=1, codify_cooldown='1d')
+        self.assertNotIn('codify', view.get('plan_upkeep', {}))
+        self.assertNotIn('codify_after', view['policy'])
+        self.assertEqual([i for i in self.f.board.fold().values() if i.get('type') == 'codify-review'], [])
+        self.assertNotIn('ai_by_type', view)   # R3026: the per-type count is gone too
+
+
+class RuntimeDefaultTests(unittest.TestCase):
+    def test_base_runtime_has_none(self):
+        from brickyard.runtime import Runtime
+        self.assertIsNone(Runtime().plan_archive_cmd())
+
+
+if __name__ == '__main__':
+    unittest.main()

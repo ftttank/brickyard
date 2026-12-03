@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>brickyard console</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span class="logo">ab</span> <span id="family">…</span></div>
+  <div id="hstat" class="hstat"></div>
+  <div class="hbtns">
+    <details id="manual-menu" class="msel manualmenu">
+      <summary title="Playbooks of this plan (Reflect, Wiki, ...): pick one to open its page">Playbooks</summary>
+      <div class="msel-menu" role="menu" aria-label="Playbooks"></div>
+    </details>
+    <button id="btn-settings" class="ghost" title="Settings">⚙</button>
+    <button id="btn-theme" class="ghost" title="Light / dark / system">◐</button>
+  </div>
+</header>
+
+<main class="cols">
+  <section class="col" id="col-tasks" aria-label="Tasks">
+    <div class="colhead">
+      <h2>Tasks</h2>
+      <div class="colctl">
+        <details id="task-filter" class="msel">
+          <summary aria-label="Which tasks"></summary>
+          <div class="msel-menu" role="group" aria-label="Which tasks (pick several)"></div>
+        </details>
+        <button id="btn-new" class="primary">+ New task</button>
+      </div>
+    </div>
+    <div class="colbody">
+      <div id="composers"></div>
+      <div id="tasks"></div>
+    </div>
+  </section>
+
+  <section class="col" id="col-wait" aria-label="Waiting on you">
+    <div class="colhead"><h2>Waiting on you <span id="wait-count" class="pill"></span></h2></div>
+    <div class="colbody"><div id="waiting"></div></div>
+  </section>
+
+  <section class="col" id="col-sess" aria-label="Sessions and processes">
+    <div class="colhead"><h2>Sessions &amp; processes</h2></div>
+    <div class="colbody"><div id="sessions"></div></div>
+  </section>
+</main>
+
+<aside id="attach" class="drawer" hidden aria-label="Attach">
+  <div class="drawerhead">
+    <h2>Attach</h2>
+    <select id="attach-inst" aria-label="Instance"></select>
+    <button id="attach-close" class="ghost" title="Close">✕</button>
+  </div>
+  <div id="attach-meta" class="muted small"></div>
+  <div id="attach-log" class="chat"></div>
+  <form id="attach-form" class="chatform">
+    <textarea id="attach-text" rows="3" placeholder="One more turn for this instance… (Enter sends, Shift+Enter new line)"></textarea>
+    <div class="row">
+      <span id="attach-note" class="muted small"></span>
+      <button type="submit" class="primary" id="attach-send">Send turn</button>
+    </div>
+  </form>
+</aside>
+
+<aside id="skill" class="drawer" hidden aria-label="Playbook">
+  <div class="drawerhead">
+    <h2 id="skill-title">Skill</h2>
+    <span class="grow"></span>
+    <button id="skill-act" class="small primary" hidden></button>
+    <button id="skill-close" class="ghost" title="Close">✕</button>
+  </div>
+  <div id="skill-meta" class="muted small"></div>
+  <textarea id="skill-input" rows="2" hidden></textarea>
+  <div id="skill-body" class="wikidoc"></div>
+</aside>
+
+<aside id="card" class="drawer" hidden aria-label="Card">
+  <div class="drawerhead">
+    <button id="card-back" class="ghost" title="Back" hidden>←</button>
+    <h2 id="card-title">Card</h2>
+    <span class="grow"></span>
+    <button id="card-close" class="ghost" title="Close">✕</button>
+  </div>
+  <div id="card-body" class="chat carddoc"></div>
+</aside>
+
+<aside id="settings" class="drawer" hidden aria-label="Settings">
+  <div class="drawerhead">
+    <h2>Settings</h2>
+    <span class="grow"></span>
+    <button id="settings-close" class="ghost" title="Close">✕</button>
+  </div>
+  <div id="settings-meta" class="muted small"></div>
+  <div id="settings-body" class="setdoc"></div>
+</aside>
+
+<template id="tpl-composer">
+  <div class="card composer">
+    <textarea rows="3" placeholder="Describe the task. Start with @workload to pick one, #type to tag it. (Enter submits, Shift+Enter new line)"></textarea>
+    <div class="imgchips" hidden></div>
+    <input type="file" class="imgfile" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden>
+    <div class="row">
+      <button class="ghost addimg" type="button" title="Attach images (or paste / drop them here)">📎 Image</button>
+      <select class="model" aria-label="Model" title="Model for this task" hidden></select>
+      <select class="effort" aria-label="Effort" title="Reasoning effort for this task (only the levels the model takes)" hidden></select>
+      <select class="modify small" aria-label="Changes" title="Default: no changes; the task may ask you for permission. Discuss only: it only talks it over with you and changes nothing, asks for no permission. Allow changes: it may change the code repos."><option value="">Default</option><option value="discuss">Discuss only</option><option value="allow">Allow changes</option></select>
+      <span class="grow"></span>
+      <button class="ghost close" type="button">Discard</button>
+      <button class="primary submit" type="button">Submit</button>
+    </div>
+  </div>
+</template>
+
+<dialog id="fam-dlg" aria-label="New plan family">
+  <form id="fam-form" class="famform">
+    <h2>New plan family</h2>
+    <label class="small">Name (also its folder and workload name)
+      <input type="text" id="fam-name" maxlength="64" placeholder="my-project" autocomplete="off" required>
+    </label>
+    <label class="small">Goal (short: what done looks like)
+      <textarea id="fam-goal" rows="4" placeholder="One paragraph. You can leave it empty and fill it in later."></textarea>
+    </label>
+    <div class="row">
+      <span class="grow"></span>
+      <button type="button" class="ghost" id="fam-cancel">Cancel</button>
+      <button type="submit" class="primary">Create</button>
+    </div>
+  </form>
+</dialog>
+
+<div id="toast" role="status" aria-live="polite"></div>
+<script src="/idiomorph.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>

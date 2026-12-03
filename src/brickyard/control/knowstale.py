@@ -1,0 +1,828 @@
+"""Knowledge staleness by reconcile (R2132-2 / R2155, the user's pick in R2137).
+
+A knowledge entry (`<family>/knowledge/<slug>.md`, R1351) names the object it is about in `anchor:` and, optionally,
+more paths in `watch:`, an `expires:` date and an `until: R<id>`; `as_of:` is where it was last checked
+(`ab plan knowledge stamp`, R2154). Every plan_knowledge_every seconds reconcile checks each entry:
+
+stale when
+    - the anchor's repo has commits on the anchor or watch paths since as_of (`git log <as_of>..HEAD -- <paths>`;
+      for paths in another mapped repo, or a date as_of, `--since` that time). A commit whose subject cites an R id
+      of the entry's own `evidence:`/`title:` does not count: that is the change the entry was written about.
+      R1488, which commits count: the anchor by its file, or for `path#symbol` only when that symbol's text changed
+      (codemap.symbol_block on both sides of the commit; a symbol found on neither side ages by its file); a watch
+      `path#symbol` the same way; a plain watch path only in a commit that also touches the anchor's file (big shared
+      files like core.py / app.js move for unrelated reasons), unless the anchor is no code in a mapped repo.
+      A code mark that no longer counts under this rule is removed again (committed, 'cleared N').
+    - `expires:` is a date before today.
+    - `until: R<id>` names a board item that is done.
+  The entry gets `stale: "<why, commit, date>"` and `stale_since: <date>` in its front matter, committed to the plan
+  repo (`git commit -- knowledge/<file>`; a failed commit is retried on the next checks). Git runs have a timeout,
+  and the git result is cached per entry until as_of or the paths change. A new HEAD (R3342/R3501): one
+  `git log old..new` per repo per check says which files moved; an entry none of whose counting paths moved keeps
+  its reason; one with no reason yet looks only at old..new, never as_of..HEAD again, read from that one shared
+  log (R3634); a reason stays. A file version's symbol index (one git show + one parse) and symbol moves are
+  memoized across entries and checks (_blocks / _symbol_moved), commit times too (_since).
+  check(secs=) reports its parts (heads / entries / commit / pairs) for the daemon's slow-tick line (R3634).
+
+not valid knowledge
+    knowledge.names() leaves stale entries out, so a 'knowledge: <x>' line naming one does not count, and the plan
+    lint warns about them. `ab plan knowledge stamp <plan> knowledge/<file>` (new as_of) clears the mark.
+
+review
+    One `type: knowledge-review` request to the family's workload lists every stale entry with its reason: per
+    entry still right -> stamp; wrong -> rewrite, then stamp; obsolete -> `git rm`; a stable rule may move into
+    code/tests/docs first (R2128 option B). More than REVIEW_PART entries go out as several cards of at most that
+    many (R6536), so idle workers review them in parallel. No new review while any is open; none within
+    knowledge_review_cooldown of the last one closing.
+
+cross-check (R1491)
+    Entries anchored on user:/env:/tool: never go stale by a commit, so a later decision in a code-anchored entry
+    can contradict them unseen (R1476). knowhints.cross_pairs pairs each with the code-anchored entries on its
+    topic; pairings not yet listed in a posted review (new_pairs; keyed by both entries' text hashes) go into the
+    review request too, and are enough by themselves to post one. Scoring all entries costs ~3 s (116 entries), so
+    the pair keys are kept in state under a stat fingerprint of knowledge/ (pair_keys): scored again only when an
+    entry file changed, and the pairs themselves only when a review is really posted (R3634).
+
+unused (R6642)
+    When a review is really posted, knowaudit.usage reads the instances' transcripts of the last UNUSED_DAYS days
+    (cached per transcript in <plan>/_runtime/knowledge-usage.json, at most UNUSED_BUDGET seconds of parsing per
+    review; candidates only once all are read). An entry the brief or file hook listed on >= UNUSED_MIN_ITEMS items
+    and no instance opened or edited (review and Reflect instances left out) is an archive candidate: its stale row
+    is marked, and up to REVIEW_PART such entries that are not stale go into the first part as a section of their
+    own (once per UNUSED_DAYS each, state unused_seen). Every review also asks whether each entry is worth keeping;
+    the archive step is a `git mv` into knowledge/archive/ (R6638), undone by moving it back.
+
+renames (R4115)
+    A note in any family may name an brickyard console label, command or option ("Repos to read"); its anchor is
+    often env:/user:, and brickyard is not a code repo of that family, so no commit check ever reaches it. A commit
+    of brickyard that renames such a name says so in its message, one line per name: `rename: <old> -> <new>`.
+    Each check reads those lines from the engine repo's commits of the last RENAME_DAYS (one git log per engine
+    HEAD, memoized) and marks stale every entry of the family whose text still has the old name (whole words,
+    case kept) and not the new one. Each (entry, commit, old name) fires once (state renames_seen), so a re-stamped
+    entry that keeps the old name on purpose ("formerly ...") is not marked again.
+
+delete
+    An entry stale for knowledge_stale_delete (default 7 days) and still not reviewed is `git rm`ed and committed
+    (the message says why; `git log -- knowledge/<file>` brings it back). An untracked file is never deleted.
+"""
+import hashlib
+import os
+import re
+import subprocess
+import time
+from datetime import datetime
+
+from .. import knowledge as kn
+from ..board import Board
+
+REVIEW_TYPE = 'knowledge-review'
+GIT_TIMEOUT = 20
+REASON_MAX = 160
+RULE_VERSION = 2        # part of the cache key: a cached reason from an older rule is recomputed (R1488)
+_SHA_RE = re.compile(r'^[0-9a-f]{7,40}$')
+_RID_RE = re.compile(r'\bR\d+\b')
+_CODE_MARK_RE = re.compile(r'^\d+ commit\(s\) on ')     # a stale: written by code_reason (not expires/until)
+
+
+def _git(args, cwd):
+    try:
+        r = subprocess.run(['git', '-C', cwd] + args, capture_output=True, text=True, encoding='utf-8',
+                           errors='replace', timeout=GIT_TIMEOUT, stdin=subprocess.DEVNULL,
+                           creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        return r.returncode, (r.stdout or '') + (r.stderr or '' if r.returncode else '')
+    except (OSError, subprocess.SubprocessError) as e:
+        return 1, str(e)
+
+
+def _day(now):
+    return datetime.fromtimestamp(now).strftime('%Y-%m-%d')
+
+
+def _split(value):
+    """'brickyard:src\\x/' -> ('brickyard', 'src/x'); case kept (git pathspecs), no leading './' or trailing '/'.
+    R442: a `#symbol` (or `:symbol`) fragment is dropped: git only knows the file."""
+    v = (value or '').strip().replace('\\', '/')
+    kind, sep, rest = v.partition(':')
+    if not sep:
+        return '', ''
+    rest = re.sub(r'/+', '/', kn.strip_fragment(rest.strip()))
+    while rest.startswith('./'):
+        rest = rest[2:]
+    return kind.strip().casefold(), rest.strip('/')
+
+
+def _str(fm, k):
+    v = fm.get(k)
+    return v.strip() if isinstance(v, str) else ''
+
+
+def _code_paths(fm, repo_map):
+    """-> {repo kind: [paths]} of the anchor and watch values that point into a mapped repo."""
+    out = {}
+    for v in [_str(fm, 'anchor')] + kn.as_list(fm.get('watch')):
+        kind, path = _split(v)
+        if kind in repo_map:
+            out.setdefault(kind, [])
+            if path not in out[kind]:
+                out[kind].append(path)
+    return out
+
+
+def _since(fm, repo_map):
+    """-> (anchor kind, as_of sha or '', ISO time of as_of or '')."""
+    as_of = _str(fm, 'as_of')
+    akind, _ = _split(_str(fm, 'anchor'))
+    if kn._DATE_RE.match(as_of):
+        return akind, '', as_of + 'T23:59:59'
+    if akind in repo_map and _SHA_RE.match(as_of):
+        k = (repo_map[akind], as_of)
+        if k not in _TIME_MEMO:
+            rc, out = _git(['show', '-s', '--format=%cI', as_of], repo_map[akind])
+            if rc != 0:
+                return akind, as_of, ''
+            _TIME_MEMO[k] = out.strip()
+        return akind, as_of, _TIME_MEMO[k]
+    return akind, '', ''
+
+
+def _fragment(value):
+    """'brickyard:src/x.py#f' -> 'f' ('' without a `#symbol` / `:symbol` fragment)."""
+    _, _, rest = (value or '').strip().partition(':')
+    return rest[len(kn.strip_fragment(rest)):].lstrip('#:').strip()
+
+
+def _under(name, path):
+    """A file git names (`name`) is the path or lies under it (a dir anchor); case-insensitive like the pathspec."""
+    n, p = name.casefold(), path.casefold()
+    return not p or n == p or n.startswith(p + '/')
+
+
+# R3501: a file at a commit and a symbol's move in a commit never change, so their git show results are kept across
+# entries and checks (several entries watch symbols of core.py; each core.py commit cost them 2 git runs apiece).
+# R3634: what is kept is the file's symbol index (codemap.symbol_blocks), not its text: the ast.parse of a big file
+# (core.py ~50ms) per entry and side was half of a full pass; now one git show + one parse per file version.
+_SHOW_MEMO = {}         # (root, rev, path) -> {symbol: text} or None (git can't show it)
+_SHOW_MAX = 96
+_SYM_MEMO = {}          # (root, sha, path, sym) -> moved
+_SYM_MAX = 20000
+_TIME_MEMO = {}         # (root, sha) -> commit time (R3634: _since ran one git show per entry per full recheck)
+
+
+def _blocks(root, rev, path):
+    k = (root, rev, path)
+    if k not in _SHOW_MEMO:
+        if len(_SHOW_MEMO) >= _SHOW_MAX:
+            _SHOW_MEMO.pop(next(iter(_SHOW_MEMO)))
+        from ..codemap import symbol_blocks
+        rc, out = _git(['show', f'{rev}:{path}'], root)
+        _SHOW_MEMO[k] = symbol_blocks(path, out) if rc == 0 else None
+    return _SHOW_MEMO[k]
+
+
+def _symbol_at(root, rev, path, sym):
+    blocks = _blocks(root, rev, path)
+    name = (sym or '').strip().split('.')[-1]
+    return blocks.get(name) if blocks is not None and name else None
+
+
+def _symbol_moved(root, sha, path, sym):
+    """R1488: did commit `sha` change symbol `sym` of `path`? Found on neither side (a bad fragment, a file the
+    symbol finder cannot read) -> True, so such an entry ages by its file as before."""
+    k = (root, sha, path, sym)
+    if k not in _SYM_MEMO:
+        if len(_SYM_MEMO) >= _SYM_MAX:
+            _SYM_MEMO.clear()
+        before, after = _symbol_at(root, sha + '^', path, sym), _symbol_at(root, sha, path, sym)
+        _SYM_MEMO[k] = before != after or before is None
+    return _SYM_MEMO[k]
+
+
+def _counts(kind, files, roles, root, sha):
+    """R1488: does a commit that touched `files` (in repo `kind`) move the entry? roles = [(kind, path, symbol,
+    is_anchor)]. The anchor counts by its file, or with `#symbol` only when that symbol's text changed; a watch path
+    with `#symbol` the same way; a plain watch path only in a commit that also touches the anchor's file (big shared
+    files move for unrelated reasons), unless the anchor is not code in a mapped repo (then watch is all there is)."""
+    anchor_code = any(a for _, _, _, a in roles)
+    anchor_touched = any(a and k == kind and any(_under(f, p) for f in files) for k, p, _, a in roles)
+    for k, p, sym, is_anchor in roles:
+        if k != kind or not any(_under(f, p) for f in files):
+            continue
+        if sym:
+            if _symbol_moved(root, sha, next(f for f in files if _under(f, p)), sym):
+                return True
+        elif is_anchor or not anchor_code or anchor_touched:
+            return True
+    return False
+
+
+def _roles(fm, repo_map):
+    """-> [(kind, path, symbol, is_anchor)] of the anchor and watch values in a mapped repo (see _counts)."""
+    roles = []
+    for i, v in enumerate([_str(fm, 'anchor')] + kn.as_list(fm.get('watch'))):
+        kind, path = _split(v)
+        if kind in repo_map:
+            roles.append((kind, path, _fragment(v), i == 0))
+    return roles
+
+
+def code_reason(fm, repo_map, heads, since_heads=None, commits=None):
+    """-> '' or why the entry's code moved since as_of (the first counted commit).
+    since_heads {kind: old HEAD} (R3501): the entry had no counted commit up to those HEADs, so only the commits
+    old..HEAD of those repos are looked at (the same counting), not as_of..HEAD again. commits (R3634, with
+    since_heads): touched_files(...).commits; the shared log of old..new is filtered by path here (_under, the same
+    case-insensitive match as the pathspec) instead of one git log per entry."""
+    paths = _code_paths(fm, repo_map)
+    if not paths or not _str(fm, 'as_of'):
+        return ''
+    akind, sha, since = ('', '', '') if since_heads is not None else _since(fm, repo_map)
+    own = set(_RID_RE.findall(_str(fm, 'evidence') + ' ' + _str(fm, 'title')))
+    roles = _roles(fm, repo_map)
+    for kind, ps in sorted(paths.items()):
+        if since_heads is not None:
+            if not since_heads.get(kind):
+                continue
+            rng = [f'{since_heads[kind]}..{heads.get(kind) or "HEAD"}']
+        elif kind == akind and sha:
+            rng = [f'{sha}..HEAD']
+        elif since:
+            rng = [f'--since={since}', 'HEAD']
+        else:
+            continue
+        shared = commits(kind, since_heads[kind], heads.get(kind)) \
+            if since_heads is not None and commits and heads.get(kind) else None
+        if shared is not None:
+            rows = [(h, fs) for h, fs in shared if any(_under(f, p) for f in fs for p in ps)]
+        else:
+            spec = [f':(icase){p}' if p else '.' for p in ps]
+            rc, out = _git(['log', '--format=\x01%h %cs %s', '--name-only'] + rng + ['--'] + spec, repo_map[kind])
+            if rc != 0:
+                continue
+            rows = _parse_log(out)
+        hits = []
+        for head, files in rows:
+            if own & set(_RID_RE.findall(head.split(' ', 2)[-1])):
+                continue
+            if _counts(kind, files, roles, repo_map[kind], head.split(' ', 1)[0]):
+                hits.append(head)
+        if hits:
+            where = ', '.join(f'{kind}:{p}' for p in ps)
+            first = hits[-1].split(' ', 2)   # the oldest one after as_of
+            subj = first[2] if len(first) > 2 else ''
+            return (f'{len(hits)} commit(s) on {where} since {_str(fm, "as_of")}: first {first[0]} {first[1] if len(first) > 1 else ""}'
+                    f' "{subj[:50]}"')[:REASON_MAX]
+    return ''
+
+
+def entry_reason(fm, repo_map, items, today, heads, cache, name, touched=None):
+    exp = _str(fm, 'expires')
+    if kn._DATE_RE.match(exp) and exp < today:
+        return f'expires {exp} passed'
+    until = _str(fm, 'until')
+    m = _RID_RE.search(until)
+    if m and (items.get(m.group(0)) or {}).get('state') == 'done':
+        return f'until {m.group(0)}: that item is done'
+    paths = _code_paths(fm, repo_map)
+    if not paths:
+        return ''
+    key = hashlib.sha1(repr((RULE_VERSION, _str(fm, 'as_of'), _str(fm, 'anchor'), kn.as_list(fm.get('watch')), _str(fm, 'evidence'),
+                             _str(fm, 'title'), sorted(paths))).encode('utf-8')).hexdigest()[:16]
+    now_heads = {k: heads.get(k) or '' for k in paths}
+    hit = cache.get(name)
+    if hit and hit.get('key') == key:
+        old = hit.get('heads') or {}
+        moved = _moved(old, now_heads, _roles(fm, repo_map), touched)
+        if moved is not None:
+            reason = hit.get('reason') or ''
+            if moved and not reason:      # R3501: only the new commits, not as_of..HEAD again
+                reason = code_reason(fm, repo_map, heads, {k: old[k] for k in moved},
+                                     getattr(touched, 'commits', None))
+            hit.update(heads=now_heads, reason=reason)
+            return reason
+    reason = code_reason(fm, repo_map, heads)
+    cache[name] = {'key': key, 'heads': now_heads, 'reason': reason}
+    return reason
+
+
+def _moved(old, new, roles, touched):
+    """R3342/R3501: -> the repos whose commits since the cached HEAD may count for the entry ([] = the cached
+    reason stands), or None (recompute from as_of: no cached HEAD, or git can't tell). One `git log old..new` per repo
+    per check (touched) decides, by the _counts rule over the whole range: an anchor or `#symbol` path touched, or
+    a plain watch path touched together with the anchor's file (or with no code anchor). A plain watch on core.py /
+    app.js alone no longer sends the entry to git (it moved for nearly every merge)."""
+    out = []
+    anchor_code = any(a for _, _, _, a in roles)
+    for k in sorted({r[0] for r in roles}):
+        if old.get(k) == new.get(k):
+            continue
+        files = touched(k, old.get(k), new.get(k)) if touched and old.get(k) and new.get(k) else None
+        if files is None:
+            return None
+        hit = [(sym, a) for kk, p, sym, a in roles if kk == k and any(_under(f, p) for f in files)]
+        anchor_touched = any(a for _, a in hit)
+        if any(sym or a or not anchor_code or anchor_touched for sym, a in hit):
+            out.append(k)
+    return out
+
+
+def touched_files(repo_map):
+    """-> touched(kind, old, new): the files commits old..new changed in that repo (None when git can't tell),
+    one `git log` per (repo, old, new) however many entries ask. touched.commits(kind, old, new) -> that same log
+    as [(head 'sha date subject', [files])], newest first (R3634: code_reason reads it instead of one
+    `git log old..new -- <paths>` per entry)."""
+    memo = {}
+
+    def commits(kind, old, new):
+        if (kind, old, new) not in memo:
+            rc, out = _git(['log', '--format=\x01%h %cs %s', '--name-only', f'{old}..{new}'], repo_map[kind])
+            memo[kind, old, new] = _parse_log(out) if rc == 0 else None
+        return memo[kind, old, new]
+
+    def touched(kind, old, new):
+        cs = commits(kind, old, new)
+        return None if cs is None else {f for _, files in cs for f in files}
+    touched.commits = commits
+    return touched
+
+
+RENAME_DAYS = 120
+_RENAME_LINE_RE = re.compile(r'^\s*[-*]?\s*rename:\s*(.+?)\s*$', re.I | re.M)
+_RENAME_MEMO = {}       # (root, HEAD, day) -> [(sha, date, old, new)]
+
+
+def engine_root():
+    """The brickyard checkout this code runs from (the repo whose renames every family hears of), or ''."""
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+    return root if os.path.exists(os.path.join(root, '.git')) else ''
+
+
+def _unquote(s):
+    s = s.strip()
+    while len(s) > 1 and s[0] == s[-1] and s[0] in '"\'`':
+        s = s[1:-1].strip()
+    return s
+
+
+def parse_renames(message):
+    """'rename: Repos to read -> Reference (read only)' lines of a commit message -> [(old, new)]."""
+    out = []
+    for m in _RENAME_LINE_RE.finditer(message or ''):
+        # The ASCII `->` is the separator the commit rule asks for; a `→` is one only when there is no `->`,
+        # since an old label can itself hold a `→` (R4273: "rename: Quote → new task -> Quote" was read as
+        # old "Quote", new "new task -> Quote", and marked every note naming Quote stale).
+        sep = '->' if '->' in m.group(1) else '→'
+        if sep not in m.group(1):
+            continue
+        old, new = (_unquote(x) for x in m.group(1).split(sep, 1))
+        if len(old) >= 3 and old != new and (old, new) not in out:
+            out.append((old, new))
+    return out
+
+
+def renames(root, now):
+    """R4115 -> [(short sha, date, old, new)] from the rename lines of root's commits in the last RENAME_DAYS,
+    newest first; one git log per (HEAD, day)."""
+    if not root:
+        return []
+    rc, head = _git(['rev-parse', 'HEAD'], root)
+    if rc != 0:
+        return []
+    k = (root, head.strip(), _day(now))
+    if k not in _RENAME_MEMO:
+        if len(_RENAME_MEMO) > 8:
+            _RENAME_MEMO.clear()
+        since = datetime.fromtimestamp(now - RENAME_DAYS * 86400).strftime('%Y-%m-%d')
+        rc, out = _git(['log', f'--since={since}', '-i', '--grep=^[-* ]*rename:', '--format=\x01%h %cs%n%B', 'HEAD'],
+                       root)
+        rows = []
+        for block in (out.split('\x01')[1:] if rc == 0 else []):
+            head_line, _, body = block.partition('\n')
+            sha, _, date = head_line.strip().partition(' ')
+            rows += [(sha, date, old, new) for old, new in parse_renames(body)]
+        _RENAME_MEMO[k] = rows
+    return _RENAME_MEMO[k]
+
+
+def _word_re(name):
+    return re.compile(r'(?<!\w)' + re.escape(name) + r'(?!\w)')
+
+
+def rename_reason(text, rows, seen, name):
+    """R4115 -> ('' or why, the seen keys it fires) for an entry whose text still uses a renamed name."""
+    for sha, date, old, new in rows:
+        key = f'{name}|{sha}|{old}'
+        if key in seen or not _word_re(old).search(text) or new in text:
+            continue
+        return (f'renamed in brickyard {sha} {date}: "{old}" is now "{new}"')[:REASON_MAX], key
+    return '', ''
+
+
+def _parse_log(out):
+    """`git log --format=\\x01%h %cs %s --name-only` -> [(head, [files])]."""
+    rows = []
+    for block in out.split('\x01')[1:]:
+        head, _, rest = block.partition('\n')
+        rows.append((head.strip(), [f.strip() for f in rest.splitlines() if f.strip()]))
+    return rows
+
+
+def _commit(family, rel, msg):
+    rc, out = _git(['commit', '-q', '-m', msg, '--', rel], family)
+    return rc == 0 or 'nothing to commit' in out or 'no changes added' in out
+
+
+def _tracked(family, rel):
+    rc, out = _git(['ls-files', '--error-unmatch', '--', rel], family)
+    return rc == 0
+
+
+def check(family, name, board_root, view, policy, now, state, wl_for=None, secs=None):
+    """One staleness pass. -> short status ('wait', 'ok', 'marked 2, deleted 1, review posted' ...).
+    secs (R3634): gets 'knowledge.<part>' seconds (heads, entries = reading + per-entry git, commit = pending /
+    unmark commits, pairs = cross-check + review) for the daemon's slow-tick line."""
+    from ..plan import front_matter, set_front_matter, drop_front_matter, _entries
+    kd = kn.knowledge_dir(family)
+    if not kd:
+        return None
+    st = state.setdefault('knowledge', {})
+    every = float(policy.get('plan_knowledge_every') or 0)
+    if st.get('t') and now - st['t'] < every:
+        return 'wait'
+    st['t'] = now
+    t0 = [time.monotonic()]
+
+    def lap(part):
+        t = time.monotonic()
+        if secs is not None:
+            secs['knowledge.' + part] = secs.get('knowledge.' + part, 0.0) + t - t0[0]
+        t0[0] = t
+    today = _day(now)
+    repo_map = kn.repos(family)
+    heads = {}
+    for k, root in repo_map.items():
+        rc, out = _git(['rev-parse', 'HEAD'], root)
+        heads[k] = out.strip() if rc == 0 else ''
+    lap('heads')
+    cache = st.setdefault('cache', {})
+    touched = touched_files(repo_map)
+    pending = st.setdefault('pending', {})
+    unmark = st.setdefault('unmark', {})
+    marked, deleted, stale, cleared = [], [], [], []
+    live = set()
+    rename_rows = renames(engine_root(), now)     # R4115
+    renames_seen = set(st.get('renames_seen') or ())
+    for n, fm in _entries(kd):
+        live.add(n)
+        rel = f'{kn.KNOWLEDGE_DIR}/{n}'
+        if _CODE_MARK_RE.match(_str(fm, 'stale')) and not entry_reason(fm, repo_map, view['items'], today, heads,
+                                                                         cache, n, touched):
+            # R1488: marked for a commit that no longer counts (the rule was file-level then; or the symbol is back)
+            p = os.path.join(kd, n)
+            try:
+                with open(p, encoding='utf-8', newline='') as fh:
+                    text = fh.read()
+                with open(p, 'w', encoding='utf-8', newline='') as fh:
+                    fh.write(drop_front_matter(text, 'stale', 'stale_since'))
+            except OSError:
+                continue
+            cleared.append(n)
+            unmark[n] = 0
+            pending.pop(n, None)
+            continue
+        if _str(fm, 'stale'):
+            since = _str(fm, 'stale_since')
+            age = (datetime.strptime(today, '%Y-%m-%d') - datetime.strptime(since, '%Y-%m-%d')).days \
+                if kn._DATE_RE.match(since) else 0
+            limit = float(policy.get('knowledge_stale_delete') or 0) / 86400
+            if limit and age >= limit and _tracked(family, rel):
+                rc, out = _git(['rm', '-q', '--', rel], family)
+                if rc == 0 and _commit(family, rel, f'reconcile: delete {rel}: stale since {since}, not reviewed in '
+                                                    f'{int(limit)} days (R2155): {_str(fm, "stale")[:100]}'):
+                    deleted.append(n)
+                    pending.pop(n, None)
+                    continue
+            stale.append((n, fm))
+            continue
+        reason = entry_reason(fm, repo_map, view['items'], today, heads, cache, n, touched)
+        p = os.path.join(kd, n)
+        text = None
+        if not reason and rename_rows:
+            try:
+                with open(p, encoding='utf-8', newline='') as fh:
+                    text = fh.read()
+            except OSError:
+                continue
+            reason, key = rename_reason(text, rename_rows, renames_seen, n)
+            if key:
+                renames_seen.add(key)
+        if not reason:
+            continue
+        try:
+            if text is None:
+                with open(p, encoding='utf-8', newline='') as fh:
+                    text = fh.read()
+            new = set_front_matter(set_front_matter(text, 'stale', reason), 'stale_since', today)
+            with open(p, 'w', encoding='utf-8', newline='') as fh:
+                fh.write(new)
+        except OSError:
+            continue
+        marked.append(n)
+        pending[n] = 0
+        stale.append((n, front_matter(new) or fm))
+    lap('entries')
+    for n in list(pending):     # commit the marks; a failed commit (index.lock, hook) is retried next check
+        rel = f'{kn.KNOWLEDGE_DIR}/{n}'
+        if n not in live or _commit(family, rel, f'reconcile: {rel} is stale (R2155)') or pending[n] >= 4:
+            pending.pop(n)
+        else:
+            pending[n] += 1
+    for n in list(unmark):
+        rel = f'{kn.KNOWLEDGE_DIR}/{n}'
+        if n not in live or _commit(family, rel, f'reconcile: {rel} is no longer stale: no counted commit since its '
+                                                 'as_of (symbol-level check, R1488)') or unmark[n] >= 4:
+            unmark.pop(n)
+        else:
+            unmark[n] += 1
+    for n in [c for c in cache if c not in live]:
+        cache.pop(n)
+    if renames_seen or 'renames_seen' in st:
+        st['renames_seen'] = sorted(k for k in renames_seen if k.split('|', 1)[0] in live)
+    lap('commit')
+    out = [f'marked {len(marked)}'] if marked else []
+    if cleared:
+        out.append(f'cleared {len(cleared)}')
+    if deleted:
+        out.append(f'deleted {len(deleted)}')
+    # R4043: no pair keys while no review can be posted. The fingerprint memo alone missed on most checks: workers
+    # edit some knowledge/ file about every 5 minutes, so cross_pairs (~4 s) still ran on nearly every check.
+    gate = review_gate(view, policy, now)
+    if gate:
+        if stale:
+            out.append(f'review {gate}')
+        lap('pairs')
+        return ', '.join(out) or 'ok'
+    keys = pair_keys(family, st, entries_fingerprint(kd))
+    has_new = bool(keys - set(st.get('pairs_seen') or ()))
+    if stale or has_new:
+        got = {}
+
+        def pairs():     # scored only when a review is really posted (not while one is open or cooling down)
+            got['pairs'], got['keys'] = new_pairs(family, st, entries_fingerprint(kd)) if has_new else ([], keys)
+            return got['pairs']
+
+        def use():       # R6642: the transcripts too are read only when a review is really posted
+            c = unused(family, view, now)
+            got['extra'] = unused_extra(c, stale, st, now)
+            return c, got['extra']
+        r = request_review(family, name, board_root, view, policy, now, stale, wl_for, pairs, use)
+        if r == 'posted':
+            st['pairs_seen'] = sorted(got.get('keys', keys))
+            seen = {n: t for n, t in (st.get('unused_seen') or {}).items()
+                    if n in live and now - float(t or 0) < UNUSED_DAYS * 86400}
+            seen.update({n: now for n, _ in got.get('extra', ())})
+            st['unused_seen'] = seen
+        out.append(f'review {r}')
+    lap('pairs')
+    return ', '.join(out) or 'ok'
+
+
+def _pair_key(e, c):
+    return f'{e["name"]}@{e["sig"]}|{c["name"]}@{c["sig"]}'
+
+
+def entries_fingerprint(kd):
+    """R3634: a hash of the knowledge/ files' names, sizes and mtimes (os.stat only; changes when any entry does)."""
+    h = hashlib.sha1()
+    for p in kn.entry_files(kd):
+        try:
+            s = os.stat(p)
+        except OSError:
+            continue
+        h.update(f'{os.path.basename(p)}|{s.st_size}|{s.st_mtime_ns}\n'.encode('utf-8'))
+    return h.hexdigest()[:16]
+
+
+def new_pairs(family, st, fp=None):
+    """R1491 -> ([(user/env/tool entry, [(code entry, score, shared)])] not yet put in a review, every current
+    pair key). A pair is new until a review listing it is posted; a rewrite of either entry makes it new again
+    (the key carries both texts' hashes). Seen keys live in the daemon state (state['knowledge']['pairs_seen']).
+    fp (entries_fingerprint): the keys of the last run are kept in state['knowledge']['pairs_memo'] under it, for
+    pair_keys (R3634: cross_pairs scores every entry against every other, ~3 s per check)."""
+    from .. import knowhints as kh
+    try:
+        rows = kh.cross_pairs(family)
+    except Exception:     # a broken entry must not stop the staleness pass
+        return [], set()
+    seen = set(st.get('pairs_seen') or ())
+    keys, out = set(), []
+    for e, hits in rows:
+        keys.update(_pair_key(e, c) for c, _, _ in hits)
+        fresh = [h for h in hits if _pair_key(e, h[0]) not in seen]
+        if fresh:
+            out.append((e, fresh))
+    if fp:
+        st['pairs_memo'] = {'fp': fp, 'keys': sorted(keys)}
+    return out, keys
+
+
+def pair_keys(family, st, fp):
+    """R3634 -> every current pair key, from state when no entry changed since the last cross_pairs run (fp), else
+    by running it (new_pairs). Whether a review has new pairings is then `keys - pairs_seen`, without scoring."""
+    memo = st.get('pairs_memo') or {}
+    if fp and memo.get('fp') == fp:
+        return set(memo.get('keys') or ())
+    return new_pairs(family, st, fp)[1]
+
+
+def pairs_section(family, pairs):
+    """R1491: the cross-check part of the review: user:/env:/tool: entries next to same-topic code entries."""
+    fam = family.replace('\\', '/')
+    rows = []
+    for e, hits in pairs:
+        rows.append(f'- knowledge/{e["name"]} ({e["title"][:80]})')
+        rows += [f'    vs knowledge/{c["name"]} ({c["title"][:80]}; shared: {" ".join(shared[:5])})'
+                 for c, _, shared in hits]
+    return ('Cross-check (R1491): entries anchored on user:/env:/tool: are never marked stale by a commit, so a '
+            'later decision written in a code-anchored entry can contradict them unseen. Each is listed with the '
+            'code-anchored entries on the same topic (word overlap, new pairings only; `ab plan knowledge pairs '
+            f'"{fam}"` lists all):\n' + '\n'.join(rows) + '\n'
+            'For each pair read both: they agree or are about different things -> nothing to change; they '
+            'contradict -> the newer decision holds unless the user said otherwise: delete the outdated entry '
+            '(`git rm`) or merge what still holds into one entry; a code-anchored entry contradicting the user\'s '
+            'own words -> fix that one (or ask the user when unclear). In the result name every pair: agree / '
+            'unrelated / deleted / merged, with the reason.')
+
+
+# R6642 (R6629 option B): an entry the briefs and the file hook keep listing but no instance opens costs listing
+# room and review work for nothing (Xiong et al. 2505.16067: dropping memories retrieved but never helpful worked
+# best). Such entries are flagged in the review as archive candidates; archiving is a git mv, so a wrong call is
+# undone by moving the file back.
+UNUSED_DAYS = 30          # window of instance transcripts looked at
+UNUSED_MIN_ITEMS = 3      # listed on at least this many items (one listing proves little)
+UNUSED_BUDGET = 8.0       # seconds of transcript parsing per review; the rest waits for the next review (cached)
+SKIP_TITLES = ('Reflect:',)   # instances that open entries to review them, not to use them (also REVIEW_TYPE)
+
+
+def entry_use(family, view, now, days=UNUSED_DAYS, tdir=None, budget=UNUSED_BUDGET):
+    """R6642 -> {entry name now in knowledge/: (items the start brief or file hook listed it on, items an instance
+    opened or edited it on)} over the last `days` days; instances on knowledge-review or Reflect items left out
+    (they read entries to check them). None when not every transcript of the window is read yet
+    (knowaudit.usage within budget) or none can be found."""
+    from .. import knowaudit as ka
+    kd = kn.knowledge_dir(family)
+    if not kd:
+        return None
+    try:
+        recs, complete = ka.usage(family, now, days, tdir=tdir, budget=budget)
+    except Exception:          # the audit must not stop the staleness pass
+        return None
+    if not complete:
+        return None
+    listed, used = {}, {}
+    for r in recs:
+        it = view['items'].get(r.get('item') or '') or {}
+        if it.get('type') == REVIEW_TYPE or (it.get('title') or '').startswith(SKIP_TITLES):
+            continue
+        key = r.get('item') or r['file']
+        for n in r.get('used') or ():
+            used.setdefault(n, set()).add(key)
+        for n in r.get('listed') or ():
+            listed.setdefault(n, set()).add(key)
+    live = {os.path.basename(p) for p in kn.entry_files(kd)}
+    return {n: (len(listed.get(n, ())), len(used.get(n, ()))) for n in live}
+
+
+def unused(family, view, now, days=UNUSED_DAYS, tdir=None, budget=UNUSED_BUDGET):
+    """R6642 -> {entry name: items it was listed on} for the entries listed on >= UNUSED_MIN_ITEMS items and
+    opened or edited on none (entry_use), or None as entry_use."""
+    use = entry_use(family, view, now, days, tdir, budget)
+    if use is None:
+        return None
+    return {n: k for n, (k, u) in use.items() if not u and k >= UNUSED_MIN_ITEMS}
+
+
+def unused_extra(cands, stale, st, now, days=UNUSED_DAYS, limit=None):
+    """R6642: the candidates not already in the review as stale and not put in a review in the last `days` days
+    (state unused_seen; a kept entry comes back after that if still unused), most-listed first, at most `limit`."""
+    seen = st.get('unused_seen') or {}
+    names = {n for n, _ in stale}
+    rows = sorted(((n, k) for n, k in (cands or {}).items()
+                   if n not in names and now - float(seen.get(n) or 0) >= days * 86400), key=lambda x: (-x[1], x[0]))
+    return rows[:limit or REVIEW_PART]
+
+
+ARCHIVE_STEP = ('5) archive: `git -C "{fam}" mv knowledge/<file> knowledge/archive/<file>` (R6638: out of briefs, '
+                'hooks, staleness checks and reviews; `ab plan knowledge find --archive` still finds it; moving it '
+                'back undoes it). Ask of every entry whether it is worth keeping, not only whether it is right: '
+                'archive one that only says something was removed, a one-off event, the user\'s personal matters, '
+                'or what a code comment or docs/*.md already says (R6603). An entry marked ARCHIVE CANDIDATE was '
+                'listed to workers on several items in the last {ud} days and opened by none (R6642): archive it '
+                'unless you find a concrete reason to keep it (name the reason).\n')
+
+
+def review_body(family, stale, days, pairs=(), cands=None, extra=()):
+    """cands ({name: items listed on}, R6642): stale rows of these get the ARCHIVE CANDIDATE mark; extra
+    ([(name, items)]): unused entries that are not stale, listed in a section of their own."""
+    fam = family.replace('\\', '/')
+    cands = cands or {}
+    mark = lambda n: (f' ARCHIVE CANDIDATE (listed on {cands[n]} items in {UNUSED_DAYS} days, opened on none)'  # noqa
+                      if n in cands else '')
+    ex = ('\n'.join(f'- knowledge/{n}: ARCHIVE CANDIDATE (listed on {k} items in {UNUSED_DAYS} days, opened on '
+                    'none; not stale)' for n, k in extra))
+    ex_sec = ((f'Unused entries (R6642): not stale, but listed to workers again and again and never opened. For '
+               f'each: archive it (step 5), or keep it for a concrete reason; a kept one is listed again after '
+               f'{UNUSED_DAYS} days if still unused.\n{ex}\n\n') if extra else '')
+    if not stale and not extra:
+        return (pairs_section(family, pairs) + f'\nRun `ab plan lint "{fam}"`, then `git -C "{fam}" commit -m '
+                '"R<id>: cross-check knowledge" -- knowledge/<files>`.')
+    rows = '\n'.join(f'- knowledge/{n}: {_str(fm, "stale")} (stale since {_str(fm, "stale_since") or "?"}; '
+                     f'anchor {_str(fm, "anchor") or "-"}){mark(n)}' for n, fm in stale)
+    tail = f'\n\n{pairs_section(family, pairs)}' if pairs else ''
+    head = (f'{len(stale)} knowledge entr{"y is" if len(stale) == 1 else "ies are"} marked stale by reconcile (R2155): '
+            'the code it is about changed since its as_of, its expires date passed, its until item is done, or it '
+            'still uses a name brickyard renamed ("renamed in brickyard": put in the new name, then stamp). Stale '
+            'entries do not count as knowledge (a "knowledge:" line naming one is refused). '
+            f'Unreviewed ones are deleted {days} days after being marked.\n\n{rows}\n\n') if stale else ''
+    return (head + ex_sec +
+            'For each, read the entry and what changed (`git -C <repo> log <as_of>..HEAD -- <path>`), then one of:\n'
+            f'1) still right, checked against the code as it is now: `ab plan knowledge stamp "{fam}" '
+            'knowledge/<file>` (new as_of, removes stale:).\n'
+            '2) partly wrong, or it reads as a per-task history (R-id paragraphs, old and new numbers side by side; '
+            'the lint names these): rewrite it to what holds now, R ids go to evidence:, then stamp it the same '
+            'way (R474).\n'
+            f'3) obsolete or superseded: `git -C "{fam}" rm -q knowledge/<file>` (history stays in git log).\n'
+            '4) a stable rule ("always/never do X", unchanged for a while): move it where it is enforced or always '
+            'read, then delete the entry (R2128 option B): best into code or a test; a short line used by almost '
+            'every task into the worker brief / rules; a convention for one area into that area\'s docs/*.md or a '
+            'code comment. Commit code/docs in your own worktree, naming the entry. A move too big for this turn: '
+            'post it as a child item (--parent this one) and keep the entry until it is done. Anything in the '
+            'user\'s home config (skills, hooks, settings): ask the user, keep the entry.\n'
+            + ARCHIVE_STEP.format(fam=fam, ud=UNUSED_DAYS) +
+            f'Run `ab plan lint "{fam}"`, then `git -C "{fam}" commit -m "R<id>: review knowledge" -- knowledge/<files>` '
+            '(an archived entry: both knowledge/<file> and knowledge/archive/<file>). '
+            'In the result list every entry: stamped (name the file or function you compared it with) / rewritten '
+            '/ deleted / moved (where) / archived / kept, with the reason.' + tail)
+
+
+def review_gate(view, policy, now):
+    """-> 'open' (a knowledge review is open or claimed), 'cooldown' (the last one closed less than
+    knowledge_review_cooldown ago) or None (a review may be posted now)."""
+    items = [i for i in view['items'].values() if i.get('type') == REVIEW_TYPE]
+    if any(i['state'] in ('open', 'claimed') for i in items):
+        return 'open'
+    last = max([i.get('closed_t') or 0 for i in items] + [0])
+    if last and now - last < float(policy.get('knowledge_review_cooldown') or 0):
+        return 'cooldown'
+    return None
+
+
+def request_review(family, name, board_root, view, policy, now, stale, wl_for=None, pairs=(), unused=None):
+    """unused (R6642): a function -> (archive candidates {name: items}, [(name, items)] of them not stale) or None,
+    called only when a review is really posted."""
+    gate = review_gate(view, policy, now)
+    if gate:
+        return gate
+    wl = wl_for(view, name) if wl_for else None
+    if not wl:
+        return 'no-workload'
+    if callable(pairs):     # R3634: check passes a function; the scoring runs only here
+        pairs = pairs()
+        if not stale and not pairs:
+            return 'none'
+    cands, extra = unused() if callable(unused) else (None, ())    # R6642
+    days = int(float(policy.get('knowledge_stale_delete') or 0) // 86400)
+    board = Board(board_root, clock=lambda: now)
+    groups = review_parts(stale)
+    for k, part in enumerate(groups):
+        mine = pairs if k == 0 else ()      # the cross-check goes with the first part only
+        ext = extra if k == 0 else ()       # so do the unused entries that are not stale
+        what = [f'{len(part)} stale entr{"y" if len(part) == 1 else "ies"} to review (re-stamp / rewrite / delete / '
+                'move / archive)'] if part else []
+        if mine:
+            what.append(f'{len(mine)} user/env/tool entr{"y" if len(mine) == 1 else "ies"} to cross-check for '
+                        'contradictions')
+        if ext:
+            what.append(f'{len(ext)} unused entr{"y" if len(ext) == 1 else "ies"} to archive or keep')
+        n = f' (part {k + 1}/{len(groups)})' if len(groups) > 1 else ''
+        body = review_body(family, part, days, mine, cands, ext)
+        if n:
+            body = (f'Part {k + 1} of {len(groups)} of one review (R6536): the other parts, posted with it, list the '
+                    'other stale entries for other workers; review only the entries below.\n\n' + body)
+        board.post('request', wl, 'reconcile', 'knowledge: ' + '; '.join(what) + n, body, type=REVIEW_TYPE)
+    return 'posted'
+
+
+# R6536: one worker took 147 min over 33 stale entries (R6373) while 8 of 10 reviews of 20+ entries ran unsplit;
+# the one split into 4 (R4912, 62 entries) took 10 min. So reconcile posts a big review as parts of at most this
+# many entries (grouped by anchor), one card each, which idle workers take in parallel.
+REVIEW_PART = 8
+
+
+def review_parts(stale):
+    """-> the stale entries in groups of at most REVIEW_PART, sorted by anchor (entries on one area together),
+    the groups as even as possible; [[]] when nothing is stale (a cross-check-only review)."""
+    if not stale:
+        return [[]]
+    rows = sorted(stale, key=lambda r: (_str(r[1], 'anchor') or '', r[0]))
+    k = -(-len(rows) // REVIEW_PART)
+    size = -(-len(rows) // k)
+    return [rows[i:i + size] for i in range(0, len(rows), size)]

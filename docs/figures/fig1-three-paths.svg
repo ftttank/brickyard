@@ -1,0 +1,149 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 560" font-family="Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#555"/></marker>
+  </defs>
+  <style>
+    .t{font-size:22px;font-weight:bold}
+    .s{font-size:15px;fill:#333}
+    .l{font-size:14px}
+    .k{font-size:14px;font-weight:bold;fill:#444}
+    .box{stroke:#555;stroke-width:1.5}
+    .ln{stroke:#555;stroke-width:1.5;fill:none;marker-end:url(#a)}
+  </style>
+
+  <!-- column A -->
+  <rect x="10" y="10" width="380" height="540" rx="10" fill="#fbf3ec" stroke="#d9b38c"/>
+  <text x="200" y="42" text-anchor="middle" class="t">(a) Long-context planner</text>
+  <text x="200" y="64" text-anchor="middle" class="s">Cursor planner/worker, Gas Town "Mayor";</text>
+  <text x="200" y="82" text-anchor="middle" class="s">Symphony, Kelos, LoopX on big tasks</text>
+  <!-- time runs right, same axes as (c): one planner session lives the whole time -->
+  <rect x="50" y="87" width="320" height="19" rx="5" fill="#f2c79b" class="box"/>
+  <text x="210" y="101" text-anchor="middle" style="font-size:13px">planner: one LLM session that never ends</text>
+  <g transform="translate(0,7)">
+  <g style="font-size:11px;fill:#333">
+    <text x="22" y="115">planner</text>
+    <text x="22" y="161">worker</text><text x="22" y="179">worker</text><text x="22" y="197">worker</text>
+  </g>
+  <!-- the planner's context fills (light to dark); when full it is compacted and starts filling again -->
+  <defs><linearGradient id="fill" x1="0" x2="1" y1="0" y2="0"><stop offset="0" stop-color="#f6dcc0"/><stop offset="1" stop-color="#a85a1e"/></linearGradient></defs>
+  <rect x="72" y="105" width="126" height="13" rx="2" fill="url(#fill)"/>
+  <rect x="202" y="105" width="106" height="13" rx="2" fill="url(#fill)"/>
+  <rect x="312" y="105" width="58" height="13" rx="2" fill="url(#fill)"/>
+  <!-- arrows point exactly at the two gaps (x=200, x=310) -->
+  <g stroke="#333" stroke-width="1"><line x1="200" y1="131" x2="200" y2="122"/><line x1="310" y1="131" x2="310" y2="122"/></g>
+  <g fill="#333"><path d="M197,123 L200,119 L203,123 z"/><path d="M307,123 L310,119 L313,123 z"/></g>
+  <text x="195" y="131" text-anchor="end" style="font-size:9px;fill:#333">context full → compact</text>
+  <text x="315" y="131" style="font-size:9px;fill:#333">compact</text>
+  <!-- workers on questions X, Y, Z, all dispatched by the planner -->
+  <rect x="80" y="151" width="70" height="13" rx="2" fill="#6f9fd8"/>
+  <rect x="170" y="151" width="70" height="13" rx="2" fill="#93c47d"/>
+  <rect x="300" y="151" width="60" height="13" rx="2" fill="#6f9fd8"/>
+  <rect x="100" y="169" width="90" height="13" rx="2" fill="#93c47d"/>
+  <rect x="250" y="169" width="80" height="13" rx="2" fill="#e69138"/>
+  <rect x="130" y="187" width="80" height="13" rx="2" fill="#6f9fd8"/>
+  <rect x="260" y="187" width="40" height="13" rx="2" fill="#93c47d"/>
+  <text x="72" y="222" style="font-size:10px;fill:#333">workers start and report back through the planner</text>
+  </g>
+  <rect x="50" y="260" width="320" height="30" rx="6" fill="#c97a3a" class="box"/>
+  <text x="210" y="280" text-anchor="middle" class="l" fill="#fff" font-weight="bold">the planner's context window</text>
+  <text x="200" y="306" text-anchor="middle" style="font-size:12px;fill:#333">every question, report and answer goes through one</text>
+  <text x="200" y="322" text-anchor="middle" style="font-size:12px;fill:#333">session; it fills up, gets compacted, detail is lost</text>
+  <text x="30" y="350" class="k">Memory lives in:</text>
+  <text x="30" y="372" class="l">the planner's context window</text>
+  <text x="30" y="404" class="k">Who plans:</text>
+  <text x="30" y="426" class="l">one long-lived LLM session</text>
+
+  <!-- column B -->
+  <rect x="410" y="10" width="380" height="540" rx="10" fill="#f1f1f1" stroke="#aaa"/>
+  <text x="600" y="42" text-anchor="middle" class="t">(b) Planner-free loop</text>
+  <text x="600" y="64" text-anchor="middle" class="s">Ralph loop, Anthropic C-compiler run,</text>
+  <text x="600" y="82" text-anchor="middle" class="s">"effective harnesses"</text>
+  <!-- time runs right, same axes as (c): copies of one loop, back-to-back fresh runs, one goal -->
+  <rect x="450" y="87" width="320" height="19" rx="5" fill="#ddd" class="box"/>
+  <text x="610" y="101" text-anchor="middle" style="font-size:13px">while true: fresh session, same prompt</text>
+  <g transform="translate(0,7)">
+  <g style="font-size:11px;fill:#333">
+    <text x="422" y="115">loop 1</text><text x="422" y="133">loop 2</text>
+    <text x="422" y="151">loop 3</text><text x="422" y="169">loop 4</text>
+  </g>
+  <!-- grey = re-read the progress file (grows over time), purple = work on the one goal -->
+  <g fill="#b5b5b5">
+    <rect x="472" y="105" width="4" height="13"/><rect x="533" y="105" width="6" height="13"/><rect x="603" y="105" width="8" height="13"/><rect x="663" y="105" width="10" height="13"/><rect x="723" y="105" width="12" height="13"/>
+    <rect x="480" y="123" width="4" height="13"/><rect x="558" y="123" width="7" height="13"/><rect x="618" y="123" width="9" height="13"/><rect x="693" y="123" width="11" height="13"/>
+    <rect x="490" y="141" width="5" height="13"/><rect x="543" y="141" width="6" height="13"/><rect x="628" y="141" width="9" height="13"/><rect x="683" y="141" width="11" height="13"/><rect x="748" y="141" width="12" height="13"/>
+    <rect x="500" y="159" width="5" height="13"/><rect x="583" y="159" width="8" height="13"/><rect x="653" y="159" width="10" height="13"/><rect x="718" y="159" width="12" height="13"/>
+  </g>
+  <g fill="#8e7cc3">
+    <rect x="476" y="105" width="54" height="13"/><rect x="539" y="105" width="61" height="13"/><rect x="611" y="105" width="49" height="13"/><rect x="673" y="105" width="47" height="13"/><rect x="735" y="105" width="35" height="13"/>
+    <rect x="484" y="123" width="71" height="13"/><rect x="565" y="123" width="50" height="13"/><rect x="627" y="123" width="63" height="13"/><rect x="704" y="123" width="66" height="13"/>
+    <rect x="495" y="141" width="45" height="13"/><rect x="549" y="141" width="76" height="13"/><rect x="637" y="141" width="43" height="13"/><rect x="694" y="141" width="51" height="13"/><rect x="760" y="141" width="10" height="13"/>
+    <rect x="505" y="159" width="75" height="13"/><rect x="591" y="159" width="59" height="13"/><rect x="663" y="159" width="52" height="13"/><rect x="730" y="159" width="40" height="13"/>
+  </g>
+  </g>
+  <text x="472" y="193" style="font-size:10px;fill:#333">… up to 16 copies at once</text>
+  <rect x="472" y="221" width="10" height="7" fill="#b5b5b5"/><text x="486" y="228" style="font-size:10px;fill:#333">re-read progress file</text>
+  <rect x="610" y="221" width="10" height="7" fill="#8e7cc3"/><text x="624" y="228" style="font-size:10px;fill:#333">work on the one goal</text>
+  <rect x="450" y="260" width="320" height="30" rx="6" fill="#bbb" class="box"/>
+  <text x="610" y="280" text-anchor="middle" class="l" font-weight="bold">progress file + task list + git</text>
+  <text x="600" y="306" text-anchor="middle" style="font-size:12px;fill:#333">one goal; every run re-reads the whole, growing file;</text>
+  <text x="600" y="322" text-anchor="middle" style="font-size:12px;fill:#333">copies meet only in git and lock files; no human</text>
+  <text x="430" y="350" class="k">Memory lives in:</text>
+  <text x="430" y="372" class="l">files outside the session (good)</text>
+  <text x="430" y="404" class="k">Who plans:</text>
+  <text x="430" y="426" class="l">nobody — each run re-reads the whole</text>
+  <text x="430" y="446" class="l">progress file and picks work itself</text>
+  <text x="430" y="478" class="k">Note:</text>
+  <text x="430" y="500" class="l">spends tokens instead of structure;</text>
+  <text x="430" y="520" class="l">single goal, no human in the loop</text>
+
+  <!-- column C -->
+  <rect x="810" y="10" width="380" height="540" rx="10" fill="#eaf2fb" stroke="#7aa6d6"/>
+  <text x="1000" y="42" text-anchor="middle" class="t">(c) Our architecture</text>
+  <text x="1000" y="62" text-anchor="middle" class="s">no LLM session outlives one round</text>
+  <!-- daemon: deterministic, starts every session -->
+  <rect x="850" y="72" width="320" height="24" rx="5" fill="#e6e6e6" class="box"/>
+  <text x="1010" y="89" text-anchor="middle" class="l">daemon (plain code, no LLM) starts each bar</text>
+  <!-- one project, three questions open at once (X, Y, Z), X and Y split; time runs right -->
+  <g style="font-size:11px;fill:#333">
+    <text x="822" y="115">X</text><text x="822" y="133">X.1</text><text x="822" y="151">X.2</text>
+    <text x="822" y="171">Y</text><text x="822" y="189">Y.1</text><text x="822" y="207">Y.2</text>
+    <text x="822" y="227">Z</text>
+  </g>
+  <!-- X: splits, waits with no session alive, a NEW session resumes it -->
+  <rect x="852" y="105" width="30" height="13" rx="2" fill="#1f4e79"/>
+  <path d="M882,111.5 L1112,111.5" stroke="#1f4e79" stroke-width="1.2" stroke-dasharray="3,3" fill="none"/>
+  <rect x="1114" y="105" width="30" height="13" rx="2" fill="#1f4e79"/>
+  <rect x="888" y="123" width="132" height="13" rx="2" fill="#6f9fd8"/>
+  <rect x="896" y="141" width="40" height="13" rx="2" fill="#6f9fd8"/>
+  <rect x="936" y="144" width="26" height="7" fill="#ffd84d" stroke="#b8930a" stroke-width="0.7"/>
+  <rect x="962" y="141" width="72" height="13" rx="2" fill="#6f9fd8"/>
+  <!-- Y -->
+  <rect x="870" y="161" width="36" height="13" rx="2" fill="#38761d"/>
+  <path d="M906,167.5 L1078,167.5" stroke="#38761d" stroke-width="1.2" stroke-dasharray="3,3" fill="none"/>
+  <rect x="1080" y="161" width="30" height="13" rx="2" fill="#38761d"/>
+  <rect x="912" y="179" width="128" height="13" rx="2" fill="#93c47d"/>
+  <rect x="918" y="197" width="50" height="13" rx="2" fill="#93c47d"/>
+  <!-- Z: a question for the user, then answered and done by a fresh session -->
+  <rect x="940" y="217" width="28" height="13" rx="2" fill="#e69138"/>
+  <rect x="968" y="220" width="22" height="7" fill="#ffd84d" stroke="#b8930a" stroke-width="0.7"/>
+  <rect x="990" y="217" width="58" height="13" rx="2" fill="#e69138"/>
+  <!-- legend: yellow = waiting for the user's answer, no session alive -->
+  <rect x="852" y="238" width="16" height="7" fill="#ffd84d" stroke="#b8930a" stroke-width="0.7"/>
+  <text x="872" y="245" style="font-size:10px;fill:#333">waiting for the user's answer, no session alive</text>
+  <!-- one moment: several sessions alive on different questions -->
+  <line x1="1012" y1="100" x2="1012" y2="233" stroke="#333" stroke-width="1" stroke-dasharray="2,2"/>
+  <text x="1058" y="208" style="font-size:10px;fill:#333">one moment:</text>
+  <text x="1058" y="220" style="font-size:10px;fill:#333">4 sessions alive</text>
+  <rect x="850" y="260" width="320" height="30" rx="6" fill="#7aa6d6" class="box"/>
+  <text x="1010" y="280" text-anchor="middle" class="l" fill="#fff" font-weight="bold">board · plans · code-anchored knowledge</text>
+  <text x="1000" y="306" text-anchor="middle" style="font-size:12px;fill:#333">many questions of one project at once;</text>
+  <text x="1000" y="322" text-anchor="middle" style="font-size:12px;fill:#333">each bar is a fresh one-round session</text>
+  <text x="830" y="350" class="k">Memory lives in:</text>
+  <text x="830" y="372" class="l">board, plan files, knowledge (outside)</text>
+  <text x="830" y="404" class="k">Who plans:</text>
+  <text x="830" y="426" class="l">no planner role; any worker may split its</text>
+  <text x="830" y="446" class="l">card; each gets only context for its card</text>
+  <text x="830" y="478" class="k">Note:</text>
+  <text x="830" y="500" class="l">a deterministic daemon (no LLM) starts</text>
+  <text x="830" y="520" class="l">and stops workers by backlog</text>
+</svg>

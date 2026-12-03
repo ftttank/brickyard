@@ -1,0 +1,198 @@
+"""Console markdown rendering (board R198): app.js md() turns pipe tables into HTML tables, escapes everything else.
+Runs the real app.js functions under node; skipped when node is not installed."""
+import json
+import os
+import shutil
+import subprocess
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+APP = os.path.join(os.path.dirname(HERE), 'src', 'brickyard', 'ui', 'static', 'app.js')
+
+RUNNER = r"""
+const fs = require('fs');
+const src = fs.readFileSync(process.argv[1], 'utf8');
+const a = src.indexOf('function esc('), b = src.indexOf('function age(');
+eval(src.slice(a, b) + ';global.md=md;global.resMd=resMd;global.resShort=resShort;');
+const inputs = JSON.parse(fs.readFileSync(0, 'utf8'));
+const fn = global[process.argv[2] || 'md'];
+process.stdout.write(JSON.stringify(inputs.map(s => Array.isArray(s) ? fn(...s) : fn(s))));
+"""
+
+
+def render(*texts, fn='md'):
+    r = subprocess.run(['node', '-e', RUNNER, APP, fn], input=json.dumps(list(texts)), stdout=subprocess.PIPE,
+                       stderr=subprocess.PIPE, text=True, encoding='utf-8')
+    if r.returncode:
+        raise AssertionError(r.stderr)
+    return json.loads(r.stdout)
+
+
+@unittest.skipUnless(shutil.which('node'), 'node not installed')
+class MdRenderTests(unittest.TestCase):
+    def test_table_quoted_and_plain(self):
+        (h,) = render('intro\n\n> | 会话 | 调用数 |\n> |---|---|\n> | 旧 | 371 |\n> | **新** | `108` |\n> \n> - after\n\n'
+                      '| a | b \\| c |\n|:--|--:|\n| <x> | 2 |\nend')
+        self.assertIn('<div class="mdt quoted"><table><thead><tr><th>会话</th><th>调用数</th></tr></thead>', h)
+        self.assertIn('<td><b>新</b></td><td><code>108</code></td>', h)
+        self.assertIn('<th>b | c</th>', h)                 # escaped pipe stays in the cell
+        self.assertIn('<td>&lt;x&gt;</td>', h)             # cell text is escaped
+        self.assertIn('> - after', h.replace('&gt;', '>'))   # non-table quoted lines stay as text
+        self.assertTrue(h.startswith('intro'))
+        self.assertTrue(h.endswith('end'))
+
+    def test_no_table_without_separator_and_escaping(self):
+        (h,) = render('a <b>x</b> **bold** `c`\n| not | table |\nend')
+        self.assertNotIn('<table>', h)
+        self.assertIn('&lt;b&gt;x&lt;/b&gt;', h)
+        self.assertIn('<b>bold</b>', h)
+        self.assertIn('<code>c</code>', h)
+
+    def test_result_hides_knowledge_line(self):
+        """R1739: the knowledge receipt (R1025) stays in the stored result but is not shown."""
+        a, b, c = render('did it\n\nknowledge: none', '答完了\n> 引用\n> knowledge: Some entry\n知识：none\n尾',
+                         '这是知识: 保留', fn='resMd')
+        self.assertEqual(a, 'did it')
+        self.assertNotIn('knowledge', b)
+        self.assertNotIn('知识', b)
+        self.assertIn('引用', b)
+        self.assertTrue(b.endswith('尾'))
+        self.assertIn('这是知识: 保留', c)         # mid-line mention is not the receipt line
+        (m,) = render('x\nknowledge: none')
+        self.assertIn('knowledge: none', m)      # plain md() is unchanged
+
+    def test_result_folds_the_details_blocks(self):
+        """R6802: the record fields (`[details]` … `[/details]`, one block per round) are folded under the answer."""
+        a, b = render('第一轮\n\n[details]\nsources: cli.py:404\nknowledge: none\n[/details]\n\n第二轮\n\n'
+                      '[details]\nchanges: d38a636\n[/details]', 'plain [details] in a line', fn='resMd')
+        answer, _, rest = a.partition('<details class="resrec">')
+        self.assertIn('第一轮', answer)
+        self.assertIn('第二轮', answer)
+        self.assertNotIn('sources', answer)
+        self.assertNotIn('d38a636', answer)
+        self.assertIn('<summary>details</summary>', rest)
+        for word in ('sources: cli.py:404', 'knowledge: none', 'changes: d38a636'):
+            self.assertIn(word, rest)
+        self.assertEqual(b, 'plain [details] in a line')
+
+    def test_conclusion_result_puts_details_beside_more(self):
+        """R7056/R7061 A: with a conclusion, `more` holds only the answer text and the records' `details` is a
+        sibling after it, not folded inside `more`."""
+        a, b = render(['一句结论\n\n正文\n\n[details]\nsources: x.py\n[/details]', None, '一句结论'],
+                      ['一句结论\n\n[details]\nchanges: abc\n[/details]', None, '一句结论'], fn='resShort')
+        more, _, rec = a.partition('</details>')
+        self.assertTrue(a.startswith('一句结论'))
+        self.assertIn('<summary>more</summary>', more)
+        self.assertIn('正文', more)
+        self.assertNotIn('resrec', more)
+        self.assertNotIn('sources', more)
+        self.assertTrue(rec.startswith('<details class="resrec"><summary>details</summary>'))
+        self.assertIn('sources: x.py', rec)
+        self.assertNotIn('more', b)                      # no answer text: no empty `more`, the details only
+        self.assertIn('changes: abc', b)
+
+    def test_basis_gets_its_own_fold(self):
+        """R7964: the `basis:` field leaves the records' `details` and gets its own `basis` fold right under the
+        conclusion; a multi-line basis stays whole, each round's basis is its own paragraph."""
+        a, b = render(['结论\n\n正文\n\n[details]\nbasis: 推翻 R1\n第二行\nsources: x.py\n[/details]', None, '结论'],
+                      ['结论\n\n[details]\nbasis: 第一轮\n[/details]\n\n[details]\nbasis: 第二轮\n'
+                       'changes: abc\n[/details]', None, '结论'], fn='resShort')
+        head, _, rest = a.partition('</details>')
+        self.assertTrue(head.startswith('结论<details class="resbasis"><summary>basis</summary>'))
+        self.assertIn('推翻 <a class="cardref" href="#R1" data-card="R1">R1</a>', head)    # ids stay linked
+        self.assertIn('第二行', head)
+        self.assertNotIn('x.py', head)
+        self.assertNotIn('basis:', a)
+        rec = rest.partition('<details class="resrec">')[2]
+        self.assertIn('sources: x.py', rec)
+        self.assertNotIn('推翻', rec)
+        self.assertIn('第一轮', b.partition('</details>')[0])
+        self.assertIn('第二轮', b.partition('</details>')[0])
+        self.assertNotIn('第', b.partition('<details class="resrec">')[2])
+        (c,) = render('答\n\n[details]\nbasis: none (x)\n[/details]', fn='resMd')
+        self.assertNotIn('resrec', c)                        # only a basis: no empty details fold
+        self.assertIn('<summary>basis</summary>', c)
+
+    def test_result_shows_titles_of_named_cards(self):
+        """R6841: in a result, a named card's title stands beside its linked id: once per id, not for the result's
+        own card, not for an id the board has no card for, not inside code."""
+        titles = {'R6694': 'turnaudit 并行计数：单独发出的查找也要数进去，按模型分行', 'R6228': 'drop <the> parallel line',
+                  'R6750': '', 'R7': 'seven', 'R8': 'eight'}
+        res = 'R6228 删掉后，R6694 确认；R6694 又说 R6750 和 R99999，本卡 R6841。\n`R8 in code`\n' \
+              '```\nR7 in a block\n```\n| a | b |\n|---|---|\n| R6228 | **R6694** |'
+        (h,) = titled({'titles': titles, 'text': res, 'self': 'R6841'})
+        link = '<a class="cardref" href="#{0}" data-card="{0}">{0}</a>'.format
+        tip = '<a class="cardref reftitle" href="#{0}" data-card="{0}" title="{1}">「{2}」</a>'.format
+        self.assertIn(link('R6228') + tip('R6228', 'drop &lt;the&gt; parallel line', 'drop &lt;the&gt; parallel line')
+                      + ' 删掉后', h)                                # escaped; a click on it opens the card too
+        self.assertIn(link('R6694') + tip('R6694', titles['R6694'], 'turnaudit 并行计数：单独发出的查…') + ' 确认', h)
+        self.assertEqual(h.count('reftitle'), 2)                   # each id once: not again in the text or the table
+        self.assertIn(link('R6694') + ' 又说 ' + link('R6750') + ' 和 ' + link('R99999') + '，本卡 '
+                      + link('R6841') + '。', h)                    # no card / no title / its own id: as before
+        self.assertIn('<code>' + link('R8') + ' in code</code>', h)   # in code: linked as before, no title
+        self.assertIn(link('R7') + ' in a block', h)
+        # the first mention is in code: the title goes to the first one outside it
+        (c,) = titled({'titles': titles, 'text': '`R6228` 和 R6228'})
+        self.assertTrue(c.endswith('和 ' + link('R6228') + tip('R6228', 'drop &lt;the&gt; parallel line',
+                                                               'drop &lt;the&gt; parallel line')), c)
+        # text of another board (self false): no titles; plain md() never has them
+        (x,) = titled({'titles': titles, 'text': 'see R6694', 'self': False})
+        self.assertEqual(x, 'see ' + link('R6694'))
+        (m,) = render('see R6694')
+        self.assertEqual(m, 'see ' + link('R6694'))
+
+    def test_unknown_titles_are_asked_once_in_one_batch(self):
+        """R6841: ids with no title yet are asked from /api/titles in one request; the next draw has them, and an
+        id the board does not have is not asked again."""
+        r = subprocess.run(['node', '-e', ASK_RUNNER, APP], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           text=True, encoding='utf-8')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        v = json.loads(r.stdout)
+        self.assertNotIn('reftitle', v['first'])
+        self.assertEqual(v['asked'], ['/api/titles?ids=R1,R2,R3'])           # one batch; the own id R9 not asked
+        self.assertIn('data-card="R1">R1</a><a class="cardref reftitle" href="#R1" data-card="R1" title="one">「one」</a>',
+                      v['second'])
+        self.assertEqual(v['second'].count('reftitle'), 2)
+        self.assertEqual(v['redraws'], 1)                                    # the page redrew once, after the answer
+
+
+TITLED = r"""
+const fs = require('fs');
+const src = fs.readFileSync(process.argv[1], 'utf8');
+const a = src.indexOf('function esc('), b = src.indexOf('function age(');
+eval(src.slice(a, b) + `;global.titled = x => { REF.titles = new Map(Object.entries(x.titles)); return resMd(x.text, x.self); };
+  global.stop = () => clearTimeout(REF.timer);`);
+const out = JSON.parse(fs.readFileSync(0, 'utf8')).map(titled);
+stop();
+process.stdout.write(JSON.stringify(out));
+"""
+
+ASK_RUNNER = r"""
+const fs = require('fs');
+const src = fs.readFileSync(process.argv[1], 'utf8');
+const a = src.indexOf('function esc('), b = src.indexOf('function age(');
+const asked = [];
+let redraws = 0;
+global.S = { state: {} };
+global.render = () => { redraws++; resMd('R1 R2 R3', 'R9'); };
+global.$ = () => ({ hidden: true });
+global.api = async path => { asked.push(path); return { titles: { R1: 'one', R2: 'two' } }; };
+eval(src.slice(a, b) + ';global.resMd=resMd;');
+const first = resMd('R1 then R2, R3 and R9', 'R9') + resMd('R2 again', 'R9');
+setTimeout(() => {
+  const second = resMd('R1 then R2, R3 and R9', 'R9');
+  setTimeout(() => process.stdout.write(JSON.stringify({ first, second, asked, redraws })), 150);
+}, 200);
+"""
+
+
+def titled(*cases):
+    r = subprocess.run(['node', '-e', TITLED, APP], input=json.dumps(list(cases)), stdout=subprocess.PIPE,
+                       stderr=subprocess.PIPE, text=True, encoding='utf-8')
+    if r.returncode:
+        raise AssertionError(r.stderr)
+    return json.loads(r.stdout)
+
+
+if __name__ == '__main__':
+    unittest.main()

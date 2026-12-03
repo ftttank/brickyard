@@ -1,0 +1,80 @@
+"""Claude Code adapter: brief, child environment and command wiring (no Claude needed)."""
+import os
+import sys
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(HERE)
+sys.path.insert(0, os.path.join(REPO, 'src'))
+sys.path.insert(0, os.path.join(REPO, 'adapters', 'claude_code'))
+
+
+class R423BriefTests(unittest.TestCase):
+    def test_brief_has_the_ways_of_calling_and_env_has_pythonpath(self):
+        import runtime_claude as rc
+        rt = rc.ClaudeRuntime(dry_run=True, git_bash=False)
+        steps = rt.setup_steps('w', 'C:/p/.planning/fam', 'C:/p')
+        rule = steps[0]
+        for s in ('git -C', 'python -m pytest', 'with Edit', 'C:/p/.planning/fam/_scratch', 'python -c'):
+            self.assertIn(s, rule)
+        src = os.path.join(rc.REPO, 'src')
+        e = rt.child_env({'PYTHONPATH': 'X'})
+        self.assertEqual(e['PYTHONPATH'].split(os.pathsep), [src, 'X'])
+        e = rt.child_env({'PYTHONPATH': src})
+        self.assertEqual(e['PYTHONPATH'], src)
+
+
+class R429CacheTtlTests(unittest.TestCase):
+    KEY = 'CLAUDE_CODE_MESSAGES_PROMPT_CACHE_TTL'
+
+    def test_conversation_cache_ttl_defaults_to_5m_and_the_environment_overrides_it(self):
+        from unittest import mock
+        import runtime_claude as rc
+        rt = rc.ClaudeRuntime(dry_run=True, git_bash=False)
+        clean = {k: v for k, v in os.environ.items() if k not in (self.KEY, 'FORCE_PROMPT_CACHING_5M')}
+        with mock.patch.dict(os.environ, clean, clear=True):
+            e = rt.child_env({})
+            self.assertEqual(e[self.KEY], '5m')
+            self.assertNotIn('FORCE_PROMPT_CACHING_5M', e)   # that one would move the shared prefix to 5m too
+            self.assertEqual(rt.child_env({self.KEY: '1h'})[self.KEY], '1h')
+        with mock.patch.dict(os.environ, {self.KEY: '1h'}):   # set in the daemon's environment
+            self.assertEqual(rt.child_env({})[self.KEY], '1h')
+
+
+class R3181RulesPointerTests(unittest.TestCase):
+    def test_headless_brief_points_at_no_rules_file(self):   # R111: the brief is complete for headless
+        import runtime_claude as rc
+        from brickyard.daemon import briefs
+        cmds = rc.ClaudeRuntime(dry_run=True, git_bash=False).tool_cmds()
+        text = '\n'.join(briefs.headless_rules({'require_approval': []}, cmds, '/b', 'w', '/p'))
+        self.assertNotIn('rules_', text)
+        self.assertNotIn('Coordination rules', text)
+        # R1305: no rules file at all (rules_interactive.md went the way of rules_claude.md), and nothing names one
+        self.assertEqual([fn for fn in os.listdir(rc.HERE) if fn.startswith('rules') and fn.endswith('.md')], [])
+        self.assertIsNone(cmds['rules'])
+        self.assertNotIn('AB_RULES', rc.ClaudeRuntime(dry_run=True, git_bash=False).child_env({}))
+
+
+class R727ArchiveCmdTests(unittest.TestCase):
+    def test_default_archiver_is_the_core_command(self):   # R1519: `ab plan archive`, nothing under ~/.claude
+        import runtime_claude as rc
+        rt = rc.ClaudeRuntime(dry_run=True, git_bash=False)
+        cmd = rt.plan_archive_cmd()
+        self.assertEqual(cmd[0], 'python')
+        self.assertEqual(cmd[1], rc.ABX)
+        self.assertEqual(cmd[2:], ['ab', 'plan', 'archive', '{plan_dir}'])
+        self.assertTrue(rt.tool_cmds()['lint'].endswith('abx.py" ab plan lint') or
+                        rt.tool_cmds()['lint'].endswith('abx.py ab plan lint'))
+        self.assertNotIn('.claude', rt.tool_cmds()['lint'])
+        res = rc.ClaudeCode(mode='resident', dry_run=True, git_bash=False)
+        self.assertEqual(res.plan_archive_cmd(), cmd)
+
+    def test_wiki_guide_is_brickyards_skill(self):   # R1521: brickyard's own, not ~/.claude; R4844: a manual skill
+        from brickyard import actionrules
+        r = actionrules.RULES['wiki']
+        self.assertTrue(r['manual'] and '## Steps' in r['body'])
+        self.assertNotIn('.claude', r['body'])
+
+
+if __name__ == '__main__':
+    unittest.main()
