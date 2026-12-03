@@ -182,7 +182,10 @@ class Baseline(unittest.TestCase):
                 lambda p: handoff_hook.checkpoint_text(tp, ['s'], 150_000, env,
                                                        os.path.join(self.tmp.name, f'state{n}')))
         self.assertFalse([k for k, v in out.items() if not v])
-        return {k: v.replace(self.root, '<TMP>').replace(handoff_hook.ABX, '<ABX>') for k, v in out.items()}
+        # R8012: the project's own name as <NAME>, so a renamed copy (publish_mirrors.json, brickyard) keeps this
+        # baseline valid with no regeneration
+        return {k: re.sub('brickyard', '<NAME>', v.replace(self.root, '<TMP>').replace(handoff_hook.ABX, '<ABX>'),
+                          flags=re.I) for k, v in out.items()}
 
     def test_every_brief_reads_word_for_word_as_before(self):
         now = self.texts()

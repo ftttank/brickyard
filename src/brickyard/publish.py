@@ -17,6 +17,8 @@ fixed opening instead, and it checks everything itself:
     (`changelog: GitHub <a>..<b> (R…)`, fast-forwarded into the checkout) with this upload's section: one line per
     commit subject, the board's `R<id>: ` dropped. It goes up in the same push. `--no-changelog` skips it.
 `--dry-run` does all of it except the push (and prints what would go).
+R8012: `<repo>` may also name a mirror in the plan's publish_mirrors.json (a renamed public copy with its own
+history, e.g. brickyard): mirror.py builds and pushes that, after the same item checks.
 """
 import os
 import re
@@ -206,7 +208,12 @@ def publish(plan_dir, items, wl, inst, name, item_id, remote=None, branch=None, 
         raise Refused(f'{item_id} is not claimed by you')
     repos = change_repos(plan_dir)
     if name not in repos:
-        raise Refused(f'{name!r} is not one of this family\'s Code repos ({", ".join(sorted(repos)) or "none"})')
+        from .mirror import mirrors, publish_mirror     # R8012: a renamed public copy (plan publish_mirrors.json)
+        ms = mirrors(plan_dir)
+        if name in ms:
+            return publish_mirror(plan_dir, name, ms[name], item_id, dry_run, run, home)
+        raise Refused(f'{name!r} is not one of this family\'s Code repos nor mirrors '
+                      f'({", ".join(sorted(repos) + sorted(ms)) or "none"})')
     repo, base = repos[name]
     rc, out, err = run(repo, 'remote')
     remotes = out.split() if rc == 0 else []
@@ -308,7 +315,8 @@ def add_parser(sub):
                        '`ab publish <repo> --item <id> [--dry-run]`). The commit still only on your branch? '
                        '`ab wait <id> --on merges:1 --resume --deadline 24h` first, publish when the card comes back '
                        '(R6469); never close it as "someone pushes later"')
-    s.add_argument('repo', help='folder name of one of the family\'s Code repos (e.g. brickyard)')
+    s.add_argument('repo', help='folder name of one of the family\'s Code repos (e.g. brickyard), or a mirror '
+                   'named in the plan\'s publish_mirrors.json (a renamed public copy, R8012)')
     s.add_argument('--item', required=True, help='the item (posted by the user) that asks for the push')
     s.add_argument('--remote', help='default: origin, or the only remote')
     s.add_argument('--branch', help="the remote branch; default: the remote's default branch")
