@@ -7,7 +7,7 @@ name = "brickyard"
 version = "0.1.0"
 description = "Coordinator-free work board for long-running, multi-session coding agents: a shared append-only board, peer instances, a daemon and a web console"
 readme = "README.md"
-license = "MIT"
+license = "Apache-2.0"
 license-files = ["LICENSE"]
 authors = [{ name = "ftttank" }]
 requires-python = ">=3.11"

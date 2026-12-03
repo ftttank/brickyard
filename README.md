@@ -128,7 +128,7 @@ python -m pytest tests/test_board.py  # one file
 See [`CHANGELOG.md`](CHANGELOG.md): one section per upload to GitHub `main`, newest first.
 
 ## License
-MIT, see `LICENSE`.
+Apache License 2.0, see `LICENSE`.
 
 ## 试用 VE（Trying VE）：接上 Claude Code 的完整步骤（中文）
 
