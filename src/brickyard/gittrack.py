@@ -154,6 +154,22 @@ def at_done(item, autocommit_left=True, shared=()):
     return out
 
 
+def merge_record(commits, env=None):
+    """R8198: the done / wait event's `merge` record when this task's commits sit on the instance's own worktree
+    branch ($AB_WORKTREE*, set by the daemon), which the merge queue lands later: {repo, base, branch, path,
+    shas}. None when there is no worktree or no commit on it (the change is live already)."""
+    env = os.environ if env is None else env
+    path = (env.get('AB_WORKTREE') or '').strip()
+    if not path:
+        return None
+    mine = _key(path)
+    shas = [sha for repo, cs in (commits or {}).items() if _key(repo) == mine for sha, _ in cs]
+    if not shas:
+        return None
+    return {'repo': env.get('AB_WORKTREE_REPO') or path, 'base': env.get('AB_WORKTREE_BASE') or 'HEAD',
+            'branch': env.get('AB_WORKTREE_BRANCH'), 'path': path, 'shas': shas}
+
+
 def describe(commits):
     """Lines for humans / the rewind brief."""
     lines = []

@@ -8,8 +8,7 @@ GET  /api/tasks | /api/waiting | /api/sessions | /api/workloads
 GET  /api/route?text=…          what the router would do with this text (no write)
 GET  /api/attach?instance=ID    the conversation with one daemon instance (its turn history; stopped ones too)
 GET  /api/steps?instance=ID&n=N what the instance said and did during turn N (Runtime.turn_steps)
-GET  /api/wiki                  the family's wiki.md: state none|behind|fresh, open refresh request, text (R1690)
-GET  /api/manual?topic=wiki     the page of one manual skill: open card, the card it posts, its `page:` file (R4893)
+GET  /api/manual?topic=reflect  the page of one manual skill: open card, the card it posts (R4893)
 GET  /api/card?id=R477          any card on this board: text, result, notes, cards it names / named by (R4160)
 GET  /api/titles?ids=R1,N2      {titles: {id: title}} of the ids that are cards of this board, archived ones too:
                                 the page shows a named card's title beside its id in a result (R6841)
@@ -35,7 +34,6 @@ POST /api/attach   {instance, text}               -> one more turn (runtime.send
 POST /api/stop     {instance}                     -> stop one daemon instance (ends as stopped, not failed)
 POST /api/clear    {instance}                     -> a failed daemon instance leaves Sessions (log kept)
 POST /api/manual   {topic, text?}                      -> `ab plan run <family> <topic>`: a manual skill's card (R4844)
-POST /api/wiki     {create?}                      -> = /api/manual {topic: wiki}
 POST /api/reflect  {}                             -> = /api/manual {topic: reflect} (R783)
 POST /api/reveal   {path}                       -> open a settings file in the OS file explorer (allow-listed, R2766)
 POST /api/account  {op: use|add|remove, name, token?} -> select / store / delete a worker account (R478)
@@ -58,6 +56,25 @@ POST /api/family   {op: add|rename|remove, name, goal?, new?} -> the picker's ad
 POSTs must carry the header `X-AB-UI: 1` and a JSON body (a web page on another origin cannot send
 that without a CORS preflight, which this server never answers), and every request's Host must be a
 loopback name or the bound host (DNS-rebinding guard).
+
+R8369 (members, step 1 of R8195): a request that came through a tunnel or proxy, or from another machine
+(is_remote: a proxy header, a non-loopback peer or Host) is a member's: it needs `Authorization: Bearer <token>`
+of a member of the family it names (brickyard.members), and may only use MEMBER_GET / MEMBER_POST (the queue:
+read cards, post, quote, answer, mark read). Settings, accounts, power, instances, rewind and family admin stay
+the owner's (loopback). The page files are served to anyone (public code); what a member posts or answers
+carries `member=<name>` in its trigger record.
+
+R8635-1 (Cooperate, plan R8524; brickyard.members):
+GET  /api/cooperate   owner only: {enabled, code, public_url, pending, approved, members, funnel} (no hashes/tokens)
+POST /api/cooperate   {op: enable|disable|regen|approve|reject|revoke, id?, name?} owner only (remote: 403)
+POST /api/join/apply  {code, name, credential?}  no token: a join request to the family whose code matches
+POST /api/join/claim  {credential, family?}      no token: how it stands; the member token once after approval
+
+R8635-3 (the applicant's side, members.joining_op; owner only, as every route outside MEMBER_POST):
+POST /api/joining     {op: apply, code, name, url?} -> send a join request to the host (url default
+                      members.PUBLIC_URL) with a credential made here; {op: check} -> ask the host, store the
+                      token on approval; {op: open} -> {link} to the host's board with the token; {op: forget}
+/api/state's `joining` = members.joining_status (none | pending | joined | rejected | unknown | lost; no secrets)
 """
 import hashlib
 import json
@@ -68,7 +85,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-from .. import identity
+from .. import identity, members
 from ..board import ITEM_ID_RE, Board, BoardError
 from ..control.common import paths
 from ..control.status import mark_keepers, retire_marks
@@ -86,6 +103,17 @@ STATE_MAX_AGE = 5.0
 STATE_COST_X = 8
 STATE_FLOOR_MAX = 3.0
 LOOPBACK = ('127.0.0.1', 'localhost', '::1', '[::1]')
+# R8369: a tunnel (Tailscale Funnel/serve, cloudflared) or reverse proxy adds one of these; any of them = remote
+PROXY_HEADERS = ('X-Forwarded-For', 'X-Forwarded-Host', 'Forwarded', 'X-Real-IP', 'Tailscale-Funnel-Request',
+                 'Tailscale-User-Login', 'CF-Connecting-IP')
+MEMBER_GET = {'/api/state', '/api/tasks', '/api/waiting', '/api/card', '/api/titles', '/api/route',
+              '/api/workloads'}
+MEMBER_POST = {'/api/submit', '/api/quote', '/api/answer', '/api/read'}
+# R8635-1: the two Cooperate calls anyone may make without a token (the join code / credential is the check),
+# and the owner's Cooperate controls, refused to any remote caller (403) even with a member token
+JOIN_PUBLIC = {'/api/join/apply', '/api/join/claim'}
+JOIN_MAX_BODY = 4096
+OWNER_ONLY = {'/api/cooperate'}
 MAX_BODY = 48 << 20   # headroom for base64 image attachments on /api/submit & /api/quote (R2820, R2855); plain actions are tiny
 CODE_HTTP = {2: 400, 3: 409, 4: 404}
 CTYPES = {'.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css'}   # not the OS registry
@@ -151,6 +179,7 @@ class App:
         self.state_lock = threading.Lock()   # R1220: one rebuild at a time for the conditional polls
         self.state_cache = None       # (files signature, built at (monotonic), build seconds, etag,
         #                               state json without `now`, its `now`, build start (monotonic))
+        self.member_cache = {}        # R8540: member -> (owner etag it was cut from, member etag, member json)
 
     def state_sig(self):
         """R1220: a cheap signature of the files a state is built from: name, mtime and size of what sits
@@ -225,8 +254,8 @@ class App:
                 'tasks': views.tasks(snap), 'waiting': views.waiting(snap),
                 'sessions': views.sessions(snap, self.runtime), 'workloads': self.workloads(snap),
                 'attach': dict(self.attach_status(), instances=views.attachable(snap, self.runtime)),
-                'wiki': views.wiki(snap), 'reflect': views.reflect(snap), 'manual': views.manual(snap),'power': views.power_state(snap), 'gateway': views.gateway(),
-                'mcp': views.mcp_servers(snap.dpol)}
+                'reflect': views.reflect(snap), 'manual': views.manual(snap), 'power': views.power_state(snap), 'gateway': views.gateway(),
+                'mcp': views.mcp_servers(snap.dpol), 'cooperate': members.cooperate_brief(self.fdir)}   # R8635-2
 
     def cache_reply(self, inst, n, text):
         try:
@@ -364,10 +393,6 @@ class Families:
             threading.Thread(target=self._count, args=(d, key, sig), daemon=True).start()
         return have[1:] if have else (None, None)
 
-    def needs_you(self, d, known=None):
-        """R179: how many of family `d`'s tasks are in Needs you (None while still counting)."""
-        return self.summary(d, None if known is None else (known, None))[0]
-
     def listing(self):
         return board_families(self.home.fdir)
 
@@ -449,20 +474,54 @@ class Families:
     def state(self, app):
         st = app.state()
         known = (st['tasks']['counts'].get('needs_you', 0), (st.get('power') or {}).get('state'))
-        return dict(st, families=self.info(app, known),
+        fams = self.info(app, known)
+        return dict(st, families=fams, joining=members.joining_status(app.fdir),   # R8635-3
                     console={'boot': BOOT, 'ui': ui_version(), 'stale': console_stale(self.home.fdir)})
 
-    def state_reply(self, app, etag=None):
-        """R1220: /api/state as (etag, body bytes), or (etag, None) = 304 when the caller's `etag` (its
-        If-None-Match) still names the current state. The ETag is a hash of the state without `now`. R1236:
-        the state holds no number that moves with the clock (only timestamps; the page counts "x ago" and
-        "x left" itself), so a rebuild of an unchanged board has the same ETag and is a 304 too. Only a
-        conditional request may be served from the cache (rules at STATE_MAX_AGE); one without an etag (the
-        page after the user's own action, curl, tests) always rebuilds. `now` in a body is the time of the
-        reply, also when the rest comes from the cache."""
-        def body(now, core):
-            return b'{"now": ' + json.dumps(now).encode('ascii') + b', ' + core[1:]
+    @staticmethod
+    def member_view(st, member):
+        """R8369: what a member may see of the owner's state `st` (without `now`): only the family the token
+        is for (the current one), no local paths, and the member's own name. R8635-3: not the owner's own
+        join requests to other boards."""
+        fams = [dict(f, dir=None, home=False) for f in st.get('families') or [] if f.get('current')]
+        # R8635-3: not the owner's own join requests to other boards ('joining');
+        # R8635-2: not the join requests to this board ('cooperate')
+        return dict({k: v for k, v in st.items() if k not in ('joining', 'cooperate')}, family_dir=None,
+                    member=member, families=fams)
 
+    def member_state_reply(self, app, member, etag=None):
+        """R8540: /api/state for a member, cut from the owner's cached state (state_core: same cache, same
+        rules) instead of a rebuild per poll. The cut is cached per member under the owner's ETag, so a poll on
+        an unchanged board costs one signature check and is a 304 when the member's own ETag still matches."""
+        otag, ocore, now = self.state_core(app, etag)
+        with app.state_lock:
+            hit = app.member_cache.get(member)
+        if hit and hit[0] == otag:
+            tag, core = hit[1], hit[2]
+        else:
+            core = json.dumps(self.member_view(json.loads(ocore), member), ensure_ascii=False).encode('utf-8')
+            tag = '"' + hashlib.sha1(core).hexdigest() + '"'
+            with app.state_lock:
+                app.member_cache[member] = (otag, tag, core)
+        if tag == etag:
+            return tag, None
+        return tag, b'{"now": ' + json.dumps(now).encode('ascii') + b', ' + core[1:]
+
+    def state_reply(self, app, etag=None):
+        """/api/state for the owner: see state_core."""
+        tag, core, now = self.state_core(app, etag)
+        if tag == etag:
+            return tag, None
+        return tag, b'{"now": ' + json.dumps(now).encode('ascii') + b', ' + core[1:]
+
+    def state_core(self, app, etag=None):
+        """R1220: the owner's state as (etag, json bytes without `now`, now); the callers answer 304 when the
+        caller's `etag` (its If-None-Match) still names it. The ETag is a hash of the state without `now`.
+        R1236: the state holds no number that moves with the clock (only timestamps; the page counts "x ago"
+        and "x left" itself), so a rebuild of an unchanged board has the same ETag and is a 304 too. Only a
+        conditional request (any etag) may be served from the cache (rules at STATE_MAX_AGE); one without an
+        etag (the page after the user's own action, curl, tests) always rebuilds. `now` is the time of the
+        reply, also when the rest comes from the cache."""
         def build(sig):
             t0 = time.monotonic()
             st = self.state(app)
@@ -471,7 +530,7 @@ class Families:
             tag = '"' + hashlib.sha1(core).hexdigest() + '"'
             end = time.monotonic()
             app.state_cache = (sig, end, end - t0, tag, core, now, t0)
-            return tag, body(now, core)
+            return tag, core, now
 
         if not etag:
             return build(app.state_sig())
@@ -480,11 +539,8 @@ class Families:
             if c:
                 age = time.monotonic() - c[1]
                 if age < min(STATE_COST_X * c[2], STATE_FLOOR_MAX) or (sig == c[0] and age < STATE_MAX_AGE):
-                    tag = c[3]
-                    reply = None if tag == etag else body(c[5] + (time.monotonic() - c[6]), c[4])
-                    return tag, reply
-            tag, reply = build(sig)
-        return (tag, None) if tag == etag else (tag, reply)
+                    return c[3], c[4], c[5] + (time.monotonic() - c[6])
+            return build(sig)
 
 
 def make_handler(fams):
@@ -504,6 +560,30 @@ def make_handler(fams):
             name = host.rsplit(':', 1)[0] if not host.endswith(']') else host
             bound = self.server.server_address[0]
             return name in LOOPBACK or name == str(bound).lower()
+
+        def _is_remote(self):
+            """R8369: not the owner at this machine: a proxy/tunnel header, a peer that is not loopback, or a Host
+            that is not loopback / the bound host (Tailscale Funnel connects from 127.0.0.1 with the public Host)."""
+            if any(self.headers.get(h) is not None for h in PROXY_HEADERS):
+                return True
+            peer = str(self.client_address[0] if self.client_address else '')
+            if not (peer.startswith('127.') or peer in ('::1', '::ffff:127.0.0.1')):
+                return True
+            return not self._host_ok()
+
+        def _member(self, family):
+            """R8369: -> (member name, None) or (None, (http code, message)) for a remote request."""
+            token = members.bearer(self.headers.get('Authorization'))
+            if not token:
+                return None, (401, 'a remote request needs Authorization: Bearer <member token>')
+            try:
+                app = fams.get(family)
+            except BoardError:
+                return None, (401, 'not a member of that board')
+            name = members.check(app.fdir, token)
+            if not name:
+                return None, (401, 'not a member of that board (unknown or revoked token)')
+            return name, None
 
         def _send(self, code, body, ctype='application/json; charset=utf-8', etag=None):
             data = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode('utf-8')
@@ -531,21 +611,38 @@ def make_handler(fams):
                 fn()
             except BoardError as e:
                 self._err(CODE_HTTP.get(getattr(e, 'code', 4), 400), str(e))
+            except members.MemberError as e:
+                self._err(e.http, str(e))
             except Exception as e:   # never kill the server over one request
                 print(f'ui: {self.command} {self.path}: {e!r}', file=sys.stderr)
                 self._err(500, f'{type(e).__name__}: {e}')
 
         # ---------------------------------------------------------------- GET
         def do_GET(self):
-            if not self._host_ok():
-                return self._err(403, 'bad Host header')
             u = urlsplit(self.path)
             q = {k: v[0] for k, v in parse_qs(u.query).items()}
+            member = None
+            if self._is_remote():   # R8369
+                if u.path in STATIC_FILES:
+                    return self._static(STATIC_FILES[u.path])
+                if u.path in OWNER_ONLY:
+                    return self._err(403, 'not open to members (the board owner only)')
+                member, err = self._member(q.get('family'))
+                if err:
+                    return self._err(*err)
+                if u.path not in MEMBER_GET:
+                    return self._err(403, 'not open to members (the board owner only)')
+            elif not self._host_ok():
+                return self._err(403, 'bad Host header')
             if u.path in STATIC_FILES:
                 return self._static(STATIC_FILES[u.path])
             if u.path == '/api/state':   # R1220: ETag / 304, cached for conditional polls
 
                 def state():
+                    if member:
+                        tag, body = fams.member_state_reply(fams.get(q.get('family')), member,
+                                                            self.headers.get('If-None-Match'))
+                        return self._send(304 if body is None else 200, body or b'', etag=tag)
                     tag, body = fams.state_reply(fams.get(q.get('family')), self.headers.get('If-None-Match'))
                     self._send(304 if body is None else 200, body or b'', etag=tag)
                 return self._guard(state)
@@ -558,11 +655,11 @@ def make_handler(fams):
                 '/api/route': lambda app: self._route_preview(app, q),
                 '/api/attach': lambda app: self._attach_view(app, q),
                 '/api/steps': lambda app: self._steps(app, q),
-                '/api/wiki': lambda app: views.wiki(app.snap(), text=True),
                 '/api/manual': lambda app: self._manual_page(app, q),
                 '/api/settings': lambda app: views.settings(app.snap()),
                 '/api/card': lambda app: self._card(app, q),
                 '/api/titles': lambda app: self._titles(app, q),
+                '/api/cooperate': lambda app: members.cooperate_status(app.fdir),   # R8635-1, owner only
             }
             fn = routes.get(u.path)
             if fn is None:
@@ -640,7 +737,7 @@ def make_handler(fams):
             return {'instance': inst, 'n': int(n), 'steps': steps}
 
         # ---------------------------------------------------------------- POST
-        def _refuse(self, msg):
+        def _refuse(self, msg, code=403):
             """403 before the body was read. Read it off first (R1755): Windows resets a connection closed with
             unread data, and the client gets WinError 10053 instead of this reply. Over MAX_BODY: not read."""
             try:
@@ -652,10 +749,60 @@ def make_handler(fams):
                 if not chunk:
                     break
                 left -= len(chunk)
-            self._err(403, msg)
+            self._err(code, msg)
+
+        def _join(self, path, body):
+            """R8635-1: apply {code, name, credential?} -> {id, family, credential?}; claim {credential, family?}
+            -> {state, name?, token? (once, after approval), family, url}. The family is the one whose code
+            matches (apply) or that holds the credential (claim), among the families this console serves."""
+            fam_dirs = [(n, d) for n, d in fams.listing()]
+            if path == '/api/join/apply':
+                code, name = str(body.get('code') or ''), body.get('name')
+                hit = next(((n, d) for n, d in fam_dirs if members.code_matches(d, code)), None)
+                if hit is None:
+                    raise members.MemberError('wrong code, or cooperate is off on that board', 403)
+                app = fams.get(hit[0])
+                with app.lock:
+                    res = members.apply(app.fdir, code, name if isinstance(name, str) else '',
+                                        body.get('credential'), app.now)
+                return dict(res, family=hit[0])
+            cred = body.get('credential')
+            want = body.get('family')
+            for n, d in fam_dirs:
+                if (want and n != want) or not members.find_credential(d, cred):
+                    continue
+                app = fams.get(n)
+                with app.lock:
+                    res = members.claim(app.fdir, cred, app.now)
+                return dict(res, family=n, url=members.PUBLIC_URL)
+            return {'state': 'unknown', 'url': members.PUBLIC_URL}
 
         def do_POST(self):
-            if not self._host_ok():
+            remote = self._is_remote()   # R8369
+            u = urlsplit(self.path)
+            if u.path in JOIN_PUBLIC:   # R8635-1: no token, owner or not; small bodies only
+                if not remote and not self._host_ok():
+                    return self._refuse('bad Host header')
+                if self.headers.get('X-AB-UI') != '1':
+                    return self._refuse('missing X-AB-UI header')
+                n = int(self.headers.get('Content-Length') or 0)
+                if n > JOIN_MAX_BODY:
+                    return self._refuse('body too large', 413)
+                try:
+                    body = json.loads((self.rfile.read(n) if n else b'{}').decode('utf-8') or '{}')
+                    if not isinstance(body, dict):
+                        raise ValueError
+                except ValueError:
+                    return self._err(400, 'body must be a JSON object')
+                return self._guard(lambda: self._send(200, dict(self._join(u.path, body), ok=True)))
+            if remote and u.path in OWNER_ONLY:
+                return self._refuse('not open to members (the board owner only)')
+            if remote:
+                if not members.bearer(self.headers.get('Authorization')):
+                    return self._refuse('a remote request needs Authorization: Bearer <member token>', 401)
+                if u.path not in MEMBER_POST:
+                    return self._refuse('not open to members (the board owner only)')
+            elif not self._host_ok():
                 return self._refuse('bad Host header')
             if self.headers.get('X-AB-UI') != '1':
                 return self._refuse('missing X-AB-UI header')
@@ -669,14 +816,29 @@ def make_handler(fams):
                     raise ValueError
             except ValueError:
                 return self._err(400, 'body must be a JSON object')
+            if remote:
+                member, err = self._member(body.get('family') or
+                                           {k: v[0] for k, v in parse_qs(u.query).items()}.get('family'))
+                if err:
+                    return self._err(*err)
+                tr = body.get('trigger')   # R8369: who sent it, kept on the board event (actions.TRIGGER_KEYS)
+                body['trigger'] = dict(tr if isinstance(tr, dict) else {}, member=member)
+            elif isinstance(body.get('trigger'), dict):
+                body['trigger'].pop('member', None)   # only the server names a member
             g = body.get
-            u = urlsplit(self.path)
             if u.path == '/api/family':   # R563: acts on the set of families, not inside one (`name` = which)
                 def admin():
                     with fams.home.lock:
                         res = famadmin.run(fams, g('op', ''), g('name'), g('new'), g('goal'), fams.home.now)
                     self._send(200, dict(res, ok=True))
                 return self._guard(admin)
+            fam = g('family') or {k: v[0] for k, v in parse_qs(u.query).items()}.get('family')
+            if u.path == '/api/joining':   # R8635-3: talks to another console: not under this family's lock
+                def joining():
+                    jf = fams.get(fam)
+                    res = members.joining_op(jf.fdir, g('op', ''), g('code'), g('name'), g('url'), jf.now)
+                    self._send(200, dict(res, ok=True))
+                return self._guard(joining)
             fam = g('family') or {k: v[0] for k, v in parse_qs(u.query).items()}.get('family')
             try:
                 app = fams.get(fam)
@@ -704,7 +866,6 @@ def make_handler(fams):
                 '/api/stop': lambda: actions.stop_instance(f, g('instance', ''), app.now),
                 '/api/clear': lambda: actions.clear_instance(f, g('instance', ''), app.now),
                 '/api/manual': lambda: actions.request_manual(f, g('topic', ''), g('text', '')),
-                '/api/wiki': lambda: actions.request_wiki(f, g('create')),
                 '/api/reflect': lambda: actions.request_reflect(f),
                 '/api/reveal': lambda: actions.reveal(f, g('path', ''), app.now),
                 '/api/adapter': lambda: actions.set_adapter(f, g('adapter', ''), g('options'), app.now),
@@ -717,6 +878,7 @@ def make_handler(fams):
                 '/api/pause': lambda: actions.pause_family(f, app.now),
                 '/api/terminate': lambda: actions.terminate_family(f, app.now),
                 '/api/start': lambda: actions.start_family(f, app.now),
+                '/api/cooperate': lambda: members.cooperate_op(f, g('op', ''), g('id'), g('name'), app.now),
             }
             fn = routes.get(u.path)
             if fn is None:

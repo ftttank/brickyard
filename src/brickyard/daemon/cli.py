@@ -414,14 +414,11 @@ def cmd_status(a, fdir):
     print(f'\ninstances ({len(live)} active, {len(s["instances"])} known):')
     for r in s['instances'][-20:]:
         turn = r['turn']
-        # R7702: 'bg' = idle for us, but it ran a turn of its own (woken by its background work) in the last 30 min
-        bg = r.get('bg') or {}
-        busy = ('in turn' if turn.get('running')
-                else 'bg' if r['state'] == 'active' and (bg.get('busy') or now - (bg.get('t') or 0) < 1800)
-                else 'idle')
+        # R8254: the status the daemon worked out (registry.instance_status); a record from before it: '-'
+        busy = (r.get('status') or {}).get('state') or '-'
         ctx = f' ctx {r["context_pct"]:.0f}%' if r.get('context_pct') is not None else ''
         port = f' port {r["port"]}' if r.get('port') and r['state'] not in ('stopped', 'failed') else ''
-        print(f'  {r["name"]:<28} {r["id"]:<38} {r["state"]:<9} {busy:<7} turns {turn["n"]}{ctx} '
+        print(f'  {r["name"]:<28} {r["id"]:<38} {r["state"]:<9} {busy:<10} turns {turn["n"]}{ctx} '
               f'${r.get("cost_usd") or 0:.2f}{port}' + (f'  ({r["stop_reason"]})' if r.get('stop_reason') else ''))
     held = s['held']
     print(f'\nwaiting on you ({len(held)}):' if held else '\nwaiting on you: nothing')

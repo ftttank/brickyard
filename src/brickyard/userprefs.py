@@ -16,6 +16,8 @@ A missing file, section or key falls back to the built-in default, which is the 
 """
 import os
 
+from . import legacy
+
 try:
     import tomllib
 except ImportError:  # pragma: no cover
@@ -39,8 +41,7 @@ DEFAULTS = {
 
 
 def path():
-    return os.environ.get('AB_USER_CONFIG') or os.path.join(os.path.expanduser('~'), '.config', 'brickyard',
-                                                            'config.toml')
+    return os.environ.get('AB_USER_CONFIG') or legacy.config_path('config.toml')
 
 
 def load(p=None):

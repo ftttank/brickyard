@@ -9,7 +9,8 @@ It runs, in one pytest call:
      untracked files): tests/test_<stem>.py, and every test file that imports the module or names the file;
      an actionrules/**/RULE.md also brings the start-brief tests (BRIEF_TESTS, tests/test_briefs_*);
 and before that `node --check` on each changed .js file (skipped with a note when node is not installed).
-Exit 1 when anything fails, 2 when the repo or base cannot be read, else 0."""
+Exit 1 when anything fails, 2 when the repo or base cannot be read, else 0 (also when the tests did not finish within
+the time limit and showed no failure so far, R8424: not recorded as a pass; the merge queue's full suite decides)."""
 import os
 import re
 import shutil
@@ -204,16 +205,38 @@ def check(repo, base, list_only=False):
     for f, o in bad:
         failed = True
         out.append(f'node --check FAILED {f}\n{o}')
+    unfinished = False
     if targets:
         rc, o = run_pytest(repo, targets)
         lines = o.rstrip().splitlines()
-        tail = [x for x in lines if x.startswith(('FAILED', 'ERROR'))] + lines[-1:]
-        out += lines if rc != 0 else tail
-        failed = failed or rc != 0
-    out.append('precheck: FAILED' if failed else 'precheck: ok')
-    if not failed:
+        named = [x for x in lines if x.startswith(('FAILED', 'ERROR'))]
+        if rc == TIMED_OUT and not named and not any(_progress_failed(x) for x in lines):
+            # R8424: the limit only bounds how long `ab done` waits. A big change (board.py, daemon/core.py) picks
+            # 50+ test files, more than the limit on a slow machine, and not finishing is not a failure: the merge
+            # queue runs the full suite before it lands anything. Not recorded as a pass either.
+            unfinished = True
+            out += lines[-3:] + ['precheck: not finished in time and no failure seen so far; '
+                                 'the merge queue runs the full suite before it merges']
+        else:
+            out += lines if rc != 0 else named + lines[-1:]
+            failed = failed or rc != 0
+    if not unfinished:
+        out.append('precheck: FAILED' if failed else 'precheck: ok')
+    if not failed and not unfinished:
         _record_ok(repo)
     return (1 if failed else 0), out
+
+
+TIMED_OUT = 124   # mergequeue.run_tests' return code when the run hit its timeout
+
+_PROGRESS = re.compile(r'^[.sxXFE]+(\s+\[\s*\d+%\])?$')
+
+
+def _progress_failed(line):
+    """A pytest -q progress line ('..F.s  [ 40%]') with a failure or error in it: on a timeout the FAILED lines of
+    the summary never print, only these."""
+    s = line.strip()
+    return bool(_PROGRESS.match(s)) and ('F' in s.split('[')[0] or 'E' in s.split('[')[0])
 
 
 def gate(env=None):

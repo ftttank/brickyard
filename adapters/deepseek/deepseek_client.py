@@ -23,10 +23,11 @@ import urllib.request
 from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), 'src'))
+from brickyard import legacy  # noqa: E402
 from brickyard.llm import Reply, Slots, Usage  # noqa: E402
 
 BASE_URL = 'https://api.deepseek.com'
-API_KEY_FILE = os.path.join(os.path.expanduser('~'), '.config', 'brickyard', 'deepseek_api_key')
+API_KEY_FILE = legacy.config_path('deepseek_api_key')
 # model: {'peak': (cache hit, cache miss, output), 'off': (...)} in USD per 1M tokens
 PRICES = {
     'deepseek-flash': {'peak': (0.006, 0.30, 1.20), 'off': (0.003, 0.15, 0.60)},

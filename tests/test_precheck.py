@@ -110,6 +110,27 @@ class PrecheckTests(unittest.TestCase):
                 mock.patch.object(precheck, 'node_check', return_value=([], 'node not installed: skipped')):
             self.assertEqual(precheck.main(['--repo', self.repo, '--base', 'master']), 0)
 
+    def test_timeout_without_failures_is_not_a_failure(self):
+        # R8424: a run cut off by the time limit with no failure seen lets `ab done` through, but is not a pass.
+        env = {'AB_WORKTREE': self.repo, 'AB_WORKTREE_BASE': 'master'}
+        self.w('src/brickyard/eta.py', 'y = 2\n')
+        cut = '....s..x.  [ 40%]\n.....\n[merge queue] test run timed out after 600s'
+        with mock.patch.object(precheck, 'run_pytest', return_value=(124, cut)) as rp, \
+                mock.patch.object(precheck, 'node_check', return_value=([], '')):
+            rc, out = precheck.check(self.repo, 'master')
+            self.assertEqual(rc, 0)
+            self.assertIn('not finished in time', out[-1])
+            self.assertIsNone(precheck.gate(env))
+            self.assertIsNone(precheck.gate(env))
+            self.assertEqual(rp.call_count, 3)                              # not cached as a pass
+        for seen in ('..F..  [ 40%]\n[merge queue] test run timed out after 600s',
+                     '..E..\n[merge queue] test run timed out after 600s',
+                     'FAILED tests/test_eta.py::x\n[merge queue] test run timed out after 600s'):
+            with mock.patch.object(precheck, 'run_pytest', return_value=(124, seen)), \
+                    mock.patch.object(precheck, 'node_check', return_value=([], '')):
+                self.assertEqual(precheck.check(self.repo, 'master')[0], 1, seen)
+                self.assertIn('not done: precheck failed', precheck.gate(env))
+
     def test_ab_precheck_after_global_options(self):
         with mock.patch.object(precheck, 'run_pytest') as rp:
             rc = ab_main(['--board', os.path.join(self.repo, 'nob'), '--as', 'x', 'precheck', '--repo', self.repo,

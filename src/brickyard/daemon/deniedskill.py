@@ -74,7 +74,9 @@ def pattern_of(key):
 
 def granted_forms(key, rules):
     """The allow rules (`Bash(<body>)`) whose body is the same kind of call as `key`: the kind is allowed in
-    those forms, so a refusal of it was about the form, not the kind."""
+    those forms, so a refusal of it was about the form, not the kind. R8247: such a kind gets no line (a line
+    keyed on the program, e.g. `python abx.py`, fires on every granted call too and says the opposite of the
+    brief)."""
     from ..turnaudit import denial_key
     tool = key.partition(': ')[0]
     out = []
@@ -87,7 +89,7 @@ def granted_forms(key, rules):
 # kinds refused on purpose whose way instead is known (the user answered rewrite on them before R6087)
 KNOWN = {
     'Bash: git merge': ('`git … merge` 在 worktree 里会被权限拒绝（R5562）：合并归 daemon 的 merge queue 管，别自己合。'
-                        '把改动提交在自己的分支上，然后 `ab done` / `ab wait --on merges:1`；要用别的分支的改动，等它先合进 '
+                        '把改动提交在自己的分支上，然后 `ab done`（合并后才能做的事用 `--after-merge` 写上）；要用别的分支的改动，等它先合进 '
                         'master，merge queue 会把你的分支 rebase 上去。'),
     'Bash: git checkout': ('`git … checkout -- <文件>` 在共享计划仓库里会被权限拒绝（R5987）：它会把别的实例没提交的改动一起'
                            '覆盖掉。看旧版本用 `git -C <dir> show <rev>:<path>`；撤回自己的改动用 Edit 改回去，或 `git revert` '
@@ -95,8 +97,9 @@ KNOWN = {
 }
 
 
-def text_of(key, k, rules=()):
-    """The paragraph for one refused kind: what was refused (count, one example) and what to do instead."""
+def text_of(key, k):
+    """The paragraph for one refused kind: what was refused (count, one example) and what to do instead. A kind
+    with a granted form is not written at all (R8247, the daemon checks granted_forms first)."""
     if key == CHAIN_KEY:
         return CHAIN_TEXT
     if key in KNOWN:
@@ -105,10 +108,6 @@ def text_of(key, k, rules=()):
     if k.get('examples'):
         ex = '；例：`' + k['examples'][0].split(': ', 1)[-1].replace('`', "'").replace('\n', ' ')[:160] + '`'
     what = f'`{key.split(": ", 1)[-1]}` 这类调用在后台被权限拒绝过 {k.get("n", 2)} 次{ex}。'
-    forms = granted_forms(key, rules)
-    if forms:
-        return (what + '这类调用本身有授权，被拒的是写法；授权只放行这些样子：' +
-                '、'.join(f'`{f}`' for f in forms[:3]) + '。照这个样子写成一条单独的调用（不串联、不换行、不用 `$(…)`）。')
     if k.get('reasons'):    # R7619: the classifier said why; a rule of the family's own may be what refused it
         return (what + '被拒理由（自动审查给的类别）：' + '、'.join(k['reasons'][:3]) + '。这不是缺授权：先找出是本族'
                 '哪条规定或任务里的哪句话让它这样判；如果这一步正是另一条规定要你做的，就是两条规定打架，发问题卡问用户，'

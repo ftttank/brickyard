@@ -14,7 +14,7 @@ what it serves, layered so each only imports the ones above it:
   views_sessions  alerts, sessions & processes, the daemon row, Monitors, residual worktrees, queue, health
   views_waiting   the "waiting on you" list, power state
   views_settings  MCP gateway / servers, the Settings tab        (independent)
-  views_attach    reflect, wiki, the attach view                 (independent)
+  views_attach    Playbooks, reflect, the attach view            (independent)
 This module re-exports every name they define or import, so `views.X` and `from .views import X` keep working.
 Patch a name in the module that uses it (e.g. views_snapshot._ID), not here.
 """

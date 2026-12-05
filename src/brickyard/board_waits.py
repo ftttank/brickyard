@@ -4,7 +4,7 @@ import json
 import re
 
 from .board_base import COUNT_BOARD_FIELDS, COUNT_PATTERN_MAX, COUNT_TEXT_MAX, HUMAN, ITEM_ID_RE, Conflict, _get
-from .board_text import links
+from .board_text import answer_taken, delivered_to, links  # noqa: F401  (delivered_to: re-exported)
 
 
 def shown_items(items, keep, hops=4):
@@ -43,6 +43,13 @@ def shown_items(items, keep, hops=4):
         if hit:
             out.add(i)
     return out
+
+
+def awaiting_merge(it):
+    """R8198: 'pending' / 'failed' while a done card's branch is not on the base yet (Board.mark_merge), else
+    None (merged, nothing to merge, or not done)."""
+    st = (it.get('merge') or {}).get('state')
+    return st if it.get('state') == 'done' and st in ('pending', 'failed') else None
 
 
 def count_pattern_error(pattern):
@@ -173,7 +180,7 @@ def child_blocks(items, parent, cid):
     o = items.get(cid)
     if o is None or o['state'] in ('open', 'claimed'):
         return True
-    return unread_answer(o, parent)
+    return unread_answer(o, parent, items)
 
 
 def wait_gate(items, it, on, w, facts=None):
@@ -195,7 +202,7 @@ def wait_gate(items, it, on, w, facts=None):
             o = items.get(c)
             if o is None or o['state'] in ('open', 'claimed'):
                 g['pending'].append(f'child:{c} ({o["state"] if o else "missing"})')
-            elif unread_answer(o, it):
+            elif unread_answer(o, it, items):
                 g['pending'].append(f'user:{c} (answered, not acted on)')
         met = sum(1 for c in kids if not child_blocks(items, it, c))
         text = f'children {met}/{len(kids)} done'
@@ -207,7 +214,7 @@ def wait_gate(items, it, on, w, facts=None):
         o = items.get(ref)
         if o is None or o['state'] in ('open', 'claimed'):
             g['pending'].append(f'{on} ({o["state"] if o else "missing"})')
-        elif kind == 'child' and unread_answer(o, it):
+        elif kind == 'child' and unread_answer(o, it, items):
             g['pending'].append(f'user:{o["id"]} (answered, not acted on)')
         met = not g['pending']
         # the bar of an after: gate counts done/cancelled; a child: one also waits for an answer to be acted on
@@ -342,12 +349,14 @@ def answers_not_acted_on(pending):
     return [p.split(' ', 1)[0].partition(':')[2] for p in pending or [] if p.endswith('(answered, not acted on)')]
 
 
-def unread_answer(child, parent):
-    """R886: `child` is a question to the user, answered (done / cancelled), that the parent's workload has not
-    read yet. The answer may call for work (an option pick), so the parent must not settle on it: it stays
-    waiting until an instance acts on the answer (`ab done` the parent, or `ab read` the question)."""
-    return (child.get('to') in HUMAN and child['state'] in ('done', 'cancelled')
-            and parent.get('by') not in (child.get('readers') or []))
+def unread_answer(child, parent, items):
+    """R886: `child` is a question to the user, answered (done / cancelled), whose answer the parent's workload
+    has not taken yet (board_text.answer_taken, facts only: read by it, or the item it was handed to closed). The
+    answer may call for work (an option pick), so the parent must not settle on it: it stays waiting until an
+    instance acts on the answer (`ab done` the parent or the card holding the answer, or `ab read` the question)."""
+    if not (child.get('to') in HUMAN and child['state'] in ('done', 'cancelled')):
+        return False
+    return not parent.get('by') or not answer_taken(items, child, parent['by'])
 
 
 class _Already(Exception):
@@ -362,13 +371,6 @@ def _mark_delivered(items, owned, snap, qid, to, via, t):
         items[qid] = dict(json.loads(json.dumps(snap[qid])), children=items[qid].get('children') or [])
         owned.add(qid)
     items[qid]['delivered_to'] = {'to': to, 'via': via, 't': t}
-
-
-def delivered_to(q):
-    """R3056: who the user's answer to question `q` was handed to ('R123' an item, 'instance:<id>' a live
-    instance woken with it), or None."""
-    d = (q or {}).get('delivered_to')
-    return d.get('to') if d else None
 
 
 def check_undelivered(items, qids, to, retake=False):

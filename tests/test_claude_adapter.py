@@ -69,12 +69,6 @@ class R727ArchiveCmdTests(unittest.TestCase):
         res = rc.ClaudeCode(mode='resident', dry_run=True, git_bash=False)
         self.assertEqual(res.plan_archive_cmd(), cmd)
 
-    def test_wiki_guide_is_brickyards_skill(self):   # R1521: brickyard's own, not ~/.claude; R4844: a manual skill
-        from brickyard import actionrules
-        r = actionrules.RULES['wiki']
-        self.assertTrue(r['manual'] and '## Steps' in r['body'])
-        self.assertNotIn('.claude', r['body'])
-
 
 if __name__ == '__main__':
     unittest.main()

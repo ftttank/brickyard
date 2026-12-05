@@ -14,7 +14,7 @@ bases are how the thread got here. No round is folded to one line; over BUDGET_T
 pick in R4282) only long asks are cut."""
 import re
 
-from .board_text import compose_result, result_rounds
+from .board_text import CHECKLIST_ID, compose_result, parse_checklist, result_rounds
 
 BUDGET_TOKENS = 40000    # R4282: the user's pick
 MAX_CARDS = 60           # walk bound; beyond it older rounds are not even named
@@ -23,7 +23,6 @@ HEADER = '=== Thread so far'
 LINK_NOTE = 'are under "Thread so far" in the brief'   # in a Quote's body since R4233 (ui/actions.py quote)
 
 _CJK = re.compile(r'[⺀-鿿가-힯豈-﫿＀-￯]')
-_SENTENCE_END = re.compile(r'[。！？!?]|\.(?=\s|$)')
 
 
 def tokens(s):
@@ -38,25 +37,13 @@ def cut(s, limit):
     return s if len(s) <= limit else s[:limit - 1] + '…'
 
 
-def first_sentence(s, limit=160):
-    """The first sentence of the first line of `s` that has text (list / quote marks dropped; a markdown heading
-    such as '## Summary' is passed over unless nothing else has text)."""
-    lines = [ln.strip() for ln in (s or '').splitlines()]
-    lines = [ln for ln in lines if ln.lstrip('#>-* ').strip()]
-    for ln in [ln for ln in lines if not ln.startswith('#')] or lines:
-        ln = ln.lstrip('#>-* ').strip()
-        m = _SENTENCE_END.search(ln)
-        return cut(ln[:m.end()] if m else ln, limit)
-    return ''
-
-
 def own_text(it):
     """What the card's author wrote, without the block a console Quote added under it."""
     body = it.get('body') or it.get('title') or ''
     return body.split(QUOTE_MARK, 1)[0].strip()
 
 
-PLAYBOOK_PREFIX = 'manual:'    # = plan.MANUAL_TYPE: a Playbook's card (Clarify, Reflect, Wiki)
+PLAYBOOK_PREFIX = 'manual:'    # = plan.MANUAL_TYPE: a Playbook's card (Clarify, Reflect)
 TYPED_MARK = '(typed by the user when starting it): '     # plan.post_manual: the user's words on such a card
 
 
@@ -157,6 +144,40 @@ def cut_tokens(s, limit, rid):
 ASK_CAPS = (4000, 2000, 1000, 500, 200)    # R7936: over budget, long texts are cut to these, in turn, till it fits
 
 
+# R8587 (the user, R8573-3, authorized R8581): a Plan card hands its numbered things to do in `--checklist`
+# (R8584), stored on its round. A round that is not the quoted one shows only its conclusion + basis, so a list
+# handed in a few rounds back (R8524's, behind R8531's side question) never reached the authorized card (R8565).
+# The Thread now always carries the latest checklist along the Quote chain, whole and never cut, and the split
+# note reads it instead of the numbered items at the end of the quoted result.
+def checklist_of(o):
+    """-> the latest checklist `o` handed in ('' if none): its current round (the wait it is parked with, else
+    the done result), else its given rounds, newest first. A `none (<why>)` list holds no item: skipped."""
+    w = o.get('waiting') if o.get('state') == 'claimed' else None
+    cands = [w.get('checklist')] if w else [o.get('checklist')] if o.get('state') == 'done' else []
+    cands += [g.get('checklist') for g in reversed(o.get('given') or ())]
+    for c in cands:
+        c = (c or '').strip()
+        if _CHECK_ITEM.search(c):
+            return c
+    return ''
+
+
+# an item line of a checklist (board_text.parse_checklist, R8584): `<R<card>-<n>> | …`, a list marker allowed
+_CHECK_ITEM = re.compile(r'^\s*(?:[-*]\s+|\d+[.)、]\s*)?R\d+-\d+\s*\|', re.M)
+
+
+def latest_checklist(rs):
+    """-> (card, text) of the latest checklist along the Quote chain in `rs` (rounds(), nearest first), or
+    (None, '') when no round on it has one (older cards: the split note falls back to the result's end)."""
+    for o, how in rs:
+        if how != 'ref':
+            continue
+        c = checklist_of(o)
+        if c:
+            return o, c
+    return None, ''
+
+
 def thread_lines(it, items, budget=BUDGET_TOKENS):
     """-> (lines, ids): the "Thread so far" section for `it` ([] when it builds on nothing) and the ids of the
     rounds in it. R7936 (the user, R7891 / R7895 / R7915): each round carries its ask; the quoted round (the
@@ -180,11 +201,20 @@ def thread_lines(it, items, budget=BUDGET_TOKENS):
             res, cuttable = result_text(o), True
         if res and old_quote(it, o['id']):   # a card quoted before R4233 has the result in its body: not twice
             res, cuttable = '(quoted in full in this card\'s body above)', False
-        head = f'--- {how} {o["id"]} ({o["state"]}, {o.get("from") or "?"} -> {o.get("to") or "?"})'
+        head = (f'--- {how} {o["id"]} ({o["state"]}, {o.get("from") or "?"} -> {o.get("to") or "?"}'
+                + (', Plan' if o.get('discuss') else '') + ')')     # R8385: a Plan (discuss) round is marked
         parts.append([head, asked_text(o), res or '', cuttable, quoted, o['id']])
 
     def block(p):
         return f'{p[0]}\nasked:\n{_quote(p[1])}\nresult:\n' + (_quote(p[2]) if p[2] else '(no result yet)')
+
+    src, checklist = latest_checklist(rs)        # R8587: carried whole, never cut
+    clist = []
+    if checklist:
+        clist = [f'=== The latest checklist on the Quote chain (R8587): {src["id"]}\'s, handed in with its '
+                 'result. Items copied from earlier lists keep their ids; `dropped:` says what was left out. ===',
+                 checklist]
+    budget -= sum(tokens(x) for x in clist)
 
     def total():
         return sum(tokens(block(p)) for p in parts)
@@ -208,4 +238,66 @@ def thread_lines(it, items, budget=BUDGET_TOKENS):
             + (', and its parent' if has_parent else '') + ', oldest first: each one\'s ask; the quoted round\'s '
             'full result, the others\' conclusion + basis (read in order, the bases are how it got here; '
             '`ab show <id>` for the rest). Other refs: their one line above) ===')
-    return [note] + blocks, {o['id'] for o, _ in rs}
+    tail = []
+    if makes_plan(it, rs):
+        tail = [SPLIT_NOTE_LIST.format(rid=rs[0][0]['id'], src=src['id']) if checklist
+                else SPLIT_NOTE.format(rid=rs[0][0]['id'])]
+    return [note] + blocks + clist + tail, {o['id'] for o, _ in rs}
+
+
+# R8385 (the user, R8347): plan over a few Quoted rounds (Plan or Default), then Quote the last one with Allow
+# changes to have it made. That round's worker gets this, so the numbered items run as parallel cards instead of
+# one worker doing them in a row (start-split's bar, "over ~1h or another code area", let it do all alone).
+SPLIT_NOTE = ('=== Making the plan (R8385): this card is authorized and Quotes {rid}, which was not. If {rid}\'s '
+              'result ends in numbered items to do and this card has no children for them yet, first apply what this card\'s own words add, drop or change, '
+              'then post each item left as a card of its own (`ab post --to <workload> --parent <id> --title … '
+              '--body …`, the body the item as written; one that needs another first: `--after <that card>`); do '
+              'at most one yourself, then `ab wait <id> --on children` and sum them up. No numbered items: do it '
+              'as the brief says. ===')
+# R8587 (R8573-3): the same, reading the checklist above (R8584's field) instead of the end of the result
+SPLIT_NOTE_LIST = ('=== Making the plan (R8385): this card is authorized and Quotes {rid}, which was not. If this '
+                   'card has no children for them yet, first apply what this card\'s own words add, drop or change '
+                   'to the checklist above ({src}\'s), then post each item left as a card of its own (`ab post --to '
+                   '<workload> --parent <id> --title … --body …`, the body the item as written with its id; one '
+                   'with `after <id>`: `--after <that item\'s card>`); not the `dropped:` ones; do at most one '
+                   'yourself, then `ab wait <id> --on children` and sum them up. ===')
+
+
+def nearest_checklist(it, items):
+    """R8586 (the user, R8573-2): -> (card id, checklist text) of the nearest to-do list `it` builds on, else
+    (None, ''): its own earlier rounds (a card back from a wait: its `given`), then the one the Thread carries
+    (latest_checklist, R8587: back along the Quote chain, cards with no list passed)."""
+    own = checklist_of({'given': it.get('given')})     # only the given rounds: the one being handed in is new
+    if own:
+        return it['id'], own
+    src, c = latest_checklist(rounds(it, items))
+    return (src['id'], c) if src else (None, '')
+
+
+def checklist_missing(it, items, text):
+    """R8586 (the user, R8573-2): '' or why `text`, the checklist `it` hands in, leaves out items of the nearest
+    list it builds on (nearest_checklist): each of that list's item ids must be an item of `text` or named on its
+    `dropped:` line (a `none (<why>)` list: named in the why). R8531 left out R8524's items this way (R8565)."""
+    src, prev = nearest_checklist(it, items)
+    if not src:
+        return ''
+    old = [x['id'] for x in parse_checklist(prev)[0]]
+    t = (text or '').strip()
+    if not old or not t:
+        return ''
+    new, dropped = parse_checklist(t)
+    named = {x['id'] for x in new} | set(CHECKLIST_ID.findall(dropped if new or dropped else t))
+    lost = [x for x in old if x not in named]
+    if not lost:
+        return ''
+    return (f'leaves out {", ".join(lost)} of {src}\'s list (the nearest one this card builds on): copy each '
+            'item still to do with its own id, or name it on the `dropped:` line with why (done by which card, '
+            'overturned by what)')
+
+
+def makes_plan(it, rs):
+    """R8385: is `it` the round that makes a plan: authorized (modify True), and the round it Quotes was not
+    (a Plan card, or a Default one whose result proposed the change)?"""
+    if it.get('modify') is not True or not rs or rs[0][1] != 'ref':
+        return False
+    return rs[0][0].get('modify') is not True

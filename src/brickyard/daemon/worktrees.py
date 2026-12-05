@@ -25,6 +25,7 @@ The daemon itself runs the git commands: an instance can't (`git worktree` is ou
 """
 import os
 import subprocess
+import sys
 
 from ..winproc import quiet_kw
 
@@ -147,7 +148,7 @@ def release(info, run=git):
     return True, f'removed worktree {path} (clean, {how} {info["base"]}){tail}'
 
 
-RETRYABLE = ('git worktree remove failed', 'could not delete the empty folder')
+RETRYABLE = ('git worktree remove failed', 'could not delete the empty folder', 'could not delete the leftover folder')
 
 
 def retryable(msg):
@@ -157,13 +158,28 @@ def retryable(msg):
 
 
 def is_shell(path):
-    """R5430: the folder is there but empty. A live worktree always has its `.git` file, so this is what a
-    `git worktree remove` that Windows stopped half-way leaves: git deleted the files and its own record of the
-    worktree, the outer folder stayed (Permission denied). `git status` fails in it (no repo there)."""
+    """R5430 / R8527: the folder is there but has no `.git`. A live worktree always has its `.git` file, so this
+    is what a `git worktree remove` that Windows stopped half-way leaves: git deleted its `.git` file and its own
+    record of the worktree, then Permission denied stopped it, either at the outer folder (empty) or among the
+    files (R8520: game-family, 2584 tracked files left). `git status` fails in it (no repo there)."""
     try:
-        return bool(path) and os.path.isdir(path) and not os.listdir(path)
+        return bool(path) and os.path.isdir(path) and not os.path.lexists(os.path.join(path, '.git'))
     except OSError:
         return False
+
+
+def _rm_tree(path):
+    """Delete a folder and what is in it; read-only files too (Windows: clear the flag and try again)."""
+    import shutil
+    import stat
+
+    def again(func, p, _exc):
+        os.chmod(p, stat.S_IWRITE)
+        func(p)
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(path, onexc=again)
+    else:
+        shutil.rmtree(path, onerror=again)
 
 
 def registered(repo, path, run=git):
@@ -181,25 +197,36 @@ def drop_shell(info, run=git):
     worktree whose files are gone), delete the empty folder, delete the branch when its changes are in base.
     -> (removed, message); a branch with commits not in base keeps it (the user decides, as release does)."""
     path, repo = info['path'], info['repo']
+    try:
+        empty = not os.listdir(path)
+    except OSError:
+        empty = False
+    what = 'empty folder' if empty else 'folder without .git'
     run(['-C', repo, 'worktree', 'prune'])
     reg = registered(repo, path, run)
     if reg is not False:
         why = 'git still lists it' if reg else 'git worktree list failed'
-        return False, f'kept worktree {path}: empty folder, {why}'
+        return False, f'kept worktree {path}: {what}, {why}'
     rc, _ = run(['-C', repo, 'merge-base', '--is-ancestor', info['branch'], info['base']])
     merged = rc == 0
     if not merged and not in_base(info, run):
         rc, _ = run(['-C', repo, 'rev-parse', '--verify', '--quiet', 'refs/heads/' + info['branch']])
         if rc == 0:
-            return False, (f'kept worktree {path}: empty folder, but branch {info["branch"]} has commits not '
+            return False, (f'kept worktree {path}: {what}, but branch {info["branch"]} has commits not '
                            f'merged into {info["base"]}')
+        if not empty:   # R8527: files left and no branch to show they are in base: the user decides
+            return False, f'kept worktree {path}: {what}, and branch {info["branch"]} is gone'
     try:
-        os.rmdir(path)
+        if empty:
+            os.rmdir(path)
+        else:
+            _rm_tree(path)   # R8527: what git had left of the half-done remove: tracked files, all in base
     except OSError as e:
-        return False, f'kept worktree {path}: could not delete the empty folder: {e}'
+        kind = 'empty' if empty else 'leftover'
+        return False, f'kept worktree {path}: could not delete the {kind} folder: {e}'
     rc, out = run(['-C', repo, 'branch', '-d' if merged else '-D', info['branch']])
     tail = '' if rc == 0 else f' (branch {info["branch"]} not deleted: {out[-120:]})'
-    return True, f'removed worktree {path} (an empty folder left by an earlier remove; branch in {info["base"]}){tail}'
+    return True, f'removed worktree {path} (a {what} left by an earlier remove; branch in {info["base"]}){tail}'
 
 
 def discard(info, run=git):

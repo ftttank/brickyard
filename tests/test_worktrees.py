@@ -96,6 +96,52 @@ class ReleaseTest(unittest.TestCase):
         self.assertFalse(os.path.exists(self.info['path']))
         self.assertEqual(git('-C', self.repo, 'branch', '--list', self.info['branch']), '')
 
+    def half_removed(self):
+        """R8520: git deleted the worktree's .git file and its record, then stopped among the files."""
+        git('-C', self.repo, 'worktree', 'remove', self.info['path'])
+        os.makedirs(os.path.join(self.info['path'], 'sub'))
+        for name in ('a.txt', 'sub/b.txt'):
+            with open(os.path.join(self.info['path'], name), 'w') as fh:
+                fh.write('x\n')
+        os.chmod(os.path.join(self.info['path'], 'a.txt'), 0o444)   # read-only, as game files can be
+
+    def test_half_removed_folder_is_dropped(self):
+        """R8527: a non-empty folder without .git that git no longer lists, branch merged: deleted with its files."""
+        self.assertFalse(worktrees.is_shell(self.info['path']))   # a live worktree is no shell
+        self.half_removed()
+        self.assertTrue(worktrees.is_shell(self.info['path']))
+        ok, msg = worktrees.release(self.info)
+        self.assertTrue(ok, msg)
+        self.assertFalse(os.path.exists(self.info['path']))
+        self.assertEqual(git('-C', self.repo, 'branch', '--list', self.info['branch']), '')
+
+    def test_half_removed_folder_kept_when_branch_unmerged_or_gone(self):
+        with open(os.path.join(self.info['path'], 'b.txt'), 'w') as fh:
+            fh.write('b\n')
+        git('-C', self.info['path'], 'add', 'b.txt')
+        git('-C', self.info['path'], 'commit', '-q', '-m', 'b')
+        self.half_removed()
+        ok, msg = worktrees.release(self.info)
+        self.assertFalse(ok)
+        self.assertIn('not merged', msg)
+        self.assertTrue(os.path.isfile(os.path.join(self.info['path'], 'sub', 'b.txt')))
+        git('-C', self.repo, 'branch', '-D', self.info['branch'])
+        ok, msg = worktrees.release(self.info)
+        self.assertFalse(ok)
+        self.assertIn('is gone', msg)
+        self.assertFalse(worktrees.retryable(msg))
+        self.assertTrue(os.path.isdir(self.info['path']))
+        os.chmod(os.path.join(self.info['path'], 'a.txt'), 0o666)
+
+    def test_leftover_delete_failure_is_retryable(self):
+        from unittest import mock
+        self.half_removed()
+        with mock.patch.object(worktrees, '_rm_tree', side_effect=PermissionError('in use')):
+            ok, msg = worktrees.release(self.info)
+        self.assertFalse(ok)
+        self.assertTrue(worktrees.retryable(msg), msg)
+        os.chmod(os.path.join(self.info['path'], 'a.txt'), 0o666)
+
     def test_empty_shell_with_unmerged_branch_is_kept(self):
         with open(os.path.join(self.info['path'], 'b.txt'), 'w') as fh:
             fh.write('b\n')
@@ -301,6 +347,15 @@ class DaemonWorktreeTest(Base):
         notes = [i for i in self.board.fold().values() if i['kind'] == 'notice' and i['to'] == 'user'
                  and 'kept worktree' in i['title']]
         self.assertEqual(len(notes), 1)
+        # R8527: given up on, then found half-removed (files, no .git: R8520's game-family case): tried anew, dropped
+        wt = rec['worktree']
+        git('-C', self.repo, 'worktree', 'remove', wt['path'])
+        os.makedirs(wt['path'])
+        with open(os.path.join(wt['path'], 'left.txt'), 'w') as fh:
+            fh.write('x\n')
+        self.tick()
+        self.assertIs(self.inst(a)['worktree_released'], True)
+        self.assertFalse(os.path.exists(wt['path']))
 
     def test_clean_merged_worktree_is_removed_at_stop(self):
         self.tick()

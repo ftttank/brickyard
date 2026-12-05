@@ -16,6 +16,7 @@ Always enforced (they are the policy; only the user's own approval of that one a
 import json
 import os
 
+from .. import legacy
 from ..control.common import UsageError, dur, read_json
 
 # Action classes. A proposal or daemon action maps to one class; violations add more.
@@ -26,7 +27,6 @@ CLASS_OF_KIND = {
     'unread': 'notify',                      # nothing to actuate: stays with the user
     'unowned': 'notify',                     # nobody can or does claim it: the user decides
 }
-VIOLATIONS = ('over_cap', 'spend_over_budget')
 # Classes the daemon never performs itself; listed in every brief so agents ask the user first.
 AGENT_CLASSES = {
     'irreversible': 'irreversible actions (merging to a shared main branch, and what your system prompt calls '
@@ -93,7 +93,7 @@ DEFAULT_POLICY = {
                                      # ok/over/slow/stuck (R6530: no longer a checkpoint time)
     'eta_overrun': 2.0,              # past this many times its estimate a claimed item is slow or stuck ...
     'eta_quiet': '10m',              # ... stuck when its instance did nothing for this long (red + Waiting on you)
-    'eta_check': True,               # R329: slow or stuck -> one check card per claim to the same workload
+    'eta_check': True,               # R329/R8249: stuck -> one check card per claim to the same workload (slow: none)
     'plan_archive_cmd': None,        # R727: argv reconcile runs on the family dir when progress.md / task_plan.md is
                                      # over budget; null = the runtime adapter's default (Runtime.plan_archive_cmd),
                                      # false or "" = never archive
@@ -110,8 +110,8 @@ DEFAULT_POLICY = {
                                      # (Runtime.memory_snapshot_root), false or "" = off
     'memory_snapshot_every': '1h',   # ... at most this often; a run with no change commits nothing
     'manual_skills': [],             # R4844: the brickyard package's manual skills that are off by default
-                                     # (`default: off`, e.g. wiki) this family turns on: each gets a button in
-                                     # the console's Manual drawer (actionrules.manual_of)
+                                     # (`default: off`; none since Wiki went, R8245) this family turns on: each
+                                     # gets a row in the console's Playbooks menu (actionrules.manual_of)
     'workdir': None,                 # default working dir for instances (default: the project root)
     'workdirs': {},                  # per-workload working dirs
     'worktrees': {},                 # per-workload {repo, base, dir, name, branch}: one git worktree per instance (R261)
@@ -189,7 +189,7 @@ POLICY_PANEL = {
     'eta_overrun': _p('Timing', 'number', 'Past this many times its estimate a claimed item is slow or stuck.',
                       min=1),
     'eta_quiet': _p('Timing', 'duration', 'Stuck = slow and its instance did nothing for this long.'),
-    'eta_check': _p('Timing', 'bool', 'A slow or stuck item gets one check card per claim.'),
+    'eta_check': _p('Timing', 'bool', 'A stuck item gets one check card per claim (a slow one only a console hint).'),
     'merge_queue': _p('Merge and restart', 'bool', 'The daemon lands worktree branches (rebase, full suite, '
                       'fast-forward); instances only commit.'),
     'merge_cadence': _p('Merge and restart', 'duration', 'One merge round at most this often; 0 or empty = whenever '
@@ -214,7 +214,7 @@ POLICY_PANEL = {
                                   'finds both. Nothing is deleted.'),
     'board_compact_every': _p('Housekeeping', 'duration', 'Compaction is checked at most this often.'),
     'memory_snapshot_every': _p('Housekeeping', 'duration', 'Memory snapshot commits at most this often.'),
-    'manual_skills': _p('Playbooks', 'list', 'Playbooks that are off unless a plan turns them on (wiki), '
+    'manual_skills': _p('Playbooks', 'list', 'Playbooks that are off unless a plan turns them on, '
                         'comma-separated: each gets a row in the Playbooks menu.'),
 }
 # DEFAULT_POLICY keys the panel does not show: `runtime` is the permission surface (see above; the Worker picker
@@ -346,7 +346,7 @@ def global_policy_path():
     p = os.environ.get('AB_GLOBAL_POLICY')
     if p is not None:
         return None if p.strip().lower() in GLOBAL_OFF else p
-    return os.path.join(os.path.expanduser('~'), '.config', 'brickyard', 'policy.json')
+    return legacy.config_path('policy.json')
 
 
 def _read_layer(path):

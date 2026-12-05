@@ -32,6 +32,8 @@ import re
 import time
 from datetime import datetime, timezone
 
+from . import legacy
+
 HEAD = 'Knowledge entries that may bear on it'
 NEW_HEAD = 'best first'            # R3403's heading; older briefs lack it
 WEAK = 'Weaker matches, titles only:'
@@ -118,7 +120,7 @@ def _is_daemon_instance(first, plan, path):
     the item: it counts when the item heading is there and either the plan path is in it or the daemon wrote
     a hook score file for this session (<plan>/_runtime/knowledge-hook/<session>.scores.json, R4423)."""
     text = first.replace('\\', '/')
-    if 'started by the brickyard daemon' in first:
+    if legacy.is_daemon_brief(first):
         return plan in text
     if PRECLAIM_MARK not in first:
         return False
@@ -458,7 +460,8 @@ ITEM_ALT_RE = re.compile(r'Your item[^\n]{0,40}?\b(R\d+)\b')
 
 
 # R6642: upkeep items (reconcile's knowledge reviews, plan trims, Reflect / Wiki playbooks) open entries because
-# they maintain them, not because a task needed them; usage leaves their instances out.
+# they maintain them, not because a task needed them; usage leaves their instances out. `manual:wiki` stays for
+# the old briefs the audit reads (the Wiki playbook went in R8245).
 UPKEEP_RE = re.compile(r'^(?:from: reconcile|type: (?:knowledge-review|plan-trim|plan-budget|manual:reflect|'
                        r'manual:wiki))\s*$', re.M)
 

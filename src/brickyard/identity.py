@@ -18,6 +18,7 @@ family's top plan, whose workload name is the family name). The family board is
 import os
 import subprocess
 
+from . import legacy
 from .winproc import quiet_kw
 
 try:
@@ -27,7 +28,7 @@ except ImportError:  # pragma: no cover
 
 
 def load_config():
-    p = os.environ.get('AB_CONFIG') or os.path.join(os.path.expanduser('~'), '.config', 'brickyard', 'config.toml')
+    p = os.environ.get('AB_CONFIG') or legacy.config_path('config.toml')
     if tomllib and os.path.isfile(p):
         with open(p, 'rb') as fh:
             return tomllib.load(fh)

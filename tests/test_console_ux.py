@@ -152,7 +152,7 @@ class OptionsServerTest(ServerBase):
         self.assertIn("/^(INPUT|TEXTAREA|SELECT)$/.test(f.tagName)", js)
         self.assertIn("morph(el, html);", js)                            # the three columns (rerender)
         self.assertIn("morph(log, v.turns.map(", js)                     # the attach log, polled every 2s
-        self.assertIn("morph(body, !page ? card", js)                    # a manual skill's page (R4893)
+        self.assertIn("morph(body, `<details class=\"skillcard\" open>", js)   # a Playbook's page (R4893; its page: view went in R8245)
         self.assertIn("name === 'open' && how === 'remove'", js)         # a <details> the user opened stays open
         self.assertNotRegex(js, r"\$\('#(tasks|waiting|sessions)'\)\.innerHTML")
         code, lib, ctype = self.c.get('/idiomorph.js')                   # vendored, served by the console itself
@@ -409,6 +409,58 @@ class FollowUpTest(ServerBase):
         self.assertIn('`ab show R1` for all of it', text)                   # ...the long ask is cut
         self.assertIn('依据：takes hours', text)                             # the basis never
         self.assertEqual(thread_lines(items['R9'], items), ([], set()))
+        self.assertNotIn('Making the plan', '\n'.join(thread_lines(items['R5'], items)[0]))   # not authorized
+
+    def test_thread_tells_the_making_round_to_split_the_plan(self):   # R8385 (the user, R8347)
+        from brickyard.thread_context import thread_lines
+        items = {
+            'R1': {'id': 'R1', 'state': 'done', 'title': 'plan it', 'body': 'plan it', 'modify': False,
+                   'discuss': True, 'result': 'ok\n\n1. change a\n2. change b (after item 1)'},
+            'R2': {'id': 'R2', 'state': 'claimed', 'title': 'go', 'body': 'go\n\nQuoting R1 (plan it): …',
+                   'refs': ['R1'], 'modify': True},
+            'R3': {'id': 'R3', 'state': 'claimed', 'title': 'more', 'body': 'more\n\nQuoting R1 (plan it): …',
+                   'refs': ['R1'], 'modify': False, 'discuss': True},
+            'R4': {'id': 'R4', 'state': 'claimed', 'title': 'part', 'body': 'part', 'parent': 'R2', 'modify': True},
+        }
+        text = '\n'.join(thread_lines(items['R2'], items)[0])
+        self.assertIn('--- ref R1 (done, ? -> ?, Plan)', text)          # the Plan round is marked
+        self.assertIn('Making the plan (R8385)', text)                   # authorized + Quotes an unauthorized round
+        self.assertIn('--parent <id>', text)
+        self.assertNotIn('Making the plan', '\n'.join(thread_lines(items['R3'], items)[0]))   # another Plan round
+        self.assertNotIn('Making the plan', '\n'.join(thread_lines(items['R4'], items)[0]))   # a posted part
+        self.assertNotIn('latest checklist', text)                       # an old card: no checklist field
+        self.assertIn("If R1's result ends in numbered items", text)     # ...so the split note reads its end
+
+    def test_thread_carries_the_latest_checklist_on_the_quote_chain(self):   # R8587 (the user, R8573-3)
+        """The R8524 -> R8531 -> R8540 case (R8565): a Plan card's checklist two rounds back, behind a side
+        question that handed none, reaches the authorized card whole; the split note reads it."""
+        from brickyard.thread_context import thread_lines
+        plan = ('R8524-1 | 内置公网地址 | 设置 | 地址固定 | 设置里看得到\n'
+                'R8524-2 | 加 join 按钮 | 左上角 | 成员申请加入 | 点了出申请 | after R8524-1\n'
+                'dropped: none')
+        items = {
+            'R8524': {'id': 'R8524', 'state': 'done', 'title': 'plan', 'body': 'plan', 'modify': False,
+                      'discuss': True, 'result': 'plan text', 'conclusion': '计划', 'basis': 'b1',
+                      'checklist': plan},
+            'R8531': {'id': 'R8531', 'state': 'done', 'title': 'side', 'body': 'side\n\nQuoting R8524 (plan): …',
+                      'refs': ['R8524'], 'modify': False, 'discuss': True, 'result': 'side answer\n\n1. fix cache',
+                      'conclusion': '不多余', 'basis': 'b2', 'checklist': 'none (只是回答)'},
+            'R8540': {'id': 'R8540', 'state': 'claimed', 'title': 'go', 'body': 'go\n\nQuoting R8531 (side): …',
+                      'refs': ['R8531'], 'modify': True},
+        }
+        text = '\n'.join(thread_lines(items['R8540'], items)[0])
+        self.assertIn("The latest checklist on the Quote chain (R8587): R8524's", text)
+        self.assertIn(plan, text)                                          # whole, not just R8524's conclusion
+        self.assertIn("to the checklist above (R8524's)", text)            # the split note reads it...
+        self.assertNotIn("If R8531's result ends in numbered items", text)  # ...not the quoted result's end
+        self.assertLess(text.index('--- ref R8531'), text.index('latest checklist'))   # after the rounds
+        text = '\n'.join(thread_lines(items['R8540'], items, budget=300)[0])
+        self.assertIn(plan, text)                                          # over budget: never cut
+        newer = plan.replace('dropped: none', 'R8531-1 | 修缓存 | 状态接口 | 每秒重算 | 走缓存\ndropped: none')
+        items['R8531'] = dict(items['R8531'], state='claimed', waiting={'note': 'x', 'checklist': newer})
+        text = '\n'.join(thread_lines(items['R8540'], items)[0])
+        self.assertIn("(R8587): R8531's", text)                            # the nearest list wins (a parked round too)
+        self.assertIn('R8531-1 | 修缓存', text)
 
     def test_thread_leaves_out_a_playbook_cards_rules(self):   # R6275 (#2): its result and the topic stay
         from brickyard.thread_context import thread_lines
@@ -424,15 +476,6 @@ class FollowUpTest(ServerBase):
         for want in ('the clarify Playbook card: its rules are not repeated here, `ab show R1`', '精简上下文',
                      'Clarify ended: dedup only.', 'Round 5 ask'):
             self.assertIn(want, text)
-
-    def test_quote_first_sentence(self):   # R580
-        from brickyard.thread_context import first_sentence as _first_sentence
-        self.assertEqual(_first_sentence('\n\n- 改好了。后面还有很多。\n第二行'), '改好了。')
-        self.assertEqual(_first_sentence('Fixed in v1.2 of the tool. More text'), 'Fixed in v1.2 of the tool.')
-        self.assertEqual(_first_sentence('no end mark\nline two'), 'no end mark')
-        self.assertEqual(len(_first_sentence('x' * 500)), 160)
-        self.assertEqual(_first_sentence(None), '')
-        self.assertEqual(_first_sentence('## Only a heading\n\n'), 'Only a heading')
 
     def test_quoted_result_shown_once_to_the_instance(self):   # R580: the ref line does not repeat the quote
         from brickyard.itemview import item_lines

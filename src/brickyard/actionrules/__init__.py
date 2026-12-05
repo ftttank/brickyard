@@ -27,7 +27,7 @@ One folder per topic (R1250), `<kind>/<topic>/RULE.md`, holds everything about i
                          the feature it describes is gone or changed (name it), the mistake it guards against no
                          longer happens or a tool now refuses it, or the items/knowledge it came from (name them)
                          are contradicted. Reflect checks each one against knowledge/ and the done items, the
-                         reverse of turning knowledge into skills (plan.reflect_request_body)
+                         reverse of turning knowledge into skills (plan.manual_body of `reflect`)
                 pointer  `no`: the brief says them elsewhere, not in the pointer line (knowledge: the step on
                          recording what an item taught, knowledge.write_pointer)
                 elsewhere  (pointer no) where the brief or the item says it instead, for the page (`document`)
@@ -48,7 +48,7 @@ One folder per topic (R1250), `<kind>/<topic>/RULE.md`, holds everything about i
                            ab-done <what>               printed by `ab done` / `ab wait` itself, refusing that
                                                         call once (R3054, delete-scope: cli.py)
                            ab-reflect card              part of the body of a Reflect card, put in when the card
-                                                        is posted (R3081: plan.reflect_request_body through
+                                                        is posted (R3081: plan.manual_body of `reflect` through
                                                         `reflect_text`; the body as written, lines joined)
                            start                        a piece of the start brief (R2049, below)
                            daemon <wake|rotate>         (part of) a message the daemon sends mid-run (R2084, below)
@@ -87,10 +87,9 @@ page, `when` the moment in words. No `if:` / `part:` (the sender decides when), 
 rotation without its text would be a guard switched off). Not in `TOPICS`: `ab rules` and the action rules hook leave them.
 
 Playbooks (R4844 "manual skills", renamed R4979; the folder `playbooks/`): `trigger: button` alone; `button:` the button's label; `brief:` the
-title of the card; `page:` (optional, R4893) the file in the plan folder the skill keeps (wiki: `wiki.md`): the
-console's page of the skill shows it and whether knowledge/ is newer; `default: off` (the package's only): the
-button shows only in a family that turns it on (policy
-`manual_skills`, a list of topics), so a skill only some families need (wiki) is written once; a family's own manual
+title of the card; `default: off` (the package's only): the button shows only in a family that turns it on
+(policy `manual_skills`, a list of topics), so a skill only some families need is written once (R8245: the
+`page:` key and the Wiki playbook, its only users, were removed; no package skill is off now); a family's own manual
 skill is always on for it. The body is written like a start skill's (`{name}`, `{if …}…{end}`); plan.post_manual
 works out the facts and values (MANUAL_FACTS / MANUAL_VALUES) when it posts the card.
 
@@ -121,14 +120,14 @@ RULE_FILE = 'RULE.md'
 HOOK_EVENTS = ('PreToolUse', 'PostToolUse')
 POST_EVENT = 'ab-post'
 DONE_EVENT = 'ab-done'     # R3054: printed by `ab done` / `ab wait` itself, refusing that call once (cli.py)
-REFLECT_EVENT = 'ab-reflect'   # R3081: part of a Reflect card's body (plan.reflect_request_body)
+REFLECT_EVENT = 'ab-reflect'   # R3081: part of a Reflect card's body (plan.manual_body of `reflect`)
 START_EVENT = 'start'
 BUTTON_EVENT = 'button'    # R4844: a manual skill, posted as a card by a button
 SENT_EVENTS = ('daemon', 'hook', 'value')   # R2084: a message put together by the daemon / by a hook of the
 #                                             runtime; R2187: `value`, a text that is a value of other skills
 TRIGGER_KINDS = ('path', 'command', 'input')
 KEYS = ('order', 'brief', 'stale_if', 'pointer', 'elsewhere', 'when', 'head', 'trigger', 'part', 'if',
-        'button', 'default', 'page', 'input', 'each')
+        'button', 'default', 'input', 'each')
 FAMILY_SKILLS = 'skills'    # R3438: <family dir>/skills/<kind>/<topic>/RULE.md, the skills of that family only
 KIND_JIT, KIND_PRINCIPLE, KIND_MANUAL = 'jit', 'principle', 'playbooks'
 KINDS = (KIND_JIT, KIND_PRINCIPLE, KIND_MANUAL)     # R4844: the three folders, in the settings page's order
@@ -145,7 +144,7 @@ FACTS = {
     'preclaim': 'the daemon already claimed the item for the worker',
     'modify': 'the item\'s `modify:` line (R3556, board.may_modify): `yes` (the user authorized changing what '
               'the family maintains), `no` (not authorized: the worker has no worktree), `discuss` (R7652: the '
-              'user set the item to Discuss only: talk it through, no worktree, ask for no permission) or `none` '
+              'user set the item to Plan (R8385, was Discuss only): talk it through into numbered items to do, no worktree, ask for no permission) or `none` '
               '(no such line, or no item was given: the worker sorts the item itself)',
     'answer': 'the item leans on an answer of the user, or that cannot be told',
     'plan': 'the workload has a plan folder',
@@ -158,8 +157,10 @@ FACTS = {
                 'runtime with `parallel_calls`)',
     'field': '(start-fields, R6802) which of the result\'s fields the text is for: `brief` (the start brief: every '
              'field), `brief-plan` (the same, for a workload with a plan folder: the knowledge field too), or one '
-             'field\'s name (`result`, `sources`, `changes`, `recheck`, `knowledge`) when `ab done` / `ab wait` '
+             'field\'s name (`result`, `checklist`, `sources`, `changes`, `recheck`, `knowledge`) when `ab done` / `ab wait` '
              'refuse that field and print its line (`field_text`)',
+    'checklist': '(start-fields, R8584) the text lists the `--checklist` field: the item is a Plan card (`modify` '
+                 '`discuss`), or `ab done` / `ab wait` refuse that field',
     'worktree': 'the worker has its own git worktree',
     'merge-queue': 'the daemon\'s merge queue lands the branch (policy `merge_queue`)',
     'merge-fix': 'the worktree is that of a branch whose merge failed',
@@ -175,8 +176,8 @@ FACTS = {
     'question': '(ask) the post is a question to the user',
     'no-option': '(ask) that question has no `--option`',
     'grant': '(ask) that question can authorize changes (the user ticks Allow changes with the answer): the card '
-             'it is asked for is not Discuss only (R7652)',
-    'discuss': '(ask) that question is asked for a Discuss only card (R7652): its answer authorizes nothing',
+             'it is asked for is not a Plan (R7652)',
+    'discuss': '(ask) that question is asked for a Plan card (R7652): its answer authorizes nothing',
     'unanswered': '(ask) the post is a task that names questions of this workload the user has not answered, '
                   'without `--after` on them',
     'first-part': '(split) the post is the first item with this `--parent`',
@@ -184,8 +185,6 @@ FACTS = {
     'no-parent': '(split) the post has no `--parent` and the worker that posted it holds an item',
     'plan-rules': '(hook-plan-guard) the refused file is task_plan.md or progress.md, and the skill `plan` is for '
                   'the family',
-    # R4844: what plan.post_manual works out for a manual skill's card
-    'wiki': '(manual) the plan has a wiki.md',
 }
 # ... and the values a start skill's body (or a sent skill's) may name
 VALUES = {
@@ -346,12 +345,9 @@ def load(root=None, family=None):
         if manual and (len(triggers) != 1 or not fm.get('button') or not fm.get('brief')):
             raise ValueError(f'{path}: a manual skill has `trigger: button` alone, a `button:` label and a `brief:` '
                              '(the card\'s title)')
-        if not manual and ('button' in fm or 'default' in fm or 'page' in fm or 'input' in fm):
-            raise ValueError(f'{path}: `button:`, `default:`, `page:` and `input:` are for a manual skill '
+        if not manual and ('button' in fm or 'default' in fm or 'input' in fm):
+            raise ValueError(f'{path}: `button:`, `default:` and `input:` are for a manual skill '
                              '(`trigger: button`)')
-        page = str(fm.get('page') or '').strip().replace('\\', '/')
-        if page and (os.path.isabs(page) or page.startswith('/') or '..' in page.split('/')):
-            raise ValueError(f'{path}: `page:` is a file in the plan folder, relative to it (e.g. wiki.md)')
         dflt = str(fm.get('default') or 'on').lower()
         if dflt not in ('on', 'off') or (dflt == 'off' and family):
             raise ValueError(f'{path}: `default:` is on or off, and only a skill of the brickyard package has it '
@@ -382,7 +378,6 @@ def load(root=None, family=None):
                      'order': int(fm.get('order') or 0),
                      'start': start, 'sent': sent, 'part': fm.get('part') or '', 'if': conds,
                      'kind': want, 'manual': manual, 'button': fm.get('button') or '', 'default': dflt == 'on',
-                     'page': page,
                      # R5103 (user answer R5115): `input:` = the label of an optional text box on the skill's page
                      # (`ab plan run … --text`); what the user types goes at the end of the card (plan.post_manual)
                      'input': str(fm.get('input') or '').strip(),
@@ -504,12 +499,6 @@ def manual_of(family=None, enabled=()):
             and (r['families'] is not None or r['default'] or k in on)}
 
 
-def kind_dirs(root=None):
-    """R4844 -> [(kind, its folder)] under `root` (default: the package's), for the settings page."""
-    root = root or HERE
-    return [(k, os.path.join(root, k)) for k in KINDS]
-
-
 def applies(topic, family, rules=None):
     """R2047: is the topic for this plan family? The one place that decides it. A product topic is for every
     family; a family's own (R3438) only for that family (so not when the family is unknown, None)."""
@@ -555,10 +544,9 @@ def hook_triggers(family=None, scoped=False):
 
 
 # the texts by name, for the callers that check one of them (tests)
-PLAN_RULE = RULES['plan']['body']
 PROC_RULE = RULES['proc']['body']
 UNBLOCK_RULE = RULES['refused']['body']
-DESIGN_RULE, COMMIT_RULE, TEST_RULE, MERGE_RULE = RULES['commit']['body'].split('\n')
+_, COMMIT_RULE, TEST_RULE, _ = RULES['commit']['body'].split('\n')   # lines 1/4 (design, merge): nobody checks them
 
 
 def fill(body, values):
@@ -618,7 +606,7 @@ def field_text(field, values):
     """R6802: what the start skill `start-fields` says about one field of a result (`result`, `sources`,
     `changes`, `recheck`, `knowledge`): the line `ab done` / `ab wait` print when they refuse that field, so the
     words at the refusal are the words of the brief. `values`: `ab`, and `knowledge-pointer` for that field."""
-    return render('start-fields', {'field': field}, values)[0].strip()
+    return render('start-fields', {'field': field, 'checklist': field == 'checklist'}, values)[0].strip()
 
 
 def posted(topic, facts, values):

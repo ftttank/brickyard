@@ -144,11 +144,6 @@ def topics_of(data, env):
     return list(out.items())
 
 
-def topic_of(data, env):
-    """The first topic this call is the moment for: (topic, plan dir), or (None, None)."""
-    return (topics_of(data, env) or [(None, None)])[0]
-
-
 def first_time(key, state_dir=None, note=''):
     """True once per key (instance + topic): a marker file remembers it was shown. `note` (R4375): the digest of
     the text given, kept in the marker, so the daemon can tell the instance holds an old version

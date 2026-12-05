@@ -1,14 +1,12 @@
-"""Console read side, part of ui.views (R3058): reflect, wiki, and the attach view (turn briefs / replies / steps)."""
+"""Console read side, part of ui.views (R3058): Playbooks, reflect, and the attach view (turn briefs / replies /
+steps). The Wiki drawer and the `page:` file of a Playbook went in R8245."""
 import os
 
 from ..daemon.registry import runtime_dir
 from .views_snapshot import DAY
 
 
-# ---------------------------------------------------------------- wiki (R1690)
-WIKI_MAX = 512 * 1024
-
-
+# ---------------------------------------------------------------- Playbooks (R4844)
 def manual(snap):
     """R4844: the buttons of the Manual drawer: [{topic, label, title, request}] of the manual skills this family
     has (plan.manual_skills: its own, the package's on by default, the ones its policy `manual_skills` turns on)."""
@@ -17,25 +15,20 @@ def manual(snap):
         ms = manual_skills(snap.fdir, (snap.dpol or {}).get('manual_skills') or [])
     except (OSError, ValueError) as e:      # a broken RULE.md: say so on the drawer instead of failing the page
         return [{'topic': '', 'label': '!', 'title': str(e), 'request': None}]
-    from ..plan import page_status
     out = []
     for k, r in ms.items():
         cur = open_manual_request(snap.items, k)
-        out.append({'topic': k, 'label': r['button'], 'title': r['brief'], 'page': r.get('page') or '',
+        out.append({'topic': k, 'label': r['button'], 'title': r['brief'],
                     'input': r.get('input') or '',    # R5103: the label of the page's optional text box
-                    # R4893: the page's state is for the skill's own page (it reloads when this changes), the
-                    # menu shows only the name
-                    'state': page_status(snap.fdir, r['page']) if r.get('page') else '',
                     'request': {'id': cur['id'], 'state': cur['state']} if cur else None})
     return out
 
 
 def manual_page(snap, topic):
-    """R4893: the page of one manual skill (the Manual menu opens it): its label, title and when, the open card
-    if any, the card its button would post (`body`), and with `page:` the file it keeps (text, state none |
-    behind | fresh, mtime, newer = knowledge updates since). One page for every manual skill: a family adds one
+    """R4893: the page of one manual skill (the Playbooks menu opens it): its label, title and when, the open
+    card if any and the card its button would post (`body`). One page for every manual skill: a family adds one
     with a RULE.md, no console code."""
-    from ..plan import manual_body, page_newer, page_times
+    from ..plan import manual_body
     m = next((x for x in manual(snap) if x['topic'] == topic and topic), None)
     if m is None:
         return None
@@ -46,22 +39,7 @@ def manual_page(snap, topic):
         out['body'] = manual_body(snap.fdir, topic)
     except (OSError, ValueError, KeyError) as e:
         out['body'] = f'(cannot render: {e})'
-    if m['page']:
-        p = os.path.join(snap.fdir, m['page'])
-        out['path'] = p.replace('\\', '/')
-        out['mtime'] = page_times(snap.fdir, m['page'])[0]
-        out['newer'] = page_newer(snap.fdir, m['page'])
-        out.update(_read_page(p))
     return out
-
-
-def _read_page(p):
-    try:
-        with open(p, encoding='utf-8', errors='replace') as fh:
-            text = fh.read(WIKI_MAX + 1)
-    except OSError:
-        return {'text': None, 'truncated': False}
-    return {'text': text[:WIKI_MAX], 'truncated': len(text) > WIKI_MAX}
 
 
 def reflect(snap):
@@ -69,27 +47,6 @@ def reflect(snap):
     from ..plan import open_reflect_request
     cur = open_reflect_request(snap.items)
     return {'request': {'id': cur['id'], 'state': cur['state']} if cur else None}
-
-
-def wiki(snap, text=False):
-    """The family's wiki.md for the console's Wiki button and drawer: state none | behind | fresh (the same rule
-    as `ab plan show`), the open wiki-refresh request if any, and with text=True the file itself."""
-    from ..plan import open_wiki_request, wiki_newer, wiki_status, wiki_times
-    cur = open_wiki_request(snap.items)
-    out = {'state': wiki_status(snap.fdir), 'path': os.path.join(snap.fdir, 'wiki.md').replace('\\', '/'),
-           'request': {'id': cur['id'], 'state': cur['state']} if cur else None}
-    if text:
-        out['mtime'] = wiki_times(snap.fdir)[0]
-        out['newer'] = wiki_newer(snap.fdir)
-        try:
-            with open(os.path.join(snap.fdir, 'wiki.md'), encoding='utf-8', errors='replace') as fh:
-                out['text'] = fh.read(WIKI_MAX + 1)
-        except OSError:
-            out['text'] = None
-        out['truncated'] = out['text'] is not None and len(out['text']) > WIKI_MAX
-        if out['truncated']:
-            out['text'] = out['text'][:WIKI_MAX]
-    return out
 
 
 # ---------------------------------------------------------------- attach

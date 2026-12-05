@@ -91,7 +91,7 @@ class ModifyGuard(unittest.TestCase):
                        self.b.root, INST, self.fam, fam)
         self.assertIsNone(out)
 
-    def test_skills_wiki_policy_and_other_families_are_closed_too(self):   # R3994
+    def test_skills_policy_and_other_families_are_closed_too(self):   # R3994 (R8245: wiki.md no longer)
         other = os.path.join(self.tmp.name, 'plans', 'other')
         other_repo = os.path.join(self.tmp.name, 'other-code')
         os.makedirs(os.path.join(other, '_board'))
@@ -101,12 +101,12 @@ class ModifyGuard(unittest.TestCase):
         with open(glob, 'w', encoding='utf-8') as fh:
             json.dump({'families': {'third': {'code_repos': {'t': os.path.join(self.tmp.name, 'third-code')}}}}, fh)
         self.item(False)
-        closed = [os.path.join(self.fam, 'skills', 'x', 'RULE.md'), os.path.join(self.fam, 'wiki.md'),
-                  os.path.join(other, 'wiki.md'), os.path.join(other_repo, 'a.py'),
+        closed = [os.path.join(self.fam, 'skills', 'x', 'RULE.md'), os.path.join(other, 'skills', 'x', 'RULE.md'),
+                  os.path.join(other_repo, 'a.py'),
                   os.path.join(self.tmp.name, 'other-code-wt-abcd1234', 'a.py')]
         for p in closed:
             self.assertIsNotNone(self.call(p), p)
-        for p in (os.path.join(other, 'knowledge', 'k.md'), os.path.join(self.fam, 'wiki.md.bak'),
+        for p in (os.path.join(other, 'knowledge', 'k.md'), os.path.join(self.fam, 'wiki.md'),
                   os.path.join(self.fam, 'skillsets', 'x.md'), os.path.join(self.tmp.name, 'third-code', 'a.py'),
                   os.path.join(self.fam, 'policy.json'), os.path.join(other, 'policy.json'),   # R4805: inert now
                   glob):
@@ -115,7 +115,7 @@ class ModifyGuard(unittest.TestCase):
             self.assertIsNotNone(self.call(glob))
             self.assertIsNotNone(self.call(os.path.join(self.tmp.name, 'third-code', 'a.py')))
             reason = self.call(glob)['hookSpecificOutput']['permissionDecisionReason']
-            self.assertIn('skills, wiki, policy', reason)
+            self.assertIn('skills, policy', reason)
             self.assertEqual(sorted(os.path.basename(d) for d in modifyguard.family_dirs(self.fam)),
                              ['fam', 'other', 'third'])
 

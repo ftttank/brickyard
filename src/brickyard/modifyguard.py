@@ -1,8 +1,8 @@
 """R3580 (R3556, user answer R3567=A): where an instance may write files while the item it works on is not
 authorized to modify what its family maintains (board.may_modify is False: `modify` explicitly False).
 
-Authorization covers the project's own way of working (code, runbooks, MCP server code, the family's skills and
-wiki), not its data and output. R3905 (user answers R3821=A, R3907=A): one list only, a Code blocklist. The
+Authorization covers the project's own way of working (code, runbooks, MCP server code, the family's
+skills), not its data and output. R3905 (user answers R3821=A, R3907=A): one list only, a Code blocklist. The
 user's rule is that a project's code and its output never share a repo, so the earlier Data allowlist
 (`data_dirs`) is gone. An unauthorized instance may not write inside the family's code repos (policy
 `worktrees.*.repo`, the ⚙ drawer's Code, and `code_repos`, its Reference); everywhere else it may write.
@@ -11,7 +11,8 @@ them sits inside such a repo. The runtime adapter's file-write hook (the adapter
 rest. An instance whose items are all `modify` True or not stated is not touched at all.
 R3994 (user authorized R3987's proposal): the blocklist is wider than the own family's Code.
 - Every family's Code (`all_code_repos`, `family_dirs`): writing another family's code is refused too.
-- What a family maintains outside code (`maintained_paths`): each family folder's `skills/` and `wiki.md`.
+- What a family maintains outside code (`maintained_paths`): each family folder's `skills/` (R8245: `wiki.md`
+  left the list with the Wiki playbook).
 - The policy file that holds authorizations, worktrees and allow rules: ~/.config/brickyard/policy.json (an
   unauthorized item must not be able to grant itself rights). R4805: there is no per-family policy.json.
 `same_repo_warnings` names the family's output places (plan folder, workdirs, `repos`) that sit inside one of its
@@ -27,7 +28,7 @@ from .board import Board
 from .board_base import may_modify
 
 OPEN_SUBDIRS = ('knowledge', '_scratch')
-MAINTAINED = ('skills', 'wiki.md')   # R3994: in each family folder, not code but maintained (R4805: no policy.json)
+MAINTAINED = ('skills',)   # R3994: in each family folder, not code but maintained (R4805: no policy.json)
 
 
 def _norm(p):
@@ -159,7 +160,7 @@ def all_code_repos(family_dir):
 
 def maintained_paths(family_dir, plan_dir=None):
     """R3994: what a family maintains outside its code repos, closed like code: each family folder's (and the plan
-    folder's) `skills/` and `wiki.md`, plus the policy file."""
+    folder's) `skills/`, plus the policy file."""
     from .daemon.policy import global_policy_path
     dirs = list(dict.fromkeys(x for x in [plan_dir] + family_dirs(family_dir) if x))
     out = [os.path.join(d, m) for d in dirs for m in MAINTAINED]
@@ -228,7 +229,7 @@ def refusal(path, board_dir, instance, family_dir=None, plan_dir=None, cwd=None)
     full = _norm(path)
     kept = next((m for m in maintained_paths(family_dir, plan_dir) if inside(full, _norm(m))), None)
     if kept:
-        where = f'it is {kept.replace(chr(92), "/")}, which a family maintains (skills, wiki, policy)'
+        where = f'it is {kept.replace(chr(92), "/")}, which a family maintains (skills, policy)'
     else:
         repo = (next((r for r in all_code_repos(family_dir) if inside(full, _norm(r))), None)
                 or worktree_checkout(full, family_dir))
@@ -236,8 +237,8 @@ def refusal(path, board_dir, instance, family_dir=None, plan_dir=None, cwd=None)
             return ''
         where = f'it is inside the code repo {repo.replace(chr(92), "/")}'
     return (f'[brickyard modify guard] {", ".join(ids)} is not authorized to modify what this family maintains '
-            f'(its code, runbooks, skills, wiki, policy), so this write to {path} is refused: {where}. Outside the '
-            f'families\' code repos, skills, wiki and policy files you may write. Do not get around it with '
+            f'(its code, runbooks, skills, policy), so this write to {path} is refused: {where}. Outside the '
+            f'families\' code repos, skills and policy files you may write. Do not get around it with '
             f'a shell command or a script. Put the change you would make (file, what, why) in your --result or in a '
             f'question to the user; the user authorizes it by ticking Allow changes with the answer (or on a '
             f'Quote), and an authorized worker then makes it.')
@@ -272,15 +273,3 @@ def same_repo_warnings(family_dir, plan_dir=None):
                 out.append({'path': p.replace('\\', '/'), 'repo': r.replace('\\', '/'), 'what': what})
                 break
     return out
-
-
-def git_root(path):
-    """-> the git checkout holding `path` (its nearest parent with a `.git`), or None."""
-    d = os.path.abspath(path)
-    while True:
-        if os.path.exists(os.path.join(d, '.git')):
-            return d
-        up = os.path.dirname(d)
-        if up == d:
-            return None
-        d = up

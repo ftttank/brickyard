@@ -327,8 +327,8 @@ class BudgetTests(Base):
 
 
 class WikiRefreshTests(Base):
-    """R2553: reconcile no longer posts wiki-refresh requests (the R1010 auto refresh is gone); only the user's
-    `ab plan wiki` / Wiki button does. Old policy.json keys for it are ignored."""
+    """R2553: reconcile no longer posts wiki-refresh requests (the R1010 auto refresh is gone; R8245 removed the
+    Wiki playbook too). Old policy.json keys for it are ignored."""
     DAY = 86400
 
     def test_stale_wiki_posts_nothing_and_old_keys_are_ignored(self):
@@ -342,7 +342,7 @@ class WikiRefreshTests(Base):
         _, view, _ = self.f.run(T0 + 5 * self.DAY, plan_wiki=1, plan_wiki_after='1h')
         self.assertNotIn('wiki', view.get('plan_upkeep') or {})
         self.assertEqual([i for i in self.f.board.fold(now=T0 + 10 ** 7).values()
-                          if i.get('type') == pu.WIKI_TYPE], [])
+                          if 'wiki' in str(i.get('type'))], [])
 
 
 class GoalDriftTests(Base):
@@ -458,6 +458,51 @@ class KnowledgeStaleTests(Base):
         self.assertIn('R2128', rs[0]['body'])
         self.assertIn('review open', self.run_(T0 + 30))     # never two open
         self.assertEqual(len(self.reviews()), 1)
+
+    def test_entry_names(self):
+        """R8258: which words of an entry count as code names."""
+        from brickyard.control.knowstale import entry_names
+        text = ('---\ntitle: about `plan_knowledge_every`\nanchor: code:src/a.py\nevidence: R100\n---\n'
+                'Board._deliver_result posts it; `claimed` and `knowledge-review`; run `ab plan knowledge stamp '
+                '<plan>` or `ab done --result-file x`. See knowstale.py, R2155, the HEAD, toastShow.\n')
+        self.assertEqual(entry_names(text), sorted([
+            'plan_knowledge_every', 'Board._deliver_result', '_deliver_result', 'claimed', 'knowledge-review',
+            'stamp', 'done', '--result-file', 'toastShow']))
+        self.assertEqual(entry_names('---\ntitle: a entry\n---\nbody\n'), [])
+
+    def test_restamp_when_no_named_name_changed(self):
+        """R8258: a code change that touches none of the names an entry mentions re-stamps it (committed, no mark,
+        no review); one touching a name marks it with that name; an entry naming nothing is marked as before."""
+        base = self.commit_file('src/a.py', 'def compute_total():\n    return 1\n\n\nother = 1\n', 'R1: defs')
+
+        def note(name, body):
+            self.write(os.path.join(self.kd, name + '.md'),
+                       f'---\ntitle: {name} entry\nevidence: R100\nanchor: code:src/a.py\nas_of: {base}\n---\n{body}\n')
+            _git(self.f.dir, 'add', '--', f'knowledge/{name}.md')
+            _git(self.f.dir, 'commit', '-q', '-m', 'add', '--', f'knowledge/{name}.md')
+        note('total', '`compute_total` returns 1.')
+        note('unrelated', 'The `render_page` helper lives here.')
+        note('plain', 'body')
+        self.assertEqual(self.run_(T0), 'ok')
+        self.change('src/a.py', 'R200: an unrelated line')
+        out = self.run_(T0 + 10)
+        self.assertTrue(out.startswith('marked 1, re-stamped 2'), out)     # plain marked; total, unrelated re-stamped
+        head = _git(self.code, 'rev-parse', 'HEAD')
+        for n in ('total', 'unrelated'):
+            self.assertNotIn('stale', self.fm(n))
+            self.assertTrue(head.startswith(self.fm(n)['as_of']), self.fm(n))
+        self.assertIn('stale', self.fm('plain'))
+        self.assertEqual(_git(self.f.dir, 'status', '--porcelain', '--', 'knowledge'), '')
+        self.assertIn('re-stamped', _git(self.f.dir, 'log', '--format=%s'))
+        self.commit_file('src/a.py', 'def compute_total():\n    return 2\n\n\nother = 1\nz = 2\n', 'R201: rename')
+        self.commit_file('src/a.py', 'def compute_total2():\n    return 2\n\n\nother = 1\nz = 2\n', 'R202: rename')
+        out = self.run_(T0 + 20)
+        self.assertTrue(out.startswith('marked 1, re-stamped 1'), out)
+        self.assertIn('names changed: compute_total', self.fm('total')['stale'])
+        self.assertNotIn('stale', self.fm('unrelated'))
+        rs = self.reviews()
+        self.assertEqual(len(rs), 1)
+        self.assertNotIn('knowledge/unrelated.md', rs[0]['body'])
 
     def test_big_review_goes_out_in_parts(self):
         """R6536: more than REVIEW_PART stale entries -> several review cards (grouped by anchor, even sizes), the

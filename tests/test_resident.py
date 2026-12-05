@@ -263,8 +263,10 @@ class SupervisorTests(ResidentBase):
         t0 = time.time()
         rt.stop(h)
         self.assertLess(time.time() - t0, 20)
-        self.assertFalse(pid_alive(h['child_pid']))
-        self.assertFalse(pid_alive(h['supervisor_pid']))
+        # stop() waits only stop_wait (5s) for the supervisor; under a loaded full-suite run its 2s stdin-lock
+        # wait + taskkill can take longer, so poll for the kill instead of asserting right after stop() returns
+        wait_until(lambda: not pid_alive(h['child_pid']), timeout=30)
+        wait_until(lambda: not pid_alive(h['supervisor_pid']), timeout=30)
         self.assertIn('stdin_busy', read(os.path.join(h['dir'], 'supervisor.log')))
         self.assertFalse(rt.telemetry(h)['ok'])          # turn 1 is closed with an error, not left open
 

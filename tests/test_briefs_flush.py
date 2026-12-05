@@ -29,7 +29,8 @@ class FlushWordingTests(unittest.TestCase):
         step = briefs.flush_step('/plan')
         self.assertIn('findings.md', step)
         self.assertIn('ab note <id>', step)
-        self.assertIn('Do not touch task_plan.md', step)
+        # R8260: the task_plan.md / progress.md rule lives only in the skill `plan`, shown when a plan file is edited
+        self.assertNotIn('task_plan.md', step)
         self.assertNotIn('findings.md', briefs.flush_step(None))
 
     def test_peer_rule_names_direction_and_generated_progress(self):

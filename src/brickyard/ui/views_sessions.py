@@ -9,7 +9,7 @@ from ..daemon.registry import (day_of, plan_limit_current, plan_usage_current, p
                                plan_windows_text, runtime_dir)
 from .procs import alert_worthy
 from .views_snapshot import DAY, daemon_down, terminated
-from .views_tasks import background, next_round, queue_lines, restart_state, restart_why, wait_facts
+from .views_tasks import next_round, queue_lines, restart_state, restart_why, wait_facts
 
 
 def alerts(snap):
@@ -166,7 +166,8 @@ def sessions(snap, runtime=None):
                 'stoppable': r['state'] not in ('stopping', 'stopped', 'failed'),
                 'clearable': r['state'] == 'failed', 'stop_by': r.get('stop_by'), 'gone': r.get('gone'),
                 'health_ok_t': r.get('health_ok_t'),
-                'bg': background(r, now),   # R7702: working by itself between the daemon's turns, not idle
+                # R8254: working / background / waiting / idle / ended, worked out by the daemon only
+                'activity': r.get('status'),
                 'asking': _asking_of(snap, r['id'], turn, now) if r['state'] == 'active' else [],
             })
         reg_ids = {i['id'] for i in insts}

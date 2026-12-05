@@ -131,7 +131,11 @@ class HeadlessMustTests(unittest.TestCase):
         # R7936 (the user, R7891 / R7895): the `--basis` field's line (~330 chars) and the `ab show` step saying
         # when to open a card in full and to check an earlier round's basis before acting on it (~220 chars), for
         # every kind: each limit up by 560.
-        limits = {'authorized': 7090, 'none': 7310, 'unknown': 7420, 'unauthorized': 7170}
+        # R8051 (the user, R8048's proposal): the `--basis` line says a first round writes its facts too, basis is
+        # not the steps taken, and no card-internal refs like "given 1" (~165 chars, every kind): each limit up by 170.
+        # R8581 (the user, R8577 item 6): the `--result` line says what the body holds and that this card's own
+        # conclusion, basis and to-do list are not retold (~110 chars, every kind): each limit up by 120.
+        limits = {'authorized': 7380, 'none': 7600, 'unknown': 7710, 'unauthorized': 7460}
         for kind, limit in limits.items():
             pre = {'id': 'R1', 'hints': [], 'answers': False, 'lines': []}
             if kind == 'unknown':
@@ -146,9 +150,11 @@ class HeadlessMustTests(unittest.TestCase):
             print(f'R585 brief length, {kind} item: {len(t)} chars')
             # R1323=A: every kind of item gets the closing check in its done step
             # R6802: it sits on the --result field now (the last section, start-fields), not in the done step
-            self.assertIn('Check it against each thing the item asked, from '
-                          'first-hand records (commit, result file, child results), and name what is missing', t)
-            self.assertIn('a number says what it counts, a small sample is "preliminary"', t)
+            # R8581 (R8577 item 6): reworded to "only what no other field holds"; the check and the count rule stay
+            self.assertIn('each thing the item asked, answered in plain words until it is clear (checked from '
+                          'first-hand records: commit, result file, child results); what is missing', t)
+            self.assertIn('A number says what it counts, a small sample is "preliminary"', t)
+            self.assertIn("this card's conclusion, basis and to-do list", t)
             self.assertLess(len(t), limit, (kind, len(t)))
 
     # --- R585: the brief is cut to the item the daemon claimed -------------------------------------------------
@@ -157,6 +163,10 @@ class HeadlessMustTests(unittest.TestCase):
     def item_brief(self, *lines, pol=None, **pre):
         return briefs.start_brief(pol or self.FULL_POL, CMDS, [], 'fam', 'fam', '/b', self.plan, False,
                                   preclaim=dict({'id': 'R1', 'lines': list(lines), 'hints': []}, **pre))
+
+    def test_checklist_field_only_in_a_plan_cards_brief(self):   # R8584: other briefs stay as short as before
+        self.assertIn('`--checklist', self.item_brief('modify: discuss (talk it through)'))
+        self.assertNotIn('--checklist', self.item_brief('modify: yes (the user authorized it)'))
 
     def test_rules_part_names_no_item_and_joins_to_the_brief(self):   # R4334
         wt = {'info': {'repo': '/r', 'path': '/r-wt-1', 'branch': 'ab/1', 'base': 'master'},
@@ -197,7 +207,7 @@ class HeadlessMustTests(unittest.TestCase):
     def test_unauthorized_item_gets_its_own_step(self):
         # R3556 / R3578: `modify: no` = no worktree: answer or propose, never change
         b = self.item_brief('id: R1', 'modify: no (not authorized …)', answers=False)
-        for want in (self.UNAUTH, 'change no code, process files, family skills or wiki', 'done <id> --qa',
+        for want in (self.UNAUTH, 'change no code, process files, family skills', 'done <id> --qa',
                      'write what you would change and how in --result', 'ticking Allow changes with the answer',
                      self.NEEDS):
             self.assertIn(want, b)

@@ -16,7 +16,11 @@ Item states: open -> claimed -> done | cancelled. A claim is compare-and-swap:
 validated under the lock against the folded state. A claim whose lease ran out
 (no activity by the claiming instance for lease_s) folds back to open.
 
-Done means the change is live and the user can see it (board R300). Work that is handed on, half done, or
+Done means the change is live and the user can see it (board R300), with one stage the board tracks itself
+(R8198): a card done on a worktree branch the merge queue has not landed yet carries a `merge` record
+(pending / failed) and shows as "delivered, awaiting merge"; the daemon marks it merged when the branch lands
+(Board.mark_merge) and then posts the card's `--after-merge` step, if any, as a new card under it. Nobody
+waits for a merge. Work that is handed on, half done, or
 merged but waiting for a process restart stays claimed with a `waiting` record (`ab wait`): what it waits
 on (`restart:<proc>`, `child:<id>`, `after:<id>`, `children`, `user`) and the result it will finish with.
 A waiting item does not lapse. When nothing it waits on is pending any more, `settle()` marks it done by
@@ -40,10 +44,11 @@ from .board_text import (  # noqa: F401
     CHAIN_WHY, DELETE_RE, KNOWLEDGE_RE, NOTE_POINTER_MIN, NOTE_POINTER_RE, NOTE_REF_RE, QUOTE_MARK, SOURCES_RE, _merge_commits,
     DETAIL_CLOSE, DETAIL_OPEN, FIELDS, compose_fields, family_board, records_in_answer, split_details,
     CONCLUSION_MAX, conclusion_problem, conclusions, short_result, BASIS_MAX, basis_problem, result_rounds,
+    checklist_problem, parse_checklist,
     answer_left_in_note, answer_taken, compose_result, delete_words, full_answer, direct_why, followups, has_recheck_line, host_tasks,
     is_question, is_user_task, knowledge_missing, late_user_notes, links, note_refs, question_owner, walk_links, round_questions, round_unanswered, sources_missing, subtree)
 from .board_waits import (  # noqa: F401
-    WaitFacts, _Already, _children_only, _holds_card, _mark_delivered, _still_waiting, answers_not_acted_on,
+    WaitFacts, _Already, _children_only, awaiting_merge, _holds_card, _mark_delivered, _still_waiting, answers_not_acted_on,
     card_waits, check_undelivered, child_blocks, children_all_read, count_pattern_error, count_record_text,
     count_since, delivered_to, dep_met, deps_done, merges_after, pending_waits, unmet_deps, waiting_on,
     settled_result, shown_items, unread_answer, user_has_read, wait_deadline_at, wait_deadline_s, wait_gate,
@@ -56,6 +61,15 @@ def _new_words(it):
     it['kind'] = OLD_KINDS.get(it.get('kind'), it.get('kind'))
     it.pop('intent', None)      # R4035: the field is gone; an archived item from before still carries it
     return it
+
+
+def _resumes(items, it, w):
+    """Does the met wait `w` of card `it` go back to open (settle's release) rather than settle to done? A
+    `resume` wait (R212), or one an answer to the user woke that nobody else holds and its workload has not read
+    (R3865). settle() and Board._refuse_met_resume (R8286) share it."""
+    return bool(w.get('resume')) or any(
+        delivered_to(items[q]) in (None, it['id']) and not answer_taken(items, items[q], it.get('to'))
+        for q in woken_by_answers(items, w))
 
 
 def _refuse_handed_off(items, instance, item_id):
@@ -245,7 +259,8 @@ class Board:
                     if note:                  # R6617: the user has read this result; the next instance adds to it
                         it['given'] = list(it.get('given') or []) + [{'t': it['waiting']['t'], 'text': note,
                                                                       'conclusion': it['waiting'].get('conclusion'),
-                                                                      'basis': it['waiting'].get('basis')}]
+                                                                      'basis': it['waiting'].get('basis'),
+                                                                      'checklist': it['waiting'].get('checklist')}]
                     it['waiting'] = None
                 if e.get('answers'):          # R2988: the answered questions that woke it (see ack_answers)
                     it['resumed_answers'] = list(e['answers'])
@@ -277,7 +292,8 @@ class Board:
                     res = compose_result(it['given'], res)
                 # R6927: this round's one-line conclusion (board_text.conclusions); a settled wait carries its own
                 it.update(state='done', result=res, closed_t=e['t'], done_instance=inst,
-                          conclusion=e.get('conclusion'), basis=e.get('basis'))     # R7936: + its basis
+                          conclusion=e.get('conclusion'), basis=e.get('basis'),     # R7936: + its basis
+                          checklist=e.get('checklist'))                              # R8584
                 if it['waiting']:
                     it['waited'], it['waiting'] = it['waiting'], None
                 if 'commits' in e:          # gittrack: the task's own commits, per repo
@@ -290,6 +306,16 @@ class Board:
                     it['allow'] = True
                 if e.get('recheck'):        # R2388: closed as delivered; its recheck runs on as a monitor
                     it['recheck'] = dict(e['recheck'], fired=None)
+                if e.get('merge'):          # R8198: delivered on a branch the merge queue has not landed yet
+                    it['merge'] = dict(e['merge'], state='pending', t=e['t'])
+                if e.get('after_merge'):    # R8198: the step the board hands on once that branch lands
+                    it['after_merge'] = e['after_merge']
+            elif op == 'merge':              # R8198: where the delivered branch stands (Board.mark_merge)
+                it['merge'] = dict(it.get('merge') or {}, state=e['state'], t=e['t'],
+                                   fix=e.get('fix') or ((it.get('merge') or {}).get('fix') if e['state'] == 'dropped' else None),
+                                   followup=e.get('followup') or (it.get('merge') or {}).get('followup'))
+                if e['state'] == 'dropped':  # R8746: given up on (ab merge drop / its repair card cancelled)
+                    it['merge'].update(reason=e.get('reason'), by=e.get('by'), superseded_by=e.get('superseded_by'))
             elif op == 'recheck_fired':      # R2388: the recheck's data is in (or its deadline passed): card posted
                 if it.get('recheck'):
                     it['recheck']['fired'] = {'t': e['t'], 'why': e.get('why'), 'card': e.get('card')}
@@ -304,10 +330,13 @@ class Board:
                                  't': e['t'], 'instance': inst, 'resolved': {},
                                  'deadline_s': e.get('deadline_s'), 'resume': bool(e.get('resume')),
                                  'count_pattern': e.get('count_pattern'),
-                                 'conclusion': e.get('conclusion'), 'basis': e.get('basis')}     # R6927, R7936
+                                 'conclusion': e.get('conclusion'), 'basis': e.get('basis'),     # R6927, R7936
+                                 'checklist': e.get('checklist')}                                 # R8584
                 it['instance'] = None    # held by the workload now: no instance has to stay alive (or hand it off)
                 if 'commits' in e:       # R2708: a task delivered by `ab wait` (merges:/restart:) records them here
                     it['commits'] = _merge_commits(it.get('commits'), e['commits'])
+                if e.get('merge'):       # R8198: see done; shown once the card is closed
+                    it['merge'] = dict(e['merge'], state='pending', t=e['t'])
             elif op == 'wait_deadline':      # R2353: a deadline set on a wait already parked (from its start)
                 if it['waiting']:
                     it['waiting']['deadline_s'] = e.get('deadline_s')
@@ -677,9 +706,18 @@ class Board:
             raise BoardError('--on merges:/count: (a recheck: the card closes at once and the daemon posts a new '
                              'card when the data is in) cannot sit next to children / child: / after: / user: wait '
                              'on those first; when the card comes back, `ab wait` it on the recheck gate (R2388)')
+        if resume and any(x.startswith('merges:') for x in on):
+            # R8198 (user, R8191): "wait for one merge, then go on" was a merges: gate, which is a recheck and
+            # closes the card at once, so the next step was lost (R8181: R1489). A merge is not waited for any
+            # more: done hands it to the merge queue, and a step for after the merge goes with the done.
+            raise BoardError('--resume with --on merges:<n> is gone (R8198): merges: only counts merges for a '
+                             'recheck. For a step that can run only once your branch is merged: `ab done <id> '
+                             '--after-merge "<the step>" …`; the board posts it as a new card under this one when '
+                             'the branch lands')
         if resume and not commit and any(x.startswith('restart:') for x in on):
             raise BoardError('--resume with --on restart:<proc> needs --commit <sha> (the change the restart must '
                              'load), else any unrelated restart would wake it (R212)')
+        self._refuse_met_resume(item_id, instance, on, resume)
         ev = dict(extra or {})
         ev.update(note=note, on=on)
         if commit:
@@ -695,12 +733,34 @@ class Board:
         self.settle()
         return out
 
+    def _refuse_met_resume(self, item_id, instance, on, resume):
+        """R8286: a wait already met when it is written (the answers came in while the instance worked) used to be
+        released by settle() at once: the card went back to open and the daemon pre-claimed it for a fresh
+        instance within milliseconds, while `ab wait` told the caller "met already: back to open for the next
+        step" and it went on too — two instances on one card (R8211 posted its children twice). Such a wait is
+        refused instead and the card stays with the caller, who goes on in this turn. Only the caller's own claim;
+        a met wait that settles to done (no resume, no fresh answer) is not touched."""
+        items = self.fold()
+        it = items.get(item_id)
+        if not (it and it['state'] == 'claimed' and it.get('instance') == instance and instance != AUTO):
+            return
+        w = {'on': on, 'resolved': {}, 'resume': bool(resume), 't': self.clock(), 'instance': instance}
+        probe = dict(it, waiting=w)
+        if pending_waits(items, probe) or not _resumes(items, probe, w):
+            return
+        asked = woken_by_answers(items, w)
+        raise BoardError(
+            f'not waiting: {", ".join(on)} is already met, so this wait would put {item_id} back to open for a fresh '
+            f'instance while you go on with it too (two workers on one card, R8286). {item_id} stays yours: '
+            + (f'read the answers ({", ".join(f"`ab show {q}`" for q in asked)}) ' if asked else 'read their results ')
+            + 'and do the next step now, in this turn; then `ab done`, or `ab wait` on what is still pending.')
+
     def ack_answers(self, item_id, instance):
-        """R2988: an item woken by answered questions to the user (an after:/child: gate on the question met, or
-        a `user` wait released with the answer) carries them as `resumed_answers`; the wake prompt/note showed the
-        answer. When an instance of the item's workload then acts on the item (done / wait / note), the answers
-        count as read by that workload — as if it had passed `--ref <q>` — so unread_answer() no longer holds a
-        children/child: gate on them (R2860 hung on 'user:R2868 (answered, not acted on)' after acting on it).
+        """R2988: the answers handed to this item (`delivered_to` it: a wait released or a card reopened with them,
+        which also lists them as `resumed_answers`, or a card queued `after` the question, R8169) count as read by
+        its workload once an instance of it acts on the item (done / wait / note) -- as if it had passed
+        `--ref <q>` -- so board_text.answer_taken (the gates' unread_answer, the daemon, the console) sees them
+        taken (R2860 hung on 'user:R2868 (answered, not acted on)' after acting on it; R5675 on R5682/R5688).
         Board-written events (AUTO) do not count. -> the question ids marked read."""
         if not instance or instance == AUTO:
             return []
@@ -708,7 +768,7 @@ class Board:
         it = items.get(item_id) or {}
         wl = it.get('by') or it.get('to')
         out = []
-        for q in it.get('resumed_answers') or []:
+        for q in [q for q, o in items.items() if delivered_to(o) == item_id]:
             o = items.get(q)
             if o is not None and o['state'] in ('done', 'cancelled') and wl not in (o.get('readers') or []):
                 self.read(q, wl, instance=instance)
@@ -853,10 +913,7 @@ class Board:
                 # R3865: a plain `ab wait --on after:<q>` (no --resume) on a question to the user was closed as
                 # done the moment the user answered, the answer handed to nobody: an answer its workload has not
                 # read and nobody else holds resumes the card like --resume does
-                fresh = [q for q in woken_by_answers(items, w)
-                         if delivered_to(items[q]) in (None, it['id'])
-                         and it.get('to') not in (items[q].get('readers') or [])]
-                if w.get('resume') or fresh:
+                if _resumes(items, it, w):
                     rel = {'op': 'release', 'id': it['id'], 'instance': AUTO, 'drop_wait': True}
                     asked = woken_by_answers(items, w)
                     # R3056: an answer already handed to another item / instance is not handed to this one too
@@ -887,7 +944,8 @@ class Board:
                 try:
                     self._owner_op('done', it['id'], AUTO, {'result': res, 'settled': True,
                                                             'conclusion': w.get('conclusion'),
-                                                            'basis': w.get('basis')}, True)
+                                                            'basis': w.get('basis'),
+                                                            'checklist': w.get('checklist')}, True)
                 except Conflict:
                     continue                      # someone else finished it first
                 # R412: a wait on children only, every child result already read: nothing new for the user
@@ -916,10 +974,64 @@ class Board:
         res = '\n'.join(x for x in (w.get('note'), tail) if x)
         try:
             self._owner_op('done', it['id'], AUTO, {'result': res, 'settled': True, 'recheck': rec,
-                                                    'conclusion': w.get('conclusion'), 'basis': w.get('basis')})
+                                                    'conclusion': w.get('conclusion'), 'basis': w.get('basis'),
+                                                    'checklist': w.get('checklist')})
         except Conflict:
             return False
         return True
+
+    def mark_merge(self, item_id, state, fix=None):
+        """R8198 (user, R8191; GitHub's merge queue / Gerrit's Submitted-Merge Pending): a card done on a worktree
+        branch is `delivered, awaiting merge` (its `merge` record, state pending) until the merge queue lands that
+        branch; the daemon then marks it here. `state`: 'merged', or 'failed' (`fix`: the item posted to repair the
+        branch; the card stays awaiting until a later merge lands the branch). On 'merged', a card that named
+        a step for after the merge (`ab done --after-merge`) gets it as a new request under it (Zuul's promote
+        pipeline: run by the merge, not by a worker waiting for it). -> the follow-up item id, or None."""
+        def check(items):
+            it = _get(items, item_id)
+            if it['state'] != 'done' or (it.get('merge') or {}).get('state') not in ('pending', 'failed'):
+                raise Conflict(f'{item_id} is not awaiting a merge')
+        if state == 'failed':
+            self.append({'op': 'merge', 'id': item_id, 'instance': AUTO, 'state': 'failed', 'fix': fix}, check)
+            return None
+        it = self.fold().get(item_id) or {}
+        check({item_id: it} if it else {})
+        new = None
+        step = (it.get('after_merge') or '').strip()
+        if step and not (it.get('merge') or {}).get('followup'):
+            body = (f'{item_id} 的分支已合进主分支。交卡时写明合并后要做的事：\n{step}\n\n'
+                    f'照这件事做完再 done。本卡是 {item_id} 的子卡，结论会自动贴回 {item_id}。\n\n'
+                    f'{item_id}（{it.get("title") or ""}）的结果：\n{it.get("result") or ""}')
+            new = self.post('request', it.get('by') or it['to'], 'daemon',
+                            f'合并后 {item_id}: {step}'[:200], body, refs=[item_id], parent=item_id,
+                            modify=it.get('modify'))['id']
+        self.append({'op': 'merge', 'id': item_id, 'instance': AUTO, 'state': 'merged', 'followup': new}, check)
+        return new
+
+    def drop_merge(self, item_id, reason, by, instance, superseded_by=None):
+        """R8746 (game-family R1691): a done card whose branch will never land as recorded -- its merge failed and
+        another card redid the change (different content, so no patch-id twin the daemon could find), or the
+        branch was given up -- stays `awaiting merge` forever otherwise: `cancel` refuses a done card and
+        mark_merge is the daemon's. Marks its merge 'dropped' (no longer awaiting; no --after-merge card) and
+        notes why, who, and the card that superseded it. -> the merge event."""
+        if not (reason or '').strip():
+            raise BoardError('ab merge drop needs --reason: why this branch will not be merged')
+        sup = (superseded_by or '').strip() or None
+
+        def check(items):
+            it = _get(items, item_id)
+            st = (it.get('merge') or {}).get('state')
+            if it['state'] != 'done' or st not in ('pending', 'failed'):
+                raise Conflict(f'{item_id} is not awaiting a merge'
+                               + (f' (its merge is {st})' if st and it['state'] == 'done' else ''))
+            if sup and sup not in items:
+                raise BoardError(f'--by {sup}: no such item')
+        ev = self.append({'op': 'merge', 'id': item_id, 'instance': instance, 'state': 'dropped',
+                          'reason': reason.strip(), 'by': by, 'superseded_by': sup}, check)
+        who = f'{by}（{instance}）' if instance and instance not in (by, AUTO) else (by or instance or '?')
+        self.note(item_id, f'不再等合并（分支 {(self.fold()[item_id]["merge"] or {}).get("branch") or "?"} 不合了）：'
+                           f'{reason.strip()}' + (f'；由 {sup} 取代' if sup else '') + f'；操作：{who}。', by, AUTO)
+        return ev
 
     def fire_rechecks(self, now, merges_since, count_since=None, default_deadline_s=None):
         """R2388: for each closed card whose recheck (see _close_delivered) has its data in — every gate met,

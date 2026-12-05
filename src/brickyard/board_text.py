@@ -104,22 +104,44 @@ def host_tasks(items, x, human=HUMAN, task_ids=None):
     return out
 
 
-def answer_taken(items, q, answered, ended, named_by=None, result_naming=None):
-    """R5289: has the asking workload taken the user's answer to question q -- the one test both the daemon
-    (core orphan_replies via Tick.acted_on: skip forwarding it) and the console (views_tasks.awaiting_followup:
-    the "to follow up" mark) use; I4962 had to fix each copy once. `answered` = when q was answered,
-    `ended` = {item id: time of its last done / cancel}. Taken when:
-      - the asker marked q read (`ab read`, or ack_answers);
-    else never while any claimed card still waits on this very answer (I4962: 'user:<q> (answered, not acted
-    on)' in its pending -- a sibling's result naming q does not count); else when the asker
+def delivered_to(q):
+    """R3056: who the user's answer to question `q` was handed to ('R123' an item, 'instance:<id>' a live
+    instance woken with it), or None."""
+    d = (q or {}).get('delivered_to')
+    return d.get('to') if d else None
+
+
+def answer_taken(items, q, wl=None, answered=None, ended=None, named_by=None, result_naming=None):
+    """R8252 (the user, R8216 A): has workload `wl` (default: q's asker) taken the user's answer to question q?
+    The one test every place that asks uses -- the board's children/child: gates (board_waits.unread_answer),
+    the daemon (orphan_replies via Tick.acted_on, user_waits, wakes, settle's fresh answers) and the console
+    (views_tasks.awaiting_followup). Before, each kept its own copy and every fix closed one hole only
+    (R2860/R2988, I4962/R5289, R7525/R7559, R8166/R8169).
+    The record that counts is `delivered_to` (who the answer was handed to; one taker per answer, R3056):
+      - `wl` read q (`ab read`; Board.ack_answers marks it when the item holding the answer is acted on by an
+        instance: done / wait / note) -> taken;
+      - handed to an item: taken once that item was closed (done / cancelled) after the hand-over (R8166: a card
+        queued `after` q took it and closed, nothing marked q read), else not taken -- nothing else is looked at.
+    Facts only when `answered` is None (the gates: a guess must never let a parent settle on an answer nobody
+    acted on). With `answered` (when q was answered) and `ended` ({item id: time of its last done / cancel}), an
+    answer handed to no item (typed reply to a card with no live taker, or to an instance) is also judged by
+    what the asker did -- never while any claimed card still waits on this very answer (I4962: 'user:<q>
+    (answered, not acted on)' in its pending; a sibling's result naming q does not count) -- taken when the asker
       - posted an item naming q (refs/after/parent or its text) after the answer;
       - queued a live item to run `after` q (R2132: that item takes the answer);
       - finished an item after the answer whose result names q;
       - finished, after the answer, a card q names on purpose (R1014: the answer was used or no longer matters).
     `named_by(id)` / `result_naming(id)`: the console's per-snapshot indexes (R168); default: a scan."""
-    asker, qid = q.get('from'), q['id']
+    asker, qid = wl or q.get('from'), q['id']
     if not asker or asker in (q.get('readers') or []):
         return True
+    d =q.get('delivered_to') or {}
+    holder = items.get(d.get('to'))
+    if holder is not None:
+        return holder['state'] in ('done', 'cancelled') and (holder.get('closed_t') or 0) >= (d.get('t') or 0)
+    if answered is None:
+        return False
+    ended = ended or {}
     tag = f'user:{qid}'
     for it in items.values():
         if it['state'] == 'claimed' and it.get('waiting') and any(
@@ -370,12 +392,13 @@ QUOTE_MARK = '\n\nQuoting R'      # where a Quote's block starts under the user'
 
 # R3109: card types whose title and body code writes from a template (posted as from=user by a console button or
 # `ab plan …`, or by the daemon): their words ("delete", "remove mechanism", each skill's stale_if) are not the
-# user's. Same strings as plan.REFLECT_TYPE, planupkeep.WIKI_TYPE/TRIM_TYPE/BUDGET_TYPE, knowstale.REVIEW_TYPE, knowcondense.CONDENSE_TYPE,
-# console.TYPE, selfrestart.TYPE, core.DENIAL_TYPE (not imported: board_text sits below them).
-TEMPLATE_TYPES = frozenset({'reflect', 'wiki-refresh', 'plan-trim', 'plan-budget', 'knowledge-review',
+# user's. Same strings as plan.REFLECT_TYPE, planupkeep.TRIM_TYPE/BUDGET_TYPE, knowstale.REVIEW_TYPE, knowcondense.CONDENSE_TYPE,
+# console.TYPE, selfrestart.TYPE, core.DENIAL_TYPE (not imported: board_text sits below them). R8245: the Wiki
+# playbook's types ('wiki-refresh', 'manual:wiki') went with it; MANUAL_PREFIX still covers an old `manual:wiki` card.
+TEMPLATE_TYPES = frozenset({'reflect', 'plan-trim', 'plan-budget', 'knowledge-review',
                             'knowledge-condense',
                             'restart-console', 'restart-daemon', 'permission-denials',
-                            'manual:reflect', 'manual:wiki'})
+                            'manual:reflect'})
 MANUAL_PREFIX = 'manual:'   # R4844: every manual skill's card (plan.MANUAL_TYPE) is a template too
 
 
@@ -399,7 +422,8 @@ def delete_words(it):
 # console folds the block away (app.js resParts).
 DETAIL_OPEN, DETAIL_CLOSE = '[details]', '[/details]'
 # R7936 (R7891/R7895): `basis` -- the premises this round's conclusion rests on -- is stored first in the block
-FIELDS = ('basis', 'sources', 'changes', 'recheck', 'knowledge')     # the record fields, in the order they are stored
+# R8584 (R8573-1): `checklist` -- the numbered things to do -- right after it
+FIELDS = ('basis', 'checklist', 'sources', 'changes', 'recheck', 'knowledge')   # record fields, in stored order
 _DETAIL_BLOCK = re.compile(r'\n*^\[details\][ \t]*\n(.*?)^\[/details\][ \t]*$\n*', re.S | re.M)
 
 
@@ -437,6 +461,69 @@ def conclusion_problem(text):
     return ''
 
 
+# R8590 (the user, R8577 item 7, authorized R8581): the console shows the conclusion line right above the answer,
+# so an answer that opens by saying it again, or lists the to-do items the checklist field already holds, is
+# refused. Two literal tests for the opening, since a restatement seldom keeps the words: the first paragraph shares
+# most of its character pairs with the conclusion (either way round), or the answer's first clause is the
+# conclusion's short verdict ("是的：…" then "是的，…": R8565 shares only ~30% of its characters, yet repeats it).
+# Same meaning in other words (the answer vs the basis) is left to the rule text: a machine cannot judge it.
+_TOKEN = re.compile(r'[㐀-鿿]|[a-z0-9]+')
+_CLAUSE_END = re.compile(r'[，,。.：:；;！!？?\n]')
+_VERDICT = re.compile(r'^(.{1,8}?)[：:，,]')
+_LIST_HEAD = re.compile(r'^\s*(?:[-*]\s+|\d+[.)、]\s*|[一二三四五六七八九十]+、\s*)?[（(\[]?\s*(R\d+-\d+)')
+REPEAT_SHARE, REPEAT_MIN_PAIRS = 0.6, 6
+
+
+def _pairs(text):
+    toks = _TOKEN.findall((text or '').lower())
+    return {(a, b) for a, b in zip(toks, toks[1:])}
+
+
+def _plain(text):
+    return ''.join(_TOKEN.findall((text or '').lower()))
+
+
+def body_repeats_problem(conclusion, answer, checklist=''):
+    """R8590 -> why `answer` (what the user reads under the conclusion) repeats the conclusion or the checklist
+    ('' when it does not): its first paragraph has most of the conclusion's character pairs or most of its own in
+    the conclusion; or its first clause is the conclusion's verdict (the head before the first `：`/`，`, at most 8
+    chars); or, with a checklist field, two of its lines (one, when the list has one item) start with an item id
+    of that list or hold an item's what-to-change part word for word."""
+    c, body = (conclusion or '').strip(), (answer or '').strip()
+    if c and body:
+        first = re.split(r'\n\s*\n', body, maxsplit=1)[0]
+        cp, fp = _pairs(c), _pairs(first)
+        if len(cp) >= REPEAT_MIN_PAIRS and len(fp) >= REPEAT_MIN_PAIRS:
+            share = len(cp & fp) / min(len(cp), len(fp))
+            if share >= REPEAT_SHARE:
+                return (f'opens with a paragraph that has {round(share * 100)}% of its words in the conclusion ("'
+                        + ' '.join(first.split())[:80] + '"): the user reads the conclusion right above it; delete '
+                        'that paragraph or write what the conclusion does not say')
+        m = _VERDICT.match(c)
+        head = _plain(_CLAUSE_END.split(body, maxsplit=1)[0])
+        if m and _plain(m.group(1)) and head == _plain(m.group(1)):
+            return (f'opens with the conclusion\'s verdict again ("{m.group(1)}"): the user reads the conclusion '
+                    'right above it; start with what it does not say')
+    ids, whats = [], []
+    for ln in (checklist or '').splitlines():
+        parts = [p.strip() for p in ln.split('|')]
+        m = _LIST_HEAD.match(parts[0])
+        if len(parts) >= 5 and m:
+            ids.append(m.group(1))
+            if len(_plain(parts[1])) >= 6:
+                whats.append(_plain(parts[1]))
+    if ids and body:
+        hit = []
+        for ln in body.splitlines():
+            m = _LIST_HEAD.match(ln)
+            if (m and m.group(1) in ids) or any(w in _plain(ln) for w in whats):
+                hit.append(' '.join(ln.split())[:60])
+        if len(hit) >= min(2, len(ids)):
+            return (f'lists the to-do items again ({len(hit)} line(s), e.g. "{hit[0]}"): they are in --checklist, '
+                    'which the user reads too; drop them from --result and say only what the list does not')
+    return ''
+
+
 # R7936 (the user, R7891 / R7895): next to the conclusion, a required `--basis`: the premises, numbers and
 # assumptions this round's conclusion rests on, written as what it adds to or overturns in the rounds it builds
 # on (with their ids). Read in order along a Quote chain, the bases are the whole line of reasoning, so Thread so
@@ -452,6 +539,96 @@ def basis_problem(text):
         return 'is empty (no premise at all: write "none" and why)'
     if len(t) > BASIS_MAX:
         return f'is {len(t)} characters long (at most {BASIS_MAX}: only what this round adds or overturns)'
+    return ''
+
+
+# R8584 (the user, R8573-1 / R8577 item 1, authorized R8581): a Plan card hands its numbered things to do in a
+# field of its own, `--checklist`, not at the end of the answer, so later cards can read and check it item by
+# item instead of digging it out of the text. One item per line, five parts split by `|`:
+#   <id> | what to change | where | why | when it is done [| after <id>, <id>]
+# <id> is `R<card>-<n>`: a new item takes this card's id, one copied from an earlier list keeps its own; the
+# optional sixth part names items of this list it must wait for. One more line says which items of the earlier
+# lists were left out and why: `dropped: <ids and why>` or `dropped: none`. A card with nothing to do writes
+# `none (<why>)`. Stored like the basis: on the done / wait event and in the details block.
+CHECKLIST_ID = re.compile(r'R\d+-\d+')
+CHECKLIST_PARTS = ('id', 'what to change', 'where', 'why', 'when it is done')
+_DROPPED = re.compile(r'^(?:dropped|去掉了)\s*[:：]\s*(.*)$', re.I)
+_AFTER = re.compile(r'^(?:after|在)\s*[:：]?\s*(.*?)(?:\s*之后)?$', re.I)
+_ITEM_MARK = re.compile(r'^\s*(?:[-*]\s+|\d+[.)、]\s*)?')      # a list marker in front of a line: ignored
+
+
+def parse_checklist(text):
+    """R8584 -> (items, dropped): [{'id', 'what', 'where', 'why', 'done', 'after': [ids]}] and the dropped
+    line's text ('' when there is no such line). Lines that are neither an item nor the dropped line are left
+    out; checklist_problem says which. Blank lines and a leading list marker (`- `, `1. `) are ignored."""
+    items, dropped = [], ''
+    for ln in (text or '').splitlines():
+        s = _ITEM_MARK.sub('', ln, count=1).strip()
+        m = _DROPPED.match(s)
+        if m:
+            dropped = m.group(1).strip()
+            continue
+        parts = [p.strip() for p in s.split('|')]
+        if len(parts) >= 5 and CHECKLIST_ID.fullmatch(parts[0]):
+            am = _AFTER.match(parts[5]) if len(parts) > 5 else None
+            items.append({'id': parts[0], 'what': parts[1], 'where': parts[2], 'why': parts[3], 'done': parts[4],
+                          'after': CHECKLIST_ID.findall(am.group(1)) if am else []})
+    return items, dropped
+
+
+def checklist_problem(text, required):
+    """R8584 -> why `text` is not a usable checklist ('' when it is). `required`: the card is a Plan card, so an
+    empty one is refused; otherwise empty is fine (a card that proposes nothing). Every other line must be an
+    item (`<id> | what | where | why | when done`, each part filled, the id `R<card>-<n>` and not used twice, an
+    `after` part naming items of this list), and there must be a `dropped:` line; `none (<why>)` alone is fine."""
+    t = (text or '').strip()
+    if not t:
+        return ('is empty: a Plan card hands in its numbered things to do here, or `none (<why>)` when there are '
+                'none' if required else '')
+    if re.fullmatch(r'none\s*[(（].+[)）]', t, re.S | re.I):
+        return ''
+    if re.fullmatch(r'none', t, re.I):
+        return 'says none without why: write `none (<why>)`'
+    seen, has_dropped, n = set(), False, 0
+    for i, ln in enumerate(t.splitlines(), 1):
+        s = _ITEM_MARK.sub('', ln, count=1).strip()
+        if not s:
+            continue
+        m = _DROPPED.match(s)
+        if m:
+            if not m.group(1).strip():
+                return f'line {i}: the dropped line is empty: name the items left out and why, or `dropped: none`'
+            has_dropped = True
+            continue
+        parts = [p.strip() for p in s.split('|')]
+        if not CHECKLIST_ID.fullmatch(parts[0]):
+            return (f'line {i} ("{s[:60]}") does not start with an item id `R<card>-<n>` (a new item: this '
+                    'card\'s id; a copied one: its own) followed by `|`, nor is it the `dropped:` line')
+        if len(parts) < 5:
+            return (f'item {parts[0]} has {len(parts)} part(s); it needs {len(CHECKLIST_PARTS)} split by `|`: '
+                    + ' | '.join(CHECKLIST_PARTS))
+        if len(parts) > 6:
+            return (f'item {parts[0]} has {len(parts)} parts (at most 6: ' + ' | '.join(CHECKLIST_PARTS)
+                    + ' | after <ids>); a `|` inside a part: write it another way')
+        empty = [CHECKLIST_PARTS[k] for k in range(1, 5) if not parts[k]]
+        if empty:
+            return f'item {parts[0]}: ' + ', '.join(empty) + ' is empty'
+        if parts[0] in seen:
+            return f'item {parts[0]} is listed twice'
+        if len(parts) == 6 and not (_AFTER.match(parts[5]) and CHECKLIST_ID.findall(parts[5])):
+            return (f'item {parts[0]}: the sixth part ("{parts[5][:40]}") is not `after <id>, <id>` (items of '
+                    'this list it waits for); leave it out when it waits for none')
+        seen.add(parts[0])
+        n += 1
+    for it in parse_checklist(t)[0]:
+        bad = [x for x in it['after'] if x not in seen]
+        if bad:
+            return f'item {it["id"]} waits for ' + ', '.join(bad) + ', which is not an item of this list'
+    if not n:
+        return 'has no item: write `<id> | what to change | where | why | when it is done` per line, or `none (<why>)`'
+    if not has_dropped:
+        return ('has no `dropped:` line: say which items of the earlier lists you left out and why, or '
+                '`dropped: none`')
     return ''
 
 

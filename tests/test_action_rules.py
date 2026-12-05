@@ -197,8 +197,8 @@ class TopicFolders(unittest.TestCase):
         self.assertEqual({k: r['kind'] for k, r in ar.RULES.items()}, kinds)
         self.assertEqual(sorted(n for n, k in kinds.items() if k == 'principle'), sorted(ar.START))
         manual = [k for k, r in ar.RULES.items() if r['manual']]
-        self.assertEqual(manual, ['reflect', 'wiki'])
-        self.assertEqual([ar.RULES[k]['default'] for k in manual], [True, False])   # wiki: only where turned on
+        self.assertEqual(manual, ['reflect'])          # R8245: the Wiki playbook went
+        self.assertEqual([ar.RULES[k]['default'] for k in manual], [True])
         folders = [n for n in folders if n not in manual]
         self.assertEqual(list(ar.TOPICS), ['plan', 'proc', 'refused', 'commit', 'recheck',
                                            'ask', 'split', 'knowledge'])
@@ -240,7 +240,7 @@ class TopicFolders(unittest.TestCase):
                 if ev == ar.DONE_EVENT:
                     self.assertEqual(kind, 'delete', k)          # what `ab done` / `ab wait` print (cli.py, R3054)
                     continue
-                if ev == ar.REFLECT_EVENT:      # R3081: part of a Reflect card's body (plan.reflect_request_body)
+                if ev == ar.REFLECT_EVENT:      # R3081: part of a Reflect card's body (plan.manual_body of `reflect`)
                     self.assertEqual((kind, r['head']), ('card', ''), k)
                     continue
                 self.assertTrue(r['head'], f'{k}/RULE.md: a hook topic needs `head`')
@@ -283,7 +283,7 @@ class TopicFolders(unittest.TestCase):
         # R4844: start only in principle/, button only in manual/, the rest in jit/; a misplaced one is refused
         start = '---\norder: 5\nbrief: b\nstale_if: never, this is a test skill only\npart: step\ntrigger: start\n---\nx\n'
         button = ('---\norder: 6\nbrief: Deploy it\nbutton: Deploy\nstale_if: never, a test skill\n'
-                  'trigger: button\n---\nDeploy {plan}{if wiki} and its wiki{end}.\n')
+                  'trigger: button\n---\nDeploy {plan}.\n')
         hook = ('---\norder: 7\nbrief: b\nwhen: w\nhead: h\nstale_if: never, a test skill\n'
                 'trigger:\n  - PostToolUse Bash command x\n---\nx\n')
         for text, good in ((start, 'principle'), (button, 'playbooks'), (hook, 'jit')):
@@ -300,8 +300,8 @@ class TopicFolders(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:      # a manual skill needs its label; default: only on / off
             for bad in (button.replace('button: Deploy\n', ''), button.replace('trigger: button', 'trigger:\n  - button\n  - start'),
                         button.replace('order: 6\n', 'order: 6\ndefault: maybe\n'), hook.replace('order: 7\n', 'order: 7\nbutton: X\n'),
-                        # R4893: page: is a file in the plan folder, and only a manual skill has one
-                        button.replace('order: 6\n', 'order: 6\npage: ../x.md\n'), hook.replace('order: 7\n', 'order: 7\npage: x.md\n'),
+                        # R8245: `page:` (R4893) went with the Wiki playbook: an unknown key now
+                        button.replace('order: 6\n', 'order: 6\npage: x.md\n'),
                         hook.replace('order: 7\n', 'order: 7\ninput: Topic\n')):   # R5103: input: is a playbook's
                 os.makedirs(os.path.join(d, 'playbooks', 't'), exist_ok=True)
                 with open(os.path.join(d, 'playbooks', 't', 'RULE.md'), 'w', encoding='utf-8') as fh:
@@ -312,8 +312,7 @@ class TopicFolders(unittest.TestCase):
     def test_manual_skills_of_a_family(self):
         # R4844: the package's on by default, the default-off ones only when the policy names them, a family's own
         self.assertEqual(list(ar.manual_of(None)), ['reflect'])
-        self.assertEqual(list(ar.manual_of(None, ['wiki'])), ['reflect', 'wiki'])
-        self.assertEqual((ar.RULES['wiki']['page'], ar.RULES['reflect']['page']), ('wiki.md', ''))   # R4893
+        self.assertEqual(list(ar.manual_of(None, ['wiki'])), ['reflect'])   # R8245: a name of no skill: nothing
         self.assertNotIn('reflect', ar.TOPICS)
         with tempfile.TemporaryDirectory() as d:      # R4979: the folder is playbooks/ now
             fam = os.path.join(d, 'pfam')
@@ -732,7 +731,7 @@ class RulesCommandAndBrief(unittest.TestCase):
             line = re.sub(r'\{if grant\}(.*?)\{end\}', lambda m: m.group(1), line)
             self.assertIn('ticking Allow changes', line)
             self.assertEqual(err.strip(), 'ab: ' + line[:line.index('{if no-option}')].replace('{new-id}', qid))
-            self.assertNotIn('Discuss only', err)
+            self.assertNotIn('is a Plan', err)
             rc, out, err = self.run_cli(*base, 'post', '--to', 'user', '--title', 'what name?')
             self.assertIn('has no --option', err)
             self.assertIn('--recommend KEY', err)

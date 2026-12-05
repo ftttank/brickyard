@@ -1409,6 +1409,36 @@ class PeerTests(Base):   # R345: every instance is a peer; instances follow the 
         self.assertFalse([i for i in items.values() if i.get('from') == 'daemon' and i['kind'] == 'request'])
         self.assertIn(nxt, items)
 
+    def test_answer_handed_to_an_after_child_is_read_when_it_is_done(self):
+        """R8169 (expert-family R5675/R5682/R5688): the parent asked the user (a child question) and posted a
+        child `after` it, then waited on children. The answer was handed to that after-child, which acted on it
+        and closed; the parent used to stay waiting forever on 'answered, not acted on' as nothing marked the
+        question read. Closing the child now reads it, and the parent's wait settles."""
+        (task,) = self.post(1)
+        self.tick()
+        (inst,) = [c['instance'] for c in self.rt.started()]
+        self.board.claim(task, 'scripts', inst)
+        q = self.board.post('request', 'user', 'scripts', 'A or B?', parent=task, instance=inst)['id']
+        nxt = self.board.post('request', 'scripts', 'scripts', f'act on the answer to {q}', after=[q],
+                              parent=task, instance=inst)['id']
+        self.board.wait(task, inst, ['children'], 'split and asked')
+        self.rt.finish(inst)
+        self.tick()
+        self.board.claim(q, 'user', 'ui')
+        self.board.done(q, 'ui', 'A: go with A')
+        self.tick()
+        items = self.board.fold()
+        self.assertEqual(items[q]['delivered_to']['to'], nxt)
+        w2 = items[nxt]['instance'] or 'w2'
+        if items[nxt]['state'] == 'open':
+            self.board.claim(nxt, 'scripts', w2)
+        self.assertNotIn('scripts', items[q].get('readers') or [])
+        self.board.done(nxt, w2, result='did A')
+        self.tick()
+        items = self.board.fold()
+        self.assertIn('scripts', items[q].get('readers') or [])
+        self.assertEqual(items[task]['state'], 'done')     # the children wait settled (no --resume: closes)
+
     def _ask_and_wait_after(self, inst=None):
         """The asker claims a task, asks the user about it and `ab wait --on after:<q> --resume` (R2860's shape)."""
         (task,) = self.post(1)

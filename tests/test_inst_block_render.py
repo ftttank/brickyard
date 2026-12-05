@@ -75,6 +75,23 @@ class InstBlockRenderTests(unittest.TestCase):
     def test_own_note_still_shows(self):   # R5606: the view drops only the daemon's note
         self.assertIn('“looking at R12”', render(inst(note='looking at R12')))
 
+    def test_badge_is_the_daemons_status(self):   # R8254: shown as is, not worked out from turn / bg / asking
+        idle_turn = {'n': 1, 'running': False, 'ended_t': 1900.0}
+        html = render(inst(turn=idle_turn, activity={'state': 'background', 't': 1990.0,
+                                                     'bg': {'t': 1990.0, 'turns': 2, 'busy': False}}))
+        self.assertIn('<span class="badge b-running">background</span>', html)
+        self.assertIn('waiting on its own background jobs', text(html))
+        self.assertIn('2 turns of its own so far', text(html))
+        # a still-running turn in the record but the daemon says waiting: the badge follows the daemon
+        html = render(inst(activity={'state': 'waiting', 't': 1990.0, 'waiting_on': ['R9']}))
+        self.assertIn('<span class="badge b-waiting">waiting</span>', html)
+        html = render(inst(state='failed', turn=idle_turn, activity={'state': 'ended', 'detail': 'failed'}))
+        self.assertIn('<span class="badge b-failed">ended · failed</span>', html)
+        html = render(inst(turn=idle_turn, activity={'state': 'idle', 'bg': {'t': 100.0, 'turns': 1, 'busy': False}}))
+        self.assertIn('<span class="badge b-idle">idle</span>', html)
+        self.assertIn('nothing since', text(html))
+        self.assertIn('<span class="badge b-active">active</span>', render(inst()))   # not ticked over yet
+
 
 if __name__ == '__main__':
     unittest.main()

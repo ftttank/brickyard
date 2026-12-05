@@ -2,7 +2,7 @@
 wait / merge / restart status of a card, queue lines, and the question helpers the cards share."""
 import time
 
-from ..board import (LIVE, WaitFacts, answer_taken, count_since, followups, links, merges_after,
+from ..board import (LIVE, WaitFacts, answer_taken, awaiting_merge, count_since, followups, links, merges_after,
                      unmet_deps, wait_deadline_at as _deadline_at, wait_gate)
 from ..board_text import conclusions
 
@@ -107,6 +107,8 @@ def task_stage(c):
         return 'queued'
     if c['state'] == 'claimed':
         return 'waiting' if w else 'working'
+    if c.get('merge'):            # R8198: delivered, its branch not merged yet: not live, nothing for you yet
+        return 'waiting'
     if c['followups'] or (c['state'] == 'done' and (c.get('progress') or {}).get('live')):
         return 'working'
     if c['unread']:
@@ -172,6 +174,7 @@ def tasks(snap, page=None, offset=0, limit=DONE_PAGE):
              # you answered, the asker has not acted on it yet: the task is still open from your side (board R202)
              'followups': [{'id': q['id'], 'from': q['from']} for q in questions if q['followup']],
              'waiting': _waiting(snap, it),
+             'merge': awaiting_merge(it),      # R8198: 'pending' / 'failed' (delivered, awaiting merge) or None
              'unread': it['state'] in ('done', 'cancelled') and USER not in (it.get('readers') or []),
              'rewind': rewinds.get(it['id']),
              'progress': _progress(followups(items, it, cands=mine))}
@@ -209,6 +212,9 @@ def _sub_status(s):
     """R2537: one sub-item's completion status, at a glance: done / cancelled / needs_you (it asked the user
     and waits for an answer) / waiting (on a restart, a merge, another item) / working / queued."""
     st = s['state']
+    am = awaiting_merge(s)        # R8198: delivered, its branch not merged yet
+    if am:
+        return 'merge_failed' if am == 'failed' else 'awaiting_merge'
     if st in ('done', 'cancelled'):
         return st
     w = s.get('waiting') or {}
@@ -246,6 +252,14 @@ def _task_card(snap, it, chosen_from, mine, questions, light, qlines, status_by)
                  'renew': 'lease renewed', 'done': 'done (settled by the board)' if e.get('settled') else 'done',
                  'cancel': 'cancelled', 'read': f'read by `{who}`',
                  'wait': f'waiting on {", ".join(e.get("on") or [])}', 'resolve': f'{e.get("on")} met',
+                 # R8198: the board's mark when the delivered branch landed (or its merge failed)
+                 'merge': (f'merge failed (repair {e.get("fix")})' if e.get('state') == 'failed' else
+                           # R8746: given up on (ab merge drop, or its repair card cancelled)
+                           f'merge dropped: {_clip(e.get("reason"), 200)}'
+                           + (f' (superseded by {e["superseded_by"]})' if e.get('superseded_by') else '')
+                           if e.get('state') == 'dropped' else
+                           'merged into the base' + (f'; after-merge step posted as {e["followup"]}'
+                                                     if e.get('followup') else '')),
                  'note': f'note: {_clip(e.get("text"), 300)}' if not e.get('child') else f'result of {e["child"]}: {_clip(e.get("text"), 600)}',
                  }.get(e['op'], e['op'])
         timeline.append({'t': e['t'], 'op': e['op'], 'text': label, 'instance': inst,
@@ -285,7 +299,8 @@ def _task_card(snap, it, chosen_from, mine, questions, light, qlines, status_by)
         claim = {'by': it['by'], 'instance': it['instance'], 'instance_name': snap.inst_names.get(it['instance']),
                  'since': it['claim_t'], 'lease_until': it.get('lease_until'), 'status_note': st.get('note'),
                  'status_state': st.get('state'), 'context_pct': st.get('context_pct'),
-                 'bg': background(snap.reg.instances.get(it['instance']), snap.now),   # R7702
+                 # R8254: the daemon's status of the instance (registry.instance_status), shown as is
+                 'activity': (snap.reg.instances.get(it['instance']) or {}).get('status'),
                  'eta': eta_card(snap, it)}
     return dict(light, **{
         'title': it['title'], 'text': full_text(it), 'to': it['to'],
@@ -298,6 +313,7 @@ def _task_card(snap, it, chosen_from, mine, questions, light, qlines, status_by)
         'route': _route_info(snap, it, chosen_from), 'claim': claim, 'result': it.get('result'),
         'timeline': timeline, 'notes': notes, 'questions': questions, 'thread': thread,
         'superseded': chosen_from, 'commits': gittrack_lines(it),
+        'merge_info': _merge_info(it),   # R8198: the branch, the repair item, the --after-merge step and card
         'queue': qlines.get(it['id']) if it['state'] == 'open' and not snap.is_unrouted(it) else None,
         'children': children,
         'read': USER in (it.get('readers') or []),
@@ -305,8 +321,15 @@ def _task_card(snap, it, chosen_from, mine, questions, light, qlines, status_by)
 
 
 
-
-SYSTEM_OPS = ('claim', 'release', 'renew', 'read', 'resolve', 'cancel', 'expired')
+def _merge_info(it):
+    """R8198: where a done card's branch stands, for its card: {state pending|failed|merged, branch, fix,
+    after_merge, followup}; None when it was done with nothing to merge."""
+    m = it.get('merge')
+    if not m:
+        return None
+    return {'state': m.get('state'), 'branch': m.get('branch'), 'fix': m.get('fix'),
+            'after_merge': it.get('after_merge'), 'followup': m.get('followup'),
+            'reason': m.get('reason'), 'superseded_by': m.get('superseded_by')}     # R8746: state dropped
 
 
 def recheck_card(it):
@@ -476,22 +499,6 @@ def _system_line(events):
         else:
             parts.append([e['text'], 1])
     return ' · '.join(t + (f' ×{n}' if n > 1 else '') for t, n in parts)
-
-
-BG_RECENT_S = 30 * 60   # R7702: its own last output this long ago and none in flight -> shown idle again
-
-
-def background(rec, now):
-    """R7702: -> what an instance idle for the daemon (no turn of ours running) does by itself, or None. A worker
-    that put a long job in the background (a command, subagents) ends its turn and is woken by each job's end; the
-    daemon sends none of those turns, so the console showed it idle and the user took it for waiting on them
-    (R7695). From the registry's `bg` (daemon.core note_background): {t: its newest own output, turns: own turns
-    closed, busy: one in flight, live: busy or t under BG_RECENT_S ago (shown as background, not idle)}."""
-    bg = (rec or {}).get('bg')
-    if not bg or not bg.get('t') or rec.get('state') != 'active' or (rec.get('turn') or {}).get('running'):
-        return None
-    return {'t': bg['t'], 'turns': bg.get('turns') or 0, 'busy': bool(bg.get('busy')),
-            'live': bool(bg.get('busy')) or now - bg['t'] < BG_RECENT_S}
 
 
 def last_activity(snap, inst):
@@ -850,7 +857,7 @@ def awaiting_followup(snap, q):
     if q['state'] != 'done' or not q.get('from'):
         return False
     answered = max((e['t'] for e in snap.item_events(q['id']) if e['op'] == 'done'), default=q['t'])
-    return not answer_taken(snap.items, q, answered, snap.ended(), named_by=snap.named_by,
+    return not answer_taken(snap.items, q, answered=answered, ended=snap.ended(), named_by=snap.named_by,
                             result_naming=snap.result_naming)
 
 
@@ -1029,6 +1036,10 @@ def _card_row(o, with_result=False):
     w = o.get('waiting') if o['state'] == 'claimed' else None
     row = {'id': o['id'], 'kind': o['kind'], 'from': o.get('from'), 'to': o.get('to'), 'state': o['state'],
            'waiting': bool(w), 'title': o.get('title') or '', 't': o.get('t')}
+    tr = o.get('trigger')
+    member = tr.get('member') if isinstance(tr, dict) else None
+    if member:
+        row['member'] = member      # R8649: a member sent it (R8369); the drawer shows "by <name>"
     if with_result:
         res = (w or {}).get('note') if w else o.get('result')
         row['result'] = _clip(res, CARD_TEXT_MAX) if res else None

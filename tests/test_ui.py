@@ -1,6 +1,6 @@
 """Local web console (brickyard.ui): router rules, JSON views, POST writes, server binding.
 Zero tokens: temp family dirs, FakeRuntime, a server on 127.0.0.1 with an ephemeral port.
-R3058: the power / wiki tests are in test_ui_power.py and the settings drawer's in test_ui_settings.py; the
+R3058: the power / Playbooks tests are in test_ui_power.py and the settings drawer's in test_ui_settings.py; the
 fixtures they share (SPEC, UP, make_family, Client, ServerBase) stay here.
 
 Run: python -m unittest discover -s tests -v   (from the repo root)
@@ -642,10 +642,11 @@ class ServerTest(ServerBase):
     def test_post_needs_header_and_loopback_host(self):
         code, body, _ = self.c.post('/api/submit', {'text': 'x'}, headers={'X-AB-UI': None})
         self.assertEqual(code, 403)
+        # R8369: a non-loopback Host counts as remote: without a member token it is 401
         code, _, _ = self.c.post('/api/submit', {'text': 'x'}, headers={'Host': 'evil.example:80'})
-        self.assertEqual(code, 403)
+        self.assertEqual(code, 401)
         code, _, _ = self.c.get('/api/state', headers={'Host': 'evil.example'})
-        self.assertEqual(code, 403)
+        self.assertEqual(code, 401)
         self.assertEqual(self.items(), {})
 
     def test_refused_post_with_a_body_still_gets_its_reply(self):
@@ -654,7 +655,7 @@ class ServerTest(ServerBase):
         big = {'text': 'x' * (4 << 20)}
         for headers in ({'X-AB-UI': None}, {'Host': 'evil.example:80'}):
             for _ in range(5):
-                self.assertEqual(self.c.post('/api/submit', big, headers=headers)[0], 403, headers)
+                self.assertIn(self.c.post('/api/submit', big, headers=headers)[0], (401, 403), headers)
         self.assertEqual(self.items(), {})
 
     def test_submit_routed(self):
@@ -851,9 +852,12 @@ class ServerTest(ServerBase):
 
     def test_page_has_the_modify_switch_and_no_authorize_button(self):   # R3576 / R3663: the page side of R3556
         js, html = self.c.get('/app.js')[1], self.c.get('/')[1]
-        # R7652: a three-way select (Default / Discuss only / Allow changes) replaced the checkbox
+        # R7652: a three-way select (Default / Plan / Allow changes) replaced the checkbox; R8385: "Discuss only"
+        # is named Plan, and a Quote of a Plan card starts on Plan
         self.assertIn('<select class="modify small"', html)
-        for opt in ('<option value="">Default</option>', '<option value="discuss">Discuss only</option>',
+        self.assertIn("quoteModify[t.id] = t.discuss ? 'discuss' : ''", js)
+        self.assertNotIn('Discuss only', html)
+        for opt in ('<option value="">Default</option>', '<option value="discuss">Plan</option>',
                     '<option value="allow">Allow changes</option>'):
             self.assertIn(opt, html)
         self.assertNotIn('<input type="checkbox" class="modify">', html)
@@ -909,7 +913,7 @@ class ServerTest(ServerBase):
         q2 = self.c.post('/api/quote', {'id': res['id'], 'text': 'go on again', 'model': m})[1]
         self.assertEqual(self.items()[q2['id']]['model'], m)
         js, html = self.c.get('/app.js')[1], self.c.get('/')[1]
-        self.assertIn('select class="model"', html)                    # the composer's option row
+        self.assertIn('select class="model small"', html)              # the composer's option row; R8141: same look as Changes
         self.assertIn("d.src + '-model'", js)                          # the Quote box sends its select
 
     def test_submit_effort(self):   # R4221: the effort picked next to the model; one it can't take = the default
@@ -930,7 +934,13 @@ class ServerTest(ServerBase):
         q2 = self.c.post('/api/quote', {'id': res['id'], 'text': 'go on again', 'effort': 'low'})[1]
         self.assertEqual(self.items()[q2['id']]['effort'], 'low')
         js, html = self.c.get('/app.js')[1], self.c.get('/')[1]
-        self.assertIn('select class="effort"', html)
+        self.assertIn('select class="effort small"', html)
+        # R8141: each select starts on a "Default…" option '' and goes back to it after a send; no remembered pick
+        self.assertIn('<option value="">Default (${d.model ? esc(d.model) : \'CLI\'})</option>', js)
+        self.assertIn('<option value="">Default${dflt ?', js)
+        self.assertIn("if (msel) { msel.value = ''; refillEffort(msel); }", js)
+        for gone in ("store('model'", "store('effort'"):
+            self.assertNotIn(gone, js)
         self.assertIn("d.src + '-effort'", js)
         self.assertNotIn('Quote → new task', js)                       # the button just says Quote
         self.assertNotIn('model-select', js)                           # gone from the settings drawer's Account

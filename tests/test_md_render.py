@@ -13,7 +13,7 @@ RUNNER = r"""
 const fs = require('fs');
 const src = fs.readFileSync(process.argv[1], 'utf8');
 const a = src.indexOf('function esc('), b = src.indexOf('function age(');
-eval(src.slice(a, b) + ';global.md=md;global.resMd=resMd;global.resShort=resShort;');
+eval(src.slice(a, b) + ';global.md=md;global.resMd=resMd;global.resShort=resShort;global.byMember=byMember;');
 const inputs = JSON.parse(fs.readFileSync(0, 'utf8'));
 const fn = global[process.argv[2] || 'md'];
 process.stdout.write(JSON.stringify(inputs.map(s => Array.isArray(s) ? fn(...s) : fn(s))));
@@ -30,6 +30,15 @@ def render(*texts, fn='md'):
 
 @unittest.skipUnless(shutil.which('node'), 'node not installed')
 class MdRenderTests(unittest.TestCase):
+    def test_by_member(self):
+        # R8649: a member's card says who sent it (task: trigger.member; /api/card row: member); others unchanged
+        task, row, plain, owner, bad = render({'trigger': {'how': 'enter', 'member': 'alice'}}, {'member': 'alice'},
+                                              {'trigger': {'how': 'click'}}, {}, {'member': '<b>'}, fn='byMember')
+        self.assertIn('>by alice</span>', task)
+        self.assertEqual(task, row)
+        self.assertEqual((plain, owner), ('', ''))
+        self.assertIn('by &lt;b&gt;', bad)
+
     def test_table_quoted_and_plain(self):
         (h,) = render('intro\n\n> | 会话 | 调用数 |\n> |---|---|\n> | 旧 | 371 |\n> | **新** | `108` |\n> \n> - after\n\n'
                       '| a | b \\| c |\n|:--|--:|\n| <x> | 2 |\nend')
@@ -112,6 +121,40 @@ class MdRenderTests(unittest.TestCase):
         (c,) = render('答\n\n[details]\nbasis: none (x)\n[/details]', fn='resMd')
         self.assertNotIn('resrec', c)                        # only a basis: no empty details fold
         self.assertIn('<summary>basis</summary>', c)
+
+    def test_checklist_gets_its_own_open_block(self):
+        """R8588 (R8573 item 4): a Plan card's `checklist:` field (R8584) leaves the details and is shown (folded, R8707) as a
+        table, each item with the card it comes from; only the latest round's list; `dropped:` under it."""
+        res = ('结论\n\n正文\n\n[details]\nbasis: 承 R1\nchecklist: R5-1 | 旧项 | a | b | c\ndropped: none\n'
+               'sources: x.py\n[/details]\n\n[details]\nbasis: 第二轮\nchecklist: R8524-3 | 加 join 按钮 | 左上角 | '
+               '要能申请 | 点了能弹出 | after R8600-1\nR8600-1 | 新项 | b.py | 因为 | 测试过\n'
+               'dropped: R8524-2 已做完\nchanges: abc\n[/details]')
+        a, b = render([res, 'R8600', '结论'], [res, 'R8600'], fn='resShort')
+        self.assertNotIn('details open class="reschecklist"', a)  # R8707: folded by default
+        head, _, rest = a.partition('<details class="reschecklist">')
+        self.assertIn('resbasis', head)                         # under the conclusion and basis
+        block, _, tail = rest.partition('</details>')
+        self.assertIn('<summary>checklist (2)</summary>', block)
+        link = '<a class="cardref" href="#{0}" data-card="{0}">{0}</a>'.format
+        self.assertIn('<th>item</th><th>from</th><th>what</th>', block)
+        self.assertIn('<td>' + link('R8524') + '</td><td>加 join 按钮</td><td>左上角</td>', block)
+        self.assertIn('<td>' + link('R8600') + '</td><td>新项</td>', block)
+        self.assertIn('dropped: ' + link('R8524') + '-2 已做完', block)
+        self.assertNotIn('旧项', a)                               # an earlier round's list is not shown again
+        self.assertNotIn('checklist:', a)
+        self.assertIn('sources: x.py', tail)                     # the other records stay in details
+        self.assertIn('changes: abc', tail)
+        self.assertNotIn('加 join', tail)
+        self.assertIn('class="reschecklist"', b)                 # no conclusion: resMd shows it too
+        (c,) = render(['结论\n\n[details]\nchecklist: none (没有要做的)\n[/details]', None, '结论'], fn='resShort')
+        self.assertIn('<summary>checklist</summary>', c)
+        self.assertIn('none (没有要做的)', c)
+        self.assertNotIn('resrec', c)
+        (e,) = render(['结论\n\n[details]\nchecklist: R9-1 | a | b | c | d\n去掉了：R9-2 重复\n[/details]', None, '结论'],
+                      fn='resShort')
+        self.assertIn('dropped: ' + link('R9') + '-2 重复', e)       # the Chinese form of the dropped line (R8584)
+        (d,) = render(['结论\n\n[details]\nbasis: x\n[/details]', None, '结论'], fn='resShort')
+        self.assertNotIn('reschecklist', d)                      # no checklist field: no block
 
     def test_result_shows_titles_of_named_cards(self):
         """R6841: in a result, a named card's title stands beside its linked id: once per id, not for the result's

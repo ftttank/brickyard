@@ -16,8 +16,8 @@
   stop         stop one daemon instance (daemon.operator.stop: stopping, the tick ends it as stopped)
   clear        hide a failed daemon instance from Sessions and the alerts (daemon.operator.clear; log kept)
   manual       `ab plan run <family> <topic>` from `user` (plan.post_manual, R4844): the card of a manual skill
-               (Reflect, Wiki, a family's own) to the family's workload; `wiki` / `reflect` are two of them
-               (the console never writes wiki.md itself, R1690; Reflect asks the user before any skill, R783)
+               (Reflect, a family's own) to the family's workload; `reflect` is one of them (Reflect asks the
+               user before any skill, R783; the Wiki one went in R8245)
 Errors are BoardError subclasses carrying the CLI exit codes (2 usage, 3 conflict, 4 not found).
 """
 import argparse
@@ -111,11 +111,6 @@ def request_manual(fdir, topic, text=''):
     if code:
         raise UsageError(msg)
     return {'id': item, 'message': msg}
-
-
-def request_wiki(fdir, create=False):
-    """R1690: the wiki drawer's Create / Refresh = the manual skill `wiki` (R4844; `create` is not needed)."""
-    return request_manual(fdir, 'wiki')
 
 
 def request_reflect(fdir):
@@ -387,7 +382,8 @@ def _task_effort(snap, effort, model):
 TRIGGER_KEYS = {'how': str, 'isTrusted': bool, 'repeat': bool, 'detail': int, 'key': str, 'isComposing': bool,
                 'keyCode': int, 'ms_since_compositionend': int, 'ms_since_last_input': int,
                 'ms_since_page_load': int, 'composer_age_ms': int, 'visibility': str, 'hasFocus': bool,
-                'focused': bool, 'text_len': int, 'via_click': bool}
+                'focused': bool, 'text_len': int, 'via_click': bool,
+                'member': str}   # R8369: set by the server for a member's request, never by the page
 
 
 def clean_trigger(raw):

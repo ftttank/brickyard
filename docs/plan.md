@@ -81,7 +81,7 @@ board unless noted, and take the plan dir as their argument.
 
 | Command | Does | Replaces |
 |---|---|---|
-| `ab plan show <dir>` | read-only summary: Goal, knowledge/ size, wiki.md (and whether it lags), the board's open items, warnings | `/pln-open`'s resume summary |
+| `ab plan show <dir>` | read-only summary: Goal, knowledge/ size, the board's open items, warnings | `/pln-open`'s resume summary |
 | `ab plan lint <dir>` | knowledge/ admission check + budget warnings; exit 1 on a knowledge problem | `plan_lint.py` |
 | `ab plan knowledge find <dir> <path\|anchor>` | entries whose `anchor:` or `watch:` covers the path (a directory anchor covers its files) or lies under it; run before writing knowledge, update the hit instead of adding (R2154) | — |
 | `ab plan knowledge hints <dir> <id>... [--scores]` | the entries a start brief lists for these board items (`brickyard/knowhints.py`: the entry anchored on a file the item names, and entries sharing rare words with it, Chinese by character pairs; an entry's `keywords:` adds words its title lacks). `--scores`: the 6 best with score and shared words (R576); `+` lines are the brief's weaker matches, titles only, as many as clear `knowhints.RELATED_MIN` (R3403) | — |
@@ -91,7 +91,7 @@ board unless noted, and take the plan dir as their argument.
 | `ab plan knowledge stamp <dir> [<file>...]` | writes `as_of:` (anchor repo's HEAD, `tool:` version, else today); no file = every anchored entry without one. Repo names map to checkouts via policy.json `code_repos`, else each `worktrees.*.repo` basename. Lint: anchor unique (watch may overlap), `user:`/`env:` need `expires: <date\|never>`, a missing anchor is a problem (R2156; missing `as_of` and a past `expires` only warn) | — |
 | `ab plan archive <dir>` | move old phases / sessions out to `*_archive.md` (reconcile runs it too) | `archive_plan.py`, `/pln-end` step 4 |
 | `ab plan init <dir>`, `ab plan adopt <dir>` | make a dir a board family (see Manual mode above, R1536) | `/pln-open` new plan |
-| `ab plan run <dir> <topic>` (`ab plan wiki|reflect <dir>` the same) | posts the card of a Playbook (R4979; was "manual skill": `actionrules/playbooks/<topic>/RULE.md`, or the family's `skills/playbooks/`, old `skills/manual/` still read, R4844) to the family's workload, its body the skill; needs the board; none if one is open; a skill with `default: off` (wiki) only where policy `manual_skills` turns it on | `/pln-wiki`, `/pln-end` step 4b |
+| `ab plan run <dir> <topic>` (`ab plan reflect <dir>` the same; `ab plan wiki` went in R8245) | posts the card of a Playbook (R4979; was "manual skill": `actionrules/playbooks/<topic>/RULE.md`, or the family's `skills/playbooks/`, old `skills/manual/` still read, R4844) to the family's workload, its body the skill; needs the board; none if one is open; a skill with `default: off` only where policy `manual_skills` turns it on | `/pln-end` step 4b |
 
 Not carried over, because the board already does it for a daemon-managed plan:
 

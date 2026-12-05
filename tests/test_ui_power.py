@@ -1,4 +1,4 @@
-"""Local web console (brickyard.ui): the family power buttons and the wiki / Reflect pane. Split out of
+"""Local web console (brickyard.ui): the family power buttons and the Playbooks / Reflect pane. Split out of
 test_ui.py (R3058) so parallel branches touch fewer shared lines; the fixtures (ServerBase, make_family) stay there.
 
 Run: python -m pytest tests/test_ui_power.py   (from the repo root)
@@ -152,104 +152,42 @@ class PowerTest(ServerBase):
             self.assertEqual(bad, [], name)
 
 
-class WikiTest(ServerBase):
-    """R1690: the top bar's Wiki button + drawer over the family's wiki.md."""
+class PlaybooksTest(ServerBase):
+    """R4844 / R4893: the Playbooks menu and the page of one Playbook; R8245: the Wiki button, drawer and
+    /api/wiki (R1690) are gone, so is a Playbook's `page:` file."""
 
-    def write(self, name, text, t):
-        p = os.path.join(self.fdir, name)
-        with open(p, 'w', encoding='utf-8') as fh:
-            fh.write(text)
-        os.utime(p, (t, t))
-
-    def test_none_then_create_posts_one_request_from_user(self):
-        from polfile import write_policy
+    def test_no_wiki_left(self):
         st = self.c.get('/api/state')[1]
-        self.assertEqual((st['wiki']['state'], st['wiki']['request']), ('none', None))
-        # R4844: the Manual drawer: Reflect on by default, Wiki only once the family's policy turns it on
+        self.assertNotIn('wiki', st)
         self.assertEqual([m['topic'] for m in st['manual']], ['reflect'])
-        code, w, _ = self.c.get('/api/wiki')
-        self.assertEqual((code, w['text'], w['state']), (200, None, 'none'))
-        code, err, _ = self.c.post('/api/manual', {'topic': 'wiki'})     # off in this family
-        self.assertEqual(code, 400)
-        self.assertIn('manual_skills', err['error'])
+        self.assertEqual(self.c.get('/api/wiki')[0], 404)
+        self.assertEqual(self.c.post('/api/wiki', {})[0], 404)
+        self.assertEqual(self.c.post('/api/manual', {'topic': 'wiki'})[0], 400)
         self.assertEqual(self.items(), {})
-        write_policy(self.fdir, {'manual_skills': ['wiki']})
-        st = self.c.get('/api/state')[1]
-        self.assertEqual([(m['topic'], m['label']) for m in st['manual']], [('reflect', 'Reflect'), ('wiki', 'Wiki')])
-        code, res, _ = self.c.post('/api/manual', {'topic': 'wiki'})
-        self.assertEqual(code, 200)
-        it = self.items()[res['id']]
-        self.assertEqual((it['type'], it['to'], it['from'], it['state']), ('manual:wiki', 'scripts', 'user', 'open'))
-        self.assertIn('first wiki.md', it['body'])
-        self.assertIs(it['modify'], True)        # R3556: the click authorizes writing the family's wiki.md
-        code, res2, _ = self.c.post('/api/wiki', {'create': True})   # one open already: no second
-        self.assertEqual((code, res2['id'], len(self.items())), (200, res['id'], 1))
-        st = self.c.get('/api/state')[1]
-        self.assertEqual(st['wiki']['request'], {'id': res['id'], 'state': 'open'})
-        self.assertEqual(st['manual'][1]['request'], {'id': res['id'], 'state': 'open'})
-
-    def test_behind_and_fresh_follow_plan_show_rule_and_text_is_served(self):
-        from polfile import write_policy
-        write_policy(self.fdir, {'manual_skills': ['wiki']})
-        self.write('wiki.md', '# Wiki\n\n- one\n', 1000)
-        self.write('findings.md', '# Findings\n', 2000)        # newer than wiki.md
-        st = self.c.get('/api/state')[1]
-        self.assertEqual(st['wiki']['state'], 'behind')
-        self.assertNotIn('text', st['wiki'])                      # the poll carries no file text
-        code, w, _ = self.c.get('/api/wiki')
-        self.assertEqual((w['text'], w['mtime'], w['truncated'], w['newer']), ('# Wiki\n\n- one\n', 1000, False, 1))
-        code, res, _ = self.c.post('/api/wiki', {})
-        self.assertEqual(code, 200)
-        self.assertIn('sync its', self.items()[res['id']]['body'])
-        os.utime(os.path.join(self.fdir, 'wiki.md'), (3000, 3000))
-        self.assertEqual(self.c.get('/api/state')[1]['wiki']['state'], 'fresh')
 
     def test_manual_page_one_for_every_skill(self):
-        # R4893: a row of the Manual menu opens the skill's page; Wiki's (page: wiki.md) carries the file and
-        # its state, an empty page when there is none; Reflect's (no page:) only what it does and the card
-        from polfile import write_policy
-        write_policy(self.fdir, {'manual_skills': ['wiki']})
+        # R4893: a row of the Playbooks menu opens the skill's page: what it does and the card it posts
         st = self.c.get('/api/state')[1]
-        self.assertEqual([(m['topic'], m['page'], m['state']) for m in st['manual']],
-                         [('reflect', '', ''), ('wiki', 'wiki.md', 'none')])
-        code, w, _ = self.c.get('/api/manual?topic=wiki')
-        self.assertEqual((code, w['label'], w['text'], w['state'], w['request']), (200, 'Wiki', None, 'none', None))
-        self.assertIn('first wiki.md', w['body'])
-        self.assertEqual(self.items(), {})                     # opening the page posts nothing
-        self.write('wiki.md', '# Wiki\n', 1000)
-        self.write('findings.md', '# Findings\n', 2000)
-        code, w, _ = self.c.get('/api/manual?topic=wiki')
-        self.assertEqual((w['text'], w['state'], w['newer'], w['mtime']), ('# Wiki\n', 'behind', 1, 1000))
+        self.assertNotIn('page', st['manual'][0])
         code, r, _ = self.c.get('/api/manual?topic=reflect')
-        self.assertEqual((code, r['page'], r['label']), (200, '', 'Reflect'))
+        self.assertEqual((code, r['label']), (200, 'Reflect'))
         self.assertNotIn('text', r)
         self.assertIn('Reflection asked for', r['body'])
         self.assertEqual(r['input'], '')
+        self.assertEqual(self.items(), {})                     # opening the page posts nothing
         self.assertEqual(self.c.get('/api/manual?topic=nope')[0], 404)
         self.assertEqual(self.c.get('/api/manual?topic=clarify')[0], 404)   # the Clarify Playbook is gone
 
-    def test_sibling_family_wiki(self):
-        other = os.path.join(os.path.dirname(self.fdir), 'other')
-        os.makedirs(other)
-        with open(os.path.join(other, 'task_plan.md'), 'w', encoding='utf-8') as fh:
-            fh.write(SPEC.replace('# fam', '# other'))
-        Board(os.path.join(other, '_board')).ensure()
-        with open(os.path.join(other, 'wiki.md'), 'w', encoding='utf-8') as fh:
-            fh.write('other wiki')
-        self.assertEqual(self.c.get('/api/wiki?family=other')[1]['text'], 'other wiki')
-        self.assertEqual(self.c.get('/api/wiki')[1]['text'], None)
-
-    def test_page_has_wiki_button_and_drawer(self):
+    def test_page_has_playbooks_menu_and_drawer(self):
         html = self.c.get('/')[1]
         for el in ('id="manual-menu"', 'id="skill"', 'id="skill-body"', 'id="skill-act"'):
             self.assertIn(el, html)
-        self.assertNotIn('id="btn-wiki"', html)        # R4844: Wiki and Reflect are rows of the Manual menu
+        self.assertNotIn('id="btn-wiki"', html)
         self.assertNotIn('id="btn-reflect"', html)
         self.assertNotIn('id="manual-bar"', html)      # R4893: no buttons laid out in the header any more
-        self.assertNotIn('wikichip', html + self.c.get('/app.js')[1])
         js = self.c.get('/app.js')[1]
         self.assertIn("api('/api/manual'", js)
-        self.assertNotIn("'Refresh wiki'", js)       # R1774: the top button only opens; Refresh is in the drawer
+        self.assertNotIn('wiki', (html + js).lower())  # R8245
 
     def test_reflect_posts_one_request_from_user(self):
         """R783: the Reflect button posts one `reflect` request; a second click while it is open posts nothing."""
@@ -288,7 +226,7 @@ class WikiTest(ServerBase):
         self.assertNotIn('families:', it['body'])
         # R2488 -> R2937 -> R3081: a family's own Reflect direction (the brickyard family's whole-mechanism review)
         # is a skill with `trigger: ab-reflect card`; R3438: in that family's folder, so only it gets the text
-        from brickyard.plan import reflect_request_body
+        from brickyard.plan import manual_body
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         ab_dir = os.path.join(tmp.name, 'plans', 'brickyard')
@@ -296,12 +234,12 @@ class WikiTest(ServerBase):
         with open(os.path.join(ab_dir, 'skills', 'reflect-mechanisms', 'RULE.md'), 'w', encoding='utf-8') as fh:
             fh.write('---\norder: 80\nbrief: b\nstale_if: the mechanisms stop\nwhen: w\ntrigger:\n'
                      '  - ab-reflect card\n---\nAlso in step 1, whole mechanisms:\nsay "no mechanism to remove".\n')
-        ab_body = reflect_request_body(ab_dir)
+        ab_body = manual_body(ab_dir, 'reflect')
         self.assertIn('Also in step 1, whole mechanisms: say "no mechanism to remove".\n\n'    # R6889: part of
                       'Step 2, merge.', ab_body)                                             # the delete step
         self.assertIn('- reflect-mechanisms: the mechanisms stop', ab_body)
         self.assertIn('--to brickyard --parent', ab_body)
-        other = reflect_request_body(os.path.join(tmp.name, 'plans', 'brickyard-other'))
+        other = manual_body(os.path.join(tmp.name, 'plans', 'brickyard-other'), 'reflect')
         # ... and a skill that is for another family only is not in this family's `stale_if:` list either
         self.assertNotIn('mechanism', other)
         self.assertNotIn('- reflect-mechanisms: ', other)
@@ -314,8 +252,8 @@ class WikiTest(ServerBase):
     def test_reflect_command_states_no_modify(self):
         """R3556: `ab plan reflect` (an instance can run it) posts the card without `modify`; only the click
         on the console's button authorizes it."""
-        from brickyard.plan import post_reflect_request
-        code, _, rid = post_reflect_request(self.fdir)
+        from brickyard.plan import post_manual
+        code, _, rid = post_manual(self.fdir, 'reflect')
         self.assertEqual(code, 0)
         self.assertIsNone(self.items()[rid].get('modify'))
 

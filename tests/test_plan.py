@@ -178,9 +178,9 @@ def test_abx_shim_runs_plan_lint_without_a_board(tmp_path):
     assert 'task_plan.md' in r.stdout
 
 
-# ---------------------------------------------------------------- show / wiki (R1521)
+# ---------------------------------------------------------------- show / run (R1521, R4844)
 
-def _family(tmp_path, name='fam', wiki=True):
+def _family(tmp_path, name='fam'):
     d = tmp_path / name
     d.mkdir()
     (d / 'task_plan.md').write_text(
@@ -191,9 +191,6 @@ def _family(tmp_path, name='fam', wiki=True):
     k = d / 'knowledge'
     k.mkdir()
     (k / 'one.md').write_text('---\ntitle: one\nevidence: R1\n---\nbody\n', encoding='utf-8')
-    if wiki:
-        (d / 'wiki.md').write_text('# W\n', encoding='utf-8')
-        os.utime(d / 'wiki.md', (1, 1))   # older than knowledge/: behind
     (d / '_board').mkdir()
     return d
 
@@ -208,7 +205,7 @@ def test_show_summarises_plan(tmp_path, capsys):
     assert 'Goal: Ship the thing.' in out
     assert 'Goal Ledger' not in out and '[partial]' not in out      # R445: a leftover Ledger is not shown
     assert 'knowledge/: 1 entries' in out
-    assert 'wiki.md: yes (behind' in out
+    assert 'wiki' not in out                                         # R8245: no wiki.md line
     assert 'board: 1 open' in out
 
 
@@ -216,36 +213,19 @@ def test_show_without_plan_exits_2(tmp_path, capsys):
     assert cli.main(['plan', 'show', str(tmp_path)]) == 2
 
 
-def test_wiki_posts_one_request_to_family_workload(tmp_path, capsys):
-    # R4844: wiki is a manual skill, off unless the family's policy turns it on; its card's body is the skill
-    from polfile import write_policy
+def test_run_posts_one_card_to_family_workload(tmp_path, capsys):
+    # R4844: `ab plan run` posts a Playbook's card once; R8245: the Wiki playbook and `ab plan wiki` are gone
     d = _family(tmp_path)
     from brickyard.board import Board
     assert cli.main(['plan', 'wiki', str(d)]) == 2
-    assert 'manual_skills' in capsys.readouterr().err
-    write_policy(str(d), {'manual_skills': ['wiki']})
-    assert cli.main(['plan', 'run', str(d), 'wiki']) == 0
+    assert cli.main(['plan', 'run', str(d), 'wiki']) == 2
+    assert cli.main(['plan', 'run', str(d), 'reflect']) == 0
     assert 'posted R' in capsys.readouterr().out
-    items = list(Board(str(d / '_board')).fold().values())
-    assert len(items) == 1
-    it = items[0]
-    assert it['to'] == 'fam' and it.get('type') == 'manual:wiki' and it['title'].startswith('Wiki:')
-    assert 'sync its' in it['body'] and '## Steps' in it['body'] and '{' not in it['body'].split('## Steps')[0]
-    assert d.as_posix() + '/wiki.md' in it['body'] and '.claude' not in it['body']
-    assert cli.main(['plan', 'wiki', str(d)]) == 0          # one already open: no second
+    assert cli.main(['plan', 'reflect', str(d)]) == 0       # one already open: no second
     assert 'already asks' in capsys.readouterr().out
-    assert len(Board(str(d / '_board')).fold()) == 1
-
-
-def test_wiki_writes_the_first_one_when_there_is_none(tmp_path, capsys):
-    from polfile import write_policy
-    d = _family(tmp_path, wiki=False)
-    write_policy(str(d), {'manual_skills': ['wiki']})
-    assert cli.main(['plan', 'wiki', str(d)]) == 0           # R4844: no --create needed
-    from brickyard.board import Board
     (it,) = Board(str(d / '_board')).fold().values()
-    assert 'first wiki.md' in it['body'] and 'Write' in it['body'] and 'sync its' not in it['body']
-    assert cli.main(['plan', 'wiki', str(tmp_path)]) == 2   # no _board
+    assert it['to'] == 'fam' and 'wiki' not in it['body']
+    assert cli.main(['plan', 'run', str(tmp_path), 'reflect']) == 2   # no _board
     assert cli.main(['plan', 'run', str(d), 'nope']) == 2   # no such manual skill
 
 

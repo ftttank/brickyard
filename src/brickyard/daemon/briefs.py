@@ -130,6 +130,7 @@ def _start(pol, cmds, setup, family, workload, board_root, plan_dir, handoff=Fal
              'plan': bool(plan_dir), 'knowledge': know, 'findings': bool(plan_dir) and not know,
              'asks': bool(asks),
              'field': 'brief-plan' if plan_dir else 'brief',    # R6802: start-fields lists every field
+             'checklist': modify == 'discuss',                  # R8584: ...and a Plan card's --checklist
              'hints': bool(hints or more), 'hooks': bool(hooks), 'parallel': bool(parallel)}
     # R3438: `family` may be the family's folder (the daemon passes it, so the family's own skills count)
     values = {'workload': workload, 'family': actionrules.family_name(family), 'ab-full': full,

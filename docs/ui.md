@@ -37,7 +37,7 @@ of a session that went stale. No process is started: the demo's processes are a 
 `python -m brickyard.daemon --family-dir … tick` advances it.
 
 ## Layout
-Header: family name, buttons (Playbooks menu: Reflect, Wiki, ...; theme system / light / dark), and `offline` when the console server is
+Header: family name, buttons (Playbooks menu: Reflect, ...; theme system / light / dark), and `offline` when the console server is
 unreachable. Daemon heartbeat, spend, plan usage, turns in flight, merges and restart reasons are in the Daemon card
 of the Sessions column only (R2105). With one workload the Sessions column has no `Workloads` heading and its card
 is titled `Workload` (the name stays in the card's meta line). Three columns at laptop width; stacked below 1000 px.
@@ -193,23 +193,17 @@ per instance at a time; a turn in flight disables Send. The final message of a t
 brief as `<id>-<n>.reply.md` the first time the console sees it, because the runtime only reports the last
 turn. That file is the only thing the console writes that no other module writes.
 
-### 5. Playbooks menu and wiki pane (R4844, R1690)
-R4979: the header's menu is now **Playbooks** (it was **Manual**, a menu since R4893); manual skills are
-called Playbooks and sit in `playbooks/` (`manual/` still read). The text below keeps the older names.
-
-Where the Reflect and Wiki buttons were, the top bar has one **Manual ▸** toggle, folded by default. Open, it
-shows one button per manual skill of the shown family (`/api/state` `manual` = `[{topic, label, title,
-request}]`, views.manual): the package's `actionrules/manual/<topic>/RULE.md` that are on by default
-(Reflect) or that the family's policy `manual_skills` turns on (Wiki), and the family's own
-`<family dir>/skills/manual/`. A click (after a confirm) posts one card from `user`, its body the skill
-(`POST /api/manual {topic}` = `ab plan run <family> <topic>`, `modify` set: the click authorizes it, R3556);
-while one is open the button says `…` and posts no second. Next to Wiki a chip says `wiki.md` / `wiki.md
-behind` / `no wiki.md` and opens the wiki drawer: the family's `wiki.md` rendered as markdown, its top line
-says `behind` and how many knowledge entries / findings.md changed since (`plan.wiki_newer`; behind =
-`plan.wiki_status`, the same rule as `ab plan show`), and its Refresh button posts the wiki card too. The
-console never writes wiki.md; the workload does, through that card. `GET /api/wiki` = `{state, path, request,
-text, mtime, newer, truncated}`; `/api/state` carries `wiki` without the text; `POST /api/wiki` and
-`POST /api/reflect` are kept as `/api/manual` with that topic.
+### 5. Playbooks menu (R4844, R4893, R4979)
+The header's **Playbooks** menu (it was **Manual**; manual skills are called Playbooks and sit in
+`playbooks/`, `manual/` still read) lists one row per Playbook of the shown family (`/api/state` `manual` =
+`[{topic, label, title, input, request}]`, views.manual): the package's `actionrules/playbooks/<topic>/RULE.md`
+that are on by default (Reflect), any `default: off` one the family's policy `manual_skills` turns on (none
+ships now), and the family's own `<family dir>/skills/playbooks/`. A row opens the Playbook's page
+(`GET /api/manual?topic=…`: what it does, the card it is running, the card its button posts); its button posts
+one card from `user`, its body the skill (`POST /api/manual {topic}` = `ab plan run <family> <topic>`, `modify`
+set: the click authorizes it, R3556); while one is open it posts no second. `POST /api/reflect` is kept as
+`/api/manual` with that topic. R8245 removed the Wiki playbook with its drawer, `/api/wiki`, the `wiki` key of
+`/api/state` and a Playbook's `page:` file (R1690, R4893).
 
 ## Conventions for changing the console
 - Text: every string the console renders itself (`ui/views.py`, `ui/static/app.js`) is English; only user
@@ -260,6 +254,40 @@ lost CAS, a turn in flight, the daemon mid-tick).
 Every POST needs the header `X-AB-UI: 1` (a page on another origin cannot add it without a CORS preflight,
 which is never answered) and every request a loopback `Host` (DNS-rebinding guard).
 
+Members (R8369, step 1 of sharing a board, R8195): a request from a tunnel or proxy (a header such as
+`X-Forwarded-For` or `Tailscale-Funnel-Request`), from another machine, or with a non-loopback `Host` must carry
+`Authorization: Bearer <token>` of a member of that family, and may only read cards (`/api/state`, `tasks`,
+`waiting`, `card`, `titles`, `route`, `workloads`) and post / quote / answer / mark read. Everything else
+(settings, accounts, power, instances, rewind, family admin) stays with the owner at the machine itself. What a
+member sends carries `member=<name>` in its trigger record.
+
+Cooperate (R8635, plan R8524): the owner shares a board from the ⚙ drawer's **Cooperate** section (shown only on
+the owner's own page, never on one opened with a member token):
+- **Share this board** switch. On issues an 8-character code (letters and digits without 0/O, 1/I/L, any case);
+  Off drops it (a new one comes with the next On), keeps waiting requests for you to decide, and leaves members in.
+- **Code** with Copy and New code (the old code stops working at once). Send the code to whoever should join; they
+  apply at the fixed public address `https://ftttank.taile0c8dd.ts.net` with the code and a name
+  (`POST /api/join/apply`, at most 20 waiting).
+- **Waiting for you**: each request's name and age, Approve / Reject. While any wait, the ⚙ button has a red dot
+  and its tooltip says how many; a new one also shows a toast. Approved ones that have not collected their
+  token yet are listed under them (the token is made when they collect it, `POST /api/join/claim`, once).
+- **Members**: active members with Revoke (after a confirm; the token stops working at once).
+- **Tailscale Funnel**: on / off / unknown, read from `tailscale funnel status` (the console never turns it on).
+  When it is not on, the section shows the command to type on this machine, e.g. `tailscale funnel --bg 8765`.
+
+There is no address box and no "add member by hand" button: the command line keeps those.
+
+```
+python -m brickyard.members --family-dir <family> add alice        # prints alice's token once
+python -m brickyard.members --family-dir <family> list | revoke alice
+python -m brickyard.members --family-dir <family> coordinator public https://host.tailnet.ts.net
+```
+
+A member's browser opens `https://<public address>/?family=<name>#token=<token>` (the page keeps the token in
+that browser). On a member's own terminal, `coordinator join <url> <token>` records the address the runner (step
+2, not built yet) will use; `coordinator local` drops it. Tokens and join credentials are stored as SHA-256 in
+`_runtime/members.json` and `_runtime/cooperate.json`.
+
 ## Ingress router (`brickyard/ui/router.py`)
 Deterministic, first match wins:
 1. `@workload` prefix (case-insensitive; must be in the spec or already seen on the board / in status files;
@@ -274,7 +302,8 @@ Leading `#type` tags set the item type. Human workloads are never targets.
 - `ab ui` = `python -m brickyard.ui` (same arguments).
 - Static files are read from the package folder; a wheel build would need `package-data` for
   `brickyard/ui/static/*` in `pyproject.toml` (running from the repo or an editable install works).
-- No authentication beyond loopback + the header check; don't bind it to a LAN without a reverse proxy.
+- At the machine itself: no authentication beyond loopback + the header check. From anywhere else only members
+  with a token (above), and only the queue actions; put it behind an https tunnel (Tailscale Funnel), not a bare LAN port.
 - Cards are capped (live ones + the 60 most recent); older items stay in `board.md` / `ab list --state all`.
 - The attach pane drives daemon-managed instances only; a session the user runs in some app has no runtime
   handle here.

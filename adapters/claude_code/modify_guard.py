@@ -2,7 +2,7 @@
 instance works on is not authorized to modify what its family maintains (`modify` explicitly False), refuse a
 Write / Edit / MultiEdit / NotebookEdit inside the family's code repos and their worktrees (R3905: a Code
 blocklist; the plan folder's knowledge/ and _scratch/ and the board folder stay open). R3994: every family's code
-repos, each family folder's skills/, wiki.md and policy.json, and the global policy file are closed too. The rule
+repos, each family folder's skills/ and policy.json, and the global policy file are closed too. The rule
 itself is brickyard.modifyguard; an instance whose items are all authorized or not stated gets no output at all,
 except R4096 (user answer R4099=A): a Reference checkout (policy `code_repos`) is refused to every instance,
 authorized or not; runtime_claude.reference_rules denies the git verbs that change it.

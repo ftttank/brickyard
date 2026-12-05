@@ -7,6 +7,8 @@ The mirror is set in the plan folder, `publish_mirrors.json` (it names private w
               "edits": [{"path": "...", "old": "...", "new": "..."}],   # after replace: the target's own wording
               "keep": ["LICENSE"],                # these paths are taken from the target's tip as they are
               "forbid": ["old", ...],             # case-insensitive: none may be left in any path or text file
+              "exclude": ["dir/", "file"],        # source paths (a trailing / = the folder) left out of the mirror
+              "allow": ["file"],                  # mirrored files the forbid scan skips (deliberate old-name code)
               "author": "Name <noreply address>", "message": "Sync with upstream {sha}"}}
 What it does, all with plumbing in the source repo (no checkout or index of it is touched):
 fetch the target branch into refs/ab-mirror/<name>/<branch>; read base's tree; replace in paths and text files
@@ -111,6 +113,7 @@ def build_tree(repo, ltip, rtip, cfg, run=git):
     pairs = [(a, b) for a, b in cfg.get('replace') or []]
     bpairs = [(a.encode('utf-8'), b.encode('utf-8')) for a, b in pairs]
     keep = set(cfg.get('keep') or [])
+    exclude = cfg.get('exclude') or []
     edits = {}
     for e in cfg.get('edits') or []:
         edits.setdefault(e['path'], []).append((e['old'], e['new']))
@@ -118,6 +121,8 @@ def build_tree(repo, ltip, rtip, cfg, run=git):
     blobs = read_blobs(repo, [sha for mode, typ, sha, _ in src if typ == 'blob'])
     rows, changed = [], []                     # rows: [mode, sha or None, path]; changed: (row index, bytes)
     for mode, typ, sha, path in src:
+        if any(path == e or (e.endswith('/') and path.startswith(e)) for e in exclude):
+            continue
         new_path = rename(path, pairs)
         if new_path in keep:
             continue
@@ -151,13 +156,15 @@ def build_tree(repo, ltip, rtip, cfg, run=git):
     return tree.strip()
 
 
-def scan_forbidden(repo, tree, words, run=git):
-    """-> up to 20 hits of the forbid words (case-insensitive) in the tree's paths and text files."""
+def scan_forbidden(repo, tree, words, run=git, allow=()):
+    """-> up to 20 hits of the forbid words (case-insensitive) in the tree's paths and text files; the files in
+    allow (mirrored paths) are not scanned."""
     if not words:
         return []
     low = [w.lower() for w in words]
-    hits = [f'path: {p}' for _, _, _, p in ls_tree(repo, tree, run) if any(w in p.lower() for w in low)]
-    return (hits + scan_tree(repo, tree, words, run))[:20]
+    hits = [f'path: {p}' for _, _, _, p in ls_tree(repo, tree, run)
+            if p not in allow and any(w in p.lower() for w in low)]
+    return (hits + scan_tree(repo, tree, words, run, skip=allow))[:20]
 
 
 def publish_mirror(plan_dir, name, cfg, item_id, dry_run=False, run=git, home=None):
@@ -187,7 +194,7 @@ def publish_mirror(plan_dir, name, cfg, item_id, dry_run=False, run=git, home=No
     if hits:
         raise Refused(f'privacy scan found {len(hits)}+ hit(s) of the home path / email, nothing pushed:\n  '
                       + '\n  '.join(hits))
-    hits = scan_forbidden(repo, tree, cfg.get('forbid') or [], run)
+    hits = scan_forbidden(repo, tree, cfg.get('forbid') or [], run, allow=tuple(cfg.get('allow') or ()))
     if hits:
         raise Refused(f'{len(hits)}+ forbidden word(s) left after renaming, nothing pushed:\n  ' + '\n  '.join(hits))
     stat = run(repo, 'diff', '--shortstat', rtip, tree)[1].strip() or 'no file changes'

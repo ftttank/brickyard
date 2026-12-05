@@ -9,7 +9,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), 'src'))
 sys.path.insert(0, HERE)
 
-from brickyard.board import AUTO, Board, Conflict, card_waits  # noqa: E402
+from brickyard.board import AUTO, Board, BoardError, Conflict, card_waits  # noqa: E402
 from test_board import Clock, ab  # noqa: E402
 
 # R2735: a recheck card is posted only when the result has a recheck line, so V carries one
@@ -685,15 +685,59 @@ class WaitingTests(unittest.TestCase):
         rid = self.user_item()
         with self.assertRaises(BoardError):
             self.b.wait(rid, 'i1', ['restart:daemon'], 'x', resume=True)
-        self.b.wait(rid, 'i1', ['merges:1'], 'x', resume=True, deadline_s=86400)    # other gates need no commit
+        self.b.wait(rid, 'i1', ['user'], 'x', resume=True)    # other gates need no commit
 
-    def test_resume_children_already_met_releases_at_once(self):
+    def test_resume_on_merges_refused(self):
+        """R8198 (R8181: R1489's `merges:1 --resume` was closed at once as a recheck, the step lost): a step after
+        the merge goes with `ab done --after-merge`; the refusal says so."""
+        from brickyard.board import BoardError
+        rid = self.user_item()
+        with self.assertRaisesRegex(BoardError, '--after-merge'):
+            self.b.wait(rid, 'i1', ['merges:1'], 'x', resume=True, deadline_s=86400)
+
+    def test_resume_children_already_met_is_refused_card_stays_with_caller(self):
+        # R8286: this used to release the card to open at once; the daemon pre-claimed it for a fresh instance
+        # while the caller, told "met already", went on too: two workers on one card
         rid = self.user_item()
         c = self.b.post('request', 'other', 'w', 'part', parent=rid)['id']
         self.b.claim(c, 'other', 'o1')
         self.b.done(c, 'o1', 'part in')
-        self.b.wait(rid, 'i1', ['children'], '汇总', resume=True)
-        self.assertEqual(self.b.fold()[rid]['state'], 'open')
+        with self.assertRaises(BoardError) as cm:
+            self.b.wait(rid, 'i1', ['children'], '汇总', resume=True)
+        self.assertIn('R8286', str(cm.exception))
+        it = self.b.fold()[rid]
+        self.assertEqual((it['state'], it['instance'], it['waiting']), ('claimed', 'i1', None))
+        self.b.done(rid, 'i1', '汇总写好了')                     # the caller goes on and finishes it itself
+        self.assertEqual(self.b.fold()[rid]['state'], 'done')
+
+    def test_wait_on_questions_answered_before_the_wait_is_refused(self):
+        """R8286 (R8211): the user answered the questions while the instance was still writing its wait; the
+        plain `ab wait --on after:<q>…` was released at once (note 8243) and run by two instances."""
+        rid = self.user_item()
+        qs = [self.b.post('request', 'user', 'w', f'approve {n}?', parent=rid)['id'] for n in (1, 2)]
+        for q in qs:
+            self.b.claim(q, 'user', 'ui')
+            self.b.done(q, 'ui', 'A')
+        n = len(self.b.events())
+        rc, out = ab(self.dir, 'w', 'i1', 'wait', rid, '--on', ','.join(f'after:{q}' for q in qs),
+                     '--result', '两条候选等批准')
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn(f'ab show {qs[0]}', out)
+        self.assertEqual(len(self.b.events()), n)               # nothing written: no wait, no release
+        it = self.b.fold()[rid]
+        self.assertEqual((it['state'], it['instance']), ('claimed', 'i1'))
+        # not yet answered -> the same wait parks as before
+        q3 = self.b.post('request', 'user', 'w', 'approve 3?', parent=rid)['id']
+        self.b.wait(rid, 'i1', [f'after:{q3}'], 'q3 out')
+        self.assertEqual(self.b.fold()[rid]['waiting']['pending'], [f'after:{q3} (open)'])
+
+    def test_met_wait_that_settles_done_is_not_refused(self):
+        rid = self.user_item()
+        c = self.b.post('request', 'other', 'w', 'part', parent=rid)['id']
+        self.b.claim(c, 'other', 'o1')
+        self.b.done(c, 'o1', 'part in')
+        self.b.wait(rid, 'i1', ['children'], 'all in')           # no resume, no answer: settles done as before
+        self.assertEqual(self.b.fold()[rid]['state'], 'done')
 
     def test_dependency_wait_always_resumes(self):
         """R601 (was R251): a children / child: / after: wait is never settled done by the board. cse R219 /

@@ -4,9 +4,9 @@
     ab plan lint --knowledge <knowledge_dir> the knowledge/ admission check alone (exit 1 on any problem)
     ab plan archive <plan_dir> [--keep N] [--threshold-kb K] [--dry-run]
                     [--findings-section "<## heading>"]... [--invalidate "<### heading>||<reason>"]...
-    ab plan show <plan_dir>                 goal, knowledge/wiki/board summary (R1521, ex /pln-open)
+    ab plan show <plan_dir>                 goal, knowledge/board summary (R1521, ex /pln-open)
     ab plan run <plan_dir> <topic>          post the card of a manual skill to the family's workload (R4844)
-    ab plan wiki|reflect <plan_dir>         = ab plan run <plan_dir> wiki|reflect
+    ab plan reflect <plan_dir>              = ab plan run <plan_dir> reflect
     ab plan knowledge find <plan_dir> <path|anchor>   entries anchored on / watching it (R2154)
     ab plan knowledge stamp <plan_dir> [<file>...]    fill as_of (anchor repo HEAD / tool version / date)
     ab plan knowledge rules <plan_dir>                how to write an entry (R531)
@@ -108,9 +108,6 @@ def session_blocks(lines, mtime=None):
     return out
 
 
-_CHILD = re.compile(r'^\s*[-*]\s+`?([^\s`（(,，;；:：]+--[^\s`（(,，;；:：]+)')
-
-
 def _read(path):
     try:
         with open(path, encoding='utf-8', errors='replace') as fh:
@@ -132,26 +129,6 @@ def _section(lines, heading):
     return out
 
 
-def wiki_unsynced_children(plan_dir):
-    """Unmerged sub-plans the family wiki's sync block doesn't name yet (top-level plan with wiki.md only)."""
-    tp = _read(os.path.join(plan_dir, 'task_plan.md'))
-    wiki = _read(os.path.join(plan_dir, 'wiki.md'))
-    if tp is None or wiki is None:
-        return []
-    parent = [l.strip() for l in _section(tp, '## Parent Plan') if l.strip() and not l.strip().startswith('<!--')]
-    if parent and parent[0].lower() != 'none':
-        return []
-    root = os.path.dirname(os.path.abspath(plan_dir))
-    head = '\n'.join(l for l in wiki[:40] if l.startswith('>'))
-    out = []
-    for l in _section(tp, '## Sub-plans'):
-        m = _CHILD.match(l)
-        if not m or '(merged' in l or '（merged' in l:
-            continue
-        name = m.group(1)
-        if os.path.isfile(os.path.join(root, name, 'task_plan.md')) and name not in head:
-            out.append(name)
-    return out
 
 
 def progress_report(plan_dir):
@@ -408,11 +385,6 @@ def warnings(plan_dir, p, budgets=True):
                 w.append(f'progress.md live {live // 1024}KB > {PROGRESS_BUDGET // 1024}KB: run `ab plan archive` (or /pln-end)')
             if undated:
                 w.append(f'progress.md heading without a date: "## {undated[0][:40]}": add YYYY-MM-DD')
-    unsynced = wiki_unsynced_children(plan_dir)
-    if unsynced:
-        how = ('`ab plan wiki`' if p.get('daemon_managed')
-               else "/pln-wiki (read the pln-wiki skill's SKILL.md)")
-        w.append(f'wiki.md has never synced sub-plan(s) {", ".join(unsynced)}: run {how}')
     return w
 
 
@@ -458,7 +430,7 @@ def lint_main(argv):
     return 1 if problems else 0
 
 
-# ---------------------------------------------------------------- show / wiki (R1521: replace /pln-open, /pln-wiki)
+# ---------------------------------------------------------------- show (R1521: replaces /pln-open)
 
 def _goal_line(plan_dir):
     lines = _read(os.path.join(plan_dir, 'task_plan.md')) or []
@@ -483,8 +455,8 @@ def _board_counts(plan_dir):
                                     if i.get('state') not in ('done', 'cancelled')))
 
 
-def _wiki_target(plan_dir):
-    """The workload a wiki-refresh request goes to: the in-spec, non-human workload named after the family,
+def _manual_target(plan_dir):
+    """The workload a Playbook's card goes to: the in-spec, non-human workload named after the family,
     else the first ai one (as reconcile's trim_target). -> name or None."""
     from .control.spec import load_spec
     wls = [w for w in load_spec(plan_dir).get('workloads', []) if w['executor'] != 'human']
@@ -497,7 +469,7 @@ def _wiki_target(plan_dir):
 
 def show_main(argv):
     """`ab plan show <plan_dir>`: what /pln-open's resume printed (goal, warnings), plus the
-    board's open items, knowledge/ and wiki.md. Read-only; exit 2 when there is no task_plan.md."""
+    board's open items and knowledge/. Read-only; exit 2 when there is no task_plan.md."""
     ap = argparse.ArgumentParser(prog='ab plan show')
     ap.add_argument('plan_dir', nargs='?', default='.')
     a = ap.parse_args(argv)
@@ -518,11 +490,6 @@ def show_main(argv):
     else:
         fb = findings_live_bytes(d)
         print(f'findings.md: {"none" if fb is None else f"{fb // 1024}KB live"}')
-    ws = wiki_status(d)
-    if ws != 'none':
-        print(f'wiki.md: yes{" (behind the findings: `ab plan run <plan> wiki`)" if ws == "behind" else ""}')
-    else:
-        print('wiki.md: none')
     counts = _board_counts(d)
     if counts is None:
         print('board: none')
@@ -534,60 +501,13 @@ def show_main(argv):
     return 0
 
 
-def _mtime(path):
-    try:
-        return os.path.getmtime(path)
-    except OSError:
-        return None
-
-
-def page_times(plan_dir, page='wiki.md'):
-    """-> (the page's mtime or None, newest mtime of what it is written from or None): findings.md, and
-    with knowledge/ its entries and the dir itself (a deletion bumps it, R1351). One rule for `ab plan show`,
-    reconcile's wiki-refresh (R1010) and the console's page of a manual skill with `page:` (R1690, R4893)."""
-    kd = knowledge_dir(plan_dir)
-    src = [os.path.join(plan_dir, 'findings.md')] + ([kd] + kn.entry_files(kd) if kd else [])
-    return _mtime(os.path.join(plan_dir, page)), max([t for t in map(_mtime, src) if t is not None], default=None)
-
-
-def page_status(plan_dir, page='wiki.md'):
-    """-> 'none' (no such file) | 'behind' (a source is newer than it) | 'fresh'."""
-    wt, ft = page_times(plan_dir, page)
-    return 'none' if wt is None else 'behind' if ft is not None and ft > wt else 'fresh'
-
-
-def wiki_times(plan_dir):
-    return page_times(plan_dir, 'wiki.md')
-
-
-def wiki_status(plan_dir):
-    return page_status(plan_dir, 'wiki.md')
-
-
-def wiki_newer(plan_dir):
-    return page_newer(plan_dir, 'wiki.md')
-
-
-def page_newer(plan_dir, page='wiki.md'):
-    """-> how many source files (findings.md, knowledge entries) changed after the page, for the console's
-    line 'N knowledge updates since' (R1774); 0 when there is no such file. A deleted entry only bumps
-    the dir's mtime (counted by page_status, not here)."""
-    wt = _mtime(os.path.join(plan_dir, page))
-    if wt is None:
-        return 0
-    kd = knowledge_dir(plan_dir)
-    src = [os.path.join(plan_dir, 'findings.md')] + (kn.entry_files(kd) if kd else [])
-    return sum(1 for t in map(_mtime, src) if t is not None and t > wt)
-
-
-# ---------------------------------------------------------------- manual skills (R4844: Reflect, Wiki, ...)
-# A manual skill (actionrules `manual/<topic>/RULE.md`, `trigger: button`) is a card the user posts with a button
-# of the console's Manual drawer or `ab plan run <plan> <topic>`: its body is the skill, its type `manual:<topic>`
-# (one open at a time). Reflect (R783) and Wiki (R1521/R1690) are two of them.
+# ---------------------------------------------------------------- manual skills (R4844: Reflect, ...)
+# A manual skill (actionrules `playbooks/<topic>/RULE.md`, `trigger: button`) is a card the user posts with a button
+# of the console's Playbooks menu or `ab plan run <plan> <topic>`: its body is the skill, its type `manual:<topic>`
+# (one open at a time). Reflect (R783) is one of them; Wiki (R1521/R1690) was one until R8245 removed it.
 MANUAL_TYPE = 'manual:'
 REFLECT_TYPE = MANUAL_TYPE + 'reflect'
-WIKI_TYPE = MANUAL_TYPE + 'wiki'
-_OLD_TYPES = {'reflect': 'reflect', 'wiki': 'wiki-refresh'}   # the cards' types before R4844, still open somewhere
+_OLD_TYPES = {'reflect': 'reflect'}   # the cards' types before R4844, still open somewhere
 
 
 def manual_enabled(plan_dir):
@@ -614,11 +534,6 @@ def open_manual_request(items, topic):
                 None)
 
 
-def open_wiki_request(items):
-    """The open or claimed wiki card among a board's folded items, or None."""
-    return open_manual_request(items, 'wiki')
-
-
 def open_reflect_request(items):
     """The open or claimed reflect card among a board's folded items, or None (R783)."""
     return open_manual_request(items, 'reflect')
@@ -626,14 +541,14 @@ def open_reflect_request(items):
 
 def manual_body(plan_dir, topic):
     """R4844: the body of the card of the manual skill `topic` for this plan: the skill rendered with the facts
-    and values it may name (actionrules MANUAL facts `wiki`; values plan, family, workload, skills-src,
-    family-skills, stale-list, reflect-extra)."""
+    and values it may name (values plan, family, workload, skills-src, family-skills, stale-list, reflect-extra;
+    no facts since the Wiki playbook's `wiki` went, R8245)."""
     from . import actionrules
     d = os.path.abspath(plan_dir)
     rs = actionrules.rules_of(d)
     body = rs[topic]['body']
     fam = d.replace('\\', '/')
-    values = {'plan': fam, 'family': actionrules.family_name(d), 'workload': _wiki_target(d) or '',
+    values = {'plan': fam, 'family': actionrules.family_name(d), 'workload': _manual_target(d) or '',
               'skills-src': actionrules.HERE.replace('\\', '/'),
               'family-skills': actionrules.family_skills_dir(d).replace('\\', '/')}
     if '{stale-list}' in body:
@@ -643,15 +558,14 @@ def manual_body(plan_dir, topic):
     if '{reflect-extra}' in body:
         # R3081: what a family reflects on beyond this text is a skill of its own (`trigger: ab-reflect card`)
         values['reflect-extra'] = actionrules.reflect_text(d, rs).strip()
-    facts = {'wiki': os.path.isfile(os.path.join(d, 'wiki.md'))}
-    return actionrules.render(topic, facts, values, d)[0].strip()
+    return actionrules.render(topic, {}, values, d)[0].strip()
 
 
 def post_manual(plan_dir, topic, frm='user', modify=None, text=''):
     """R4844: what `ab plan run <plan> <topic>` does, also for a button of the console's Manual drawer. ->
     (code, message, item id or None): code 0 = posted (or one is already open: its id), 2 = refused.
     `modify` (R3556, board.may_modify): only the console passes True (the user's click authorizes the card, and
-    the child cards it posts, to change what the family maintains: its skills, its wiki.md); the command passes
+    the child cards it posts, to change what the family maintains: its skills); the command passes
     none, so an instance cannot post itself an authorized card this way. `text` (R5103): what the user typed in
     the skill's `input:` box (a family skill's own), put at the end of the card."""
     d = os.path.abspath(plan_dir)
@@ -670,7 +584,7 @@ def post_manual(plan_dir, topic, frm='user', modify=None, text=''):
     cur = open_manual_request(board.fold(), topic)
     if cur:
         return 0, f'{cur["id"]} already asks for it ({cur["state"]})', cur['id']
-    wl = _wiki_target(d)
+    wl = _manual_target(d)
     if not wl:
         return 2, f'{d}: no ai workload in `## Workloads` to send it to', None
     body = manual_body(d, topic)
@@ -682,31 +596,13 @@ def post_manual(plan_dir, topic, frm='user', modify=None, text=''):
     return 0, f'posted {ev["id"]} to {wl}', ev['id']
 
 
-def post_wiki_request(plan_dir, frm='user', create=False):
-    """`ab plan wiki` = the manual skill `wiki` (R4844; `create` is no longer needed: the card writes the first
-    wiki.md when there is none)."""
-    return post_manual(plan_dir, 'wiki', frm)
-
-
-def reflect_request_body(fam, user_config=None):
-    """The body of a Reflect card: the manual skill `reflect` (R4844), for old callers."""
-    return manual_body(fam, 'reflect')
-
-
-def post_reflect_request(plan_dir, frm='user', modify=None):
-    """`ab plan reflect` / the Reflect button = the manual skill `reflect` (R4844; R783, R3556 for `modify`)."""
-    return post_manual(plan_dir, 'reflect', frm, modify)
-
-
 def run_main(argv, topic=None):
     """`ab plan run <plan_dir> <topic>` (R4844): post the card of a manual skill to the family's workload; exit 0
-    also when one is already open. `ab plan wiki|reflect <plan_dir>` are the same with the topic given."""
+    also when one is already open. `ab plan reflect <plan_dir>` is the same with the topic given."""
     ap = argparse.ArgumentParser(prog='ab plan ' + (topic or 'run'))
     ap.add_argument('plan_dir', nargs='?', default='.')
     if topic is None:
         ap.add_argument('topic', help='a manual skill of the family (the console\'s Manual drawer lists them)')
-    ap.add_argument('--create', action='store_true', help=argparse.SUPPRESS)   # `ab plan wiki --create`, R4844: no
-    #                                                                           longer needed
     ap.add_argument('--from', dest='frm', default=os.environ.get('AB_WORKLOAD') or 'user')
     ap.add_argument('--text', default='', help='what goes in the skill\'s `input:` box, if it has one')
     a = ap.parse_args(argv)
@@ -717,10 +613,6 @@ def run_main(argv, topic=None):
 
 def reflect_main(argv):
     return run_main(argv, 'reflect')
-
-
-def wiki_main(argv):
-    return run_main(argv, 'wiki')
 
 
 # ---------------------------------------------------------------- archive
@@ -1110,6 +1002,18 @@ def knowledge_main(argv):
         heads, n_stale, rows = {}, 0, _entries(kd)
         for n, fm in rows:
             r = knowstale.entry_reason(fm, repo_map, items, knowstale._day(time.time()), heads, {}, n)
+            if r and knowstale._CODE_MARK_RE.match(r):     # R8258: what reconcile would do with this code reason
+                try:
+                    with open(os.path.join(kd, n), encoding='utf-8') as fh:
+                        names, hit = knowstale.name_check(fm, fh.read(), repo_map, heads)
+                except OSError:
+                    names, hit = [], None
+                if hit == []:
+                    print(f'knowledge/{n}\tok (re-stamp: none of its {len(names)} names changed)\t'
+                          f'(marked: {"yes" if fm.get("stale") else "no"})')
+                    continue
+                if hit:
+                    r += f'; names changed: {", ".join(hit[:4])}'
             n_stale += bool(r)
             print(f'knowledge/{n}\t{"STALE " + r if r else "ok"}\t(marked: {"yes" if fm.get("stale") else "no"})')
         print(f'{n_stale} of {len(rows)} entries stale by the current rule')
@@ -1284,8 +1188,7 @@ def knowledge_main(argv):
 
 
 def main(argv):
-    """`ab plan <lint|archive|show|run|wiki|reflect|knowledge|init|adopt> ...` (all but run/wiki/reflect need no
-    board)."""
+    """`ab plan <lint|archive|show|run|reflect|knowledge|init|adopt> ...` (all but run/reflect need no board)."""
     for stream in (sys.stdout, sys.stderr):
         try:
             stream.reconfigure(encoding='utf-8')
@@ -1294,7 +1197,7 @@ def main(argv):
     if argv and argv[0] in ('init', 'adopt'):    # R1536: make a plan dir a board family (manual mode)
         from . import planinit
         return planinit.main(argv[0], argv[1:])
-    cmds = {'lint': lint_main, 'archive': archive_main, 'show': show_main, 'run': run_main, 'wiki': wiki_main,
+    cmds = {'lint': lint_main, 'archive': archive_main, 'show': show_main, 'run': run_main,
             'reflect': reflect_main, 'knowledge': knowledge_main}
     if not argv or argv[0] not in cmds:
         print(f'usage: ab plan {{{"|".join([*cmds, "init", "adopt"])}}} <plan_dir> ... (ab plan <cmd> --help)',

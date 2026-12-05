@@ -61,8 +61,12 @@ h3 { font-size: 13px; margin: 10px 0 4px; color: var(--muted); font-weight: 600;
 .fam-ops { display: inline-flex; align-items: center; gap: 2px; margin-left: 2px; }
 .fam-op { width: 20px; height: 20px; }
 /* R563: the New family dialog */
-#fam-dlg { color: var(--text); background: var(--panel); border: 1px solid var(--line, #8884); border-radius: 10px; padding: 16px; width: min(440px, 92vw); }
-#fam-dlg::backdrop { background: #0006; }
+#fam-dlg, #join-dlg { color: var(--text); background: var(--panel); border: 1px solid var(--line, #8884); border-radius: 10px; padding: 16px; width: min(440px, 92vw); }
+#fam-dlg::backdrop, #join-dlg::backdrop { background: #0006; }
+/* R8635-3: the join request's state next to the family buttons (a badge you can click) */
+.join-chip { border: 0; cursor: pointer; margin-left: 6px; }
+#join-open { margin-left: 6px; font-weight: 600; }
+.famform p { margin: 0; }
 .famform { display: flex; flex-direction: column; gap: 10px; }
 .famform h2 { margin: 0; font-size: 15px; }
 .famform label { display: flex; flex-direction: column; gap: 4px; }
@@ -284,23 +288,14 @@ a.cardref.reftitle:hover { text-decoration: underline dotted; }
 .manualmenu .mrow { display: flex; width: 100%; align-items: center; gap: 6px; text-align: left; background: none; border: 0; padding: 4px 8px; border-radius: 5px; cursor: pointer; white-space: nowrap; color: inherit; font: inherit; }
 .manualmenu .mrow:hover { background: var(--panel2); }
 .manualmenu .mrow .n { margin-left: auto; color: var(--muted); font-size: 12px; }
-/* a manual skill's page (R4893; was the wiki drawer, R1690): its `page:` file rendered, the card it posts */
+/* a manual skill's page (R4893): the card it posts (the wiki.md view went in R8245) */
 #skill { width: min(760px, 100vw); }
 #skill-meta { padding: 6px 14px; }
 #skill-input { margin: 4px 14px 6px; resize: vertical; font: inherit; }   /* R5103: a playbook's `input:` box */
 .skillcard { margin: 12px 0; }
 .skillcard > summary { cursor: pointer; color: var(--muted); font-size: 12.5px; }
 .skillcard .msg { max-width: 100%; }
-.wikidoc { flex: 1; overflow-y: auto; padding: 4px 18px 18px; font-size: 13.5px; line-height: 1.5; word-break: break-word; }
-.wikidoc h1, .wikidoc h2, .wikidoc h3, .wikidoc h4, .wikidoc h5, .wikidoc h6 { margin: 1.1em 0 .4em; line-height: 1.25; }
-.wikidoc h1 { font-size: 20px; } .wikidoc h2 { font-size: 17px; } .wikidoc h3 { font-size: 15px; }
-.wikidoc h4, .wikidoc h5, .wikidoc h6 { font-size: 13.5px; }
-.wikidoc .mdp { white-space: pre-wrap; margin: .5em 0; }
-.wikidoc ul, .wikidoc ol { margin: .4em 0; padding-left: 1.4em; }
-.wikidoc li { margin: .15em 0; }
-.wikidoc pre { background: var(--panel2); padding: 8px 10px; border-radius: 6px; overflow-x: auto; font-size: 12.5px; }
-.wikidoc blockquote { margin: .5em 0; padding: 0 10px; border-left: 3px solid var(--line); color: var(--muted); }
-.wikidoc hr { border: 0; border-top: 1px solid var(--line); margin: 1em 0; }
+.skilldoc { flex: 1; overflow-y: auto; padding: 4px 18px 18px; font-size: 13.5px; line-height: 1.5; word-break: break-word; }
 
 /* settings drawer (R2766): read-only roster of the files that control this board */
 .setdoc { flex: 1; overflow-y: auto; padding: 4px 14px 18px; }
@@ -316,6 +311,11 @@ a.cardref.reftitle:hover { text-decoration: underline dotted; }
 .adapter-row { display: flex; gap: 8px; align-items: center; margin: 6px 0; }
 .adapter-row select, .adapter-row input { flex: 1; min-width: 0; }
 .adapter-pick + .adapter-pick { margin-top: 10px; }
+/* R8635-2: Cooperate section; the ⚙ button's red dot while join requests wait */
+.coop-row { margin: 3px 0; }
+.coop-code { font-size: 15px; letter-spacing: 2px; }
+#btn-settings.has-dot { position: relative; }
+#btn-settings.has-dot::after { content: ''; position: absolute; top: 3px; right: 3px; width: 8px; height: 8px; border-radius: 50%; background: var(--err); }
 /* policy panel (R1313): folded by default, one row per key */
 .pol-sum { font-size: 13px; color: var(--muted); font-weight: 600; cursor: pointer; }
 .pol-n { font-weight: 400; margin-left: 6px; }

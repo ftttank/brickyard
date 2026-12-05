@@ -24,7 +24,6 @@ SUMMARY_RE = re.compile(r'^[=\s]*((?:\d+ (?:failed|passed|errors?|skipped|xfaile
                         r'rerun)(?:, |\s)?)+)\s*in [\d.]+s', re.M)
 COUNT_RE = re.compile(r'(\d+) (failed|passed|errors?|skipped)')
 FAILED_RE = re.compile(r'^(?:FAILED|ERROR) (\S+?)(?: - .*)?$', re.M)
-NODE_RE = re.compile(r'[\w./\\-]+\.py::[\w:\[\]./-]+')
 
 
 def is_denial(text):

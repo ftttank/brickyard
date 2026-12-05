@@ -295,6 +295,46 @@ class BoardTests(unittest.TestCase):
         self.assertEqual(Board(self.dir).fold()[rid]['result'], '改好了\n\n提交结果的命令现在分开收回答和记录\n\n[details]\n'
                          'basis: 无（照用户的话改）\nchanges: cli.py main(); tests/test_board.py 1 passed\n[/details]')
 
+    def test_result_that_retells_the_conclusion_or_checklist_is_refused(self):
+        """R8590 (R8577 item 7): an answer opening with the conclusion again (most words shared, or its verdict
+        repeated, as R8565 did), or listing the checklist's items again, is refused; a normal one is not."""
+        from brickyard.board_text import body_repeats_problem
+        c8565 = ('是的：授权轮只读被引用那张卡的编号清单，R8531 只列自己3项、R8524 清单在上文里只剩一行结论，'
+                 '所以丢了；建议计划卡结尾写累积清单。')
+        a8565 = ('是的，清单没有沿着引用链继承下来。这是看板设计上的一个漏洞，不是哪个工人一时疏忽。\n\n一、断在哪里\n'
+                 '1. R8524 的界面清单写在 R8524 的结果里。')
+        self.assertIn('verdict', body_repeats_problem(c8565, a8565))
+        c = '已做：计划卡交卷必填清单一栏，不填或格式错会被退回并指出哪项；合并后生效。'
+        self.assertIn('% of its words', body_repeats_problem(c, '计划卡交卷必填清单一栏，不填或格式错会被退回。\n\n细节'))
+        # normal answers (R8584's, R8577's style): the opening adds what the conclusion does not say
+        self.assertEqual(body_repeats_problem(
+            '已做：计划卡交卷必填“清单”一栏（每行 编号|改什么|改哪里|为什么|算做完，另加 dropped 行），不填或格式错会被'
+            '退回并指出哪项；合并后生效。',
+            '做了 R8573 第 1 项：交卷多了“清单”一栏，计划卡不填交不了卷，格式不对会被退回，退回时说是哪一行、哪一项、'
+            '缺了哪一部分。\n\n清单的写法：每项一行。'), '')
+        self.assertEqual(body_repeats_problem(
+            '不多余：每族一个守护进程加一个控制台是最少配置；唯一要修的是成员网页每秒全量重算。',
+            '你担心的负担主要在两处：工人和合并。工人跑在各人机器上，主机只记账。'), '')
+        self.assertEqual(body_repeats_problem('第一轮结论', '第一轮要点'), '')       # too short to judge
+        cl = ('R8577-6 | 改交卷说明里正文那一条 | start-fields | 不复述 | 开工说明里能看到\n'
+              'R8577-7 | 交卷检查正文复述 | cli | 机器挡住 | R8565 被退回\ndropped: none')
+        self.assertIn('to-do items again', body_repeats_problem('', '要做的事：\n6. （R8577-6）改交卷说明\n'
+                                                                    '7. （R8577-7）交卷检查', cl))
+        self.assertIn('to-do items again', body_repeats_problem('', '- 改交卷说明里正文那一条\n- 交卷检查正文复述', cl))
+        self.assertEqual(body_repeats_problem('', 'R8577-7 那一项要等 R8584 合并后才能做。', cl), '')
+        # through `ab done` on a plan family's board: refused naming --result, then the fixed answer goes in
+        with open(os.path.join(self.tmp.name, 'task_plan.md'), 'w', encoding='utf-8') as fh:
+            fh.write('# Plan\n')
+        _, rid = ab(self.dir, 'user', 'console', 'post', '--to', 'scripts', '--title', '清单没继承？')
+        ab(self.dir, 'scripts', 's1', 'claim', rid)
+        C = ('--conclusion', c8565, '--basis', '无（试验）')
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, '--result', a8565, *C)
+        self.assertNotEqual(rc, 0)
+        self.assertIn('--result opens with the conclusion\'s verdict again', out)
+        self.assertIn('This field: - `--result', out)
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, '--result', a8565.split('\n\n', 1)[1], *C)
+        self.assertEqual(rc, 0, out)
+
     def test_result_file_keeps_code_blocks(self):
         """R7512: --result-file hands the result in from a file, so backticks and $ reach the board untouched (a
         shell in double quotes ran the code block of pc-family R76 as a command and stored it empty)."""
@@ -374,6 +414,51 @@ class BoardTests(unittest.TestCase):
         self.assertIn(f'ab show {cid}', text)
         text = '\n'.join(thread_lines(items[mid], items)[0])
         self.assertIn('长长的要点', text)                           # the quoted round: its full result
+
+    def test_checklist_field_required_on_a_plan_card(self):
+        """R8584 (the user, R8573-1, authorized R8581): a Plan card hands its things to do in --checklist: one
+        item per line `<id> | what | where | why | when done [| after <ids>]` and a `dropped:` line; done / wait
+        refuse it empty or malformed, naming the item; other cards may leave it out. Stored on the round."""
+        from brickyard.board_text import checklist_problem, parse_checklist
+        ok = ('R8524-3 | 加 join 按钮 | 左上角 | 成员要申请 | 点了出申请\n'
+              '- R9-1 | 改规则 | start-sort-discuss | 清单丢了 | 开工说明有新句 | after R8524-3\n'
+              'dropped: R8524-1 已做完（R8540）')
+        self.assertEqual(checklist_problem(ok, True), '')
+        items, dropped = parse_checklist(ok)
+        self.assertEqual([i['id'] for i in items], ['R8524-3', 'R9-1'])
+        self.assertEqual(items[1]['after'], ['R8524-3'])
+        self.assertEqual(dropped, 'R8524-1 已做完（R8540）')
+        self.assertEqual(checklist_problem('', False), '')                 # not a Plan card: may be left out
+        self.assertEqual(checklist_problem('none (只是解释，不改什么)', True), '')
+        for bad, why in (('', 'is empty'), ('none', 'without why'),
+                         ('1. 改规则 | x | y | z\ndropped: none', 'does not start with an item id'),
+                         ('R9-1 | 改规则 | x | y\ndropped: none', 'needs 5'),
+                         ('R9-1 | 改规则 | x |  | 做完\ndropped: none', 'R9-1: why is empty'),
+                         ('R9-1 | a | b | c | d\nR9-1 | a | b | c | d\ndropped: none', 'listed twice'),
+                         ('R9-1 | a | b | c | d | 先做别的\ndropped: none', 'sixth part'),
+                         ('R9-1 | a | b | c | d | after R9-7\ndropped: none', 'R9-7, which is not'),
+                         ('R9-1 | a | b | c | d', 'no `dropped:` line'),
+                         ('R9-1 | a | b | c | d\ndropped:', 'dropped line is empty')):
+            self.assertIn(why, checklist_problem(bad, True), bad)
+        with open(os.path.join(self.tmp.name, 'task_plan.md'), 'w', encoding='utf-8') as fh:
+            fh.write('# Plan\n')
+        b = Board(self.dir)
+        pid = b.post('request', 'scripts', 'user', 'plan it', instance='ui', discuss=True)['id']
+        ab(self.dir, 'scripts', 's1', 'claim', pid)
+        C = ('--result', '要点', '--conclusion', '计划', '--basis', 'none (first round)', '--knowledge', 'none')
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', pid, *C)
+        self.assertNotEqual(rc, 0)
+        self.assertIn('--checklist is empty', out)
+        self.assertIn('This field: - `--checklist', out)
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', pid, *C, '--checklist', 'R9-1 | a | b | c | d\ndropped: none')
+        self.assertEqual(rc, 0, out)
+        it = Board(self.dir).fold()[pid]
+        self.assertEqual(it['checklist'], 'R9-1 | a | b | c | d\ndropped: none')
+        self.assertIn('checklist: R9-1 | a | b | c | d', it['result'])
+        _, did = ab(self.dir, 'user', 'console', 'post', '--to', 'scripts', '--title', 'plain')   # not a Plan card
+        ab(self.dir, 'scripts', 's1', 'claim', did)
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', did, *C)
+        self.assertEqual(rc, 0, out)
 
     def test_knowledge_dir_line_must_name_an_entry(self):
         """R1351: with knowledge/, a knowledge line must name an entry (slug or title under knowledge/, or a
@@ -460,12 +545,12 @@ class BoardTests(unittest.TestCase):
         """R3109: a Reflect card's body is the generated template (`delete` candidates, "remove mechanism", each
         skill's stale_if), posted as from=user; it is not the user asking to delete, so done is not held back."""
         from brickyard.board import delete_words
-        from brickyard.plan import REFLECT_TYPE, reflect_request_body
-        from brickyard.control.planupkeep import WIKI_TYPE, TRIM_TYPE, BUDGET_TYPE
+        from brickyard.plan import REFLECT_TYPE, manual_body
+        from brickyard.control.planupkeep import TRIM_TYPE, BUDGET_TYPE
         from brickyard.control.knowstale import REVIEW_TYPE
         from brickyard.board_text import TEMPLATE_TYPES
-        self.assertLessEqual({REFLECT_TYPE, WIKI_TYPE, TRIM_TYPE, BUDGET_TYPE, REVIEW_TYPE}, TEMPLATE_TYPES)
-        body = reflect_request_body('C:/x/brickyard')
+        self.assertLessEqual({REFLECT_TYPE, TRIM_TYPE, BUDGET_TYPE, REVIEW_TYPE}, TEMPLATE_TYPES)
+        body = manual_body('C:/x/brickyard', 'reflect')
         title = 'Reflect: review the records, propose what to delete, merge, then add (needs your approval)'
         self.assertTrue(delete_words({'from': 'user', 'title': title, 'body': body}))   # the words alone would trip
         self.assertEqual(delete_words({'from': 'user', 'title': title, 'body': body, 'type': REFLECT_TYPE}), [])

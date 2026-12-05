@@ -1,6 +1,8 @@
 #!/bin/sh
-# Shim so Claude Code sessions can run `ab ...` from the Bash tool.
-# Install: symlink (or copy and set BRICKYARD_REPO) into a directory on PATH, e.g. ~/bin/ab
+# Shim so Claude Code sessions can run `ab ...` (or `brickyard ...`) from the Bash tool.
+# Install: symlink (or copy and set BRICKYARD_REPO) into a directory on PATH, e.g. ~/bin/ab or ~/bin/brickyard
+# AGENTBOARD_REPO: the variable's name before the rename, still read when BRICKYARD_REPO is unset (R8721)
+[ -z "$BRICKYARD_REPO" ] && [ -n "$AGENTBOARD_REPO" ] && BRICKYARD_REPO="$AGENTBOARD_REPO"
 if [ -z "$BRICKYARD_REPO" ]; then
   self="$0"; [ -L "$self" ] && self="$(readlink "$self")"
   BRICKYARD_REPO="$(cd "$(dirname "$self")/../.." && pwd)"

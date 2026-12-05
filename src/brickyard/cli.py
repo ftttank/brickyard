@@ -15,10 +15,11 @@ import sys
 from . import gittrack, identity
 from .board import (DEFAULT_LEASE_S, HUMAN, KINDS, OLD_KINDS, Board, BoardError, answer_left_in_note, delete_words, knowledge_missing, late_user_notes, sources_missing,
                     bundled_options, full_answer, parse_option,
-                    FIELDS, basis_problem, compose_fields, conclusion_problem, family_board, records_in_answer,
-                    waiting_on)
+                    FIELDS, basis_problem, checklist_problem, compose_fields, conclusion_problem, family_board, records_in_answer,
+                    is_discuss, waiting_on)
 from .inbox import compute
 from .itemview import item_lines
+from .thread_context import checklist_missing
 
 REWRITE_HELP = ('R6617: a card that waited and came back shows its earlier results as `given` (the user has read them); '
                 '--result then holds only what is new and the board puts the given text in front. Pass --rewrite when '
@@ -74,6 +75,9 @@ def _field_args(s):
     s.add_argument('--basis', default='', help='R7936: the premises, numbers and assumptions the conclusion rests '
                    'on, as what this round adds to or overturns in the cards it builds on (name their ids); a later '
                    'card\'s Thread so far carries it with the conclusion; "none (<why>)" when there is none')
+    s.add_argument('--checklist', default='', help='R8584: the numbered things to do (a Plan card: required), one '
+                   'per line "<R<card>-<n>> | what to change | where | why | when it is done [| after <ids>]", then '
+                   '"dropped: <items of earlier lists left out and why>" or "dropped: none"; or "none (<why>)"')
     s.add_argument('--sources', default='', help='what you read to answer (links, tool names, file:line, commit, '
                    'log, item id), or "none needed (<why>)"')
     s.add_argument('--changes', default='', help='what you changed: commit ids, files and functions, the tests '
@@ -168,14 +172,18 @@ def _parser():
     s.add_argument('--no-autocommit', action='store_true',
                    help="leave uncommitted changes alone (they aren't this task's); its commits are still recorded")
     s.add_argument('--rewrite', action='store_true', help=REWRITE_HELP)
+    s.add_argument('--after-merge', default='', metavar='STEP',
+                   help='R8198: a step that can run only once your branch is merged (rebuild and replace an exe, '
+                   'publish): the card shows "delivered, awaiting merge" and, when the merge queue lands the '
+                   'branch, the board posts STEP as a new card under it for a fresh instance')
     s = sub.add_parser('wait', help='keep a claimed item in Active: handed on, half done, or merged but waiting '
                        'for a restart; the board marks it done when nothing it waits on is pending')
     s.add_argument('id')
     s.add_argument('--on', action='append', required=True, metavar='WHAT',
                    help='restart:daemon | restart:console | child:<id> | after:<id> | merges:<n> | '
                         'count:board|actions:<n> | children | user (repeatable, or comma-separated). merges:<n> '
-                        'counts from your own branch\'s merge when it has one still to land: merges:1 = "once '
-                        'my branch has merged" (R2577/R2575)')
+                        'is a recheck: it counts from your own branch\'s merge when it has one still to land '
+                        '(R2577); a step after the merge is `ab done --after-merge` (R8198)')
     s.add_argument('--count-pattern', metavar='REGEX',
                    help='with --on count:<board|actions>:<n> (R2323): the regex a record must match to count. '
                    'board = title/body/result of board events after the wait; actions = each _runtime/actions.jsonl '
@@ -213,6 +221,13 @@ def _parser():
     s.add_argument('action', choices=['cancel'])
     s.add_argument('id')
     s.add_argument('--reason', required=True)
+    s = sub.add_parser('merge', help='R8746: `ab merge drop <id> --reason TEXT [--by <item>]`: a done card whose '
+                       'branch will never land as recorded (merge failed and another card redid the change) stops '
+                       'awaiting the merge; notes why, who and the superseding card on it; posts no --after-merge card')
+    s.add_argument('action', choices=['drop'])
+    s.add_argument('id')
+    s.add_argument('--reason', required=True)
+    s.add_argument('--by', dest='superseded_by', metavar='ITEM', help='the card that redid or replaced this change')
     s = sub.add_parser('cancel')
     s.add_argument('id')
     s.add_argument('--reason', default='')
@@ -260,7 +275,7 @@ def _parser():
     x.add_argument('--repo', help='the brickyard repo whose adapters/ to copy into (default: this install)')
     x.add_argument('--force', action='store_true', help='overwrite an existing adapter of that name')
     s = sub.add_parser('plan', help='plan files (R1519, R1521, R1536): '
-                       '`ab plan lint|archive|show|wiki|knowledge|init|adopt <plan_dir>` (docs/plan.md)', add_help=False)
+                       '`ab plan lint|archive|show|run|reflect|knowledge|init|adopt <plan_dir>` (docs/plan.md)', add_help=False)
     s.add_argument('rest', nargs=argparse.REMAINDER)
     s = sub.add_parser('precheck', help='R2222: a few-second check of your worktree before `ab done` / `ab wait`: '
                        'repo-wide guard tests, the tests for what changed, node --check on changed .js '
@@ -506,6 +521,14 @@ def main(argv=None):
                 bad = basis_problem(a.basis)
                 if bad:
                     raise _field_refusal(b, a.cmd, 'basis', f'--basis {bad} (R7936).')
+                folded = b.fold()
+                bad = checklist_problem(a.checklist, is_discuss(folded.get(a.id)))   # a Plan card: required
+                if bad:
+                    raise _field_refusal(b, a.cmd, 'checklist', f'--checklist {bad} (R8584).')
+                if folded.get(a.id):     # R8586: the nearest list it builds on: each item copied or dropped
+                    bad = checklist_missing(folded[a.id], folded, a.checklist)
+                    if bad:
+                        raise _field_refusal(b, a.cmd, 'checklist', f'--checklist {bad} (R8586).')
                 labels, names = records_in_answer(a.conclusion + '\n' + answer, b.fold().get(a.id) or {})
                 if labels:
                     own = [k for k in labels if k != 'details']
@@ -518,6 +541,10 @@ def main(argv=None):
                     raise _field_refusal(b, a.cmd, 'result', (
                         f'--result names {len(names)} thing(s) that only someone who has read the code can place: '
                         + ', '.join(names[:8]) + (', …' if len(names) > 8 else '') + ' (R6802).'))
+                from .board_text import body_repeats_problem     # R8590: no retelling of conclusion / checklist
+                bad = body_repeats_problem(a.conclusion, answer, getattr(a, 'checklist', ''))
+                if bad:
+                    raise _field_refusal(b, a.cmd, 'result', f'--result {bad} (R8590).')
             late = late_user_notes(b.fold().get(a.id) or {}, a.result)
             if late:
                 raise BoardError(
@@ -577,12 +604,17 @@ def main(argv=None):
             mine = it0['state'] == 'claimed' and it0['instance'] == inst
             extra = gittrack.at_done(it0, autocommit_left=not getattr(a, 'no_autocommit', False),
                                      shared=gittrack.shared_repos(items, it0)) if mine else {}
+            merge = gittrack.merge_record(extra.get('commits'))      # R8198: shown once the card closes
+            if merge:
+                extra = dict(extra, merge=merge)
             if a.rewrite:          # R6617
                 extra = dict(extra, rewrite=True)
             if (a.conclusion or '').strip():     # R6927
                 extra = dict(extra, conclusion=a.conclusion.strip())
             if (a.basis or '').strip():          # R7936
                 extra = dict(extra, basis=a.basis.strip())
+            if (a.checklist or '').strip():      # R8584
+                extra = dict(extra, checklist=a.checklist.strip())
             ev = b.wait(a.id, inst, on, a.result, a.commit, deadline_s=deadline_s, resume=a.resume or bool(dep),
                         count_pattern=a.count_pattern, extra=extra)
             _restart_waits_now(b, a)
@@ -604,6 +636,9 @@ def main(argv=None):
         if a.cmd == 'recheck':
             return _out(a, b.cancel_recheck(a.id, a.reason, wl, inst),
                         f'{a.id}: recheck cancelled; noted on the card (no recheck card will be posted)')
+        if a.cmd == 'merge':
+            return _out(a, b.drop_merge(a.id, a.reason, wl, inst, superseded_by=a.superseded_by),
+                        f'{a.id}: merge dropped; no longer awaiting a merge (noted on the card)')
         if a.cmd == 'wait-deadline':
             return _out(a, b.wait_deadline(a.id, _duration(a.duration), wl),
                         f'{a.id}: wait deadline {a.duration} from when it began waiting')
@@ -615,15 +650,31 @@ def main(argv=None):
             mine = it['state'] == 'claimed' and it['instance'] == inst
             extra = gittrack.at_done(it, autocommit_left=not a.no_autocommit,
                                      shared=gittrack.shared_repos(items, it)) if mine else {}
+            merge = gittrack.merge_record(extra.get('commits'))      # R8198
+            if merge:
+                extra = dict(extra, merge=merge)
+            step = (a.after_merge or '').strip()
+            if step and not merge:
+                raise BoardError('--after-merge: nothing of this item waits for the merge queue (no commit of it on '
+                                 'your worktree branch), so the change is live already: do that step now, then '
+                                 '`ab done` (R8198)')
+            if step:
+                extra = dict(extra, after_merge=step)
             if a.rewrite:          # R6617
                 extra = dict(extra, rewrite=True)
             if (a.conclusion or '').strip():     # R6927
                 extra = dict(extra, conclusion=a.conclusion.strip())
             if (a.basis or '').strip():          # R7936
                 extra = dict(extra, basis=a.basis.strip())
+            if (a.checklist or '').strip():      # R8584
+                extra = dict(extra, checklist=a.checklist.strip())
             ev = b.done(a.id, inst, a.result, a.force, extra)
             n = sum(len(c) for c in (ev.get('commits') or {}).values())
             note = f' ({n} commit{"s" * (n != 1)} recorded)' if 'commits' in ev else ''
+            if ev.get('merge'):     # R8198
+                note += ('; delivered, awaiting merge: the board marks it merged when the merge queue lands your '
+                         'branch' + ('; then it posts your --after-merge step as a new card under it'
+                                     if ev.get('after_merge') else ''))
             return _out(a, ev, f'done {a.id}{note}' + (f' (git: {ev["git_error"]})' if ev.get('git_error') else ''))
         if a.cmd == 'cancel':
             ev = b.cancel(a.id, inst, a.reason)

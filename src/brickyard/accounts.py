@@ -19,6 +19,7 @@ import json
 import os
 import re
 
+from . import legacy
 from .control.common import read_json
 
 NAME_RE = re.compile(r'^[\w.@+-]{1,40}$')
@@ -34,7 +35,7 @@ def path():
     p = os.environ.get('AB_ACCOUNTS')
     if p is not None:
         return None if p.strip().lower() in ('', '0', 'off', 'none') else os.path.abspath(os.path.expanduser(p))
-    return os.path.join(os.path.expanduser('~'), '.config', 'brickyard', 'accounts.json')
+    return legacy.config_path('accounts.json')
 
 
 def load():

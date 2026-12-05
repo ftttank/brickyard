@@ -342,12 +342,25 @@ class DaemonDenialTests(Base):
         self.assertTrue(hit('Bash: printenv', 'printenv'))
         self.assertFalse(hit('Bash: printenv', 'ab post --body "printenv"'))
 
-    def test_a_kind_granted_in_another_form_says_the_form(self):
-        from brickyard.daemon import deniedskill
-        t = deniedskill.text_of('Bash: python abx.py', {'n': 2, 'examples': []},
-                                ['Bash(python C:/a/abx.py ab *)', 'Bash(git -C C:/r log*)'])
-        self.assertIn('`python C:/a/abx.py ab *`', t)
-        self.assertNotIn('git -C', t)
+    def test_refused_calls_of_the_granted_ab_form_write_no_line(self):
+        """R8247 (R8214 = A): the runtime's own grant (the brief's `python …/abx.py *`) is not in the policy; two
+        refused `abx.py ab` calls (in another form) were written as a `python abx.py` line that then fired before
+        every ab call, saying "nobody can approve it". A kind with a granted form gets no line."""
+        import re
+        self.rt.allowed = ['Bash(python "C:/a/abx.py" *)']
+        self.tick()
+        (inst,) = [c['instance'] for c in self.rt.started()]
+        self.hold(inst)
+        self.rt.finish(inst, tool_events=call(1, 'python C:/a/abx.py ab --board "C:/b" --as fam publish x', DENY, True)
+                       + call(2, 'python C:/a/abx.py ab --board "C:/b" --as fam show R1 2>&1', DENY, True)
+                       + call(3, 'npm install x', DENY, True) + call(4, 'npm install y', DENY, True))
+        self.tick()
+        self.tick()
+        pats, _ = self.skill()
+        self.assertEqual(len(pats), 1, pats)                         # npm install only
+        for cmd in ('python "C:/a/abx.py" ab --board "C:/b" --as fam done R1', 'python C:/a/abx.py ab show R1'):
+            self.assertFalse(any(re.search(p, cmd) for p in pats), cmd)
+        self.assertEqual(self.reg().data['denials']['Bash: python abx.py']['written'], 'granted form')
 
     def test_a_classifier_refusal_says_its_reason_not_nobody_can_approve(self):
         """R7619 (R7615): a refusal the classifier gave a reason for is not a missing grant; the paragraph

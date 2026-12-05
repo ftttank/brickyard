@@ -21,7 +21,7 @@ import subprocess
 import sys
 import time
 
-from .. import detach
+from .. import detach, legacy
 from ..board import Board
 from ..control.common import iso, now as _now, paths
 from ..lock import FileLock, LockTimeout
@@ -327,6 +327,13 @@ def _q(s):
     return "'" + str(s).replace("'", "''") + "'"
 
 
+def _drop_legacy(fdir):
+    """PowerShell that removes this family's task under the pre-rename name, if any (R8721): installing or
+    removing the task then never leaves two watchdogs."""
+    old = f'{legacy.LEGACY_TASK_PREFIX} ({os.path.basename(os.path.abspath(fdir))})'
+    return f"Unregister-ScheduledTask -TaskName {_q(old)} -Confirm:$false -ErrorAction SilentlyContinue;"
+
+
 def install(fdir, every_min=5, ps=_ps):
     """Register the scheduled task (current user, only while logged on, no window): at logon (30s delay) and
     every `every_min` minutes; a failed run is retried 3 times a minute apart. -> (ok, message)."""
@@ -334,7 +341,7 @@ def install(fdir, every_min=5, ps=_ps):
         return False, 'only Windows is supported (use cron / a systemd user timer to run `watchdog` every 5 minutes)'
     exe, args = task_command(fdir)
     name = task_name(fdir)
-    common = (f"$a = New-ScheduledTaskAction -Execute {_q(exe)} -Argument {_q(args)} -WorkingDirectory {_q(os.path.dirname(os.path.abspath(fdir)))};"
+    common = (_drop_legacy(fdir) + f"$a = New-ScheduledTaskAction -Execute {_q(exe)} -Argument {_q(args)} -WorkingDirectory {_q(os.path.dirname(os.path.abspath(fdir)))};"
               f"$rep = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes {int(every_min)});"
               "$s = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries "
               "-ExecutionTimeLimit (New-TimeSpan -Minutes 10) -MultipleInstances IgnoreNew -RestartCount 3 "
@@ -361,7 +368,7 @@ def uninstall(fdir, ps=_ps):
     if os.name != 'nt':
         return False, 'only Windows is supported'
     name = task_name(fdir)
-    code, out = ps(f"Unregister-ScheduledTask -TaskName {_q(name)} -Confirm:$false; 'OK'")
+    code, out = ps(_drop_legacy(fdir) + f"Unregister-ScheduledTask -TaskName {_q(name)} -Confirm:$false; 'OK'")
     return (code == 0 and _said_ok(out)), (f'scheduled task "{name}" removed' if code == 0 else out.strip()[-300:])
 
 
@@ -382,6 +389,7 @@ def remove_task(fdir, ps=_ps):
     if os.name != 'nt':
         return True, 'watchdog task: not Windows, skipped'
     if task_info(fdir, ps=ps) is None:
+        ps(_drop_legacy(fdir) + "'OK'")
         return True, f'watchdog task "{task_name(fdir)}" not installed'
     return uninstall(fdir, ps=ps)
 

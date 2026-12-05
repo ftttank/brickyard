@@ -42,7 +42,7 @@ LIVE = ('open', 'claimed')
 
 def may_modify(it):
     """R3556: may the worker of this item change what its family maintains (the project's own way of working:
-    code, runbooks, the family's skills / wiki)? The item's `modify` field: True = the user allowed it (the
+    code, runbooks, the family's skills)? The item's `modify` field: True = the user allowed it (the
     console's switch, an option picked on its question (R3663), or inherited from the authorized item it was split from),
     False = not allowed (answer, use the project, write its data; propose the change and let the user
     authorize it), None = an item from before the field or one nobody stated it for: allowed, as before.

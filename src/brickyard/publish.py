@@ -87,12 +87,15 @@ def private_patterns(repo, home=None, run=git):
     return sorted(p for p in pats if len(p) >= 6)
 
 
-def scan_tree(repo, rev, pats, run=git):
-    """-> up to 20 'file:line: text' hits of the patterns in rev's tracked files."""
+def scan_tree(repo, rev, pats, run=git, skip=()):
+    """-> up to 20 'file:line: text' hits of the patterns in rev's tracked files, the files in skip left out."""
     args = ['grep', '-I', '-n', '-i', '-F']
     for p in pats:
         args += ['-e', p]
-    rc, out, err = run(repo, *args, rev)
+    args.append(rev)
+    if skip:
+        args += ['--', '.'] + [f':(exclude,literal){p}' for p in skip]
+    rc, out, err = run(repo, *args)
     if rc not in (0, 1):
         raise Refused(f'privacy scan failed: {err.strip()}')
     return out.splitlines()[:20]
@@ -313,8 +316,9 @@ def add_parser(sub):
     s = sub.add_parser('publish', help='R1464: push a Repos-to-change repo\'s merged base to its cloud remote, only '
                        'for an item the user posted asking for it (never forced; privacy-scanned; '
                        '`ab publish <repo> --item <id> [--dry-run]`). The commit still only on your branch? '
-                       '`ab wait <id> --on merges:1 --resume --deadline 24h` first, publish when the card comes back '
-                       '(R6469); never close it as "someone pushes later"')
+                       '`ab done <id> --after-merge "ab publish <repo> --item <id>"`: the board posts that step as '
+                       'a new card under it once your branch merges (R8198); never close it as "someone pushes '
+                       'later" without it (R6469)')
     s.add_argument('repo', help='folder name of one of the family\'s Code repos (e.g. brickyard), or a mirror '
                    'named in the plan\'s publish_mirrors.json (a renamed public copy, R8012)')
     s.add_argument('--item', required=True, help='the item (posted by the user) that asks for the push')

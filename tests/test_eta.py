@@ -258,7 +258,7 @@ class ConsoleEtaTest(unittest.TestCase):
 
 
 class DaemonEtaCheckTest(unittest.TestCase):
-    """R329: slow or stuck -> the daemon posts one check card per claim to the same workload."""
+    """R329: stuck -> the daemon posts one check card per claim to the same workload (R8249: slow does not)."""
 
     def setUp(self):
         from brickyard.daemon.registry import Registry
@@ -302,6 +302,17 @@ class DaemonEtaCheckTest(unittest.TestCase):
         self.b.claim(c['id'], 'scripts', 'inst-1')             # the check itself running long is not checked
         self.tick(5000)
         self.assertEqual(len(self.checks()), 1)
+
+    def test_slow_gets_no_check(self):   # R8249 (R8215: slow checks were false alarms)
+        from brickyard.daemon.registry import Registry
+        reg = Registry(self.fdir)
+        reg.instances['inst-1']['turn'] = {'started_t': T0 + 800}   # active 100s ago: slow, not stuck
+        reg.save()
+        self.tick(900)
+        self.assertEqual(self.checks(), [])
+        self.tick(800 + 700)                                   # silent 700s >= eta_quiet 10m: stuck now
+        [c] = self.checks()
+        self.assertIn('stuck', c['title'])
 
     def _hold(self, until=None, cut=None, account=None):
         from brickyard.daemon.registry import Registry

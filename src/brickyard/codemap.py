@@ -114,18 +114,10 @@ def _symbols(path, src):
     return out
 
 
-def symbol_block(path, src, name):
-    """R1488: the source text of symbol `name` in a file (for knowledge staleness by `path#symbol`), None when it is
-    not there. Python: the first def/class (any depth, outermost first) or module-level assignment of that name,
-    lineno..end_lineno. Other files: from the top-level line _symbols finds for it to the next top-level symbol."""
-    name = (name or '').strip().split('.')[-1]
-    if not name or src is None:
-        return None
-    return symbol_blocks(path, src).get(name)
-
-
 def symbol_blocks(path, src):
-    """-> {name: source text} of every symbol symbol_block can find in the file, by the same rule (first hit wins).
+    """R1488: -> {name: source text} of every symbol in a file (for knowledge staleness by `path#symbol`), first hit
+    wins. Python: each def/class (any depth, outermost first) or module-level assignment, lineno..end_lineno. Other
+    files: from the top-level line _symbols finds to the next top-level symbol.
     R3634: one parse per file version; knowstale asks it for many symbols of the same core.py."""
     out = {}
     if src is None:

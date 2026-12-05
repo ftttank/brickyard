@@ -141,26 +141,47 @@ class StopTests(OperatorBase):
 
 
 class BackgroundTests(OperatorBase):
-    """R7702: an instance working through its own background jobs between the daemon's turns is not shown idle."""
+    """R7702: an instance working through its own background jobs between the daemon's turns is not shown idle.
+    R8254: the daemon alone works out the status (registry `status`); the console view passes it on as is."""
 
-    def inst(self, a, now=None):
-        snap = views.Snapshot(self.fam, self.now if now is None else now)
+    def inst(self, a):
+        snap = views.Snapshot(self.fam, self.now)
         return [i for w in views.sessions(snap)['workloads'] for i in w['instances'] if i['id'] == a][0]
 
-    def test_own_turns_after_our_turn_are_recorded_and_shown(self):
+    def state(self, a):
+        st = self.rec(a)['status']
+        self.assertEqual(self.inst(a)['activity'], st)    # the view shows the daemon's, works out nothing
+        return st['state']
+
+    def test_own_turns_after_our_turn_are_recorded_and_shown(self):   # R7702
         a = self.started_idle(keep_claim=True)
-        self.assertIsNone(self.inst(a)['bg'])
+        self.assertEqual(self.state(a), 'idle')
         ended = self.rec(a)['turn']['ended_t']
         self.rt.health_of[a] = {'ok': True, 'process': True, 'unsolicited_t': ended + 60, 'unsolicited_turns': 2,
                                 'unsolicited_busy': False}
+        self.now = ended + 120
         self.tick()
         self.assertEqual(self.rec(a)['bg'], {'t': ended + 60, 'turns': 2, 'busy': False})
-        self.assertEqual(self.inst(a, ended + 120)['bg'], {'t': ended + 60, 'turns': 2, 'busy': False, 'live': True})
-        self.assertFalse(self.inst(a, ended + 3 * 3600)['bg']['live'])     # nothing for hours: idle again
+        self.assertEqual(self.state(a), 'background')
+        self.assertEqual(self.rec(a)['status']['bg'], {'t': ended + 60, 'turns': 2, 'busy': False})
+        self.assertGreaterEqual(self.rec(a)['status']['t'], ended + 60)
+        self.now = ended + 3 * 3600
+        self.tick()
+        self.assertEqual(self.state(a), 'idle')                           # nothing for hours: idle again
         self.rt.health_of[a]['unsolicited_busy'] = True
         self.tick()
-        self.assertTrue(self.inst(a, ended + 3 * 3600)['bg']['live'])      # one in flight counts whatever its age
+        self.assertEqual(self.state(a), 'background')                     # one in flight counts whatever its age
         self.assertEqual(self.board.fold()[self.held]['state'], 'claimed')
+
+    def test_jobs_left_running_at_turn_end_show_background_at_once(self):   # R7737
+        a = self.started()
+        # the resident stamps the job count's change inside our turn (before it ended) and says busy after it
+        self.rt.health_of[a] = {'ok': True, 'process': True, 'unsolicited_t': self.now, 'unsolicited_turns': 0,
+                                'unsolicited_busy': True, 'background_jobs': 1}
+        self.rt.finish(a)
+        self.tick()     # the tick that records the turn's end
+        self.tick()     # the next one asks its health between turns
+        self.assertEqual(self.state(a), 'background')
 
     def test_output_before_our_turn_ended_does_not_count(self):
         a = self.started_idle(keep_claim=True)
@@ -169,7 +190,23 @@ class BackgroundTests(OperatorBase):
                                 'unsolicited_busy': False}
         self.tick()
         self.assertNotIn('bg', self.rec(a))
-        self.assertIsNone(self.inst(a)['bg'])
+        self.assertEqual(self.state(a), 'idle')
+        self.assertNotIn('bg', self.rec(a)['status'])
+
+    def test_question_to_the_user_open_is_waiting(self):
+        a = self.started_idle(keep_claim=True)
+        q = self.board.post('request', 'user', 'scripts', 'which one?', instance=a)['id']
+        self.tick()
+        self.assertEqual(self.state(a), 'waiting')
+        self.assertEqual(self.rec(a)['status']['waiting_on'], [q])
+
+    def test_running_turn_is_working_and_ended_says_how(self):
+        a = self.started()
+        self.assertEqual(self.state(a), 'working')
+        operator.stop(self.fam, a, by='user', now=self.now)
+        self.tick()
+        st = self.rec(a)['status']
+        self.assertEqual((st['state'], st.get('detail')), ('ended', self.rec(a)['state']))
 
 
 class GoneTests(OperatorBase):

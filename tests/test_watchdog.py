@@ -15,7 +15,7 @@ SRC = os.path.join(os.path.dirname(HERE), 'src')
 sys.path.insert(0, SRC)
 sys.path.insert(0, HERE)
 
-from brickyard import detach  # noqa: E402
+from brickyard import detach, legacy  # noqa: E402
 from brickyard.board import Board  # noqa: E402
 from brickyard.daemon import console, selfrestart, watchdog  # noqa: E402
 from brickyard.daemon.core import ENDED_WITH_HOST  # noqa: E402
@@ -223,6 +223,9 @@ class WatchdogTests(unittest.TestCase):
         self.assertIn('logon trigger was refused', msg)
         self.assertEqual(len(calls), 2)
         self.assertIn('RepetitionInterval (New-TimeSpan -Minutes 5)', calls[1])
+        # R8721: registering the task removes the one under the pre-rename name (no two watchdogs)
+        old = f"Unregister-ScheduledTask -TaskName '{legacy.LEGACY_TASK_PREFIX} ("
+        self.assertTrue(all(old in c and c.index(old) < c.index(';Register-ScheduledTask -TaskName') for c in calls))
 
     def test_ensure_task_installs_only_when_missing(self):
         # board R10: Start's watchdog step is idempotent
@@ -259,7 +262,10 @@ class WatchdogTests(unittest.TestCase):
         ok, msg = watchdog.remove_task(self.fdir, ps=ps_missing)
         self.assertTrue(ok)
         self.assertIn('not installed', msg)
-        self.assertFalse(any('Unregister-ScheduledTask' in c for c in calls))
+        new = f"Unregister-ScheduledTask -TaskName '{watchdog.task_name(self.fdir)}'"
+        self.assertFalse(any(new in c for c in calls))
+        # R8721: the task under the pre-rename name goes too, so Terminate leaves no old watchdog running
+        self.assertTrue(any(f"-TaskName '{legacy.LEGACY_TASK_PREFIX} (" in c for c in calls))
         calls.clear()
 
         def ps_present(script, timeout=60):

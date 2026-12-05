@@ -9,7 +9,7 @@ stale when
       for paths in another mapped repo, or a date as_of, `--since` that time). A commit whose subject cites an R id
       of the entry's own `evidence:`/`title:` does not count: that is the change the entry was written about.
       R1488, which commits count: the anchor by its file, or for `path#symbol` only when that symbol's text changed
-      (codemap.symbol_block on both sides of the commit; a symbol found on neither side ages by its file); a watch
+      (codemap.symbol_blocks on both sides of the commit; a symbol found on neither side ages by its file); a watch
       `path#symbol` the same way; a plain watch path only in a commit that also touches the anchor's file (big shared
       files like core.py / app.js move for unrelated reasons), unless the anchor is no code in a mapped repo.
       A code mark that no longer counts under this rule is removed again (committed, 'cleared N').
@@ -23,6 +23,12 @@ stale when
   log (R3634); a reason stays. A file version's symbol index (one git show + one parse) and symbol moves are
   memoized across entries and checks (_blocks / _symbol_moved), commit times too (_since).
   check(secs=) reports its parts (heads / entries / commit / pairs) for the daemon's slow-tick line (R3634).
+
+re-stamp (R8258)
+    Before a code mark, the names the entry mentions (entry_names: backticked words, snake_case, dotted, camelCase,
+    --options) are looked for in the added/removed lines of the commits since as_of on its paths (name_check). None
+    of them there -> as_of is set to the anchor repo's HEAD and committed ('re-stamped ...'), no mark, no review.
+    A name there, no name at all, or git can't tell -> marked as before (the reason lists the changed names).
 
 not valid knowledge
     knowledge.names() leaves stale entries out, so a 'knowledge: <x>' line naming one does not count, and the plan
@@ -273,6 +279,119 @@ def code_reason(fm, repo_map, heads, since_heads=None, commits=None):
     return ''
 
 
+# R8258 (the user's pick in R8218): 26 of 35 entries in six reviews (R7404 ... R8183) were only re-stamped: their
+# watched files (rules dir, board.py) change almost daily, but not where the entry's text is about. So before a code
+# mark, the names the entry mentions (function, setting, command names: backticked words, snake_case, dotted,
+# camelCase, --options) are looked for in the changed lines of the commits since as_of; none of them there -> the
+# program re-stamps as_of to the current HEAD itself, no review. An entry naming nothing goes to review as before.
+_FM_RE = re.compile(r'\A---\r?\n.*?\r?\n---[ \t]*\r?\n', re.S)
+_TICK_RE = re.compile(r'`([^`\n]+)`')
+_TOKEN_RE = re.compile(r'(?<![\w-])(--[A-Za-z][\w-]+|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)')
+_SINGLE_RE = re.compile(r'-{0,2}[A-Za-z_][\w.-]*')
+_FILE_EXTS = {'py', 'js', 'ts', 'md', 'json', 'jsonl', 'yaml', 'yml', 'toml', 'txt', 'css', 'html', 'sh', 'ps1',
+              'cfg', 'ini', 'log', 'lock'}
+NAME_MIN = 3
+
+
+def _identlike(t):
+    """A token that reads as a code name: --option, snake_case / _private, dotted (module.func), camelCase."""
+    if t.startswith('--'):
+        return True
+    if _RID_RE.fullmatch(t):
+        return False
+    if '.' in t or '_' in t.strip('_') or t.startswith('_'):
+        return True
+    return any(c.isupper() for c in t[1:]) and any(c.islower() for c in t)
+
+
+def entry_names(text):
+    """R8258 -> the code names an entry's title and body mention (sorted). A backticked single word counts whole
+    (`claimed`, `knowledge-review`); in longer backticked text and in plain text only code-like tokens; of a
+    backticked `ab ...` command its last word (the subcommand); a dotted name adds its last part
+    (Board._deliver_result -> _deliver_result); file names (x.py) and R ids are no names."""
+    from ..plan import front_matter
+    title = _str(front_matter(text) or {}, 'title')
+    src = title + '\n' + _FM_RE.sub('', text or '', count=1)
+    raw = set()
+    for m in _TICK_RE.finditer(src):
+        s = m.group(1).strip().rstrip('.,;:()')
+        if _SINGLE_RE.fullmatch(s) and len(s.lstrip('-')) >= NAME_MIN:
+            raw.add(s)
+        words = s.split()
+        if len(words) > 1 and words[0] == 'ab':
+            sub = [w for w in words[1:] if re.fullmatch(r'[a-z][a-z-]+', w)]
+            if sub and len(sub[-1]) > NAME_MIN:
+                raw.add(sub[-1])
+        raw.update(t for t in _TOKEN_RE.findall(s) if _identlike(t))
+    raw.update(t for t in _TOKEN_RE.findall(_TICK_RE.sub(' ', src)) if _identlike(t))
+    out = set()
+    for t in raw:
+        t = t.strip('.')
+        last = t.rsplit('.', 1)[-1]
+        if '.' in t and last.casefold() in _FILE_EXTS or _RID_RE.fullmatch(t) or len(t.lstrip('-')) < NAME_MIN:
+            continue
+        out.add(t)
+        if '.' in t and len(last) >= NAME_MIN:
+            out.add(last)
+    return sorted(out)
+
+
+def _changed_lines(fm, repo_map, heads):
+    """R8258 -> the added and removed lines of the commits since as_of on the entry's anchor/watch paths (the
+    range code_reason looks at; commits citing the entry's own R ids left out), or None when git can't tell."""
+    paths = _code_paths(fm, repo_map)
+    akind, sha, since = _since(fm, repo_map)
+    own = set(_RID_RE.findall(_str(fm, 'evidence') + ' ' + _str(fm, 'title')))
+    lines = []
+    for kind, ps in sorted(paths.items()):
+        end = heads.get(kind) or 'HEAD'
+        if kind == akind and sha:
+            rng = [f'{sha}..{end}']
+        elif since:
+            rng = [f'--since={since}', end]
+        else:
+            continue
+        spec = [f':(icase){p}' if p else '.' for p in ps]
+        rc, out = _git(['log', '-p', '-U0', '--no-color', '--no-ext-diff', '--format=\x01%h %s'] + rng + ['--']
+                       + spec, repo_map[kind])
+        if rc != 0:
+            return None
+        for block in out.split('\x01')[1:]:
+            head, _, rest = block.partition('\n')
+            if own & set(_RID_RE.findall(head.partition(' ')[2])):
+                continue
+            hunk = False
+            for ln in rest.splitlines():
+                if ln.startswith('diff --git '):
+                    hunk = False
+                elif ln.startswith('@@'):
+                    hunk = True
+                elif hunk and ln[:1] in ('+', '-'):
+                    lines.append(ln[1:])
+    return '\n'.join(lines)
+
+
+def name_check(fm, text, repo_map, heads):
+    """R8258 -> (names the entry mentions, the ones the changed lines since as_of contain as whole words); the
+    second is None when there is no name or git can't tell (then the entry goes to review as before)."""
+    names = entry_names(text)
+    if not names:
+        return names, None
+    diff = _changed_lines(fm, repo_map, heads)
+    if diff is None:
+        return names, None
+    return names, [n for n in names if re.search(r'(?<![\w-])' + re.escape(n) + r'(?![\w])', diff)]
+
+
+def restamp_value(fm, repo_map, heads, today):
+    """R8258: the new as_of of a re-stamped entry: its anchor repo's HEAD (the one the diff ran up to), a date for
+    an anchor outside the mapped repos (as `ab plan knowledge stamp` writes), '' when the HEAD is unknown."""
+    akind, _ = _split(_str(fm, 'anchor'))
+    if akind in repo_map:
+        return (heads.get(akind) or '')[:10]
+    return today
+
+
 def entry_reason(fm, repo_map, items, today, heads, cache, name, touched=None):
     exp = _str(fm, 'expires')
     if kn._DATE_RE.match(exp) and exp < today:
@@ -466,7 +585,8 @@ def check(family, name, board_root, view, policy, now, state, wl_for=None, secs=
     touched = touched_files(repo_map)
     pending = st.setdefault('pending', {})
     unmark = st.setdefault('unmark', {})
-    marked, deleted, stale, cleared = [], [], [], []
+    restamp = st.setdefault('restamp', {})      # R8258: name -> [tries, commit message tail]
+    marked, deleted, stale, cleared, restamped = [], [], [], [], []
     live = set()
     rename_rows = renames(engine_root(), now)     # R4115
     renames_seen = set(st.get('renames_seen') or ())
@@ -520,6 +640,19 @@ def check(family, name, board_root, view, policy, now, state, wl_for=None, secs=
             if text is None:
                 with open(p, encoding='utf-8', newline='') as fh:
                     text = fh.read()
+            if _CODE_MARK_RE.match(reason):      # R8258: the commits touch none of the names it mentions -> re-stamp
+                names, hit = name_check(fm, text, repo_map, heads)
+                v = restamp_value(fm, repo_map, heads, today) if hit == [] else ''
+                if v:
+                    with open(p, 'w', encoding='utf-8', newline='') as fh:
+                        fh.write(set_front_matter(text, 'as_of', v))
+                    restamp[n] = [0, f'{_str(fm, "as_of")} -> {v}: {reason[:70]}; none of its {len(names)} names '
+                                     'changed']
+                    restamped.append(n)
+                    pending.pop(n, None)
+                    continue
+                if hit:
+                    reason = f'{reason}; names changed: {", ".join(hit[:4])}'[:REASON_MAX]
             new = set_front_matter(set_front_matter(text, 'stale', reason), 'stale_since', today)
             with open(p, 'w', encoding='utf-8', newline='') as fh:
                 fh.write(new)
@@ -542,12 +675,21 @@ def check(family, name, board_root, view, policy, now, state, wl_for=None, secs=
             unmark.pop(n)
         else:
             unmark[n] += 1
+    for n in list(restamp):
+        rel = f'{kn.KNOWLEDGE_DIR}/{n}'
+        tries, why = restamp[n]
+        if n not in live or _commit(family, rel, f'reconcile: {rel} re-stamped {why} (R8258)') or tries >= 4:
+            restamp.pop(n)
+        else:
+            restamp[n] = [tries + 1, why]
     for n in [c for c in cache if c not in live]:
         cache.pop(n)
     if renames_seen or 'renames_seen' in st:
         st['renames_seen'] = sorted(k for k in renames_seen if k.split('|', 1)[0] in live)
     lap('commit')
     out = [f'marked {len(marked)}'] if marked else []
+    if restamped:
+        out.append(f're-stamped {len(restamped)}')
     if cleared:
         out.append(f'cleared {len(cleared)}')
     if deleted:

@@ -37,7 +37,8 @@ Repository = "https://github.com/ftttank/brickyard"
 Changelog = "https://github.com/ftttank/brickyard/blob/main/CHANGELOG.md"
 
 [project.scripts]
-ab = "brickyard.cli:main"
+ab = "brickyard.cli:main"          # the short name, kept (R8704)
+brickyard = "brickyard.cli:main"
 
 # R7221: files made from the code; a merge-queue rebase that conflicts only in these regenerates them
 # (the file is deleted first; "{python}" = the daemon's Python) instead of handing the branch back

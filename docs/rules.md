@@ -91,7 +91,7 @@ per rule; the reasons and history live here (R3180).
 - Three kinds of skill, three folders (R4844): `actionrules/jit/` (given at a moment: a hook, `ab post` /
   `ab done`, a message sent mid-run), `actionrules/principle/` (the start brief, `trigger: start`),
   `actionrules/playbooks/` (Playbooks, `trigger: button`: a row of the console's Playbooks menu / `ab plan run
-  <plan> <topic>` posts one card whose body is the playbook; Reflect and Wiki are two; `default: off` = only in
+  <plan> <topic>` posts one card whose body is the playbook; Reflect is one (Wiki went in R8245); `default: off` = only in
   a family whose policy `manual_skills` names it). load() refuses a skill in the wrong folder.
   R4979 (user answer R5003=C): "manual skill" was renamed Playbook because workers asked for one wrote a Claude
   Code SKILL.md under ~/.claude/skills; a folder still named `manual/` is read as `playbooks/`. The start

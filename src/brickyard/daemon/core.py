@@ -45,7 +45,7 @@ import time
 from ..board import (AUTO, CLAIMABLE, HUMAN, Board, Conflict, delivered_to, is_discuss, late_user_notes, links,
                      may_modify)
 from ..board import count_since as board_count_since
-from ..board import answer_taken, deps_done, merges_after, picked_option, question_owner, round_questions, round_unanswered
+from ..board import answer_taken, awaiting_merge, deps_done, merges_after, picked_option, question_owner, round_questions, round_unanswered
 from ..control.common import iso, now as _now, paths, read_json
 from ..control.planupkeep import PLAN_QUESTION_TYPES
 from ..control.reconcile import decide, load_policy as load_control_policy, read_decisions, reconcile
@@ -58,8 +58,8 @@ from ..turnaudit import allowed_by
 from .. import actionrules
 from . import briefs, console, mergequeue, plnclean, worktrees
 from .policy import CLASS_OF_KIND, load_policy, read_policy_raw
-from .registry import (TERMINAL, Registry, action,day_of, merge_plan_windows, others_running, others_spent_on,
-                       plan_limit_current, plan_usage_of, runtime_dir, sibling_registries)
+from .registry import (TERMINAL, Registry, action,day_of, instance_status, merge_plan_windows, others_running,
+                       others_spent_on, plan_limit_current, plan_usage_of, runtime_dir, sibling_registries)
 
 ACTUATED_KINDS = ('start', 'scale', 'pause', 'unblock', 'stale')
 MAX_FAILS = 3
@@ -666,7 +666,12 @@ class Tick:
             r = rec.get('release_retry')
             if r is None and not worktrees.is_shell(wt.get('path')):
                 continue
+            shell = worktrees.is_shell(wt.get('path'))
+            if shell and r is not None and r.get('n', 0) >= RELEASE_RETRIES and not r.get('shell'):
+                r = {'n': 0, 't': r.get('t') or 0}   # R8527: given up on before it was a shell (or before a shell
+                #  with files in it counted as one, R8520's "not a git repository"): one more round of tries
             r = r or {'n': 0, 't': 0}
+            r['shell'] = bool(r.get('shell')) or shell
             if r['n'] >= RELEASE_RETRIES or self.now - (r.get('t') or 0) < RELEASE_RETRY_SECS:
                 continue
             removed, msg = worktrees.release(wt, run=self.git)
@@ -677,7 +682,7 @@ class Tick:
             if removed:
                 rec.pop('release_retry', None)
                 continue
-            rec['release_retry'] = {'n': n, 't': self.now}
+            rec['release_retry'] = {'n': n, 't': self.now, 'shell': r['shell']}
             if n >= RELEASE_RETRIES:
                 self.kept_notice(rec, msg)
 
@@ -777,7 +782,7 @@ class Tick:
             if r['state'] != 'stopping':
                 self.live.setdefault(r['workload'], set()).add(r['id'])
         for step in (self.hot_quotes, self.proposals, self.rotations, self.cancelled_claims, self.stuck_stops, self.cancelled_branches, self.stopping,
-                     self.merges, self.release_retries, self.lost_handovers, self.wakes, self.authorizations, self.limit_resumes, self.orphan_replies,
+                     self.merges, self.merge_landings, self.release_retries, self.lost_handovers, self.wakes, self.authorizations, self.limit_resumes, self.orphan_replies,
                      self.kept_procs,
                      self.eta_checks, self.consoles, self.wait_commits, self.restart_waits, self.gate_waits,
                      self.deadline_waits, self.user_waits, self.denials, self.compact_board, self.archive,
@@ -786,6 +791,7 @@ class Tick:
         self.reg.prune_held(self.held_seen)
         self.reg.data['not_started'] = self.unstarted
         self.reg.data['last_tick'] = self.now
+        self.timed('instance_status', self.note_statuses)
         self.timed('statuses', self.write_statuses)
         self.timed('save', self.save)
         if self.changed and not self.dry:
@@ -1005,7 +1011,7 @@ class Tick:
                       if q.get('to') in HUMAN and q['kind'] in CLAIMABLE
                       and (q.get('t') or 0) >= (it.get('claim_t') or 0) and it['id'] in _mentions(q)
                       and it['id'] in question_owner(self.items, q, mentions=True, scan=False)]
-                if not qs or not all(q['state'] in ('done', 'cancelled') and wl in (q.get('readers') or [])
+                if not qs or not all(q['state'] in ('done', 'cancelled') and answer_taken(self.items, q, wl)
                                      for q in qs):
                     continue   # no question answered-and-read for its workload -> orphan_replies still owns it
                 # R1584: orphan_replies posted a forward item for the answer; that item is taking it on. Releasing
@@ -1156,6 +1162,29 @@ class Tick:
             rec.pop('bg', None)
             return
         rec['bg'] = {'t': t, 'turns': int(h.get('unsolicited_turns') or 0), 'busy': busy}
+
+    def note_statuses(self):
+        """R8254: every tick, each instance record gets its `status` (registry.instance_status), the one place
+        working / background / waiting / idle / ended is worked out; the console and `daemon status` only show it.
+        Waiting on: its questions to the user still open, and items it parked with `ab wait`. Ended records that
+        already have one are left alone (nothing about them changes)."""
+        humans = set((getattr(self, 'view', None) or {}).get('human') or ()) | set(HUMAN)
+        asks, parked = {}, {}
+        for i in sorted(self.items.values(), key=lambda i: i['seq']):
+            if i['state'] not in ('open', 'claimed'):
+                continue
+            if i.get('poster') and i['kind'] in CLAIMABLE and i.get('to') in humans:
+                asks.setdefault(i['poster'], []).append(i['id'])
+            w = i.get('waiting') if i['state'] == 'claimed' else None
+            if w and w.get('instance'):
+                parked.setdefault(w['instance'], []).append(i['id'])
+        for rec in self.reg.instances.values():
+            ended = rec['state'] in TERMINAL
+            if ended and (rec.get('status') or {}).get('state') == 'ended':
+                continue
+            last = None if ended else self.last_activity(rec['id'])
+            rec['status'] = instance_status(rec, self.now, asks.get(rec['id'], []) + parked.get(rec['id'], []),
+                                            last)
 
     def turn_ended(self, rec):
         tele = self.rt.telemetry(rec['handle']) or {}
@@ -2404,7 +2433,7 @@ class Tick:
             if not to.startswith('instance:') or q['state'] not in ('done', 'cancelled') or (d.get('t') or 0) < oldest:
                 continue
             iid, wl = to.split(':', 1)[1], q.get('from')
-            if iid in alive or not wl or wl in (q.get('readers') or []):
+            if iid in alive or not wl or answer_taken(self.items, q, wl):
                 continue
             if acts is None:   # instance -> time of its last own board event
                 acts = {}
@@ -2446,6 +2475,7 @@ class Tick:
                         and (it.get('wait') or it.get('to') in HUMAN) \
                         and e.get('instance') not in ours \
                         and it['id'] not in (self.reg.data.get('orphan_replies') or {}) \
+                        and not (it.get('to') in HUMAN and answer_taken(self.items, it, wl)) \
                         and wl not in (it.get('readers') or []):
                     # R646: not one orphan_replies already handed on / marked read
                     # R561: a question to the user wakes its asker whether or not it was posted with --wait
@@ -2554,7 +2584,7 @@ class Tick:
             wl = q.get('from')
             if (q['kind'] not in CLAIMABLE or q.get('to') not in humans or q['state'] not in ('done', 'cancelled')
                     or q['id'] in handled or not wl or wl in humans or wl == 'daemon' or wl not in self.wls
-                    or wl in (q.get('readers') or []) or self.asker(q, live.get(wl, set()))):
+                    or answer_taken(self.items, q, wl) or self.asker(q, live.get(wl, set()))):
                 continue
             answered = ended.get(q['id'], q.get('closed_t') or q['t'])    # compacted: no events left (R1024)
             if answered < since or self.acted_on(q, wl, answered, ended):
@@ -2608,7 +2638,7 @@ class Tick:
                         continue
                     also = [x for x in round_questions(self.items, ready[0], humans, mentions=True)
                             if x['id'] != q['id'] and x['state'] in ('done', 'cancelled')
-                            and wl not in (x.get('readers') or []) and x['id'] not in handled]
+                            and not answer_taken(self.items, x, wl) and x['id'] not in handled]
                     try:   # R3056: the first one holds the answer (checked under the board lock)
                         self.board.release_user_wait(ready[0]['id'], answers=[q['id']] + [x['id'] for x in also])
                     except Conflict as e:
@@ -2812,8 +2842,10 @@ class Tick:
         return max(ts) if ts else None
 
     def eta_checks(self):
-        """R329: a claimed item of one of its instances graded slow or stuck by eta.grade (past eta_overrun x its
-        estimate) gets one check card per claim, to the same workload: a fresh instance looks at the claimant's
+        """R329: a claimed item of one of its instances graded stuck by eta.grade (past eta_overrun x its
+        estimate and silent >= eta_quiet) gets one check card per claim, to the same workload. R8215/R8249: slow
+        (past it but still active) gets no card, only the console's info alert: 3 of the 4 checks after R7178
+        were slow and all false alarms (big cards moving on). A fresh instance looks at the claimant's
         turn output, its worktree and the item, and says whether it is progressing; when it is really stuck or
         going in circles it asks the user to stop it (instances never stop each other; R6127: a `stop` answer is
         carried out by the daemon, stuck_stops). The check cards themselves are never checked again. Policy
@@ -2843,7 +2875,7 @@ class Tick:
                 continue
             g = grade(dict(it, claim_t=start_t(it, self.reg.data)), self.now, self.last_activity(inst), d, factor,
                       quiet)
-            if not g or g['level'] not in ('slow', 'stuck'):
+            if not g or g['level'] != 'stuck':     # R8249: slow only shows in the console
                 continue
             out = None
             if rec.get('handle'):
@@ -2853,8 +2885,7 @@ class Tick:
                     out = None
             wt = (rec.get('worktree') or {}).get('path')
             est = fmt(g['eta_s'])
-            state = (f'silent for {fmt(g["quiet_s"])} (no output, no board call): it may be stuck'
-                     if g['level'] == 'stuck' else f'still active ({fmt(g["quiet_s"])} since its last output or board call)')
+            state = f'silent for {fmt(g["quiet_s"])} (no output, no board call): it may be stuck'
             body = (
                 f'{it["id"]} ("{it["title"][:160]}", claimed by {rec.get("name") or inst} = `{inst}`) has run '
                 f'{fmt(g["elapsed_s"])} against an estimate of {est}, past {factor:g}x it; the instance is {state}.\n\n'
@@ -2893,8 +2924,9 @@ class Tick:
         I4962: never while a card of the workload still waits on this very answer ('user:<q> (answered, not acted
         on)' in its pending): a sibling child's result that only names the question (game-family R58 "R60 is for the
         parent") made it look handled and the parent R46 hung for good.
-        R5289: the test itself is board_text.answer_taken, shared with the console; `wl` is q's asker."""
-        return answer_taken(self.items, dict(q, **{'from': wl}), answered, ended)
+        R5289/R8252: the test itself is board_text.answer_taken, shared with the console and the board's gates;
+        `wl` is q's asker."""
+        return answer_taken(self.items, q, wl, answered=answered, ended=ended)
 
 
     # ------------------------------------------------------------ 8. console restarts
@@ -3067,11 +3099,17 @@ class Tick:
                 k['written'] = 'no command'
                 self.changed = True
                 continue
+            if deniedskill.granted_forms(key, rules):
+                # R8247 (R8214 = A): the program has a grant (the brief's own `abx.py ab …`): what was refused is
+                # a form, which the brief already gives; a line would fire on every granted call of it too
+                k['written'] = 'granted form'
+                self.changed = True
+                continue
             todo.append((key, k, pat))
         if not todo:
             return
         try:
-            added = deniedskill.add(self.family_dir, [(pat, deniedskill.text_of(key, k, rules))
+            added = deniedskill.add(self.family_dir, [(pat, deniedskill.text_of(key, k))
                                                       for key, k, pat in todo])
         except Exception as e:
             self.log('denials_error', error=repr(e)[:200], keys=[key for key, _, _ in todo])
@@ -3086,15 +3124,18 @@ class Tick:
         self.log('denials_written', keys=[key for key, _, _ in todo], added=len(added), commit=sha, error=err)
 
     def grants(self):
-        """-> (allow rules, extra dirs, when the policy file last changed) from the policy's runtime options."""
+        """-> (allow rules, extra dirs, when the policy file last changed): the runtime's own allow rules (R8247:
+        the brief's `abx.py` form, which the policy does not list) and the policy's runtime options."""
         o = (self.pol.get('runtime') or {}).get('options') or {}
+        own = [r for r in (getattr(self.rt, 'allowed', None) or ()) if isinstance(r, str)]
         from .policy import global_policy_path
         t, p = 0, global_policy_path()   # R4805: the one policy file holds the grants
         try:
             t = os.path.getmtime(p) if p else 0
         except OSError:
             pass
-        return list(o.get('extra_allowed_tools') or ()), list(o.get('add_dirs') or ()), t
+        rules = own + [r for r in (o.get('extra_allowed_tools') or ()) if r not in own]
+        return rules, list(o.get('add_dirs') or ()), t
 
 
     # ------------------------------------------------------------ 10. merge queue (R373)
@@ -3162,6 +3203,48 @@ class Tick:
             infos, run=g, timeout=max(i.get('test_timeout') or 1800 for i in infos),
             planned=lambda rw: mergequeue.add_rewrites(f, rw)))      # on disk before the ff (R579)
         runner.start(self.family_dir, [r['id'] for r, _ in train], [i for _, i in train], fn)
+
+    def merge_landings(self):
+        """R8198: a card done on a worktree branch is "delivered, awaiting merge" (Board.mark_merge) until every
+        commit it recorded is on its base: under its own sha, the sha the merge train's rebase gave it (rewrites,
+        R373), or a twin a conflict fix made (R579; looked for only once the branch's instance shows a merge after
+        the done, or no instance holds that branch any more). A merge of that branch that failed after the done
+        marks it failed with the repair item. Each mark goes on the board, which posts its --after-merge step."""
+        if self.dry:
+            return
+        try:
+            items = self.board.fold()
+            cards = [it for it in items.values() if awaiting_merge(it)]
+            if not cards:
+                return
+            rw = mergequeue.load_rewrites(self.family_dir)
+            for it in cards:
+                m = it['merge']
+                recs = [r for r in self.reg.instances.values()
+                        if m.get('branch') and (r.get('worktree') or {}).get('branch') == m['branch']]
+                last = max((r.get('merge') or {} for r in recs), key=lambda x: x.get('t') or 0, default={})
+                since = (last.get('t') or 0) >= (it.get('closed_t') or 0)
+
+                def on_base(sha):
+                    cur = mergequeue.map_sha(sha, rw)
+                    return self.git(['-C', m['repo'], 'merge-base', '--is-ancestor', cur, m['base']])[0] == 0
+                left = [s for s in m.get('shas') or [] if not on_base(s)]
+                if left and ((since and last.get('status') == 'merged') or not recs):
+                    tw = mergequeue.twins(m['repo'], m['base'], [mergequeue.map_sha(s, rw) for s in left], run=self.git)
+                    left = [s for s in left if mergequeue.map_sha(s, rw) not in tw]
+                if not left:
+                    new = self.board.mark_merge(it['id'], 'merged')
+                    self.log('merge_landed', item=it['id'], branch=m.get('branch'), followup=new)
+                elif m.get('state') == 'failed' and (items.get(m.get('fix')) or {}).get('state') == 'cancelled':
+                    # R8746 B (game-family R1691/R1695): the repair was called off, so nothing will land this branch
+                    self.board.drop_merge(it['id'], f'合并失败后修复卡 {m["fix"]} 已被取消，这个分支不会再合',
+                                          'daemon', AUTO)
+                    self.log('merge_dropped', item=it['id'], branch=m.get('branch'), fix=m.get('fix'))
+                elif (since and last.get('status') in mergequeue.FAILED_STATES and m.get('state') == 'pending'):
+                    self.board.mark_merge(it['id'], 'failed', fix=last.get('item'))
+                    self.log('merge_landing_failed', item=it['id'], branch=m.get('branch'), fix=last.get('item'))
+        except Exception as e:          # never fail a tick over this
+            self.log('merge_landings_error', error=repr(e)[:200])
 
     def merge_round_open(self):
         """R837 (policy merge_cadence): -> True when a train may start now. One train per round at most: the next

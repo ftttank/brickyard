@@ -15,6 +15,8 @@ leave an instance record without a process, never a process without a record.
          "port", "supervisor_pid", "child_pid"   (resident runtimes: copied from the handle),
          "health_misses"                          (ticks a resident process didn't answer),
          "bg": {"t", "turns", "busy"}   (R7702: turns the agent ran by itself since our last turn ended),
+         "status": {"state" (working|background|waiting|idle|ended), "since", "t" (last activity), "detail",
+                    "bg", "waiting_on"}   (R8254: worked out only here, instance_status; readers only show it),
          "health_ok_t", "gone": {"last_ok_t", "claims", "idle"}   (R343: last heartbeat; set when found gone),
          "stop_by", "stop_requested_t", "failed_reason", "cleared_t", "cleared_by"   (R343: operator stop / clear),
          "context_pct", "tokens", "cost_usd" (cumulative), "last_error",
@@ -99,6 +101,40 @@ def others_running(others, now, stale_s=FAMILY_STALE_S):
         n += sum(1 for r in (d.get('instances') or {}).values() if isinstance(r, dict)
                  and r.get('state') not in TERMINAL and (r.get('turn') or {}).get('running'))
     return n
+
+
+BG_RECENT_S = 30 * 60   # R7702: its own last output this long ago and none in flight -> idle again
+STATUSES = ('working', 'background', 'waiting', 'idle', 'ended')
+
+
+def instance_status(rec, now, waiting_on=(), last_t=None):
+    """R8254: the one place an instance's status is worked out (the console and `daemon status` only show it):
+    -> {state, since, t, detail?, bg?, waiting_on?}, kept as the record's `status` by Tick.note_statuses.
+    state, first that fits: ended (stopping / stopped / failed: `detail` says which); working (starting,
+    rotating, or a turn of ours runs); background (R7702/R7737: no turn of ours, but it works through its own
+    background jobs: one in flight, or its own output under BG_RECENT_S ago); waiting (`waiting_on`: questions it
+    asked the user still open, items it parked with `ab wait`); else idle. t = its newest sign of life (`last_t`,
+    its own output), since = when this state began (kept from the previous status while the state holds)."""
+    st, turn, bg = rec.get('state'), rec.get('turn') or {}, rec.get('bg') or {}
+    out = {}
+    if st in ('stopping',) + TERMINAL:
+        out = {'state': 'ended', 'detail': st}
+    elif st in ('starting', 'rotating') or turn.get('running'):
+        out = {'state': 'working'} if st == 'active' else {'state': 'working', 'detail': st}
+    elif bg.get('t') and (bg.get('busy') or now - bg['t'] < BG_RECENT_S):
+        out = {'state': 'background'}
+    elif waiting_on:
+        out = {'state': 'waiting', 'waiting_on': list(waiting_on)}
+    else:
+        out = {'state': 'idle'}
+    if bg.get('t') and out['state'] != 'ended':
+        out['bg'] = {'t': bg['t'], 'turns': int(bg.get('turns') or 0), 'busy': bool(bg.get('busy'))}
+    ts = [t for t in (last_t, bg.get('t'), turn.get('started_t'), turn.get('ended_t'),
+                      rec.get('stopped_t') if out['state'] == 'ended' else None, rec.get('started_t')) if t]
+    out['t'] = max(ts) if ts else None
+    prev = rec.get('status') or {}
+    out['since'] = prev['since'] if prev.get('state') == out['state'] and prev.get('since') else now
+    return out
 
 
 def day_of(t):

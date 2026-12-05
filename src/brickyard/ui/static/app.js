@@ -107,41 +107,6 @@ function md(s) {
   flush();
   return out.join('');
 }
-// R1690: a whole markdown document (wiki.md): headings, lists, quotes, fenced code, rules, paragraphs (md()
-// above, so tables too) and http(s) links. Escaped first like md(); only tags made here are inserted.
-function mdLinks(html) {
-  return html.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
-    .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, '<span title="$2">$1</span>');
-}
-function mdDoc(s) {
-  const lines = String(s == null ? '' : s).replace(/\r\n?/g, '\n').split('\n'), out = [];
-  let para = [], list = null, code = null, quote = null;
-  const flushPara = () => { if (para.length) { out.push(`<div class="mdp">${mdLinks(md(para.join('\n')))}</div>`); para = []; } };
-  const flushList = () => { if (list) { out.push(`<${list.tag}>${list.items.map(i => `<li>${mdLinks(mdInline(i))}</li>`).join('')}</${list.tag}>`); list = null; } };
-  const flushQuote = () => { if (quote) { out.push(`<blockquote>${mdDoc(quote.join('\n'))}</blockquote>`); quote = null; } };
-  const flush = () => { flushPara(); flushList(); flushQuote(); };
-  for (const l of lines) {
-    let m;
-    if (code) { if (/^\s*```/.test(l)) { out.push(`<pre><code>${esc(code.join('\n'))}</code></pre>`); code = null; } else code.push(l); continue; }
-    if (/^\s*```/.test(l)) { flush(); code = []; continue; }
-    if ((m = /^\s*>\s?(.*)$/.exec(l))) { flushPara(); flushList(); (quote = quote || []).push(m[1]); continue; }
-    flushQuote();
-    if ((m = /^(#{1,6})\s+(.*?)\s*#*\s*$/.exec(l))) { flush(); out.push(`<h${m[1].length}>${mdLinks(mdInline(m[2]))}</h${m[1].length}>`); continue; }
-    if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(l)) { flush(); out.push('<hr>'); continue; }
-    if ((m = /^\s*([-*+]|\d+[.)])\s+(.*)$/.exec(l))) {
-      flushPara();
-      const tag = /\d/.test(m[1]) ? 'ol' : 'ul';
-      if (!list || list.tag !== tag) { flushList(); list = { tag, items: [] }; }
-      list.items.push(m[2]); continue;
-    }
-    if (list && /^\s+\S/.test(l)) { list.items[list.items.length - 1] += ' ' + l.trim(); continue; }
-    if (!l.trim()) { flush(); continue; }
-    flushList(); para.push(l);
-  }
-  if (code) out.push(`<pre><code>${esc(code.join('\n'))}</code></pre>`);
-  flush();
-  return out.join('');
-}
 // R1739: a result's 'knowledge: <entry>' / 'knowledge: none' line is the done/wait checker's receipt (R1025), not
 // news for the user: hide it when showing a result (the stored result keeps it). Same line shape as board.KNOWLEDGE_RE.
 const KN_LINE = /^[\s>*#\-]*(knowledge|知识)\s*[:：]\s*\S/i;
@@ -151,7 +116,8 @@ const KN_LINE = /^[\s>*#\-]*(knowledge|知识)\s*[:：]\s*\S/i;
 // answer, the records sit folded under it.
 // R7964 (the user): the `basis:` field (R7936, stored first in each block, may run over several lines up to the
 // next field label) is taken out of the records into its own fold, one paragraph per round -> [answer, records, basis].
-const REC_FIELD = /^(basis|sources|changes|recheck|knowledge)\s*:/;
+// R8584: `checklist:` (a Plan card's things to do, several lines) sits with the records until it gets a block of its own
+const REC_FIELD = /^(basis|checklist|sources|changes|recheck|knowledge)\s*:/;
 function resParts(s) {
   const rec = [], ans = [], basis = [];
   let inside = false, inBasis = false;
@@ -177,9 +143,56 @@ function resRec(rec) {
 function resBasis(basis) {
   return basis ? `<details class="resbasis"><summary>basis</summary><div class="note">${md(basis)}</div></details>` : '';
 }
+// R8588 (the user, R8573 item 4): a Plan card's `checklist:` field (R8584: one item per line
+// `<id> | what | where | why | when done [| after <ids>]`, a `dropped:` line, or `none (<why>)`) leaves the details
+// and is shown as a table of its own, each item beside the card it comes from (the `R<card>` of `R<card>-<n>`).
+// R8707 (the user, R8701): the block starts folded like basis/details; a user-opened one stays open across polls
+// (MORPH never removes a details' `open`).
+// resList -> [the result without its checklist fields, the latest round's checklist]: the latest one is the whole
+// list (earlier items are copied into it), so earlier rounds' lists are not shown again.
+const LIST_FIELD = /^checklist\s*:/;
+function resList(s) {
+  const out = [];
+  let inside = false, cur = null, last = '';
+  for (const l of String(s == null ? '' : s).replace(/\r\n?/g, '\n').split('\n')) {
+    if (/^\[details\]\s*$/.test(l)) inside = true;
+    else if (/^\[\/details\]\s*$/.test(l)) inside = false;
+    if (inside && LIST_FIELD.test(l)) { cur = [l.replace(LIST_FIELD, '').trim()]; continue; }
+    if (cur && (!inside || REC_FIELD.test(l))) { last = cur.join('\n').trim(); cur = null; }
+    if (cur) { cur.push(l); continue; }
+    out.push(l);
+  }
+  if (cur) last = cur.join('\n').trim();
+  return [out.join('\n'), last];
+}
+function resChecklist(list, self) {
+  if (!list) return '';
+  const cell = x => x.replace(/\|/g, '\\|');
+  const rows = [], other = [];
+  let dropped = '';
+  for (const ln of list.split('\n')) {
+    const s = ln.replace(/^\s*(?:[-*]\s+|\d+[.)、]\s*)?/, '').trim();
+    if (!s) continue;
+    const d = /^(?:dropped|\u53bb\u6389\u4e86)\s*[:\uff1a]\s*(.*)$/i.exec(s);   // board_text._DROPPED, escaped (R435)
+    if (d) { dropped = d[1].trim(); continue; }
+    const p = s.split('|').map(x => x.trim());
+    if (p.length >= 5 && /^R\d+-\d+$/.test(p[0])) {
+      const after = p.length > 5 ? (p[5].match(/R\d+-\d+/g) || []).map(x => '`' + x + '`').join(', ') : '';
+      rows.push('| `' + p[0] + '` | ' + p[0].replace(/-\d+$/, '') + ' | ' + p.slice(1, 5).map(cell).join(' | ')
+                + ' | ' + after + ' |');
+    } else other.push(s);
+  }
+  const body = (rows.length ? '| item | from | what | where | why | done when | after |\n|---|---|---|---|---|---|---|\n'
+                + rows.join('\n') : '')
+    + (other.length ? (rows.length ? '\n\n' : '') + other.join('\n') : '')
+    + (dropped ? '\n\ndropped: ' + dropped : '');
+  return `<details class="reschecklist"><summary>checklist${rows.length ? ` (${rows.length})` : ''}</summary>`
+    + `<div class="note">${refTitles(md(body.trim()), self)}</div></details>`;
+}
 function resMd(s, self) {
-  const [ans, rec, basis] = resParts(s);
-  return refTitles(md(ans), self) + resBasis(basis) + resRec(rec);
+  const [text, list] = resList(s);
+  const [ans, rec, basis] = resParts(text);
+  return refTitles(md(ans), self) + resBasis(basis) + resChecklist(list, self) + resRec(rec);
 }
 // R6927 (the user, R6957 A): a result with a one-line conclusion (`ab done --conclusion`, which heads the stored
 // text) shows that line; the rest opens on a click. No conclusion (older results, your own answers): whole.
@@ -188,8 +201,9 @@ function resShort(s, self, concl) {
   if (!concl) return resMd(s, self);
   let rest = String(s == null ? '' : s).replace(/\r\n?/g, '\n').trim();
   if (rest.startsWith(concl)) rest = rest.slice(concl.length).trim();
-  const [ans, rec, basis] = resParts(rest);
-  return refTitles(md(concl), self) + resBasis(basis)
+  const [text, list] = resList(rest);
+  const [ans, rec, basis] = resParts(text);
+  return refTitles(md(concl), self) + resBasis(basis) + resChecklist(list, self)
     + (ans ?`<details class="resrest"><summary>more</summary>${refTitles(md(ans), self)}</details>` : '')
     + resRec(rec);
 }
@@ -199,6 +213,12 @@ function ageText(t) {
   if (s < 3600) return Math.floor(s / 60) + 'm';
   if (s < 86400) { const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60); return h + 'h' + (m && h < 10 ? String(m).padStart(2, '0') + 'm' : ''); }
   return Math.floor(s / 86400) + 'd';
+}
+// R8649: a card a member sent (R8369: the server puts member=<name> in its trigger record) says who: " · by alice".
+// Takes a task (trigger.member) or a /api/card row (member); a card without it gets '' and looks as before.
+function byMember(c) {
+  const m = c && (c.member || (c.trigger && c.trigger.member));
+  return m ? ` · <span class="by" title="sent by member ${esc(m)}">by ${esc(m)}</span>` : '';
 }
 // R1236: the numbers that move with the clock have their own logic. /api/state carries timestamps only (no
 // "seconds since / until now"), so it stays the same, and a 304, while nothing really changed. Each such
@@ -242,8 +262,16 @@ const FAMILY = new URLSearchParams(location.search).get('family') || '';
 function famPath(path) {
   return FAMILY ? path + (path.includes('?') ? '&' : '?') + 'family=' + encodeURIComponent(FAMILY) : path;
 }
+// R8369: a member opens the owner's console through the tunnel with a link ending in #token=<member token>; the
+// token is kept in this browser (this origin only) and sent on every API call. The owner at loopback has none.
+const TOKEN = (() => {
+  const m = /[#&]token=([^&]+)/.exec(location.hash);
+  if (m) { store('token', decodeURIComponent(m[1])); history.replaceState(null, '', location.pathname + location.search); }
+  return store('token') || '';
+})();
+function authed(h) { return TOKEN ? Object.assign({ Authorization: 'Bearer ' + TOKEN }, h || {}) : (h || {}); }
 async function api(path, body) {
-  const opt = body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-AB-UI': '1' }, body: JSON.stringify(body) };
+  const opt = body === undefined ? { headers: authed() } : { method: 'POST', headers: authed({ 'Content-Type': 'application/json', 'X-AB-UI': '1' }), body: JSON.stringify(body) };
   S.inflight = (S.inflight || 0) + 1;   // R1816: no self-reload while an action is on its way
   let r;
   try { r = await fetch(famPath(path), opt); } finally { S.inflight--; }
@@ -350,7 +378,7 @@ function composingIn(el) { return !!(composing && el && el.contains(document.act
 // (ui/server.py state_reply); then nothing is redrawn (the clock numbers move by tick(), R1236). A forced
 // refresh (after the user's own action) sends no etag, so the server rebuilds.
 async function fetchState(force) {
-  const r = await fetch(famPath('/api/state'), !force && S.etag ? { headers: { 'If-None-Match': S.etag } } : {});
+  const r = await fetch(famPath('/api/state'), { headers: authed(!force && S.etag ? { 'If-None-Match': S.etag } : {}) });
   if (r.status === 304) return null;
   let data = null;
   try { data = await r.json(); } catch (e) { data = { error: 'bad response (' + r.status + ')' }; }
@@ -367,6 +395,7 @@ async function refresh(force) {
     else {
       S.state = st; S.now = st.now; S.nowAt = Date.now();
       liveState(st);
+      if (!TOKEN) coopDot(st);   // R8635-2
       render(force);
       tick();   // what render() left alone (an unchanged column, the attach log) gets the new clock too
     }
@@ -452,7 +481,51 @@ const FAM_ICONS = {
   add: '<svg class="pi" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><rect x="7" y="2.5" width="2" height="11" rx="1"/><rect x="2.5" y="7" width="11" height="2" rx="1"/></svg>',
   rename: '<svg class="pi" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M11.3 1.9a1.3 1.3 0 0 1 1.8 0l1 1a1.3 1.3 0 0 1 0 1.8L5.6 13.2 2 14l.8-3.6zM3.9 11l-.4 1.5 1.5-.4z"/></svg>',
   remove: '<svg class="pi" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M6 1.5h4l.5 1H14v1.5H2V2.5h3.5zM3 5h10l-.8 9.1a1 1 0 0 1-1 .9H4.8a1 1 0 0 1-1-.9zm3 2v6h1.2V7zm2.8 0v6H10V7z"/></svg>',
+  // R8635-3: join a board someone else hosts (an arrow into a door)
+  join: '<svg class="pi" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8.5 2H13a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H8.5v-1.5h4v-9h-4z"/><path d="M6.2 4.2 10 8l-3.8 3.8-1.1-1.1 1.9-1.9H1.5V7.2h5.5L5.1 5.3z"/></svg>',
 };
+// R8635-3: the applicant's side of Cooperate. st.joining (members.joining_status) = this family's request to join a
+// board hosted elsewhere: none | pending (the page asks the host every JOIN_POLL_MS) | joined (an "Open shared
+// board" button: the link carries the member token) | rejected | unknown | lost (a chip with the reason).
+const JOIN_POLL_MS = 15000;
+const JOIN_CHIP = { pending: ['Join: waiting for approval', 'waiting'], rejected: ['Join refused', 'error'],
+  unknown: ['Join request gone', 'error'], lost: ['Join token lost', 'error'] };
+function joinChip(j) {
+  if (!j || j.state === 'none') return '';
+  if (j.state === 'joined') return `<button class="fam-btn" id="join-open" title="Open ${esc(j.url || '')}${j.family ? ' (' + esc(j.family) + ')' : ''} as ${esc(j.name || '')}">Open shared board</button>`;
+  const [word, cls] = JOIN_CHIP[j.state] || [j.state, 'idle'];
+  const tip = `${j.name || ''} → ${j.url || ''}${j.error ? '\n' + j.error : ''}\nClick to ${j.state === 'pending' ? 'cancel the request' : 'dismiss'}`;
+  return `<button class="badge b-${cls} join-chip" id="join-chip" title="${esc(tip)}">${esc(word)}</button>`;
+}
+async function joinPost(body) {
+  try { return await api('/api/joining', body); } catch (e) { toast(e.message, true); return null; }
+}
+async function joinPoll(st) {
+  const j = st.joining;
+  if (!j || j.state !== 'pending' || S.joinBusy || Date.now() - (S.joinAt || 0) < JOIN_POLL_MS) return;
+  S.joinBusy = true; S.joinAt = Date.now();
+  try {
+    const r = await api('/api/joining', { op: 'check' });
+    const s = r && r.joining && r.joining.state;
+    if (s && s !== 'pending') {
+      toast(s === 'joined' ? `Approved: you are a member as ${r.joining.name}. Use "Open shared board".` : (r.joining.error || 'Join: ' + s), s !== 'joined');
+      refresh(true);
+    }
+  } catch (e) { /* the host may be offline: the chip's tooltip shows the error after the next check */ }
+  finally { S.joinBusy = false; }
+}
+async function joinClick(st) {
+  const j = st.joining || { state: 'none' };
+  if (j.state === 'pending') {
+    if (confirm(`Cancel the request to join ${j.url} as ${j.name}?`)) { await joinPost({ op: 'forget' }); refresh(true); }
+    return;
+  }
+  if (j.state === 'joined') {
+    if (confirm(`This family is a member of ${j.url} as ${j.name}.\nLeave it here? (The host keeps you listed until its owner revokes you.)`)) { await joinPost({ op: 'forget' }); refresh(true); }
+    return;
+  }
+  $('#join-code').value = ''; $('#join-name').value = j.name || ''; $('#join-dlg').showModal(); $('#join-code').focus();
+}
 function famRow(f) {
   const pw = f.power || 'unknown';
   const ny = f.needs_you == null ? '<span class="fam-ny muted" title="Counting…">…</span>'
@@ -467,7 +540,7 @@ function famMenusClose(except) {
 function renderFamilies(st) {
   const fams = st.families || [];
   const el = $('#family');
-  const sig = JSON.stringify([st.family, fams.map(f => [f.name, f.home, f.current, f.needs_you, f.power])]);
+  const sig = JSON.stringify([st.family, fams.map(f => [f.name, f.home, f.current, f.needs_you, f.power]), st.joining, !!st.member]);
   if (el.dataset.sig === sig) return;
   el.dataset.sig = sig;
   if (!fams.length) { el.textContent = st.family; return; }
@@ -484,7 +557,9 @@ function renderFamilies(st) {
     `<span id="family-manage" class="fam-ops">` +
     `<button class="power-btn fam-op" data-famop="add" aria-label="New family" title="New family…">${FAM_ICONS.add}</button>` +
     `<button class="power-btn fam-op" data-famop="rename"${lock || ` title="Rename ${esc(cur.name)}…"`} aria-label="Rename ${esc(cur.name)}">${FAM_ICONS.rename}</button>` +
-    `<button class="power-btn fam-op" data-famop="remove"${lock || ` title="Delete ${esc(cur.name)}…"`} aria-label="Delete ${esc(cur.name)}">${FAM_ICONS.remove}</button></span>`;
+    `<button class="power-btn fam-op" data-famop="remove"${lock || ` title="Delete ${esc(cur.name)}…"`} aria-label="Delete ${esc(cur.name)}">${FAM_ICONS.remove}</button>` +
+    (st.member ? '' : `<button class="power-btn fam-op" id="join-btn" aria-label="Join a shared board" title="Join a board someone else hosts (code from its owner)…">${FAM_ICONS.join}</button>`) +
+    `</span>` + (st.member ? '' : joinChip(st.joining));
   $('#family-pick').addEventListener('click', e => {
     e.stopPropagation(); const m = $('#family-menu'); famMenusClose(m); m.hidden = !m.hidden;
   });
@@ -494,6 +569,16 @@ function renderFamilies(st) {
   el.querySelectorAll('[data-famop]').forEach(b => b.addEventListener('click', () => {
     famMenusClose(); familyAction(b.dataset.famop, cur);
   }));
+  const jb = $('#join-btn'); if (jb) jb.addEventListener('click', () => { famMenusClose(); joinClick(S.state); });
+  const jc = $('#join-chip'); if (jc) jc.addEventListener('click', async () => {
+    const j = S.state.joining || {};
+    if (j.state === 'pending') return joinClick(S.state);
+    if (confirm(`${j.error || 'Join: ' + j.state}\nDismiss it?`)) { await joinPost({ op: 'forget' }); refresh(true); }
+  });
+  const jo = $('#join-open'); if (jo) jo.addEventListener('click', async () => {
+    const r = await joinPost({ op: 'open' });
+    if (r && r.link) window.open(r.link, '_blank', 'noopener');
+  });
 }
 document.addEventListener('click', e => { if (!e.target.closest || !e.target.closest('#family')) famMenusClose(); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape') famMenusClose(); });
@@ -551,6 +636,7 @@ function render(force) {
   const st = S.state;
   document.title = `${st.family} · brickyard`;
   renderFamilies(st);
+  if (!st.member) joinPoll(st);   // R8635-3: a waiting join request is asked about every JOIN_POLL_MS
   header(st);
   const parts = {
     tasks: () => renderTasks(st), waiting: () => renderWaiting(st), sessions: () => renderSessions(st),
@@ -676,8 +762,10 @@ async function loadMore(b) {
 // in full (thread, quote box) on each poll made the column lag once Done was ticked
 const FOLDED_BUCKETS = ['done'];   // R2064: read cancelled cards fold into Done too
 // R2537: a sub-item's completion status -> badge label + css class (b-<class>)
-const SUB_LBL = { done: 'done', cancelled: 'cancelled', working: 'working', queued: 'queued', waiting: 'waiting', needs_you: 'needs you' };
-const SUB_CLS = { done: 'done', cancelled: 'cancelled', working: 'running', queued: 'open', waiting: 'waiting', needs_you: 'question' };
+const SUB_LBL = { done: 'done', cancelled: 'cancelled', working: 'working', queued: 'queued', waiting: 'waiting', needs_you: 'needs you',
+  awaiting_merge: 'awaiting merge', merge_failed: 'merge failed' };   // R8198
+const SUB_CLS = { done: 'done', cancelled: 'cancelled', working: 'running', queued: 'open', waiting: 'waiting', needs_you: 'question',
+  awaiting_merge: 'waiting', merge_failed: 'error' };
 function subBadge(status) { return badge(SUB_LBL[status] || status, SUB_CLS[status]); }
 function taskCard(t) {
   // you answered a question on it and the asker has not acted on the answer yet: still open from your side (R202)
@@ -686,12 +774,15 @@ function taskCard(t) {
   const state = t.unrouted ? 'unrouted' : (fu.length && (t.state === 'done' || t.state === 'cancelled')) ? 'open' : subLive ? 'working' : t.waiting ? 'waiting' : t.stage === 'queued' ? 'queued' : t.state;
   // R2086: in the merged In progress bucket this badge is what tells queued / working / waiting apart
   // R2323: a card waiting only on acceptance data (count: gate) is delivered, not stuck
+  // R8198: done on a branch the merge queue has not landed yet: delivered, not live
   const stateBadge = state === 'queued' ? badge('queued', 'open')
+    : (state === 'done' && t.merge === 'pending') ? badge('delivered · awaiting merge', 'waiting')
+    : (state === 'done' && t.merge === 'failed') ? badge('delivered · merge failed', 'error')
     : (state === 'waiting' && t.waiting.verifying) ? badge('delivered · verifying', 'done') : badge(state);
   // R5379/R5407: every card has the toggle and starts folded in every column; S.openCards = the ones you unfolded
   const opened = S.openCards.has(t.id);
   const tog = `<button class="small ghost" data-expand="${esc(t.id)}">${opened ? 'Collapse' : 'Expand'}</button>`;
-  const head = `<div class="head"><span class="title">${esc(t.title)}</span>${modifyBadge(t)}${stateBadge}${t.unread ? badge('unread', 'question') : ''}<span class="id">${esc(t.id)}${!opened ? ' · ' + age(t.t) + ' ago' : ''}</span>${tog}</div>`;
+  const head = `<div class="head"><span class="title">${esc(t.title)}</span>${modifyBadge(t)}${stateBadge}${t.unread ? badge('unread', 'question') : ''}<span class="id">${esc(t.id)}${byMember(t)}${!opened ? ' · ' + age(t.t) + ' ago' : ''}</span>${tog}</div>`;
   if (!opened) return `<div class="card task folded" id="task-${esc(t.id)}">${head}</div>`;
   const out = [`<div class="card task${t.unread ? ' unread' : ''}" id="task-${esc(t.id)}">`, head];
   const routeTxt = t.unrouted ? `<b>unrouted</b>: ${ticks(t.route.reason)}` :
@@ -720,7 +811,8 @@ function taskCard(t) {
     const c = t.claim;
     out.push(`<div class="meta">${badge('working', 'running')} <b>${esc(c.instance_name || c.instance)}</b>` +
       // R7702: 'idle' here read as "waiting for you" while it worked through its own background jobs
-      `${c.bg && c.bg.live && c.status_state === 'idle' ? ' · ' + bgLine(c.bg) : c.status_state ? ' · ' + esc(c.status_state) : ''}${c.context_pct != null ? ' · ctx ' + pct(c.context_pct) : ''}` +
+      // R8254: the daemon's status of the instance (c.activity); the instance's own status file state otherwise
+      `${c.activity ? ' · ' + (c.activity.state === 'background' ? bgLine(c.activity) : esc(c.activity.state)) : c.status_state ? ' · ' + esc(c.status_state) : ''}${c.context_pct != null ? ' · ctx ' + pct(c.context_pct) : ''}` +
       ` · since ${age(c.since)} · lease ${tk('left', c.lease_until)}${c.status_note ? ' · “' + esc(c.status_note) + '”' : ''}</div>`);
     if (c.eta) out.push(`<div class="meta">${etaLine(c.eta)}</div>`);
   }
@@ -746,6 +838,15 @@ function taskCard(t) {
   const shown = (t.thread || []).some(x => x.kind === 'done' || x.kind === 'wait');
   if (t.state === 'done' && !shown) out.push(`<div class="result">${resMd(t.result || '(done, no result text)', t.id)}</div>`);
   if (t.state === 'cancelled') out.push(`<div class="result cancelled">cancelled${t.result ? ': ' + esc(t.result) : ''}</div>`);
+  const mi = t.merge_info;   // R8198: where the delivered branch stands, and the step the board runs after it lands
+  if (mi && t.state === 'done') {
+    const where = mi.state === 'failed' ? `merge failed${mi.fix ? `, repair in ${esc(mi.fix)}` : ''}`
+      : mi.state === 'merged' ? 'merged into the base'
+      : mi.state === 'dropped' ? `not merged (dropped${mi.superseded_by ? `, superseded by ${esc(mi.superseded_by)}` : ''}): ${esc(mi.reason || '')}`   // R8746
+      : 'delivered, waiting for the merge queue to land it';
+    const step = mi.after_merge ? ` · after the merge: ${esc(mi.after_merge)}${mi.followup ? ` (posted as ${esc(mi.followup)})` : ''}` : '';
+    out.push(`<div class="meta">branch <code>${esc(mi.branch || '?')}</code>: ${where}${step}</div>`);
+  }
   if (t.commits && t.commits.length) {   // R2917: bookkeeping, at the bottom
     // R2953: one row per commit in the card's own font (was a bare <pre>: the browser's default monospace at another
     // size). A line is gittrack.describe's "<repo>  <sha10>  <subject>": only the sha is code, the repo goes last.
@@ -866,8 +967,8 @@ function queueLine(q) {
 const REWIND_STATE = { queued: 'undo queued for the merge queue', merging: 'undo being merged', merged: 'undone (merged)',
   conflict: 'undo refused: conflict', tests_failed: 'undo refused: tests failed', merge_failed: 'undo not merged', failed: 'undo not possible' };
 function followUp(t) {
-  const k = `fu-${t.id}`, id = esc(t.id), mo = modelOptions(store('model') || '');
-  const eo = effortOptions(mo.sel, store('effort') || '');   // R4221
+  const k = `fu-${t.id}`, id = esc(t.id), mo = modelOptions('');   // R8141: Default; a pick lives in the select (data-k)
+  const eo = effortOptions('', '');   // R4221
   const busy = t.rewind === 'queued' || t.rewind === 'merging';
   const rw = t.state === 'done' && !busy && t.rewind !== 'merged'
     ? `<button class="small" data-rewind="${esc(t.id)}" title="Revert this task's own commits (and its sub-items') through the merge queue. No agent, no redo. A conflict only warns you, listing the lines.">Rewind</button>` : '';
@@ -879,10 +980,11 @@ function followUp(t) {
     `<div class="imgchips" data-qi="${id}" hidden></div>` +
     `<input type="file" class="imgfile" data-qi="${id}" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden>` +
     `<div class="row"><button class="ghost small addimg" type="button" data-qadd="${id}" title="Attach images (or paste / drop them here)">📎 Image</button>` +
-    // R3576: the Quote's own switch (quoteModify, Default unless set), never the quoted task's value
-    modifySelect(`data-qmod="${id}"`, quoteModify[t.id]) +
-    `<select class="model" data-k="${esc(k)}-model" aria-label="Model" title="Model for the new task"${mo.ms.length ? '' : ' hidden'}>${mo.html}</select>` +
-    `<select class="effort" data-k="${esc(k)}-effort" aria-label="Effort" title="Reasoning effort for the new task"${eo.ls.length ? '' : ' hidden'}>${eo.html}</select>` +
+    // R3576: the Quote's own switch (quoteModify), never the quoted task's authorization; R8385: Plan when the
+    // quoted task is a Plan, else Default
+    modifySelect(`data-qmod="${id}"`, quoteModeOf(t)) +
+    `<select class="model small" data-k="${esc(k)}-model" aria-label="Model" title="Model for the new task"${mo.ms.length ? '' : ' hidden'}>${mo.html}</select>` +
+    `<select class="effort small" data-k="${esc(k)}-effort" aria-label="Effort" title="Reasoning effort for the new task"${eo.ls.length ? '' : ' hidden'}>${eo.html}</select>` +
     `<span class="grow"></span><button class="small primary" data-quote="${id}" data-src="${esc(k)}" data-enter-btn="1" title="Send this as a new task that quotes the result">Quote</button></div></details>` +
     (t.unread || rw ? `<div class="row"><span class="grow"></span>${rw}${t.unread ? `<button class="small ok" data-read="${esc(t.id)}">Mark read</button>` : ''}</div>` : '');
 }
@@ -901,8 +1003,8 @@ function questionBox(q, scope) {
       // R2904: an option OR your own words, not both
       `<textarea rows="2" data-k="ans-${esc(k)}" data-enter="1" placeholder="${q.options && q.options.length ? 'Or none of these: write your own answer, doubt or question' : 'Your answer'}… (Enter sends, Shift+Enter new line)"></textarea>` +
       // R7096 A: Allow changes (off by default) goes with the pick or the typed answer and is the only authorization.
-      // R7652: none on a question asked for a Discuss only card (the user set it so that it changes nothing)
-      `<div class="row">` + (q.discuss ? `<span class="small muted" title="The task that asked is Discuss only: an answer authorizes nothing. To have it changed, Quote the finished task with Allow changes.">Discuss only</span>` : `<label class="small modify" title="Ticked: this answer (an option or your words) also allows the task that asked to change what the family maintains (code, scripts, runbooks). Off: it only answers."><input type="checkbox" class="modify" data-amod="${esc(q.id)}"${answerModify[q.id] ? ' checked' : ''}> Allow changes</label>`) +
+      // R7652: none on a question asked for a Plan card (R8385: was "Discuss only"; the user set it so that it changes nothing)
+      `<div class="row">` + (q.discuss ? `<span class="small muted" title="The task that asked is a Plan: an answer authorizes nothing. To have the plan made, Quote the finished task with Allow changes.">Plan</span>` : `<label class="small modify" title="Ticked: this answer (an option or your words) also allows the task that asked to change what the family maintains (code, scripts, runbooks). Off: it only answers."><input type="checkbox" class="modify" data-amod="${esc(q.id)}"${answerModify[q.id] ? ' checked' : ''}> Allow changes</label>`) +
       `<span class="grow"></span><button class="primary small" data-answer="${esc(q.id)}" data-src="ans-${esc(k)}" data-enter-btn="1">Answer</button></div>`
       : qAnswer(q) + qReplies(q)) + `</div>`;
 }
@@ -932,42 +1034,52 @@ function qReplies(q) {
 // R3556/R3576: may the task change what its family maintains (board.may_modify). true / false = the switch it was
 // posted with (or a later option pick on its question, R3663); null = not stated (no badge).
 function modifyBadge(t) {
-  if (t.discuss) return badge('discuss only', 'nomodify');   // R7652
+  if (t.discuss) return badge('plan', 'nomodify');   // R7652; R8385: "Discuss only" is named Plan
   if (t.modify === true) return badge('changes allowed', 'modify');
   if (t.modify === false) return badge('no changes', 'nomodify');
   return '';
 }
 // R7652 (the user, R7629): the New task / Quote switch has three settings: Default ('': no changes; the worker may
-// ask for permission), Discuss only ('discuss': talk it over, change nothing, ask for no permission) and Allow
-// changes ('allow': may change the code repos). The API gets false / "discuss" / true (actions._modify).
-const MODIFY_TITLE = 'Default: no changes; the task may ask you for permission. Discuss only: it only talks it over with you and changes nothing, asks for no permission. Allow changes: it may change the code repos.';
+// ask for permission), Plan ('discuss': talk it over into a numbered plan, change nothing, ask for no permission;
+// R8385: was named "Discuss only", the value stays 'discuss') and Allow changes ('allow': may change the code
+// repos). The API gets false / "discuss" / true (actions._modify).
+const MODIFY_TITLE = 'Default: no changes; the task may ask you for permission. Plan: it talks it over with you and writes a numbered plan, changes nothing, asks for no permission; Quote it with Allow changes to have the plan made, item by item. Allow changes: it may change the code repos.';
 function modifySelect(attr, cur) {
   const o = (v, l) => `<option value="${v}"${(cur || '') === v ? ' selected' : ''}>${l}</option>`;
-  return `<select class="modify small" ${attr} aria-label="Changes" title="${MODIFY_TITLE}">${o('', 'Default')}${o('discuss', 'Discuss only')}${o('allow', 'Allow changes')}</select>`;
+  return `<select class="modify small" ${attr} aria-label="Changes" title="${MODIFY_TITLE}">${o('', 'Default')}${o('discuss', 'Plan')}${o('allow', 'Allow changes')}</select>`;
+}
+// R8385 (the user, R8347): a Quote of a Plan card starts on Plan, so each round of planning needs no pick; going
+// on to make it stays the user's own pick (Allow changes is never the default, R3576).
+function quoteModeOf(t) {
+  if (!(t.id in quoteModify)) quoteModify[t.id] = t.discuss ? 'discuss' : '';
+  return quoteModify[t.id];
 }
 function modifyValue(v) { return v === 'allow' ? true : v === 'discuss' ? 'discuss' : false; }
 const quoteModify = {};   // quoted task id -> the Quote box's switch ('' / 'discuss' / 'allow'; JS, not the DOM: the card re-renders)
 const answerModify = {};  // R7096 A: question id -> its answer box's Allow changes switch (off unless ticked)
 // R883: the worker model is picked per task, under the New task / Quote box (the adapter's list, from the
-// state's daemon view); the last pick is the preselected one (this browser). '' = the default.
+// state's daemon view). R8141: the three selects of a box (Changes, Model, Effort) look alike: class `small`, a
+// first option '' named "Default…", and every new box (and a Quote box after its send) starts on it, no
+// remembered pick.
 function modelOptions(sel) {
   const d = (S.state && S.state.sessions && S.state.sessions.daemon) || {}, ms = d.models || [];
-  return { ms, sel: ms.includes(sel) ? sel : '', html: `<option value="">${d.model ? 'default: ' + esc(d.model) : 'CLI default'}</option>` +
+  return { ms, sel: ms.includes(sel) ? sel : '', html: `<option value="">Default (${d.model ? esc(d.model) : 'CLI'})</option>` +
     ms.map(m => `<option value="${esc(m)}"${m === sel ? ' selected' : ''}>${esc(m)}</option>`).join('') };
 }
 // R4221: the effort select next to it lists only the levels the picked model takes (state `efforts`:
-// {'*': any model, <model>: its own}); a remembered pick that model lacks shows the default (medium) instead.
-// No levels (an adapter without effort): the select hides.
+// {'*': any model, <model>: its own}); a pick that model lacks shows Default ('' = actions._task_effort's None,
+// the adapter's default_effort). No levels (an adapter without effort): the select hides.
 function effortOptions(model, sel) {
   const d = (S.state && S.state.sessions && S.state.sessions.daemon) || {}, t = d.efforts || {};
   const ls = (model && t[model]) || t['*'] || [], dflt = ls.includes(d.effort_default) ? d.effort_default : ls[0];
-  const pick = ls.includes(sel) ? sel : dflt;
-  return { ls, html: ls.map(e => `<option value="${esc(e)}"${e === pick ? ' selected' : ''}>${esc(e)}${e === d.effort_default ? ' (default)' : ''}</option>`).join('') };
+  const pick = ls.includes(sel) ? sel : '';
+  return { ls, html: `<option value="">Default${dflt ? ` (${esc(dflt)})` : ''}</option>` +
+    ls.map(e => `<option value="${esc(e)}"${e === pick ? ' selected' : ''}>${esc(e)}</option>`).join('') };
 }
 // R4221: changing the model refills the effort select beside it (New task and Quote boxes alike)
 function refillEffort(mdl) {
   const ef = mdl.parentElement && mdl.parentElement.querySelector('select.effort'); if (!ef) return;
-  const eo = effortOptions(mdl.value, ef.value || store('effort') || '');
+  const eo = effortOptions(mdl.value, ef.value);
   ef.innerHTML = eo.html; ef.hidden = !eo.ls.length;
 }
 // composers: several open at once, drafts kept in this browser only
@@ -984,12 +1096,12 @@ function addComposer(c) {
   mod.addEventListener('change', persist);
   tpl._born = c.born || Date.now();   // R2717: composer_age_ms in the trigger record
   ta.addEventListener('keydown', e => { if (isSubmitKey(e)) { e.preventDefault(); submitComposer(tpl, e); } });
-  const mdl = $('select.model', tpl), mo = modelOptions(c.model != null ? c.model : store('model') || '');   // R883
+  const mdl = $('select.model', tpl), mo = modelOptions(c.model || '');   // R883; R8141: the draft's pick, else Default
   mdl.innerHTML = mo.html; mdl.hidden = !mo.ms.length;
-  mdl.addEventListener('change', () => { store('model', mdl.value); const l = composers(); const x = l.find(y => y.key === c.key); if (x) { x.model = mdl.value; saveComposers(l); } });
-  const eff = $('select.effort', tpl), eo = effortOptions(mdl.value, c.effort != null ? c.effort : store('effort') || '');   // R4221
+  mdl.addEventListener('change', () => { const l = composers(); const x = l.find(y => y.key === c.key); if (x) { x.model = mdl.value; saveComposers(l); } });
+  const eff = $('select.effort', tpl), eo = effortOptions(mdl.value, c.effort || '');   // R4221
   eff.innerHTML = eo.html; eff.hidden = !eo.ls.length;
-  eff.addEventListener('change', () => { store('effort', eff.value); const l = composers(); const x = l.find(y => y.key === c.key); if (x) { x.effort = eff.value; saveComposers(l); } });
+  eff.addEventListener('change', () => { const l = composers(); const x = l.find(y => y.key === c.key); if (x) { x.effort = eff.value; saveComposers(l); } });
   $('.submit', tpl).addEventListener('click', e => submitComposer(tpl, e));
   $('.close', tpl).addEventListener('click', () => removeComposer(c.key));
   wireImages(tpl, ta);   // R2820: attach images (📎 button / paste / drag-drop) kept in-memory on the element
@@ -1334,12 +1446,18 @@ function wlCard(w, st, oneWl, fam, claimInfo) {
   out.push('</div>');
   return out.join('');
 }
-// R7702: an instance working by itself between the daemon's turns (views_tasks.background)
-function bgLine(bg) {
-  const n = bg.turns ? ` · ${bg.turns} turn${bg.turns > 1 ? 's' : ''} of its own so far` : '';
+// R7702: an instance working by itself between the daemon's turns; R8254: `a` is the daemon's status of it
+// (registry.instance_status: state, bg); this only words it
+function bgLine(a) {
+  const bg = a.bg, n = bg.turns ? ` · ${bg.turns} turn${bg.turns > 1 ? 's' : ''} of its own so far` : '';
   return bg.busy ? `working on its background jobs now${n}`
-    : bg.live ? `waiting on its own background jobs · last woke itself ${age(bg.t)} ago${n}`
+    : a.state === 'background' ? `waiting on its own background jobs · last woke itself ${age(bg.t)} ago${n}`
       : `last woke itself ${age(bg.t)} ago, nothing since${n}`;
+}
+// R8254: badge colour of a status the daemon worked out (working / background / waiting / idle / ended)
+function actBadge(a) {
+  const text = a.detail ? `${a.state} · ${a.detail}` : a.state;
+  return badge(text, a.detail === 'failed' ? 'failed' : { working: 'running', background: 'running', ended: 'stopped' }[a.state] || a.state);
 }
 function instBlock(i, claimInfo) {
   claimInfo = claimInfo || {};
@@ -1347,14 +1465,15 @@ function instBlock(i, claimInfo) {
   // info (parked by ab wait: listed in Monitors) stays a bare id in the kv line
   const claims = i.claims || [], bare = claims.filter(c => !claimInfo[c]), rich = claims.filter(c => claimInfo[c]);
   const turn = i.turn || {};
-  const asking = i.asking || [];   // R561: an idle instance with a question out is waiting on the user, not idle
-  const askOpen = asking.filter(a => !a.answered_t);
-  // R7702: no turn of the daemon's runs, but it works through its own background jobs (they wake it): not idle
-  const bg = i.bg || null;
-  const st8 = i.source === 'daemon' ? (turn.running ? 'running' : i.state === 'active' ? (askOpen.length ? 'waiting' : bg && bg.live ? 'background' : 'idle') : i.state) : (i.stale ? 'stale' : i.state);
+  const asking = i.asking || [];   // R561: its questions to the user (open ones make the daemon say 'waiting')
+  // R8254: a daemon instance's status (working / background / waiting / idle / ended) is worked out by the daemon
+  // alone (i.activity); shown as is. A record the daemon has not ticked over yet shows its bare state.
+  const act = i.activity || null;
+  const bg = act && act.bg ? act : null;
+  const head = i.source === 'daemon' ? (act ? actBadge(act) : badge(i.state)) : badge(i.stale ? 'stale' : i.state, i.stale ? 'warn' : i.state);
   const ctx = i.context_pct;
   const src = { daemon: 'started by the daemon', status: 'reports through a status file', procs: 'known from its process registrations and board activity' }[i.source] || '';
-  const out = [`<div class="inst"><div class="head"><span class="iname">${esc(i.name || i.id)}</span>${badge(st8, st8 === 'stale' ? 'warn' : st8 === 'background' ? 'running' : st8)}` +
+  const out = [`<div class="inst"><div class="head"><span class="iname">${esc(i.name || i.id)}</span>${head}` +
     `<span class="grow"></span>${i.attachable ? `<button class="small" data-attach="${esc(i.id)}" title="Its turn history, and talk to it">Attach</button>`
       : i.history && i.source === 'daemon' ? `<button class="small ghost" data-attach="${esc(i.id)}" title="Read its turn history">History</button>` : ''}` +
     (i.stoppable ? `<button class="small no" data-stop="${esc(i.id)}" data-name="${esc(i.name || i.id)}" title="Stop this session: the cards it holds go back to the queue, then it ends as stopped (not failed)">Stop</button>` : '') +
@@ -1378,7 +1497,7 @@ function instBlock(i, claimInfo) {
     const c = claimInfo[id];
     out.push(`<div class="small">claims <b>${esc(id)}</b> ${esc(c.title)} <span class="muted">· lease ${tk('left', c.lease_until)}</span></div>`);
   }
-  if (bg) out.push(`<div class="small${bg.live ? '' : ' muted'}" title="It put work in the background (a command, subagents) and each finished job wakes it for a turn of its own; the daemon sends none of these turns. It is not waiting for you: a Quote or message now would cut into that work.">${bgLine(bg)}</div>`);
+  if (bg) out.push(`<div class="small${bg.state === 'background' ? '' : ' muted'}" title="It put work in the background (a command, subagents) and each finished job wakes it for a turn of its own; the daemon sends none of these turns. It is not waiting for you: a Quote or message now would cut into that work.">${bgLine(bg)}</div>`);
   for (const a of asking) out.push(a.answered_t
     ? `<div class="small${a.late ? ' w-held' : ''}" title="${esc(a.title)}">${a.late ? '<b class="err">' : ''}you answered ${esc(a.id)} ${age(a.answered_t)} ago, ${a.late ? 'instance not woken yet</b>' : 'waking it'}</div>`
     : `<div class="small" title="${esc(a.title)}">waiting for your answer to <b>${esc(a.id)}</b></div>`);
@@ -1437,10 +1556,10 @@ function closeAttach() { $('#attach').hidden = true; S.attachInst = null; }
 
 // ------------------------------------------------------------------ Manual menu + skill page (R4844, R4893)
 // The header's "Manual" opens a dropdown right under it (same as the Tasks filter): one row per manual skill of this
-// plan (st.manual: actionrules manual/<topic>/RULE.md, `trigger: button`), only its name. A row opens that skill's
-// page (the #skill drawer, one for every skill): what it does, the card it is running if any, the card its button
-// posts, and with `page:` in its RULE.md the file it keeps (wiki.md) with how it stands against knowledge/. Only the
-// page's button posts the card (POST /api/manual, `ab plan run <plan> <topic>`); a plan adds a skill, no code here.
+// plan (st.manual: actionrules playbooks/<topic>/RULE.md, `trigger: button`), only its name. A row opens that skill's
+// page (the #skill drawer, one for every skill): what it does, the card it is running if any and the card its button
+// posts (R8245: the `page:` file it used to show went with its one Playbook). Only the page's button posts the
+// card (POST /api/manual, `ab plan run <plan> <topic>`); a plan adds a skill, no code here.
 function manualBar(st) {
   const ms = st.manual || [];
   const sig = JSON.stringify(ms.map(m => [m.topic, m.label, m.title, !!m.request]));
@@ -1467,22 +1586,16 @@ async function loadSkill() {
   catch (e) { S.skillSig = ''; morph(body, `<div class="msg sys">${esc(e.message)}</div>`); btn.hidden = true; return; }
   if (S.skillTopic !== topic || $('#skill').hidden) return;
   const sig = JSON.stringify(p); if (sig === S.skillSig) return; S.skillSig = sig;
-  const req = p.request, page = p.page, none = page && p.text == null;
+  const req = p.request;
   $('#skill-title').textContent = p.label;
   btn.hidden = !!req;
   // R5103: a playbook with `input:` (a family skill's own) gets an optional box; its text goes at the end of the card
   const inp = $('#skill-input');
   inp.hidden = !p.input || !!req; inp.placeholder = p.input ? p.input + ' (optional)' : '';
-  btn.textContent = !page ? 'Post card' : none ? 'Create' : 'Refresh';
+  btn.textContent = 'Post card';
   btn.title = `Post the card below to this plan's workload (\`ab plan run <plan> ${topic}\`)`;
-  morph(meta, (page ? `<span class="mono">${esc(p.path)}</span>` + (p.mtime ? ` · written ${age(p.mtime)} ago` : '') +
-      (p.state === 'behind' ? ` · ${badge('behind', 'error')}` + (p.newer ? ` ${p.newer} knowledge update${p.newer === 1 ? '' : 's'} since` : '') : p.state === 'fresh' ? ` · ${badge('up to date', 'done')}` : '') +
-      (p.truncated ? ' · shown cut at 512KB' : '') : esc(p.title)) +
-    (req ? ` · ${cardLinks(esc(req.id))} ${badge(req.state)} is running it` : ''));
-  const card = `<details class="skillcard"${page ? '' : ' open'}><summary>The card ${esc(p.label)} posts</summary><div class="msg agent"><div class="body"><b>${esc(p.title)}</b>\n${md(p.body || '')}</div></div></details>`;
-  morph(body, !page ? card
-    : (none ? `<div class="msg sys">No ${esc(page)} in this plan yet.${req ? '' : ' Create asks its workload to write one.'}</div>`
-      : mdDoc(p.text) || `<div class="msg sys">${esc(page)} is empty.</div>`) + card);
+  morph(meta, esc(p.title) + (req ? ` · ${cardLinks(esc(req.id))} ${badge(req.state)} is running it` : ''));
+  morph(body, `<details class="skillcard" open><summary>The card ${esc(p.label)} posts</summary><div class="msg agent"><div class="body"><b>${esc(p.title)}</b>\n${md(p.body || '')}</div></div></details>`);
 }
 async function skillRun() {
   const topic = S.skillTopic; if (!topic) return;
@@ -1510,7 +1623,7 @@ function openCard(id, push = true) {
 function closeCard() { $('#card').hidden = true; S.cardStack = []; }
 function cardBack() { if (S.cardStack.length > 1) { S.cardStack.pop(); S.cardSig = ''; loadCard(); } }
 function cardRow(r, notice) {
-  const head = `${esc(r.kind)} ${cardLinks(esc(r.id))} ${r.kind === 'notice' ? '' : badge(r.waiting ? 'waiting' : r.state)} ${esc(r.from || '')} → ${esc(r.to || '')} · ${idsText(r.title)}${r.t ? ' · ' + age(r.t) + ' ago' : ''}`;
+  const head = `${esc(r.kind)} ${cardLinks(esc(r.id))} ${r.kind === 'notice' ? '' : badge(r.waiting ? 'waiting' : r.state)} ${esc(r.from || '')}${byMember(r)} → ${esc(r.to || '')} · ${idsText(r.title)}${r.t ? ' · ' + age(r.t) + ' ago' : ''}`;
   if (r.result === undefined) return `<div class="crow small">${head}</div>`;
   const k = `cr-${S.cardStack[S.cardStack.length - 1]}-${r.id}`, isOpen = S.cardOpen.has(k) ? S.cardOpen.get(k) : !!(notice && r.result);
   // R6927: the conclusion line sits in the row itself; the full result opens on a click
@@ -1530,7 +1643,7 @@ async function loadCard() {
   const notice = !['request', 'incident'].includes(c.kind);   // an FYI: the cards it names are its point
   const sec = (title, rows) => rows.length ? `<h3>${title}</h3>` + rows.map(r => cardRow(r, notice)).join('') : '';
   morph(body,
-    `<div class="msg agent"><div class="who">${esc(c.kind)} <b>${esc(c.id)}</b> ${c.kind === 'notice' ? '' : badge(c.waiting ? 'waiting' : c.state)} from ${esc(c.from || '')}${c.by && c.by !== c.from ? ' (' + esc(c.by) + ')' : ''} → ${esc(c.to || '')} · ${age(c.t)} ago` +
+    `<div class="msg agent"><div class="who">${esc(c.kind)} <b>${esc(c.id)}</b> ${c.kind === 'notice' ? '' : badge(c.waiting ? 'waiting' : c.state)} from ${esc(c.from || '')}${c.by && c.by !== c.from ? ' (' + esc(c.by) + ')' : ''}${byMember(c)} →${esc(c.to || '')} · ${age(c.t)} ago` +
     `${c.parent ? ' · parent ' + cardLinks(esc(c.parent)) : ''}</div><div class="body"><b>${idsText(c.title)}</b>${c.body ? '\n' + md(c.body) : ''}</div></div>` +
     (c.waiting ? `<div class="msg sys">waiting on ${esc((c.wait_on || []).join(', ') || '…')}</div>` : '') +
     (c.result ? `<div class="msg agent res"><div class="who">${c.waiting ? 'result (not live yet)' : 'result'}${c.closed_t ? ' · ' + age(c.closed_t) + ' ago' : ''}</div><div class="body">${resMd(c.result, c.id)}</div></div>` : '') +
@@ -1559,7 +1672,7 @@ async function loadSettings() {
     s.entries.forEach(e => { let g = groups.find(x => x.name === e.group); if (!g) { g = { name: e.group, rows: [] }; groups.push(g); } g.rows.push(e); });
     S.worktrees = s.worktrees || null;
     S.policy = s.policy || null;
-    body.innerHTML = adapterPickerHtml(S.adapters, s.adapter) + accountPickerHtml(s.accounts) + worktreesHtml(s.worktrees) + codeReposHtml(s.code_repos) + policyHtml(S.policy) + groups.map(g => `<section class="setgrp"><h3>${esc(g.name)}</h3>` + g.rows.map(e => `
+    body.innerHTML = adapterPickerHtml(S.adapters, s.adapter) + accountPickerHtml(s.accounts) + (TOKEN ? '' : '<section id="coop-sec" class="setgrp adapter-pick"><h3>Cooperate</h3><div class="muted small">loading…</div></section>') + worktreesHtml(s.worktrees) + codeReposHtml(s.code_repos) + policyHtml(S.policy) + groups.map(g => `<section class="setgrp"><h3>${esc(g.name)}</h3>` + g.rows.map(e => `
       <div class="setrow${e.exists ? '' : ' missing'}">
         <div class="setrow-head">
           <span class="setrow-label">${esc(e.label)}</span>
@@ -1574,6 +1687,7 @@ async function loadSettings() {
         <div class="setrow-path mono">${esc(e.path)}</div>
       </div>`).join('') + '</section>').join('');
     const asel = $('#adapter-select'); if (asel) adapterInfo(asel.value);
+    if (!TOKEN) loadCoop();
   } catch (e) { meta.textContent = ''; body.innerHTML = `<div class="msg sys">${esc(e.message)}</div>`; }
 }
 // R1891: the plan's `## Goal` line, edited in place (POST /api/goal replaces it and commits task_plan.md)
@@ -1666,6 +1780,69 @@ async function accountOp(op) {
     toast(op === 'remove' ? 'Account removed' : `Account: ${r.current || 'CLI login'}; applies to the next worker`);
     await loadSettings(); refresh();
   } catch (e) { toast(e.message, true); }
+}
+// R8635-2 (plan R8524): the Cooperate section — the owner shares this board. A switch, the 8-character code
+// (Copy / New code), join requests waiting (Approve / Reject), approved ones that have not collected their token
+// yet, the members (Revoke, after a confirm) and Tailscale Funnel's state (read only; when it is not on, the
+// command to type). Data: GET / POST /api/cooperate (owner only: a page opened with a member token never shows
+// it, and the server answers such a caller 403 anyway). No address box and no hand-made member (R8514): the
+// command line keeps those.
+async function loadCoop(c) {
+  const sec = $('#coop-sec'); if (!sec) return;
+  try { if (!c) c = await api('/api/cooperate'); }
+  catch (e) { sec.innerHTML = `<h3>Cooperate</h3><div class="msg sys">${esc(e.message)}</div>`; return; }
+  S.coopPending = (c.pending || []).length;
+  sec.innerHTML = coopHtml(c);
+}
+function coopHtml(c) {
+  const on = !!c.enabled, f = c.funnel || {};
+  const port = location.port || (location.protocol === 'https:' ? '443' : '80');
+  const cmd = (f.command || 'tailscale funnel --bg <console port>').replace('<console port>', port);
+  const fState = f.state === 'on' ? badge('on', 'active') : f.state === 'off' ? badge('off', 'error') : badge('unknown', 'waiting');
+  const row = (r, btns) => `<div class="adapter-row coop-row"><span class="mono">${esc(r.name)}</span><span class="muted small">${age(r.created)} ago</span><span class="grow"></span>${btns}</div>`;
+  const pend = c.pending || [], appr = c.approved || [], mem = (c.members || []).filter(m => !m.revoked);
+  const gone = (c.members || []).length - mem.length;
+  return `<h3>Cooperate</h3>
+    <div class="adapter-row"><label title="On: someone with the code can ask to join this board through the public address; you approve each one"><input type="checkbox" id="coop-switch"${on ? ' checked' : ''}> Share this board</label>
+      <span class="grow"></span><span class="muted small mono">${esc(c.public_url || '')}</span></div>
+    ${on ? `<div class="adapter-row"><span class="muted small">Code</span><b class="mono coop-code">${esc(c.code || '')}</b><span class="grow"></span>
+      <button id="coop-copy" class="small" data-code="${esc(c.code || '')}" title="Copy the code to send to whoever should join">Copy</button>
+      <button id="coop-regen" class="small ghost" title="Issue a new code; the old one stops working at once (members already in keep their access)">New code</button></div>`
+    : '<div class="setrow-what muted small">Off: nobody can ask to join. Turning it on issues a new code.</div>'}
+    <div class="setrow-what small"><b>Waiting for you</b> (${pend.length}/${c.max_pending || 20})</div>
+    ${pend.length ? pend.map(r => row(r, `<button class="small coop-op" data-op="approve" data-id="${esc(r.id)}">Approve</button><button class="small ghost coop-op" data-op="reject" data-id="${esc(r.id)}">Reject</button>`)).join('') : '<div class="muted small">none</div>'}
+    ${appr.length ? `<div class="setrow-what small"><b>Approved, token not collected yet</b></div>` + appr.map(r => row(r, '')).join('') : ''}
+    <div class="setrow-what small"><b>Members</b> (${mem.length})</div>
+    ${mem.length ? mem.map(m => row(m, `<button class="small ghost coop-op" data-op="revoke" data-name="${esc(m.name)}" title="The member's token stops working at once">Revoke</button>`)).join('') : '<div class="muted small">none</div>'}
+    ${gone ? `<div class="muted small">${gone} revoked</div>` : ''}
+    <div class="adapter-row"><span class="muted small">Tailscale Funnel</span>${fState}<span class="muted small">${esc(f.detail || '')}</span></div>
+    ${f.state === 'on' ? '' : `<div class="setrow-what muted small">Others reach this board only while Funnel is on; the console does not turn it on. Type in a terminal on this machine:</div><div class="setrow-path mono">${esc(cmd)}</div>`}`;
+}
+async function coopOp(op, el) {
+  const body = { op };
+  if (el && el.dataset.id) body.id = el.dataset.id;
+  if (el && el.dataset.name) body.name = el.dataset.name;
+  if (op === 'revoke' && !confirm(`Revoke ${body.name}? Their token stops working at once; to come back they ask again with the code.`)) return;
+  if (op === 'regen' && !confirm('Issue a new code? The old one stops working at once.')) return;
+  if (op === 'disable' && !confirm('Stop sharing? The code stops working; members already in keep their access until you revoke them.')) return;
+  try {
+    const c = await api('/api/cooperate', body);
+    toast({ enable: 'Sharing on', disable: 'Sharing off', regen: 'New code issued', approve: 'Approved: they get their token when they next ask', reject: 'Rejected', revoke: 'Revoked' }[op] || 'Done');
+    loadCoop(c); refresh(true);
+  } catch (e) { toast(e.message, true); loadCoop(); }
+}
+// the ⚙ button gets a red dot while join requests wait (/api/state `cooperate.pending`, owner only); a new one
+// also says so in a toast, and refreshes the section when the drawer is open
+function coopDot(st) {
+  const n = (st && st.cooperate && st.cooperate.pending) || 0, btn = $('#btn-settings');
+  if (!btn) return;
+  btn.classList.toggle('has-dot', n > 0);
+  btn.title = n ? `Settings: ${n} join request${n > 1 ? 's' : ''} waiting (Cooperate)` : 'Settings';
+  if (n > (S.coopSeen || 0)) {
+    toast(`${n} join request${n > 1 ? 's' : ''} waiting: open ⚙ → Cooperate`);
+    if (!$('#settings').hidden) loadCoop();
+  }
+  S.coopSeen = n;
 }
 // R730: which code repo each workload gets its own git worktree in (kept in the policy file's
 // families.<family>.worktrees). One row per workload; R883: a blank row only when none is
@@ -2049,12 +2226,16 @@ document.addEventListener('click', async e => {
     b.disabled = true;
     const images = d.quote ? (quoteImages[id] || []).map(im => ({ name: im.name, data: im.data })) : [];   // R2855
     const msel = document.querySelector(`[data-k="${CSS.escape(d.src + '-model')}"]`), model = msel && msel.value || null;   // R883
-    if (d.quote && msel) store('model', msel.value);
     const esel = document.querySelector(`[data-k="${CSS.escape(d.src + '-effort')}"]`), effort = esel && esel.value || null;   // R4221
-    if (esel && esel.value) store('effort', esel.value);
     const trigger = Object.assign(clickTrigger(e), { text_len: text.length });   // R2717
     const r = await act('/api/quote', { id, text, modify, images, model, effort, trigger }, () => null);   // R2638: quote drops its leftover routing toast (the new card shows up flashed)
-    if (r) { document.querySelectorAll(`[data-k="${CSS.escape(d.src)}"]`).forEach(x => { x.value = ''; }); delete quoteImages[id]; delete quoteModify[id]; S.flash = r.id; render(true); }
+    if (r) {   // R8141: text, Changes, Model and Effort all back to Default after the send
+      document.querySelectorAll(`[data-k="${CSS.escape(d.src)}"]`).forEach(x => { x.value = ''; });
+      if (msel) { msel.value = ''; refillEffort(msel); }
+      if (esel) esel.value = '';
+      document.querySelectorAll(`select[data-qmod="${CSS.escape(id)}"]`).forEach(x => { x.value = ''; });
+      delete quoteImages[id]; delete quoteModify[id]; S.flash = r.id; render(true);
+    }
     b.disabled = false; return;
   }
   if (d.decide) {
@@ -2112,6 +2293,16 @@ $('#fam-form').addEventListener('submit', async e => {
   if (r) { $('#fam-dlg').close(); gotoFamily(r.name); }
 });
 $('#fam-cancel').addEventListener('click', () => $('#fam-dlg').close());
+// R8635-3: the Join dialog: code + name go to this console, which forwards them to the host's public address
+$('#join-form').addEventListener('submit', async e => {
+  e.preventDefault();
+  const code = $('#join-code').value.trim(), name = $('#join-name').value.trim();
+  if (!code) { $('#join-code').focus(); return; }
+  if (!name) { $('#join-name').focus(); return; }
+  const r = await joinPost({ op: 'apply', code, name });
+  if (r) { $('#join-dlg').close(); S.joinAt = Date.now(); toast('Request sent: the board owner approves it in ⚙ Cooperate'); refresh(true); }
+});
+$('#join-cancel').addEventListener('click', () => $('#join-dlg').close());
 $('#manual-menu .msel-menu').addEventListener('click', e => {
   const b = e.target.closest('button[data-manual]'); if (!b) return;
   $('#manual-menu').open = false; openSkill(b.dataset.manual);
@@ -2134,9 +2325,14 @@ $('#settings-body').addEventListener('click', e => {
   if (e.target.closest('#goal-save')) return saveGoal();
   if (e.target.closest('#userprefs-save')) return saveUserprefs();
   const pr = e.target.closest('button[data-pol-reset]'); if (pr) return resetPolicyKey(pr.dataset.polReset);
+  const cc = e.target.closest('#coop-copy');   // R8635-2
+  if (cc) return navigator.clipboard.writeText(cc.dataset.code).then(() => toast('Code copied'), err => toast('Copy failed: ' + err.message, true));
+  if (e.target.closest('#coop-regen')) return coopOp('regen');
+  const co = e.target.closest('button.coop-op'); if (co) return coopOp(co.dataset.op, co);
 });
 $('#settings-body').addEventListener('change', e => {
   if (e.target.id === 'adapter-select') adapterInfo(e.target.value);
+  if (e.target.id === 'coop-switch') { const on = e.target.checked; e.target.checked = !on; coopOp(on ? 'enable' : 'disable'); }   // R8635-2: the server's answer redraws it
   if (e.target.id === 'policy-scope') policyScopeChange(e.target);
 });
 // toggle does not bubble: capture it, so the Policy section stays open across its own redraws

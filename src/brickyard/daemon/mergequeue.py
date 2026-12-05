@@ -230,7 +230,8 @@ def regen_config(path):
             d = tomllib.load(fh)
     except (OSError, ValueError):
         return {}
-    r = ((d.get('tool') or {}).get('brickyard') or {}).get('regenerate') or {}
+    from .. import legacy
+    r = legacy.tool_section(d, 'regenerate', where=os.path.join(path, 'pyproject.toml')) or {}
     if not isinstance(r, dict):
         return {}
     out = {}

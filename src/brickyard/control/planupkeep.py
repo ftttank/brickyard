@@ -37,9 +37,8 @@ budgets (plan_budget_kb, default 30)
 R445 / R449 = B: nobody kept the table up, so the check had nothing true to compare.)
 
 (The automatic wiki refresh, R1010, was removed in R2553: of 467 instances only the refresh cards themselves
-read wiki.md, and each refresh cost a whole instance turn. A wiki-refresh request now comes only from the user:
-`ab plan wiki` / the console's Wiki button, plan.post_wiki_request. Old policy.json keys plan_wiki /
-plan_wiki_after / plan_wiki_guide are ignored.)
+read wiki.md, and each refresh cost a whole instance turn. R8245 removed the user's Wiki playbook too. Old
+policy.json keys plan_wiki / plan_wiki_after / plan_wiki_guide are ignored.)
 
 (The codify review, R2299 — a `codify-review` card when one item type was AI-handled codify_after times with no
 handler in _board/handlers.json — was removed in R2937: a family's need to script a recurring step is now a
@@ -506,12 +505,6 @@ def request_trim(family, name, board_root, view, policy, now):
 # example items are done. Nothing posts `goal-drift` any more (the Goal Ledger and its drift check were removed,
 # R445); the type stays listed for the ones already on the boards.
 PLAN_QUESTION_TYPES = frozenset({'goal-drift'})
-
-
-# ---------------------------------------------------------------- wiki refresh
-# R2553: reconcile no longer posts these (the R1010 auto refresh is gone); the type is what the manual skill
-# `wiki` posts (R4844: plan.WIKI_TYPE, `manual:wiki`; 'wiki-refresh' was the type before).
-WIKI_TYPE = 'manual:wiki'
 
 
 def upkeep(paths, view, policy, now, runner=None, secs=None):

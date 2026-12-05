@@ -110,6 +110,23 @@ class MirrorTest(unittest.TestCase):
         with self.assertRaisesRegex(pub.Refused, 'not one of this family'):
             self.run_pub()
 
+    def test_exclude_and_allow(self):
+        """R8723: deliberate old-name code: a folder left out of the mirror, a file the forbid scan skips."""
+        self.cfg['replace'] = [['secretfam', 'some-family']]          # the source already uses the new name
+        self.write_cfg()
+        self.source(**{'src/oldname/core.py': 'shim\n', 'src/newname/legacy.py': "OLD = 'oldname'\n",
+                       'tests/test_old.py': 'import oldname\n', 'README.md': '# Newname\nLicense: MIT\n'})
+        with self.assertRaisesRegex(pub.Refused, 'forbidden word'):
+            self.run_pub()
+        self.cfg.update(exclude=['src/oldname/', 'tests/test_old.py', 'img.bin'], allow=['src/newname/legacy.py'])
+        self.write_cfg()
+        self.assertIn('pushed', self.run_pub())
+        self.assertEqual(g(self.bare, 'ls-tree', '-r', '--name-only', 'main').split(),
+                         ['LICENSE', 'README.md', 'src/newname/legacy.py'])
+        self.source(**{'src/newname/other.py': 'oldname\n'})          # allow is per file, not a blanket pass
+        with self.assertRaisesRegex(pub.Refused, '(?s)forbidden word.*other.py'):
+            self.run_pub()
+
     def test_item_checks_still_apply(self):
         self.source()
         with self.assertRaisesRegex(pub.Refused, 'not posted by the user'):

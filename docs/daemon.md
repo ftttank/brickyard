@@ -149,9 +149,8 @@ Every start gets a self-contained brief (written to `_runtime/briefs/<instance>-
     budgets** (archive via the adapter's `plan_archive_cmd`, a `plan-trim` request for findings.md) are
     reconcile's (R727, `control/planupkeep.py`, see control.md). (The goal-drift check, R1005/R1163, was
     removed with the Goal Ledger it read: R445 / R449 = B.) The **wiki refresh** is not reconcile's any more
-    (the R1010 daily auto refresh was removed in R2553: of 467 instances only the refresh cards read wiki.md);
-    a wiki card (the Playbook `wiki`, `actionrules/playbooks/wiki/RULE.md`, R4844/R4979) comes only from `ab plan run <plan> wiki`
-    or the console's Wiki button. Old policy keys `plan_wiki` / `plan_wiki_after` / `plan_wiki_guide` are
+    (the R1010 daily auto refresh was removed in R2553: of 467 instances only the refresh cards read wiki.md),
+    and R8245 removed the Wiki playbook and the console's Wiki button as well. Old policy keys `plan_wiki` / `plan_wiki_after` / `plan_wiki_guide` are
     ignored. So the briefs' "flush"
     (`briefs.flush_step`, used by the rotate and pause turns) is: findings into findings.md, progress onto
     the board (`ab note`); task_plan.md and progress.md are not hand-edited.
@@ -161,7 +160,7 @@ Every start gets a self-contained brief (written to `_runtime/briefs/<instance>-
     exported to instances as `AB_PLAN_LINT`), `git -C <plan> commit … -- knowledge/<file>`"; the R1025 check
     turns on with knowledge/ alone and then needs the line to name an entry (slug, title, or an old findings.md
     `###` heading) or none (findings.md-only plans: any knowledge line, as before); plan-trim fires on the dir
-    a file > 4KB (no dir cap since R2137) instead of findings.md > 30KB; the console's wiki "behind" line compares knowledge/'s newest mtime.
+    a file > 4KB (no dir cap since R2137) instead of findings.md > 30KB.
   - One brief, no role: landed in R368 (registry `role` is always `peer` since the job channel was removed in R2108; `briefs.peer_brief`). Triage
     (R370: the router marked a request with 2+ questions, 2+ numbered parts or >1200 characters
     `type=triage`, "only split, do not implement") was removed in R2007: it read only the words and was rarely
@@ -197,9 +196,10 @@ Every start gets a self-contained brief (written to `_runtime/briefs/<instance>-
   commits that file to the plan repo (the user sees it in git and can delete a line with its paragraph). The
   action-rules hook gives that paragraph just before the next call of that kind, once per instance and line.
   The paragraph says what to do instead: known ways for kinds refused on purpose (`git merge` in a worktree,
-  R5562; `git checkout -- <file>` in the shared plan repo, R5987), "split it" for chaining, "this kind is
-  granted only in these forms" when an allow rule covers the kind, else "do not retry or work around it; ask
-  with `--type unblock`". A grant that is really missing is asked by the instance that cannot go on, not by the
+  R5562; `git checkout -- <file>` in the shared plan repo, R5987), "split it" for chaining, else "do not retry or work around it; ask
+  with `--type unblock`". A kind an allow rule covers in some form (the policy's rules or the runtime's own, e.g.
+  the brief's `python …/abx.py *`) gets no line: the refusal was about the form, which the brief gives, and a
+  line keyed on the program would fire before every granted call too (R8247). A grant that is really missing is asked by the instance that cannot go on, not by the
   daemon. Edit/Write refusals have no command to match: counted in the audit only. R423: only turns that end
   after this check first ran count (registry `denials_v`); a denial the current `extra_allowed_tools` /
   `add_dirs` would now allow (`turnaudit.allowed_by`), from an instance started before policy.json last
@@ -593,7 +593,7 @@ R4805: there is no per-family `<family>/policy.json`; a file of that name is nei
 | `eta_default` | `10m` | Timing | Expected time of an item claimed without an estimate. |
 | `eta_overrun` | 2.0 | Timing | Past this many times its estimate a claimed item is slow or stuck. |
 | `eta_quiet` | `10m` | Timing | Stuck = slow and its instance did nothing for this long. |
-| `eta_check` | true | Timing | A slow or stuck item gets one check card per claim. |
+| `eta_check` | true | Timing | A stuck item gets one check card per claim (a slow one only a console hint). |
 | `merge_queue` | true | Merge and restart | The daemon lands worktree branches (rebase, full suite, fast-forward); instances only commit. |
 | `merge_cadence` | `3m` | Merge and restart | One merge round at most this often; 0 or empty = whenever branches are ready. R837: restarts happen in the gap after a round, without `restart_quiet`. |
 | `restart_quiet` | `3m` | Merge and restart | (merge_cadence off) restart once no code changed for this long. |
@@ -602,7 +602,7 @@ R4805: there is no per-family `<family>/policy.json`; a file of that name is nei
 | `board_compact_after` | `1d` | Housekeeping | An item folds only once finished longer ago than this; 0 or empty = never compact. R1024/R1038: the daemon also uses it once a day: ended instance records older than this (holding no claim, worktree done, nothing live pointing at them) move from `instances.json` to `_runtime/instances_history.jsonl`, and action-log days from `actions.jsonl` to `_runtime/actions/YYYY-MM-DD.jsonl`; the console still finds both. Nothing is deleted. |
 | `board_compact_every` | `6h` | Housekeeping | Compaction is checked at most this often. |
 | `memory_snapshot_every` | `1h` | Housekeeping | Memory snapshot commits at most this often. |
-| `manual_skills` | `[]` | Playbooks | Playbooks that are off unless a plan turns them on (wiki), comma-separated: each gets a row in the Playbooks menu. |
+| `manual_skills` | `[]` | Playbooks | Playbooks that are off unless a plan turns them on, comma-separated: each gets a row in the Playbooks menu. |
 | `runtime` | — | file only | `{adapter, options}`: the adapter `path.py:Class` (or `module:Class`) and its options, passed to it unchanged. Not in the console panel on purpose: the options hold the allowed tools, add_dirs and the permission mode, and an editable permission key would let an instance widen its own. |
 | `worktrees` | `{}` | file only | Per workload `{repo, base, dir, name, branch}`: one git worktree per instance (R261, see "One git worktree per instance"). Console: settings drawer, "Code (needs Allow changes)". |
 | `code_repos` | `{}` | file only | `{name: checkout}`: repos instances only read (no worktree). `ab code map` and knowledge anchors `<name>:<path>` (as_of, staleness) resolve through them, besides each `worktrees.*.repo`. Never `AB_REPOS`: `ab done` does not auto-commit here. Console: settings drawer, "Reference (read only)" (R1109, R1124, R3676). |
@@ -697,9 +697,13 @@ daemon / console ──HTTP 127.0.0.1:<port>──► supervisor (python -m bric
   stop), `child.err.txt`, `turn-N.prompt.md`, `turn-N.jsonl` (raw stdout of turn N), `turn-N.result.json`.
 - Output the child produces outside a turn (e.g. it reacts to background work) is logged; if it closes a
   turn of its own, its cost is added to the next reported turn (`unsolicited_usd`), so spend is not lost. `/health` says when the last such output came
-  (`unsolicited_t`, `unsolicited_turns`, `unsolicited_busy`); the daemon keeps it as the instance's `bg`, and
-  the console shows such an instance as `background` (working through its own background jobs), not `idle`,
-  until 30 minutes pass with no output of its own.
+  (`unsolicited_t`, `unsolicited_turns`, `unsolicited_busy`); the daemon keeps it as the instance's `bg`.
+- Each tick the daemon writes every instance record's `status` (`registry.instance_status`, R8254): `working`
+  (a turn of ours runs, or starting / rotating), `background` (no turn of ours, but its own background jobs:
+  one in flight, or its own output under 30 minutes ago), `waiting` (a question it asked the user still open,
+  or an item it parked with `ab wait`: `waiting_on`), `idle`, or `ended` (stopping / stopped / failed:
+  `detail`), with `t` (last activity) and `since`. This is the only place it is worked out: the console's
+  session rows and task cards and `daemon status` show it as is.
 - A supervisor whose child exited by itself keeps answering `/health` (so the daemon sees why) for
   `linger_s` (1 h), then exits.
 - Manual use: `python -m brickyard.resident health|events|stop --port P`,
