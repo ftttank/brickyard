@@ -431,7 +431,101 @@ def _locate(infos, stack, full, tests, timeout):
         sum(1 for k, r in runs.items() if k != len(stack) and r.get('full'))
 
 
-def merge_train(infos, run=worktrees.git, tests=run_tests, timeout=1800, planned=None):
+# R9012 (plan R9007): with Cooperate on, the train keeps base in step with the branch base tracks on GitHub:
+# fetch and join the remote into base before stacking, push base after (no force). The fetch is here, not at
+# card start: a worktree cut from an older base is fixed at merge time like any conflict. The join is a merge
+# commit, never a rebase: shas on the board (merge_done, restart waits) must stay valid. Remote unreachable or a
+# push refused (someone pushed in between): merging goes on locally, the next round tries again; nothing lost.
+# Only the remote base tracks (`branch.<base>.remote/merge`, else origin's branch of that name): the public
+# mirror is another repo/remote with its own manual `ab ship`.
+SYNC_TIMEOUT = 120
+SYNC_OK = ('same', 'pulled', 'joined', 'ahead')      # base contains the remote tip: a push can go
+
+
+def upstream(run, repo, base):
+    """-> (remote, ref on it) that `base` tracks (git config); without that, `origin`'s branch of the same name
+    when the repo has an `origin` (a plain `git push origin master` setup has no tracking config); else None."""
+    rc, remote = run(['-C', repo, 'config', '--get', f'branch.{base}.remote'])
+    rc2, ref = run(['-C', repo, 'config', '--get', f'branch.{base}.merge'])
+    remote, ref = remote.strip(), ref.strip()
+    if not rc and not rc2 and remote and ref and remote != '.':
+        return remote, ref
+    rc, url = run(['-C', repo, 'remote', 'get-url', 'origin'])
+    return ('origin', f'refs/heads/{base}') if rc == 0 and url.strip() else None
+
+
+def tracking_ref(remote, ref):
+    """The local ref a sync fetch writes the remote branch to (the usual remote-tracking name)."""
+    name = ref[len('refs/heads/'):] if ref.startswith('refs/heads/') else ref
+    return f'refs/remotes/{remote}/{name}'
+
+
+def _ancestor(run, repo, a, b):
+    rc, _ = run(['-C', repo, 'merge-base', '--is-ancestor', a, b])
+    return rc == 0
+
+
+def sync_in(run, info):
+    """Fetch the remote branch base tracks and join it into base (in the main checkout). -> sync dict:
+    status same | pulled (base fast-forwarded) | joined (merge commit) | ahead (base has more) | no_upstream |
+    fetch_failed | conflict (`files`; the join was aborted, base left as it was) | join_failed | error."""
+    repo, base = info['repo'], info['base']
+    up = upstream(run, repo, base)
+    if not up:
+        return {'status': 'no_upstream'}
+    remote, ref = up
+    s = {'remote': remote, 'ref': ref}
+    t = time.monotonic()
+    track = tracking_ref(remote, ref)
+    rc, out = run(['-C', repo, 'fetch', '-q', remote, f'+{ref}:{track}'], timeout=SYNC_TIMEOUT)
+    s['fetch_secs'] = round(time.monotonic() - t, 1)
+    if rc != 0:
+        return dict(s, status='fetch_failed', output=out[-OUTPUT_TAIL:])
+    theirs, ours = _sha(run, repo, track), _sha(run, repo, base)
+    if not theirs or not ours:
+        return dict(s, status='error', output=f'no commit for {base} or its upstream after the fetch')
+    s['remote_sha'] = theirs
+    if theirs == ours:
+        return dict(s, status='same')
+    if _ancestor(run, repo, theirs, ours):
+        return dict(s, status='ahead')
+    if _ancestor(run, repo, ours, theirs):
+        why = _ff(run, repo, base, theirs)
+        return dict(s, status='join_failed', output=why) if why else dict(s, status='pulled')
+    rc, head = run(['-C', repo, 'symbolic-ref', '--short', '-q', 'HEAD'])
+    if rc != 0 or head.strip() != base:
+        return dict(s, status='join_failed',
+                    output=f'the main checkout {repo} is on {head.strip() or "a detached HEAD"}, not {base}')
+    name = ref[len('refs/heads/'):] if ref.startswith('refs/heads/') else ref
+    rc, out = run(['-C', repo, 'merge', '--no-ff', '--no-edit', '-q', '-m',
+                   f'Merge {remote}/{name} into {base} (merge queue sync)', theirs], timeout=SYNC_TIMEOUT)
+    if rc == 0:
+        return dict(s, status='joined', sha=_sha(run, repo, base))
+    _, files = run(['-C', repo, 'diff', '--name-only', '--diff-filter=U'])
+    run(['-C', repo, 'merge', '--abort'])
+    files = [f for f in files.splitlines() if f.strip()]
+    return dict(s, status='conflict' if files else 'join_failed', files=files, output=out[-OUTPUT_TAIL:])
+
+
+def sync_out(run, info, s):
+    """Push base to the remote branch (no force) when base holds the remote tip and more. -> `s` updated:
+    `push` = pushed | nothing | rejected | failed | skipped (the join did not happen)."""
+    if s.get('status') not in SYNC_OK:
+        return dict(s, push='skipped')
+    repo, base = info['repo'], info['base']
+    tip = _sha(run, repo, base)
+    if not tip or tip == s.get('remote_sha'):
+        return dict(s, push='nothing')
+    t = time.monotonic()
+    rc, out = run(['-C', repo, 'push', '-q', '--porcelain', s['remote'], f'{tip}:{s["ref"]}'], timeout=SYNC_TIMEOUT)
+    s = dict(s, push_secs=round(time.monotonic() - t, 1))
+    if rc == 0:
+        return dict(s, push='pushed', pushed=tip)
+    rejected = 'rejected' in out or 'non-fast-forward' in out or 'fetch first' in out
+    return dict(s, push='rejected' if rejected else 'failed', output=out[-OUTPUT_TAIL:])
+
+
+def merge_train(infos, run=worktrees.git, tests=run_tests, timeout=1800, planned=None, sync=False):
     """Land several branches of one repo and base with ONE full-suite run (R532 merge train). -> one result
     per info, in order, each with `status`: merged | conflict | tests_failed | merge_failed | requeued |
     base_broken (R8890: the failed tests fail on base too; `failed_names`, `base_sha`) | dirty | nothing | gone | error.
@@ -448,7 +542,9 @@ def merge_train(infos, run=worktrees.git, tests=run_tests, timeout=1800, planned
 
     `planned(rewrites)` is called with the old -> new shas of the branches about to land, just BEFORE the
     ff-only merge (R579): a daemon that dies between the merge and merge_done (a self-restart mid-merge) has
-    them on disk already, so `restart:*` waits naming the old shas still settle."""
+    them on disk already, so `restart:*` waits naming the old shas still settle.
+
+    `sync` (R9012, Cooperate on): sync_in() first, sync_out() last; every result then carries `sync`."""
     results, ready = [None] * len(infos), []
     secs = {'rebase': 0.0, 'suite': 0.0, 'ff': 0.0}    # R3127: where the train's time went, on every result
 
@@ -459,9 +555,14 @@ def merge_train(infos, run=worktrees.git, tests=run_tests, timeout=1800, planned
         finally:
             secs[key] += time.monotonic() - t
 
+    synced = sync_in(run, infos[0]) if sync and infos else None       # R9012: before precheck reads base
+
     def out():
+        s = sync_out(run, infos[0], synced) if synced is not None else None
         for r in results:
             r['secs'] = {k: round(v, 1) for k, v in secs.items()}
+            if s is not None:
+                r['sync'] = s
         return results
 
     for i, info in enumerate(infos):
@@ -565,7 +666,7 @@ def merge_train(infos, run=worktrees.git, tests=run_tests, timeout=1800, planned
     why = timed('ff', _ff, run, infos[0]['repo'], infos[0]['base'], results[stack[-1]]['tip'])
     for i in stack:
         res = results[i]
-        if not why:
+        if not why:     # out() pushes base when synced (R9012): right after the ff, not a round later
             res.update(status='merged', commit=res['tip'], tests=passed.get('tests'), flaky=passed.get('flaky') or [],
                        train=len(stack), suite_runs=full_runs, probe_runs=probes)
             continue

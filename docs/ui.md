@@ -40,7 +40,8 @@ of a session that went stale. No process is started: the demo's processes are a 
 Header: family name, buttons (Playbooks menu: Reflect, ...; theme system / light / dark), and `offline` when the console server is
 unreachable. Daemon heartbeat, spend, plan usage, turns in flight, merges and restart reasons are in the Daemon card
 of the Sessions column only (R2105). With one workload the Sessions column has no `Workloads` heading and its card
-is titled `Workload` (the name stays in the card's meta line). Three columns at laptop width; stacked below 1000 px.
+is titled `Workload` (the name stays in the card's meta line). Two columns at laptop width (Tasks, Sessions &
+processes; R9064: the Waiting on you column is gone, see 2.); stacked below 1000 px.
 
 **Family picker** (R1537/R2584): the family name in the header is a picker that switches the whole page via
 `?family=<name>` (each GET/POST carries it). R3277: it is a custom dropdown, not a native `<select>`: each row
@@ -103,20 +104,24 @@ and sorted by name. Each switched-to family loads its own runtime from its `fami
     `brickyard.rewind` tries each revert with `git merge-tree` without touching a checkout. Clean: the revert
     commits go on branch `rewind/<id>` and the daemon's merge queue lands it (rebase, full suite, ff-only).
     Conflict (now, or when the queue rebases), red tests, or nothing recorded: nothing changes; a warning in
-    "waiting on you" lists the conflicting lines (file, line range, the later commit that changed them, by
+    the Alerts block (top of Sessions & processes) lists the conflicting lines (file, line range, the later commit that changed them, by
     `git blame`) until you mark it read. The card shows the rewind's state. Effects outside git are not undone.
 - The page polls `GET /api/state` every 1 s (paused while the tab is hidden) with `If-None-Match`; the
   server answers 304 while the state is the same, from a cache while the family's files are unchanged
   (`server.state_reply`, R1220). A redraw patches the nodes that differ (`static/idiomorph.js`), so typing,
   a text selection and open boxes survive it.
 
-### 2. Waiting on you
+### 2. Alerts (top of Sessions & processes)
+R9064: this was a column of its own, "Waiting on you". It is now a block on top of the Sessions & processes
+column, headed `Alerts` with the count of warn / error rows and open requests; with nothing in it the block is
+not drawn. Unrouted tasks and questions a task card hosts (`board_text.host_tasks`) are not listed here: they
+are in Tasks → Needs you. `/api/state` keeps the key `waiting` (`views.waiting`).
+
 | Entry | Read from | Buttons write |
 |---|---|---|
 | reconcile proposal (open) | `_board/proposals.json` (+ the daemon's held reason from `_runtime/instances.json`) | `control.reconcile.decide` → `decisions.jsonl` (`by: user`), refresh with the daemon policy's cap |
 | held daemon action (`wake:`, `rotate:` …) | `_runtime/instances.json` → `held` | the daemon's `approve`/`reject` path (`daemon.cli.cmd_decide`) → `decisions.jsonl`; shown as "recorded" until the next tick uses it |
-| unrouted task | board: request `user` → `user`, open | route (above) or "drop it" (`board.cancel`) |
-| question | board: open request/incident addressed to `user`, `human` or a human workload, not from `user` | `board.claim` (as that address, instance `ui`) + `board.done(result=<answer>)`. The asker sees it in its inbox and the daemon wakes it ("reply" wake; no `--wait` needed since R561). If the asking instance has already stopped, the daemon hands the answer on instead (R646, daemon.md "Answers nobody is left to take"): a request to the workload when the work is unfinished, else it marks the question read; either way the task card's follow-up (Working tab until the asker acts on the answer) ends. Its session card shows `等用户回答 Rxxx` while open, and turns red if the answer is 5 min old and it has not had a turn since |
+| question no task card hosts | board: open request/incident addressed to `user`, `human` or a human workload, not from `user`, and `host_tasks` finds no task card for it (one that a task card hosts is answered on that card) | `board.claim` (as that address, instance `ui`) + `board.done(result=<answer>)`. The asker sees it in its inbox and the daemon wakes it ("reply" wake; no `--wait` needed since R561). If the asking instance has already stopped, the daemon hands the answer on instead (R646, daemon.md "Answers nobody is left to take"): a request to the workload when the work is unfinished, else it marks the question read; either way the task card's follow-up (Working tab until the asker acts on the answer) ends. Its session card shows `等用户回答 Rxxx` while open, and turns red if the answer is 5 min old and it has not had a turn since |
 | question with options | as above, posted with `ab post --option "KEY\|label\|description" … [--recommend KEY]` | one button per option (key, label, description; the recommended one marked). A click answers at once with result `KEY: label` (+ the text box content as a note on the next line); the text box alone is the "other / write my own" answer |
 | restart the console | a question with `--type restart-console` (from an agent, or from the daemon when the console's code is newer than the running console) | Approve / Reject buttons (default options). The daemon acts on the answer at its next tick (see `docs/daemon.md`, Console restarts) |
 | hand-over a headless instance cannot do | a request to `user` with `--type unblock` (the daemon brief, `briefs.UNBLOCK_RULE`: classifier-denied commands, writes under `~/.claude/`, anything needing a screen), posted with `--parent` the instance's item | none needed here: the user's `/unblock` skill (claude-skills repo) runs every open `unblock` item across the families in an interactive session (`ab --board <fam>/_board list --type unblock --state open`) and closes each as the user (instance `unblock`). An answer in the console also closes it |
@@ -164,7 +169,7 @@ name (multisession-arch, R1859) leave no "not in spec" row.
 - **Orphaned processes** (per workload): still running, but their owner ended — the registry says
   stopped / failed / rotated, or its status is stale or `ending`, or (registrations only) it has no board
   activity within `stale_after`. Each shows the owner and why it counts as ended, and the workload gets a
-  warning in *Waiting on you*. The console never stops a process.
+  warning under *Alerts*. The console never stops a process.
 - **Queue line** (R465): an open, routed task card and each ready-unclaimed Monitors row (built by `views.monitors`, kind `ready`: "a session to claim it", status `ready, unclaimed · → <to>`, the line in `qline`) carry one line computed at every render (`views.queue_lines`): gray `queued <age> · N ahead · why: …` (the daemon down; else the reason the daemon recorded at its last tick for that workload, registry `not_started`: turn slots busy with the count here and in other families, the plan usage limit, the daily budget, over_cap, require_approval; else `max_total` full, the workload paused or at its max, `after` deps; else behind earlier items / the next tick starts one); red `stuck …` when an `unowned` proposal names it. It disappears once the item is claimed.
 - **Queue** (counts, claims with lease left, ready-unclaimed, lease expiries, unread decisions) and
   **Cost & health** (events / posts / done in 24 h, live / stale instances, tokens and $ from live statuses,
@@ -274,6 +279,13 @@ the owner's own page, never on one opened with a member token):
 - **Members**: active members with Revoke (after a confirm; the token stops working at once).
 - **Tailscale Funnel**: on / off / unknown, read from `tailscale funnel status` (the console never turns it on).
   When it is not on, the section shows the command to type on this machine, e.g. `tailscale funnel --bg 8765`.
+
+While sharing is on, the merge queue also keeps each repo's base in step with GitHub (R9012): every round it
+first fetches the branch base tracks (else `origin`'s branch of the same name) and joins it into base (fast-forward,
+or a merge commit when both sides have new commits; never a rebase), then pushes base after the merge (no force).
+Remote unreachable or the push refused: merging goes on locally and the next round tries again (`merge_sync` in the
+daemon log). A join that conflicts is aborted and asks you once (a `[merge]` request): merge it by hand in the main
+checkout; until then nothing is pushed. Off: no fetch, no push, as before.
 
 There is no address box and no "add member by hand" button: the command line keeps those.
 

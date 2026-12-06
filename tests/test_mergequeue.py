@@ -545,6 +545,103 @@ class MergeTrainTest(unittest.TestCase):
             self.assertIn('preexec_fn', winproc.quiet_kw(low_priority=True))
 
 
+class SyncTest(unittest.TestCase):
+    """R9012: with sync (Cooperate on) the train fetches and joins the remote into base first, pushes base after.
+    A bare repo stands in for GitHub; `other` is a second person's clone pushing to it."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        t = self.tmp.name
+        self.repo = make_repo(os.path.join(t, 'repo'))
+        self.remote = os.path.join(t, 'remote.git')
+        git('init', '-q', '--bare', '-b', 'master', self.remote)
+        git('-C', self.repo, 'remote', 'add', 'origin', self.remote)
+        git('-C', self.repo, 'push', '-q', 'origin', 'master')        # no tracking config: origin is the fallback
+        self.other = os.path.join(t, 'other')
+        git('clone', '-q', self.remote, self.other)
+        git('-C', self.other, 'config', 'user.email', 'o@example.invalid')
+        git('-C', self.other, 'config', 'user.name', 'o')
+        git('-C', self.other, 'config', 'core.hooksPath', '/dev/null-hooks')
+        cfg = worktrees.config({}, {'worktrees': {'w': {'repo': self.repo}}}, 'w')
+        self.info = dict(worktrees.create(cfg, 'abcdef12-3456', 'w'), test=suite_cmd(t))
+        self.wt = self.info['path']
+
+    def tearDown(self):
+        try:
+            git('-C', self.repo, 'worktree', 'prune')
+        except Exception:
+            pass
+        self.tmp.cleanup()
+
+    def theirs(self, name, text):
+        commit(self.other, name, text, msg=f'other: {name}')
+        git('-C', self.other, 'push', '-q', 'origin', 'master')
+
+    def remote_tip(self):
+        return git('-C', self.remote, 'rev-parse', 'master')
+
+    def train(self, sync=True):
+        return mergequeue.merge_train([self.info], sync=sync)[0]
+
+    def test_pulls_then_pushes(self):
+        self.theirs('c.txt', 'c\n')
+        commit(self.wt, 'b.txt', 'b\n')
+        res = self.train()
+        self.assertEqual(res['status'], 'merged', res)
+        s = res['sync']
+        self.assertEqual((s['status'], s['push'], s['remote'], s['ref']), ('pulled', 'pushed', 'origin', 'refs/heads/master'), s)
+        master = git('-C', self.repo, 'rev-parse', 'master')
+        self.assertEqual(self.remote_tip(), master)
+        self.assertTrue(os.path.exists(os.path.join(self.repo, 'c.txt')))        # their change, in the checkout
+        self.assertEqual(git('-C', self.repo, 'show', 'master:b.txt'), 'b')
+
+    def test_diverged_base_is_joined_by_a_merge_commit(self):
+        own = commit(self.repo, 'd.txt', 'd\n', msg='a direct commit on master')      # e.g. a knowledge commit
+        self.theirs('c.txt', 'c\n')
+        commit(self.wt, 'b.txt', 'b\n')
+        res = self.train()
+        self.assertEqual((res['status'], res['sync']['status'], res['sync']['push']), ('merged', 'joined', 'pushed'), res)
+        self.assertEqual(self.remote_tip(), git('-C', self.repo, 'rev-parse', 'master'))
+        git('-C', self.repo, 'merge-base', '--is-ancestor', own, 'master')           # its sha kept: no rebase of base
+
+    def test_conflicting_join_is_aborted_merges_locally_and_does_not_push(self):
+        commit(self.repo, 'a.txt', 'ours\n')
+        self.theirs('a.txt', 'theirs\n')
+        before = self.remote_tip()
+        commit(self.wt, 'b.txt', 'b\n')
+        res = self.train()
+        self.assertEqual(res['status'], 'merged', res)
+        s = res['sync']
+        self.assertEqual((s['status'], s['files'], s['push']), ('conflict', ['a.txt'], 'skipped'), s)
+        self.assertEqual(self.remote_tip(), before)
+        self.assertEqual(git('-C', self.repo, 'status', '--porcelain'), '')         # no merge left half done
+        self.assertEqual(git('-C', self.repo, 'show', 'master:a.txt'), 'ours')
+
+    def test_push_after_a_train_that_lands_nothing(self):
+        commit(self.repo, 'd.txt', 'd\n')
+        res = self.train()
+        self.assertEqual((res['status'], res['sync']['status'], res['sync']['push']), ('nothing', 'ahead', 'pushed'), res)
+        self.assertEqual(self.remote_tip(), git('-C', self.repo, 'rev-parse', 'master'))
+
+    def test_off_means_no_fetch_no_push(self):
+        self.theirs('c.txt', 'c\n')
+        before = self.remote_tip()
+        commit(self.wt, 'b.txt', 'b\n')
+        res = self.train(sync=False)
+        self.assertEqual(res['status'], 'merged', res)
+        self.assertNotIn('sync', res)
+        self.assertEqual(self.remote_tip(), before)
+        self.assertFalse(os.path.exists(os.path.join(self.repo, 'c.txt')))
+
+    def test_unreachable_remote_and_no_remote(self):
+        git('-C', self.repo, 'remote', 'set-url', 'origin', os.path.join(self.tmp.name, 'gone.git'))
+        commit(self.wt, 'b.txt', 'b\n')
+        res = self.train()
+        self.assertEqual((res['status'], res['sync']['status'], res['sync']['push']), ('merged', 'fetch_failed', 'skipped'), res)
+        git('-C', self.repo, 'remote', 'remove', 'origin')
+        self.assertEqual(mergequeue.sync_in(worktrees.git, self.info), {'status': 'no_upstream'})
+
+
 class MergeSecsClockTest(unittest.TestCase):
     """R3342: poll/total by the real clock (Tick.wall), not the tick's start: a 26 s tick made poll 0 and total short."""
 
@@ -619,6 +716,35 @@ class DaemonMergeQueueTest(Base):
         self.assertEqual(git('-C', self.repo, 'rev-parse', 'master'), tip)
         self.assertEqual(self.inst(a)['merge']['status'], 'merged')
         self.assertNotIn('merge_start', self.kinds(self.acts(2)))          # nothing left to land
+
+    def test_cooperate_on_pushes_after_the_merge_and_a_join_conflict_asks_once(self):
+        """R9012: Cooperate on = the train pulls/pushes (merge_sync logged); off = nothing goes to the remote.
+        A join conflict posts ONE request to the user, not one per round."""
+        from brickyard import members
+        remote = os.path.join(self.tmp.name, 'remote.git')
+        git('init', '-q', '--bare', '-b', 'master', remote)
+        git('-C', self.repo, 'remote', 'add', 'origin', remote)
+        git('-C', self.repo, 'push', '-q', 'origin', 'master')
+        a, wt = self.started()
+        commit(wt, 'b.txt', 'b\n')
+        self.rt.finish(a)
+        members.cooperate_op(self.fam, 'enable')
+        acts = self.acts(2)
+        self.assertIn('merged', self.kinds(acts))
+        sync = [e for e in acts if e['action'] == 'merge_sync']
+        self.assertEqual((sync[0]['status'], sync[0]['push']), ('same', 'pushed'), sync)
+        self.assertEqual(git('-C', remote, 'rev-parse', 'master'), git('-C', self.repo, 'rev-parse', 'master'))
+        from brickyard.daemon.core import Tick
+        conflict = {'status': 'conflict', 'push': 'skipped', 'remote': 'origin', 'ref': 'refs/heads/master',
+                    'files': ['a.txt'], 'remote_sha': 'f' * 40}
+        for _ in range(2):
+            t = Tick(self.fam, self.rt, now=self.now)
+            t.refresh_board()
+            t.merge_sync_done(conflict)
+            t.save()
+        asks = [it for it in self.board.fold().values() if '与 GitHub 上的 master 冲突' in (it.get('title') or '')]
+        self.assertEqual(len(asks), 1, asks)
+        self.assertIn('a.txt', asks[0]['body'])
 
     def test_no_turn_is_sent_while_merging(self):
         a, wt = self.started()

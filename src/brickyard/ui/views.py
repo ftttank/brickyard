@@ -12,7 +12,7 @@ what it serves, layered so each only imports the ones above it:
   views_snapshot  Snapshot, shared constants / helpers, daemon_down / terminated
   views_tasks     the Tasks tab: cards, thread, stages, ETA, wait / merge / restart status, queue lines, questions
   views_sessions  alerts, sessions & processes, the daemon row, Monitors, residual worktrees, queue, health
-  views_waiting   the "waiting on you" list, power state
+  views_waiting   the Alerts list (top of Sessions & processes), power state
   views_settings  MCP gateway / servers, the Settings tab        (independent)
   views_attach    Playbooks, reflect, the attach view            (independent)
 This module re-exports every name they define or import, so `views.X` and `from .views import X` keep working.

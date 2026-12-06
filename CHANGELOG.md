@@ -10,6 +10,11 @@ commits behind a section.
 
 <!-- ab publish adds the newest section below this line -->
 
+### 2026-12-05 (GitHub `f3664ad` → `2858e4a`; 3 commits, 17 files, +355 / −66 lines)
+- merge queue syncs base with GitHub before and after each train while Cooperate is on (`7934eb5`)
+- console drops the Waiting on you column; its rows are an Alerts block on top of Sessions & processes (`7f6bb9c`)
+- public mirror always leaves out .brickyard/ and refuses if any is left (`2858e4a`)
+
 ### 2026-12-05 (GitHub `b70f46a` → `20eabf8`; 16 commits, 50 files, +2116 / −710 lines)
 - daemon, console and watchdog start the [release] run copy (brickyard/release.py): restarts and watchdog starts retarget python/src/cwd, a daemon from another checkout hands over after its first tick, the watchdog task runs the run copy; AB_RELEASE=off in tests (`0594f01`)
 - docs/daemon.md: orphan_replies returns the answer to the asking card (R3865), not a forward card (`67a724e`)

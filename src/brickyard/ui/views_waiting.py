@@ -1,9 +1,9 @@
-"""Console read side, part of ui.views (R3058): the "waiting on you" list and the power state."""
+"""Console read side, part of ui.views (R3058): the Alerts list (top of Sessions & processes; R9064: it was the
+"waiting on you" column) and the power state."""
 from ..control.reconcile import read_decisions
 from ..daemon.policy import CLASS_OF_KIND
-from . import router
 from .views_snapshot import USER, _clip, daemon_down
-from .views_tasks import _question, eta_alerts, full_text
+from .views_tasks import _question, eta_alerts
 from .views_sessions import alerts
 
 
@@ -52,18 +52,13 @@ def waiting(snap):
             continue
         out.append({'type': 'held', 'id': key, 'kind': key.split(':', 1)[0], 'title': h.get('summary'),
                     'reason': h.get('reason'), 't': h.get('since'), 'actions': ['approve', 'reject']})
-    tg = [w['name'] for w in router.targets(snap.spec)]
+    # R9064: no column of its own any more; this list is the Alerts block on top of Sessions & processes.
+    # Unrouted tasks and questions a task card hosts (snap.hosts = board_text.host_tasks) are in Tasks' Needs
+    # you already, so only questions no task card hosts are listed here.
     for it in sorted(snap.items.values(), key=lambda i: i['seq']):
-        if it['state'] not in ('open', 'claimed'):
+        if it['state'] not in ('open', 'claimed') or snap.is_unrouted(it):
             continue
-        if snap.is_unrouted(it):
-            r = router.route(full_text(it), snap.spec, snap.known, fallback=snap.family)
-            kept = it.get('route') or {}
-            cands = [c for c in r['candidates'] if c in tg] or tg
-            out.append({'type': 'unrouted', 'id': it['id'], 'title': it['title'], 'text': _clip(it.get('body'), 600),
-                        'reason': kept.get('reason') or r['reason'], 'candidates': cands, 'others': [n for n in tg if n not in cands],
-                        't': it['t']})
-        elif snap.is_question(it):
+        if snap.is_question(it) and not snap.hosts(it):
             q = _question(snap, it)
             q['type'] = 'question'
             out.append(q)

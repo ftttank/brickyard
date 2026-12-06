@@ -511,7 +511,9 @@ class ServerTest(ServerBase):
         code, html, ctype = self.c.get('/')
         self.assertEqual(code, 200)
         self.assertIn('text/html', ctype)
-        self.assertIn('Waiting on you', html)
+        self.assertIn('Sessions &amp; processes', html)
+        self.assertNotIn('Waiting on you', html)   # R9064: the column is gone; its rows are the Alerts block
+        self.assertIn('id="waiting"', html)
         code, js, ctype = self.c.get('/app.js')
         self.assertEqual((code, ctype.split(';')[0]), (200, 'text/javascript'))
         self.assertNotRegex(js + html, r'https?://(?!127\.0\.0\.1)')   # no CDN
@@ -990,10 +992,10 @@ class ServerTest(ServerBase):
         self.assertEqual(res['to'], 'user')
         old = res['id']
         w = self.c.get('/api/waiting')[1]['items']
-        un = [x for x in w if x['type'] == 'unrouted']
-        self.assertEqual([x['id'] for x in un], [old])
-        self.assertEqual(un[0]['candidates'], ['scripts', 'female', 'analysis', 'upkeep'])
-        self.assertTrue(self.c.get('/api/tasks')[1]['tasks'][0]['unrouted'])
+        self.assertFalse([x for x in w if x['type'] == 'unrouted'])   # R9064: only in Tasks' Needs you
+        card = self.c.get('/api/tasks')[1]['tasks'][0]
+        self.assertTrue(card['unrouted'])
+        self.assertEqual(card['route']['candidates'], ['scripts', 'female', 'analysis', 'upkeep'])
         code, r, _ = self.c.post('/api/route', {'id': old, 'to': 'upkeep'})
         self.assertEqual(code, 200)
         items = self.items()
@@ -1019,7 +1021,7 @@ class ServerTest(ServerBase):
         self.assertEqual([x['id'] for x in card['questions']], [q['id']])
         self.assertEqual(card['open_questions'], 1)
         wq = [x for x in self.c.get('/api/waiting')[1]['items'] if x['type'] == 'question']
-        self.assertEqual([x['id'] for x in wq], [q['id']])
+        self.assertEqual(wq, [])   # R9064: the task card hosts it, so the Alerts block does not list it again
         code, _, _ = self.c.post('/api/answer', {'id': q['id'], 'text': 'mine first'})
         self.assertEqual(code, 200)
         it = self.items()[q['id']]
@@ -1266,7 +1268,8 @@ class MiscTest(unittest.TestCase):
             t = views.tasks(snap)
             self.assertGreaterEqual(t['live'], 3)
             kinds = {x['type'] for x in views.waiting(snap)['items']}
-            self.assertTrue({'proposal', 'unrouted', 'question'} <= kinds, kinds)
+            self.assertTrue({'proposal'} <= kinds, kinds)
+            self.assertNotIn('unrouted', kinds)   # R9064: unrouted tasks are in Tasks' Needs you only
             s = views.sessions(snap)
             self.assertTrue(any(i['source'] == 'daemon' for w in s['workloads'] for i in w['instances']))
 

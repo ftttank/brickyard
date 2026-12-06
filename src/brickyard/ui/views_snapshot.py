@@ -168,7 +168,7 @@ class Snapshot:
         return self._task_ids
 
     def hosts(self, it):
-        """R5289: board_text.host_tasks for this snapshot (memoised): {user task id: [why]}; {} = Waiting on you."""
+        """R5289: board_text.host_tasks for this snapshot (memoised): {user task id: [why]}; {} = the Alerts block (R9064)."""
         if it['id'] not in self._hosts:
             self._hosts[it['id']] = host_tasks(self.items, it, self.human | {USER}, task_ids=self.task_ids())
         return self._hosts[it['id']]

@@ -3149,8 +3149,10 @@ class Tick:
         if self.dry or not self.pol.get('merge_queue'):
             return
         runner = self.merge_runner
-        for inst, res in runner.poll(self.family_dir) or ():
+        got = runner.poll(self.family_dir) or ()
+        for inst, res in got:
             self.merge_done(inst, res)
+        self.merge_sync_done(next((r['sync'] for _, r in got if isinstance(r, dict) and r.get('sync')), None))
         mine = runner.running_for(self.family_dir)
         from .. import rewind      # R2051: the console's Rewind lands its revert branch through this queue
         def elsewhere(e):             # a rewind another daemon process merges (a `tick` beside `run`)
@@ -3202,10 +3204,36 @@ class Tick:
         if cad:                       # R837: this round's start; the next one is due a cadence later
             self.reg.data['merge_round'] = {'t': self.now, 'cadence': cad, 'next': self.now + cad, 'wait': None}
         self.save()
+        from .. import members
+        sync = members.cooperate_brief(self.family_dir)['enabled']    # R9012: pull/push only with Cooperate on
         fn = self.merge_fn or (lambda infos, g=self.git, f=self.family_dir: mergequeue.merge_train(
             infos, run=g, timeout=max(i.get('test_timeout') or 1800 for i in infos),
-            planned=lambda rw: mergequeue.add_rewrites(f, rw)))      # on disk before the ff (R579)
+            planned=lambda rw: mergequeue.add_rewrites(f, rw), sync=sync))      # on disk before the ff (R579)
         runner.start(self.family_dir, [r['id'] for r, _ in train], [i for _, i in train], fn)
+
+    def merge_sync_done(self, s):
+        """R9012: log a train's pull/push with GitHub (mergequeue.sync_in/sync_out, Cooperate on). A join that
+        conflicts is the user's to settle (two people changed the same lines): ONE request item when it starts,
+        not one per round; fetch/push failures retry by themselves next round, so they are only logged."""
+        if not s:
+            return
+        self.log('merge_sync', **{k: v for k, v in s.items() if k != 'output'},
+                 output=(s.get('output') or '')[-500:] or None)
+        prev = self.reg.data.get('merge_sync') or {}
+        cur = {'status': s.get('status'), 'push': s.get('push'), 'remote_sha': s.get('remote_sha'), 't': self.now}
+        if s.get('status') == 'conflict':
+            cur['item'] = prev.get('item') if prev.get('status') == 'conflict' else None
+            if not cur['item']:
+                files = ', '.join(s.get('files') or []) or '?'
+                name = str(s.get('ref') or '').replace('refs/heads/', '')
+                body = (f"合并队列在合并前把 GitHub 上的 {s.get('remote')}/{name} 拉下来并入本地主分支时冲突了"
+                        f"（别人推上去的改动和这边的改动改了同一处）：{files}。已撤销这次并入，本地照常合并，"
+                        f"但在冲突解决前不会推送。请在主仓库里手动 `git merge {s.get('remote')}/{name}`、解决冲突并提交；"
+                        f"之后下一轮合并会自动推送。")
+                ev = self.board.post('request', 'user', 'daemon', f'[merge] 与 GitHub 上的 {name} 冲突，需要手动合并', body)
+                cur['item'] = ev['id']
+        self.reg.data['merge_sync'] = cur
+        self.changed = True
 
     def merge_landings(self):
         """R8198: a card done on a worktree branch is "delivered, awaiting merge" (Board.mark_merge) until every

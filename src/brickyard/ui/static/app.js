@@ -673,8 +673,6 @@ function render(force) {
 // the header keeps the family name, the buttons, and an 'offline' note when the console cannot reach its server
 function header(st) {
   $('#hstat').innerHTML = '';
-  const n = st.waiting.count;
-  const wc = $('#wait-count'); wc.textContent = n; wc.className = 'pill' + (n ? ' hot' : '');
 }
 // the Daemon card's status lines that are not in its key/value row: alarms, merges, restarts
 function daemonExtras(st) {
@@ -986,7 +984,7 @@ function queueLine(q) {
   return `<div class="qline">queued ${age(q.since)}${ahead} · why: ${q.why.map(ticks).join('; ')}</div>`;
 }
 // finished task: mark read (leaves Active), quote (new task building on it), rewind (R2051/R2054: a git revert of
-// its commits by the program, no agent, no redo; a conflict comes back as a warning in "waiting on you")
+// its commits by the program, no agent, no redo; a conflict comes back as a warning under Alerts)
 const REWIND_STATE = { queued: 'undo queued for the merge queue', merging: 'undo being merged', merged: 'undone (merged)',
   conflict: 'undo refused: conflict', tests_failed: 'undo refused: tests failed', merge_failed: 'undo not merged', failed: 'undo not possible' };
 function followUp(t) {
@@ -1220,22 +1218,19 @@ async function submitComposer(el, ev) {
   btn.disabled = false;
   if (res) { S.flash = res.id; removeComposer(el.dataset.key); render(true); }
 }
-// ------------------------------------------------------------------ waiting column
+// ------------------------------------------------------------------ alerts block (top of Sessions & processes)
+// R9064: the "Waiting on you" column is gone. What only it showed -- held daemon actions (Approve / Reject),
+// alerts, and questions no task card hosts -- sits here; unrouted tasks and hosted questions are in Tasks' Needs you.
+// Nothing to show: the block is empty (no heading).
 function renderWaiting(st) {
   const items = st.waiting.items;
-  const html = items.map(waitCard).join('') || '<div class="empty">Nothing waits on you.</div>';
+  const n = st.waiting.count;
+  const html = items.length ? `<div class="alerts-block"><div class="alerts-head">Alerts${n ? ` <span class="pill hot">${n}</span>` : ''}</div>` +
+    items.map(waitCard).join('') + `</div>` : '';
   rerender($('#waiting'), html);
 }
 function waitCard(w) {
   if (w.type === 'question') return `<div class="card">${questionBox(w, 'wq')}${w.refs && w.refs.length ? `<div class="meta">about ${w.refs.map(esc).join(', ')}</div>` : ''}</div>`;
-  if (w.type === 'unrouted') {
-    return `<div class="card"><div class="head"><span class="title">Which workload? ${esc(w.title)}</span>${badge('unrouted')}<span class="id">${esc(w.id)}</span></div>` +
-      (w.text && w.text !== w.title ? `<div class="text">${esc(w.text)}</div>` : '') +
-      `<div class="w-reason">${ticks(w.reason)}</div>` +
-      `<div class="choices">${w.candidates.map(c => `<button class="small ok" data-route="${esc(w.id)}" data-to="${esc(c)}">${esc(c)}</button>`).join('')}` +
-      `${w.others.map(c => `<button class="small" data-route="${esc(w.id)}" data-to="${esc(c)}">${esc(c)}</button>`).join('')}` +
-      `<button class="small no" data-cancel="${esc(w.id)}">drop it</button></div></div>`;
-  }
   // R4975: an item past its estimate whose daemon check says it is progressing: one grey line, its check card
   // (and the item) open the card drawer; the full alert comes back if it goes silent again after the verdict
   if (w.type === 'alert' && w.checked) {
@@ -2233,11 +2228,11 @@ document.addEventListener('click', async e => {
   // R5939: a read card moves to Done; fold it on the way (it would otherwise stay unfolded there)
   if (d.read) { b.disabled = true; S.openCards.delete(d.read); await act('/api/read', { id: d.read }, `${d.read} marked read`); return; }
   if (d.rwread) { b.disabled = true; await act('/api/rewind_read', { id: d.rwread }, null); return; }
-  if (d.rewind) {   // R2051: the program reverts; a conflict shows as a warning in "waiting on you"
+  if (d.rewind) {   // R2051: the program reverts; a conflict shows as a warning under Alerts (R9064)
     if (!confirm(`Rewind ${d.rewind}? Its own commits (and its sub-items') are reverted through the merge queue. No agent, no redo; on a conflict nothing changes and you get a warning.`)) return;
     b.disabled = true;
     await act('/api/rewind', { id: d.rewind }, x => x.state === 'queued' ? `${x.id}: ${x.message}`
-      : `${x.id} not reverted (${x.state}); the lines are listed under "waiting on you"`);
+      : `${x.id} not reverted (${x.state}); the lines are listed under Alerts (Sessions & processes)`);
     b.disabled = false; return;
   }
   if (d.quote) {

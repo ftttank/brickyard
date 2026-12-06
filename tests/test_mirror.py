@@ -127,6 +127,22 @@ class MirrorTest(unittest.TestCase):
         with self.assertRaisesRegex(pub.Refused, '(?s)forbidden word.*other.py'):
             self.run_pub()
 
+    def test_private_folder_never_mirrored(self):
+        """R9083-1: a .brickyard/ folder (knowledge moved into the Code repo) never goes public, config or not;
+        if leaving it out fails, the publish refuses and pushes nothing."""
+        self.source(**{'.brickyard/knowledge/x.md': '# private note\n'})
+        self.assertIn('pushed', self.run_pub())
+        self.assertEqual(g(self.bare, 'ls-tree', '-r', '--name-only', 'main').split(),
+                         ['LICENSE', 'README.md', 'img.bin', 'src/newname/core.py'])
+        self.source(**{'.brickyard/knowledge/y.md': '# another\n'})
+        with mock.patch.object(mirror, 'ALWAYS_EXCLUDE', ()):
+            with self.assertRaisesRegex(pub.Refused, r'(?s)\.brickyard/ files.*knowledge/x\.md'):
+                self.run_pub()
+        self.source(**{'docs/.brickyard/z.md': 'nested\n'})
+        with self.assertRaisesRegex(pub.Refused, r'(?s)\.brickyard/ files.*docs/\.brickyard/z\.md'):
+            self.run_pub()
+        self.assertEqual(len(g(self.bare, 'log', '--format=%H', 'main').split()), 2)
+
     def test_item_checks_still_apply(self):
         self.source()
         with self.assertRaisesRegex(pub.Refused, 'not posted by the user'):

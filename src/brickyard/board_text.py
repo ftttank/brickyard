@@ -63,7 +63,7 @@ def is_user_task(it):
 
 def host_tasks(items, x, human=HUMAN, task_ids=None):
     """R5289 (the user, R5281 A): the user tasks a record shown to the user hangs on -- the one answer to "on which
-    task card does this show, else Waiting on you", for every kind of record: a question, a follow-up question, a
+    task card does this show, else the console's Alerts block", for every kind of record: a question, a follow-up question, a
     notice / report, a check card, a recheck card, a sub-card and its result. Before, six places each had their
     own rule and the same miss was patched seven times (R4463, R4183, R4121, R4296, R4975, I4962, R2146/R2524).
     The rule: walk up the links `x` wrote on purpose (parent, refs, after); a user task reached is a host and the
@@ -72,7 +72,7 @@ def host_tasks(items, x, human=HUMAN, task_ids=None):
     that is not a task stops it. Only a record that is not a question, and reaches no task that way, falls back to
     the task ids its title/body names (R2146/R2524: a question never hangs on ids its text cites in passing).
     -> {task id: [why]}, why 'parent' / 'ref' / 'after' (x names it), 'chain' (reached up the links) or 'mention'.
-    {} = no host: the console puts it in Waiting on you. x itself a user task -> {}.
+    {} = no host: the console lists it under Alerts (R9064: was the Waiting on you column). x itself a user task -> {}.
     `task_ids`: the user task ids, when the caller has them (else is_user_task over `items`)."""
     if is_user_task(x):
         return {}

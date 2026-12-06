@@ -632,10 +632,13 @@ class FollowUpTest(ServerBase):
     def test_question_shows_only_on_the_task_it_refs(self):   # R2146: R2137 showed on R2128 and R2132
         old = self.finish()
         tid = self.start('@scripts next step')
-        self.board.post('request', 'user', 'scripts', 'which plan?', f'see also {old} plan B', refs=[tid],
-                        instance='s1')
+        q = self.board.post('request', 'user', 'scripts', 'which plan?', f'see also {old} plan B', refs=[tid],
+                            instance='s1')['id']
         self.assertEqual(self.card(tid)['open_questions'], 1)
         self.assertEqual(self.card(old)['open_questions'], 0)
+        # R9064: a question a task card hosts is answered there, not listed again in the Alerts block
+        ws = [w['id'] for w in views.waiting(views.Snapshot(self.fdir))['items'] if w.get('type') == 'question']
+        self.assertNotIn(q, ws)
 
     def test_question_without_links_hangs_on_no_task(self):   # R1130: R826 cited 14 old tasks; R4497: no held_by
         olds = [self.finish(), self.finish()]

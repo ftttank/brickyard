@@ -8,7 +8,7 @@ What the console's Rewind button does (actions.rewind -> start()):
   3. clean: the revert commits go on branch `rewind/<id>` and the daemon's merge queue lands it like any branch
      (rebase, full suite, ff-only; candidates()/finish()); conflict: nothing changes, the conflicting lines are
      listed mechanically (file, line range in the current file, which later commit/item last changed them:
-     `git blame`), as a warning in the console's "waiting on you" column that the user marks read (alerts()).
+     `git blame`), as a warning under the console's Alerts block (top of Sessions & processes) that the user marks read (alerts()).
      A conflict or red tests in the queue end the same way. Nothing is redone: the user opens a new task for that.
 Effects outside git (board items, sent mail, published things) are not undone; the result says so.
 State: `_runtime/rewinds.json` {key: entry}; key = item id.
@@ -354,7 +354,7 @@ TITLES = {'conflict': '{id} 撤不了：有冲突', 'tests_failed': '{id} 撤销
 
 
 def alerts(fdir):
-    """Unread finished rewinds for the "waiting on you" column: failures warn, a landed one is info."""
+    """Unread finished rewinds for the console's Alerts block: failures warn, a landed one is info."""
     out = []
     for key, e in load(fdir).items():
         st = e.get('state')
