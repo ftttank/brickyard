@@ -895,8 +895,8 @@ def review_body(family, stale, days, pairs=(), cands=None, extra=()):
             '4) a stable rule ("always/never do X", unchanged for a while): move it where it is enforced or always '
             'read, then delete the entry (R2128 option B): best into code or a test; a short line used by almost '
             'every task into the worker brief / rules; a convention for one area into that area\'s docs/*.md or a '
-            'code comment. Commit code/docs in your own worktree, naming the entry. A move too big for this turn: '
-            'post it as a child item (--parent this one) and keep the entry until it is done. Anything in the '
+            'code comment. This card changes only knowledge/ (modify: no, R8894): keep the entry and name it in the '
+            'result as a move candidate, with where it would go. Anything in the '
             'user\'s home config (skills, hooks, settings): ask the user, keep the entry.\n'
             + ARCHIVE_STEP.format(fam=fam, ud=UNUSED_DAYS) +
             f'Run `ab plan lint "{fam}"`, then `git -C "{fam}" commit -m "R<id>: review knowledge" -- knowledge/<files>` '
@@ -949,7 +949,9 @@ def request_review(family, name, board_root, view, policy, now, stale, wl_for=No
         if n:
             body = (f'Part {k + 1} of {len(groups)} of one review (R6536): the other parts, posted with it, list the '
                     'other stale entries for other workers; review only the entries below.\n\n' + body)
-        board.post('request', wl, 'reconcile', 'knowledge: ' + '; '.join(what) + n, body, type=REVIEW_TYPE)
+        # R8894: a review changes only the plan's knowledge/ (open to an unauthorized card): modify False
+        board.post('request', wl, 'reconcile', 'knowledge: ' + '; '.join(what) + n, body, type=REVIEW_TYPE,
+                   modify=False)
     return 'posted'
 
 

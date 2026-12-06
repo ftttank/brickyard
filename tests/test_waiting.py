@@ -293,6 +293,7 @@ class WaitingTests(unittest.TestCase):
         self.assertEqual((new['state'], new['to'], new['from'], new['refs']), ('open', 'w', 'daemon', [rid]))
         self.assertIn(rid, new['title'])
         self.assertIn('before/after stats', new['body'])
+        self.assertIs(new['modify'], items[rid].get('modify') is not False)   # R8894: as the card it checks
         self.assertEqual(items[rid]['state'], 'done')
         self.assertEqual(items[rid]['recheck']['fired']['card'], new['id'])
         self.assertEqual(self.b.fire_rechecks(self.clock.t, lambda t, i=None: 9), [])      # once only

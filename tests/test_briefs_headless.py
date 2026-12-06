@@ -191,15 +191,15 @@ class HeadlessMustTests(unittest.TestCase):
     WAIT_ON = '`ab wait <id> --on <condition> --result "<final result>"`, the condition as the skill of that moment'
     NEEDS = 'is irreversible (merging to a shared main branch, and what your system prompt calls hard to reverse)'
 
-    def test_item_without_modify_keeps_the_whole_self_sort(self):
+    def test_item_without_modify_counts_as_authorized(self):
+        # R8894 (the user, R8876): every new card carries modify, so start-sort-self is gone; an old item without
+        # the line gets the `yes` step (no value always meant allowed, board_base.may_modify)
         b = self.item_brief('id: R1', 'kind: request', '---\nmodify: yes is only a word in the body', answers=False)
-        for want in (self.SELF_SORT, '(a) a question: answer it in --result',
-                     'done <id> --qa', 'knowledge find', '(b) it needs the user\'s decision, and only these do '
-                     '(R1446)', self.NEEDS, self.HOW_WAIT, '(c) everything else, technical choices '
-                     'included', self.LIVE, self.WAIT_ON,
-                     'R913', 'code map'):
+        for want in ("Your item's `modify:` line is `yes` (no line: the same",
+                     self.NEEDS, self.HOW_WAIT, 'Everything else: do it.', self.LIVE,
+                     self.WAIT_ON, 'R913', 'code map'):
             self.assertIn(want, b)
-        for gone in ('intent', "Your item's `modify:` line", briefs.ANSWER_RULE):
+        for gone in (self.SELF_SORT, self.UNAUTH, 'intent', briefs.ANSWER_RULE):
             self.assertNotIn(gone, b)
 
     UNAUTH = "Your item's `modify:` line is `no`"
@@ -220,9 +220,11 @@ class HeadlessMustTests(unittest.TestCase):
     def test_authorized_item_gets_what_needs_the_user_and_done_vs_wait(self):
         b = self.item_brief('id: R1', 'modify: yes (the user authorized …)', answers=False)
         for want in ("Your item's `modify:` line is `yes`", 'Only these go to the user first (R1446)', self.NEEDS,
-                     self.HOW_WAIT,'technical choices included: decide, do it', self.LIVE,
+                     self.HOW_WAIT, 'Everything else: do it.', self.LIVE,
                      self.WAIT_ON):
             self.assertIn(want, b)
+        # R8892: the user's preference sentence says "decide technical details, write why"; not repeated here
+        self.assertNotIn('technical choices included', b)
         self.assertNotIn('restart:daemon', b)    # R6275 (#5): the skill of that moment names the condition
         for gone in (self.SELF_SORT, self.UNAUTH, 'intent', 'done <id> --qa', '(a) a question',
                      briefs.ANSWER_RULE):
@@ -232,9 +234,10 @@ class HeadlessMustTests(unittest.TestCase):
         # no preclaim, the bare item of a failed view (`full`)
         for b in (briefs.start_brief(self.FULL_POL, CMDS, [], 'fam', 'fam', '/b', self.plan, False),
                   self.item_brief('title: x', '---', 'body', full=True)):
-            for want in (self.SELF_SORT, '(a) a question', self.NEEDS, self.LIVE, briefs.ANSWER_RULE):
+            for want in ("Your item's `modify:` line is `yes`", self.NEEDS, self.LIVE, briefs.ANSWER_RULE):
                 self.assertIn(want, b)
-            self.assertNotIn('intent', b)
+            for gone in ('intent', self.SELF_SORT):
+                self.assertNotIn(gone, b)
 
     def test_answer_rule_only_when_the_item_leans_on_a_users_answer(self):
         self.assertIn(briefs.ANSWER_RULE, self.item_brief('id: R1', answers=True))
@@ -314,8 +317,8 @@ class HeadlessMustTests(unittest.TestCase):
         b = briefs.start_brief(POL, CMDS, [], 'fam', 'fam', '/b', self.plan, False)
         self.assertEqual(b.count('-- knowledge/<file>'), 0)   # R531: the write rules come with the first edit
         self.assertEqual(b.count('knowledge rules'), 1)
-        self.assertEqual(b.count('only these do (R1446)'), 1)
-        self.assertNotIn('These need the user', b)            # the (b) step already lists them
+        self.assertEqual(b.count('go to the user first (R1446)'), 1)   # R8894: start-sort-change's list
+        self.assertNotIn('These need the user', b)            # the sort step already lists them
         self.assertNotIn('told to rotate', b)                 # rotate_text / the hook carry their own steps
         self.assertIn('--option "A|', b)                      # the question template stays
         self.assertNotIn('in ONE message', b)                 # R6228: the runtime's own prompt says it

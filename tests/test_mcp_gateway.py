@@ -21,6 +21,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 GW_DIR = os.path.join(os.path.dirname(HERE), "tools", "mcp-gateway")
 GATEWAY = os.path.join(GW_DIR, "mcp_gateway.py")
 STUB = os.path.join(GW_DIR, "stub_backend.py")
+# the gateway's pid is checked against Popen.pid: a Windows venv python.exe is a launcher that runs the
+# real interpreter as its child (another pid), so start the real one (the gateway needs no venv package)
+REAL_PY = getattr(sys, "_base_executable", None) or sys.executable
 
 
 def _alive(pid):
@@ -69,7 +72,7 @@ class GatewayAcceptance(unittest.TestCase):
         env.pop("MCP_GATEWAY_EXPOSE", None)
         env.pop("MCP_GATEWAY_STATE", None)
         self.proc = subprocess.Popen(
-            [sys.executable, GATEWAY, "--config", self.config] + list(extra),
+            [REAL_PY, GATEWAY, "--config", self.config] + list(extra),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, cwd=GW_DIR, env=env, bufsize=0)
         self.q = queue.Queue()

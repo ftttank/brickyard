@@ -276,7 +276,7 @@ Every start gets a self-contained brief (written to `_runtime/briefs/<instance>-
 ### Wakes (one more turn for an idle instance; never for FYI)
 | Wake | Sent when (since the workload's last delivered wake) |
 |---|---|
-| reply | a request the workload posted with `--wait` is done / cancelled by someone else; a question to `user`/`human` wakes even without `--wait`, and also on a user note (R561). It goes to the instance that posted it (else one holding a claim on an item the question names: refs, parent, ids in title/body). If neither is live, a closed question's answer is not woken to some other idle instance (it holds its own item and would drop it): `orphan_replies` posts it as a request (R1134); a user note on a still-open question still goes to the idlest |
+| reply | a request the workload posted with `--wait` is done / cancelled by someone else; a question to `user`/`human` wakes even without `--wait`, and also on a user note (R561). It goes to the instance that posted it (else one holding a claim on an item the question names: refs, parent, ids in title/body). If neither is live, a closed question's answer is not woken to some other idle instance (it holds its own item and would drop it): `orphan_replies` takes it back to the card that asked (R1134, R3865; below); a user note on a still-open question still goes to the idlest |
 | note | the user added a note to an item an instance of the workload holds (R532): to that holder |
 | reconcile | an `unblock` / `stale` proposal for the workload (stale: "take it over with `--steal`") |
 | limit resume | the plan-usage window an instance was cut off in (holding a claim) has reset (R1575, `limit_resumes`) |
@@ -295,17 +295,34 @@ asking workload, not acted on (no later item of the workload names it, no done r
 **no live instance of that workload can take it** — none is the poster or holds a claim on an item the
 question names (R1134: before, any live instance of the workload blocked this, so with several instances it
 never fired and the reply wake went to an unrelated idle instance that dropped it):
-- it names an item that is open, claimed and not waiting, or waits on `user` — or names no item at all — →
-  a request from `daemon` to the workload ("user answered your question Rq", answer + the unfinished items
-  in the body, refs = Rq + those items). It is ready work, so a fresh instance starts for it next tick; that
-  instance acts on the answer, `ab read`s Rq and names it in its result (which ends the follow-up). The
-  answer is never silently dropped;
-- otherwise (everything it names is done / cancelled / waits on something else; or it is a restart-console /
-  restart-daemon question, which the daemon acts on itself) → `ab read Rq` as the workload: nothing to do.
+the answer goes back to **the card that asked**, never to a daemon forward card (R3865, the user's R3855 A).
+Whose question it is comes from `board.question_owner`; ids only mentioned in the body count only when the
+question has no parent/ref/after/chain link. In this order:
+1. a claimed card of the workload whose wait names the question (`--on user` with the card named,
+   `after:`/`child:<q>`, or children with q its child) → released back to open with the answer
+   (`release_user_wait`) and a note carrying it, so a fresh instance takes the card on. A `user` wait is
+   released only once every question the card asked this round is answered (R4799, `round_unanswered`): one
+   instance then gets all the answers; until then (or while something else it waits on is pending) the
+   question is looked at again next tick;
+2. a card of the workload it names that is open, or claimed without a wait (its holder gone) → the answer is
+   handed over to it (`hand_over`) and noted on it;
+3. a restart-console / restart-daemon question (the daemon acts on it itself), or a plain acknowledgement of a
+   question whose cards are all finished (no option picked, no counter-question) → `ab read Rq` as the
+   workload: nothing to do;
+4. a done card of the workload it names (its parent, then refs, then other ids) → reopened with the answer
+   (`Board.reopen`) and a note; an answer sent with Allow changes also authorizes it (`Board.grant`; a Plan
+   card is never authorized);
+5. no card of the workload at all (a plan-wide reconcile question, or one naming nothing / only other
+   workloads' cards) → a new task card of the user's own (poster `daemon`, refs = Rq): `modify` true if the
+   answer was sent with Allow changes, else as the cards it names; a Plan card when the question or a card it
+   names is one.
+The answer is never silently dropped. Whether an answer was already taken is `board_text.answer_taken` (its
+`delivered_to` first): an answer another route already handed on is only recorded, not delivered twice.
 Each question is handled once (registry `orphan_replies`, which also keeps it out of later reply wakes; a
-reply wake delivered to its asker is recorded there too as `woke <instance>`, so it is not posted again later);
-answers older than the first tick that ran this (`orphan_since`) are left alone. Chosen over hiding the
-follow-up in the console (option b): the board then records that the answer was handled.
+reply wake delivered to its asker is recorded there too as `woke <instance>`, so it is not posted again later;
+`lost_handovers`, earlier in the same tick, undoes a wake whose instance ended without acting on it so this
+routes it again); answers older than the first tick that ran this (`orphan_since`) are left alone. Chosen over
+hiding the follow-up in the console (option b): the board then records that the answer was handled.
 
 ### Console restarts (`src/brickyard/daemon/console.py`)
 An agent can't restart the console (its tools are limited; a board approval is not a tool permission), so the
@@ -347,9 +364,12 @@ default next to the repo; `name`, default `<repo>-wt-{short}`; `branch`, default
   (`hand_on`, claims released, the thread "the user authorized <id>") and a successor with a worktree continues;
   a turn in flight ends with the old instance. An item parked on `ab wait --on user` is re-opened by the answer
   (`orphan_replies`) and the fresh instance that takes it gets a worktree on the ordinary path.
-  Limits: the daemon's own cards state it where they continue
-  an item (the forward request of an answer: from the items it continues; a `[merge]` card: True), and
-  eta-check / kept-process / permission cards carry none.
+  R8894: every request / incident to a worker carries a value, so no worker sorts its item by itself. The
+  daemon's and reconcile's own cards state it: knowledge review / condense / trim and plan-budget cards False
+  (they change only plan files and knowledge/), eta checks False (read-only), a kept process that stopped
+  True, a `[merge]` card True, a recheck or after-merge card as the card it continues, the new card for an
+  answer True with Allow changes, else from the items it names (none named or none says: False). A worker's card inherits (`_inherit_modify`);
+  anything still without a value gets True, which is what no value always meant.
 - **Publish** (R1464, user's R1466=A; `src/brickyard/publish.py`): `git push` stays denied; `ab publish <repo>
   --item <id> [--dry-run]` is the one way up. Only a repo of this family's worktrees (console: Code) with a
   cloud remote, only for an item the user posted (or one up its `--parent` chain) that the caller holds. It
@@ -374,7 +394,12 @@ default next to the repo; `name`, default `<repo>-wt-{short}`; `branch`, default
   worktree's `src` on `PYTHONPATH`; `test_timeout`, default 1800 s; at below-normal CPU priority,
   `winproc.quiet_kw(low_priority=True)`, nice 10 on POSIX). Failures are rerun once by node id (what
   `pytest --lf` would run; the cache is off): all pass -> flaky, merged, the names in the `merged` log line
-  (`flaky`). Still failing -> bisect: only the failed tests (node ids) on the worktree holding the first half
+  (`flaky`). Still failing -> first those tests on base alone (R8890, `base_probe`: a detached checkout
+  `<repo>-basecheck`, removed after; without parsed names the full suite there, once). Failing on base too:
+  base or the environment is broken, no branch is blamed: each is `base_broken` (log `merge_base_broken`),
+  stays queued as it was, and ONE `[merge] <base> 本身测试不过` item goes to the workload (reused while open
+  for the same tests, registry `base_broken`); the branches are tried again once base moves or that item
+  closes. Tests failing only on the branches -> bisect: only the failed tests (node ids) on the worktree holding the first half
   of the stack, and so on (R2219: seconds per step; without parsed names, a full suite per step), finds the
   first branch that breaks it; it gets the item, the rest of the stack (and branches that conflicted with a
   branch of the train) are rebased again without it at once and the full suite runs once more; repeat until

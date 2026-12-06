@@ -12,6 +12,16 @@ const S = { state: null, now: Date.now() / 1000, sig: {}, attachInst: null, atta
 function esc(s) {
   return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
+// R8918 (the user, R8914): which <details> is open is page state, kept here and nowhere else: data-k -> open, only
+// for the ones the user set unlike their default (the toggle listener). A redraw writes it into the html (fold), so
+// the new html is already right and a patch (morph) just follows it: no patch rule keeps or restores `open`, and a
+// node idiomorph reuses for another block takes that block's state. Every <details> a redraw draws gets fold(key,
+// default open) with a key fixed to what it shows (card + message + block), never to its position.
+const FOLD = new Map();
+function fold(k, def) {
+  const o = FOLD.has(k) ? FOLD.get(k) : !!def;
+  return ` data-k="${esc(k)}"${def ? ' data-kd="1"' : ''}${o ? ' open' : ''}`;
+}
 function ticks(s) {   // `code` spans in server text (already escaped first)
   return esc(s).replace(/`([^`]+)`/g, '<code>$1</code>');
 }
@@ -137,17 +147,20 @@ function resParts(s) {
 }
 // self = the id of the card whose result this is (R6841, refTitles): titles go beside ids in the answer only, the
 // folded records keep plain linked ids.
-function resRec(rec) {
-  return rec ? `<details class="resrec"><summary>details</summary><div class="note">${md(rec)}</div></details>` : '';
+// kp (R8918) = the key of the place this result is drawn (card + message); each fold adds its block name to it.
+// No kp (tests, nothing redraws it): no key.
+const resK = (kp, b) => kp ? fold(kp + '-' + b) : '';
+function resRec(rec, kp) {
+  return rec ? `<details class="resrec"${resK(kp, 'rec')}><summary>details</summary><div class="note">${md(rec)}</div></details>` : '';
 }
-function resBasis(basis) {
-  return basis ? `<details class="resbasis"><summary>basis</summary><div class="note">${md(basis)}</div></details>` : '';
+function resBasis(basis, kp) {
+  return basis ? `<details class="resbasis"${resK(kp, 'basis')}><summary>basis</summary><div class="note">${md(basis)}</div></details>` : '';
 }
 // R8588 (the user, R8573 item 4): a Plan card's `checklist:` field (R8584: one item per line
 // `<id> | what | where | why | when done [| after <ids>]`, a `dropped:` line, or `none (<why>)`) leaves the details
 // and is shown as a table of its own, each item beside the card it comes from (the `R<card>` of `R<card>-<n>`).
 // R8707 (the user, R8701): the block starts folded like basis/details; a user-opened one stays open across polls
-// (MORPH never removes a details' `open`).
+// (R8918: its key in FOLD).
 // resList -> [the result without its checklist fields, the latest round's checklist]: the latest one is the whole
 // list (earlier items are copied into it), so earlier rounds' lists are not shown again.
 const LIST_FIELD = /^checklist\s*:/;
@@ -165,7 +178,7 @@ function resList(s) {
   if (cur) last = cur.join('\n').trim();
   return [out.join('\n'), last];
 }
-function resChecklist(list, self) {
+function resChecklist(list, self, kp) {
   if (!list) return '';
   const cell = x => x.replace(/\|/g, '\\|');
   const rows = [], other = [];
@@ -186,26 +199,26 @@ function resChecklist(list, self) {
                 + rows.join('\n') : '')
     + (other.length ? (rows.length ? '\n\n' : '') + other.join('\n') : '')
     + (dropped ? '\n\ndropped: ' + dropped : '');
-  return `<details class="reschecklist"><summary>checklist${rows.length ? ` (${rows.length})` : ''}</summary>`
+  return `<details class="reschecklist"${resK(kp, 'list')}><summary>checklist${rows.length ? ` (${rows.length})` : ''}</summary>`
     + `<div class="note">${refTitles(md(body.trim()), self)}</div></details>`;
 }
-function resMd(s, self) {
+function resMd(s, self, kp) {
   const [text, list] = resList(s);
   const [ans, rec, basis] = resParts(text);
-  return refTitles(md(ans), self) + resBasis(basis) + resChecklist(list, self) + resRec(rec);
+  return refTitles(md(ans), self) + resBasis(basis, kp) + resChecklist(list, self, kp) + resRec(rec, kp);
 }
 // R6927 (the user, R6957 A): a result with a one-line conclusion (`ab done --conclusion`, which heads the stored
 // text) shows that line; the rest opens on a click. No conclusion (older results, your own answers): whole.
 // R7056/R7061 A: `more` holds the answer text only; the records' `details` sits beside it, not inside it.
-function resShort(s, self, concl) {
-  if (!concl) return resMd(s, self);
+function resShort(s, self, concl, kp) {
+  if (!concl) return resMd(s, self, kp);
   let rest = String(s == null ? '' : s).replace(/\r\n?/g, '\n').trim();
   if (rest.startsWith(concl)) rest = rest.slice(concl.length).trim();
   const [text, list] = resList(rest);
   const [ans, rec, basis] = resParts(text);
-  return refTitles(md(concl), self) + resBasis(basis) + resChecklist(list, self)
-    + (ans ?`<details class="resrest"><summary>more</summary>${refTitles(md(ans), self)}</details>` : '')
-    + resRec(rec);
+  return refTitles(md(concl), self) + resBasis(basis, kp) + resChecklist(list, self, kp)
+    + (ans ?`<details class="resrest"${resK(kp, 'more')}><summary>more</summary>${refTitles(md(ans), self)}</details>` : '')
+    + resRec(rec, kp);
 }
 function ageText(t) {
   let s = Math.max(0, Math.round(S.now - t));
@@ -332,12 +345,12 @@ function trigTxt(tr) {
 // R1220: a redraw patches the nodes that differ (idiomorph) and leaves the rest in place, so a text selection,
 // a half-made click, focus and the caret survive it. This replaced swapping innerHTML plus the holds that
 // kept a column from redrawing while the user typed, selected or held a button in it (R1431, R1209).
-// Not changed by a patch: a <details> the user opened (its `open` is never removed), and a node marked
-// data-keep (filled by other code: #power). Without the library (the node test harness) it swaps innerHTML.
+// Not changed by a patch: a node marked data-keep (filled by other code: #power). A <details>' `open` comes from the
+// html like any attribute (R8918: FOLD + fold() put the user's choice there; the old rule "never remove `open`"
+// made the state follow node positions, R8902). Without the library (the node test harness) it swaps innerHTML.
 // R6533: ignoreActiveValue only while a form field has focus: idiomorph skips the focused node's children, so
 // a just-clicked button (focused) kept its old text ("Expand" after it expanded the card) until focus moved.
 const MORPH = { morphStyle: 'innerHTML', ignoreActiveValue: true, callbacks: {
-  beforeAttributeUpdated: (name, node, how) => !(name === 'open' && how === 'remove' && node.tagName === 'DETAILS'),
   beforeNodeMorphed: (old) => !(old.dataset && old.dataset.keep),
 } };
 function morph(el, html) {
@@ -446,12 +459,10 @@ function maybeReload() {
 }
 function reloadNow() { saveDrafts(); location.reload(); }
 function saveDrafts() {
-  const d = {}, open = [];
-  document.querySelectorAll('[data-k]').forEach(f => {
-    if (f.tagName === 'DETAILS') { if (f.open) open.push(f.dataset.k); } else if (f.value) d[f.dataset.k] = f.value;
-  });
+  const d = {};
+  document.querySelectorAll('[data-k]').forEach(f => { if (f.tagName !== 'DETAILS' && f.value) d[f.dataset.k] = f.value; });
   const ae = document.activeElement;
-  store('reload', { t: Date.now(), d, open, cards: [...S.openCards], attach: $('#attach-text').value,
+  store('reload', { t: Date.now(), d, fold: [...FOLD], cards: [...S.openCards], attach: $('#attach-text').value,
     focus: ae && ae.dataset && ae.dataset.k || null, scroll: [scrollX, scrollY] });
 }
 function restoreDrafts() {
@@ -459,11 +470,13 @@ function restoreDrafts() {
   if (!r) return;
   try { localStorage.removeItem('ab.reload'); } catch (e) { }
   if (Date.now() - (r.t || 0) > 10 * 60 * 1000) return;   // an old leftover, not this reload
-  if ((r.cards || []).length) { (r.cards || []).forEach(id => S.openCards.add(id)); render(true); }
+  (r.cards || []).forEach(id => S.openCards.add(id));
+  (r.fold || []).forEach(([k, o]) => FOLD.set(k, o));
+  (r.open || []).forEach(k => FOLD.set(k, true));   // a record saved by the page before R8918
+  if ((r.cards || []).length || (r.fold || []).length || (r.open || []).length) render(true);
   document.querySelectorAll('[data-k]').forEach(f => {
     const k = f.dataset.k;
-    if (f.tagName === 'DETAILS') { if ((r.open || []).includes(k)) f.open = true; }
-    else if (r.d && r.d[k] != null && !f.value) f.value = r.d[k];
+    if (f.tagName !== 'DETAILS' && r.d && r.d[k] != null && !f.value) f.value = r.d[k];
   });
   if (r.attach && !$('#attach-text').value) $('#attach-text').value = r.attach;
   if (r.focus) { const f = document.querySelector(`[data-k="${CSS.escape(r.focus)}"]`); if (f) f.focus(); }
@@ -800,7 +813,7 @@ function taskCard(t) {
   if (fu.length) out.push(`<div class="meta">${badge('follow-up', 'claimed')} you answered ${fu.map(f => `<b>${esc(f.id)}</b>`).join(', ')}; waiting for <b>${esc(fu[0].from)}</b> to act on it</div>`);
   if (t.quoted && t.quoted.length) out.push(quotedHtml(t));
   else if (t.text && t.text.trim() !== t.title.trim()) {
-    out.push(`<details data-k="txt-${esc(t.id)}"><summary>full text</summary><div class="text">${md(t.text)}</div></details>`);
+    out.push(`<details${fold(`txt-${t.id}`)}><summary>full text</summary><div class="text">${md(t.text)}</div></details>`);
   }
   if (t.unrouted) {
     const cands = t.route.candidates || [];
@@ -836,7 +849,7 @@ function taskCard(t) {
   out.push(threadHtml(t));
   // a done task shows its result in the thread (done / wait bubble); fall back to the item's result otherwise
   const shown = (t.thread || []).some(x => x.kind === 'done' || x.kind === 'wait');
-  if (t.state === 'done' && !shown) out.push(`<div class="result">${resMd(t.result || '(done, no result text)', t.id)}</div>`);
+  if (t.state === 'done' && !shown) out.push(`<div class="result">${resMd(t.result || '(done, no result text)', t.id, `res-${t.id}`)}</div>`);
   if (t.state === 'cancelled') out.push(`<div class="result cancelled">cancelled${t.result ? ': ' + esc(t.result) : ''}</div>`);
   const mi = t.merge_info;   // R8198: where the delivered branch stands, and the step the board runs after it lands
   if (mi && t.state === 'done') {
@@ -854,7 +867,7 @@ function taskCard(t) {
       const [repo, sha, ...rest] = String(l).split('  ');
       return rest.length ? `<li><code>${esc(sha)}</code> ${esc(rest.join('  '))} <span class="why">· ${esc(repo)}</span></li>` : `<li>${esc(l)}</li>`;
     };
-    out.push(`<details data-k="commits-${esc(t.id)}"><summary>commits (${t.commits.length})</summary><ul class="children">${t.commits.map(cRow).join('')}</ul></details>`);
+    out.push(`<details${fold(`commits-${t.id}`)}><summary>commits (${t.commits.length})</summary><ul class="children">${t.commits.map(cRow).join('')}</ul></details>`);
   }
   if ((t.state === 'open' || t.state === 'claimed') && !t.waiting) {
     out.push(`<div class="row"><span class="grow"></span><button class="ghost small" data-cancel="${esc(t.id)}">Cancel task</button></div>`);
@@ -867,8 +880,18 @@ function taskCard(t) {
 // R654: the task's rounds as a conversation (views.task_thread). Your notes start a new round and sit on the
 // right; the instance's notes / wait / result on the left; bookkeeping (claim, lease renewals, read, ...) is one
 // gray line per run. Earlier rounds fold so the latest one is what you see.
+// R8918: what a thread message is, fixed for its life (never its position): its html id (idiomorph pairs nodes by id,
+// so a message inserted or dropped above does not shift the rest) and the key prefix of the folds inside it.
+// note / wait / done: the board event's seq; a posted item, a child, a question: its card id.
+function msgKey(x) {
+  if (x.who === 'system') return 's' + x.t;
+  if (x.who === 'child' || x.who === 'question' || x.kind === 'item') return x.id;
+  if (x.kind === 'xresult') return 'x' + (x.family ? x.family + ':' : '') + x.id;
+  return x.seq != null ? 'e' + x.seq : 't' + x.t;
+}
 function msgHtml(x, t, qmap) {
-  if (x.who === 'system') return `<div class="msg sys">${age(x.t)} ago · ${esc(x.text)}</div>`;
+  const mk = `m-${t.id}-${msgKey(x)}`, mid = ` id="${esc(mk)}"`;
+  if (x.who === 'system') return `<div class="msg sys"${mid}>${age(x.t)} ago · ${esc(x.text)}</div>`;
   if (x.who === 'question') return qmap[x.id] ? `<div id="sub-${esc(t.id)}-${esc(x.id)}">${questionBox(qmap[x.id], 'tq')}</div>` : '';
   if (x.who === 'child') {
     // R2917 (was the "handed on / split into" list, R654/R2282): one line where the sub-item was posted, its result
@@ -878,16 +901,16 @@ function msgHtml(x, t, qmap) {
     // R4121 (user, R4123): the recheck card the board posted (R3464): its conclusion, at the time it came in, open
     if (c.recheck && c.result) {
       return `<div class="msg agent res child" id="sub-${esc(t.id)}-${esc(c.id)}"><div class="who">recheck conclusion <b>${esc(c.id)}</b> ${subBadge(c.status)} · ${age(x.t)} ago</div>` +
-        `<div class="body">${resShort(c.result, c.id, c.conclusion)}</div></div>`;
+        `<div class="body">${resShort(c.result, c.id, c.conclusion, mk)}</div></div>`;
     }
     return `<div class="msg agent child" id="sub-${esc(t.id)}-${esc(c.id)}"><div class="who">${c.asks_user ? badge('asked you', 'question') + ' ' : ''}handed on <b>${cardLinks(esc(c.id))}</b> → ${esc(c.to)} ${subBadge(c.status)} ${idsText(c.title)} · ${age(x.t)} ago${c.eta ? ' ' + etaLine(c.eta) : ''}</div>` +
       // R6927: a sub-card's conclusion stands on its own line, the rest of its result folded under it
-      (c.conclusion && !c.cancelled_by ? `<div class="body">${resShort(c.result || '', c.id, c.conclusion)}</div>`
-        : c.result ? `<details data-k="cres-${esc(t.id)}-${esc(c.id)}"><summary>${c.cancelled_by ? `cancelled by ${c.cancelled_by === 'user' ? 'you' : esc(c.cancelled_by)}` : c.asks_user ? 'your answer' : 'result'}</summary><div class="note">${resMd(c.result, c.id)}</div></details>` : '') + `</div>`;
+      (c.conclusion && !c.cancelled_by ? `<div class="body">${resShort(c.result || '', c.id, c.conclusion, mk)}</div>`
+        : c.result ? `<details${fold(`cres-${t.id}-${c.id}`)}><summary>${c.cancelled_by ? `cancelled by ${c.cancelled_by === 'user' ? 'you' : esc(c.cancelled_by)}` : c.asks_user ? 'your answer' : 'result'}</summary><div class="note">${resMd(c.result, c.id, mk)}</div></details>` : '') + `</div>`;
   }
-  if (x.who === 'user') return `<div class="msg user"><div class="who">you · note ${esc(x.seq)} · ${age(x.t)} ago</div><div class="body">${md(x.text)}</div></div>`;
+  if (x.who === 'user') return `<div class="msg user"${mid}><div class="who">you · note ${esc(x.seq)} · ${age(x.t)} ago</div><div class="body">${md(x.text)}</div></div>`;
   const who = `${esc(x.instance || x.by || '')}${x.instance && x.by && x.instance !== x.by ? ' (' + esc(x.by) + ')' : ''}`;
-  let head, body = x.text ? (x.kind === 'done' || x.kind === 'wait' ? resShort(x.text, t.id, x.conclusion) : x.kind === 'xresult' ? resMd(x.text, false) : md(x.text)) : '';   // xresult: ids of another board, no titles
+  let head, body = x.text ? (x.kind === 'done' || x.kind === 'wait' ? resShort(x.text, t.id, x.conclusion, mk) : x.kind === 'xresult' ? resMd(x.text, false, mk) : md(x.text)) : '';   // xresult: ids of another board, no titles
   // R4121 (user, R4123): a result another family posted back (its card was not posted from this board), in full
   if (x.kind === 'xresult') head = `result from ${x.family ? esc(x.family) + ' ' : ''}<b>${esc(x.id)}</b>`;
   else if (x.kind === 'wait') head =`${who} · finished its part, live once ${esc((x.on || []).join(', '))}${x.commit ? ' · <code>' + esc(x.commit) + '</code>' : ''}`;
@@ -896,7 +919,7 @@ function msgHtml(x, t, qmap) {
   else if (x.kind === 'item') {
     // R2053: a notice is an FYI with no done/cancel lifecycle, its state stays 'open' forever: no state badge
     head = `${esc(x.item_kind)} <b>${cardLinks(esc(x.id))}</b> from ${esc(x.by)} → ${esc(x.to)}${x.item_kind === 'notice' ? '' : ' ' + badge(x.state)} · ${idsText(x.title)}`;
-    body = (x.text ? resMd(x.text, x.id) : '') + (x.result ? `<div class="note">result: ${resMd(x.result, x.id)}</div>` : '');
+    body = (x.text ? resMd(x.text, x.id, mk + '-t') : '') + (x.result ? `<div class="note">result: ${resMd(x.result, x.id, mk + '-r')}</div>` : '');
     // R1389: a daemon notice (merged / restarted / queue news) is bookkeeping: one line, its text opens on a click.
     // R1438: a daemon request too (a [merge] conflict handed to an instance, with its long result): work for an
     // instance, not text for you; the head line keeps its state badge.
@@ -904,10 +927,10 @@ function msgHtml(x, t, qmap) {
     // posted without --parent and cancelled): only one an instance addressed to you stays open.
     // R2002: the daemon's own notices are addressed to you (restart / merged) and still fold: R1955 had dropped them
     if ((x.by === 'daemon' || x.to !== 'user') && body) {
-      return `<details class="msg agent ntc" data-k="ntc-${esc(t.id)}-${esc(x.id)}"><summary class="who">${head} · ${age(x.t)} ago</summary><div class="body">${body}</div></details>`;
+      return `<details class="msg agent ntc"${mid}${fold(`ntc-${t.id}-${x.id}`)}><summary class="who">${head} · ${age(x.t)} ago</summary><div class="body">${body}</div></details>`;
     }
   } else head = `${who} · note`;
-  return `<div class="msg agent${x.kind === 'done' || x.kind === 'wait' || x.kind === 'xresult' ? ' res' : ''}"><div class="who">${head} · ${age(x.t)} ago</div>${body ? `<div class="body">${body}</div>` : ''}</div>`;
+  return `<div class="msg agent${x.kind === 'done' || x.kind === 'wait' || x.kind === 'xresult' ? ' res' : ''}"${mid}><div class="who">${head} · ${age(x.t)} ago</div>${body ? `<div class="body">${body}</div>` : ''}</div>`;
 }
 // R1764: a Quote task shows the rounds it builds on (views.quote_rounds: live from the board, full text, oldest
 // first) as ask / answer bubbles, then this task's own ask. R232: the text the Quote put into the body (the cut copy
@@ -919,9 +942,9 @@ function quotedHtml(t) {
     const res = r.waiting ? 'result (not live yet)' : r.state === 'cancelled' ? 'cancelled' : 'result';
     const html = ask(r.id, r.t, r.asked || r.title) +
       `<div class="msg agent res"><div class="who"><b>${esc(r.id)}</b> · ${res} ${badge(r.waiting ? 'waiting' : r.state)}</div>` +
-      `<div class="body">${resMd(r.result || '(no result text)', r.id)}</div></div>`;
+      `<div class="body">${resMd(r.result || '(no result text)', r.id, `qr-${t.id}-${r.id}`)}</div></div>`;
     // R1154: every quoted round is folded (the directly quoted one too); only this task's own ask stays open
-    return `<details class="round" data-k="qr-${esc(t.id)}-${esc(r.id)}"><summary>${i === last ? 'quoted' : 'earlier'}: ${esc(r.id)} · ${esc(r.title)}</summary>${html}</details>`;
+    return `<details class="round"${fold(`qr-${t.id}-${r.id}`)}><summary>${i === last ? 'quoted' : 'earlier'}: ${esc(r.id)} · ${esc(r.title)}</summary>${html}</details>`;
   }).join('');
   return `<div class="thread quoted">${rounds}<div class="round">this task</div>${ask(t.id, t.t, t.own_text || t.title)}</div>`;
 }
@@ -946,7 +969,7 @@ function threadHtml(t) {
     const openQ = r.items.some(x => (x.who === 'question' && qmap[x.id] && ['open', 'claimed'].includes(qmap[x.id].state)) ||
       (x.who === 'child' && (t.children || []).some(k => k.id === x.id && k.status === 'needs_you')));
     if (i === last || openQ) return `<div class="round">${label}</div>${html}`;
-    return `<details class="round" data-k="rnd-${esc(t.id)}-${i}"><summary>${label} · ${r.items.filter(x => x.who !== 'system').length} messages</summary>${html}</details>`;
+    return `<details class="round"${fold(`rnd-${t.id}-${r.n}`)}><summary>${label} · ${r.items.filter(x => x.who !== 'system').length} messages</summary>${html}</details>`;
   }).join('')}</div>`;
 }
 // R652: elapsed time of a claimed item; red = stuck (far past the expected time, no activity), amber = slow / over.
@@ -975,7 +998,7 @@ function followUp(t) {
   const rst = t.rewind ? `<div class="meta">${badge(t.rewind, busy ? 'claimed' : t.rewind === 'merged' ? 'done' : 'cancelled')} ${esc(REWIND_STATE[t.rewind] || t.rewind)}</div>` : '';
   // R2855: a Quote can carry images too (📎 button / paste into its box / drag onto it), like a New task. The
   // files live in quoteImages[id] (JS, not the DOM) so the poll re-render doesn't eat them; chips redraw after.
-  return rst + `<details class="followup" data-k="d-${esc(k)}" data-qi="${id}"><summary>quote</summary>` +
+  return rst + `<details class="followup"${fold(`d-${k}`)} data-qi="${id}"><summary>quote</summary>` +
     `<textarea rows="2" data-k="${esc(k)}" data-enter="1" data-qi="${id}" placeholder="Quote: what to do next with this result (Enter sends; empty + Allow changes = make what it proposed)."></textarea>` +
     `<div class="imgchips" data-qi="${id}" hidden></div>` +
     `<input type="file" class="imgfile" data-qi="${id}" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden>` +
@@ -1006,7 +1029,7 @@ function questionBox(q, scope) {
       // R7652: none on a question asked for a Plan card (R8385: was "Discuss only"; the user set it so that it changes nothing)
       `<div class="row">` + (q.discuss ? `<span class="small muted" title="The task that asked is a Plan: an answer authorizes nothing. To have the plan made, Quote the finished task with Allow changes.">Plan</span>` : `<label class="small modify" title="Ticked: this answer (an option or your words) also allows the task that asked to change what the family maintains (code, scripts, runbooks). Off: it only answers."><input type="checkbox" class="modify" data-amod="${esc(q.id)}"${answerModify[q.id] ? ' checked' : ''}> Allow changes</label>`) +
       `<span class="grow"></span><button class="primary small" data-answer="${esc(q.id)}" data-src="ans-${esc(k)}" data-enter-btn="1">Answer</button></div>`
-      : qAnswer(q) + qReplies(q)) + `</div>`;
+      : qAnswer(q) + qReplies(q, k)) + `</div>`;
 }
 // R2216: your answer is its own bubble (same look as your notes), not a line in the question's text
 function qAnswer(q) {
@@ -1020,13 +1043,13 @@ function qAnswer(q) {
   return `<div class="msg user qans"><div class="who">you · answer${when}</div><div class="body">${md(q.answer || '')}</div></div>`;
 }
 // R962: what was done with your answer shows right under it, in the box you answered in
-function qReplies(q) {
+function qReplies(q, k) {
   const rs = q.replies || [];
   if (!rs.length) return q.followup ? `<div class="qb qreply pending">Reply: no instance has picked up your answer yet</div>` : '';
   return rs.map(r => {
     const busy = r.state === 'open' || r.state === 'claimed';
     const st = r.waiting && r.waiting.length ? 'waiting' : r.state;
-    const txt = r.result ? resMd(r.result, r.id) : busy ? (r.state === 'open' ? 'Queued for an instance' : 'Working…') : '(no result text)';
+    const txt = r.result ? resMd(r.result, r.id, `rep-${k}-${r.id}`) : busy ? (r.state === 'open' ? 'Queued for an instance' : 'Working…') : '(no result text)';
     return `<div class="qb qreply"><div class="who"><b>Reply</b> ${badge(st)} <span class="id">${esc(r.id)}${r.by ? ' · ' + esc(r.by) : ''}</span></div>${txt}</div>`;
   }).join('');
 }
@@ -1247,7 +1270,7 @@ function waitCard(w) {
     (w.held ? `<div class="w-held">daemon holds it: ${ticks(w.held)}</div>` : '') +
     (w.decided ? `<div class="row">${badge(w.decided === 'approve' ? 'approved' : 'rejected', w.decided === 'approve' ? 'done' : 'cancelled')}<span class="muted small">recorded; the daemon uses it at its next tick</span></div></div>` : '') +
     (w.decided ? '' :
-    `<details data-k="d-${esc(w.id)}"><summary>note</summary><textarea rows="2" data-k="${esc(k)}" placeholder="Optional note for the decision log"></textarea></details>` +
+    `<details${fold(`d-${w.id}`)}><summary>note</summary><textarea rows="2" data-k="${esc(k)}" placeholder="Optional note for the decision log"></textarea></details>` +
     `<div class="row"><span class="grow"></span><button class="small no" data-decide="${esc(w.id)}" data-d="reject" data-src="${esc(k)}">Reject</button>` +
     `<button class="small ok" data-decide="${esc(w.id)}" data-d="approve" data-src="${esc(k)}">Approve</button></div></div>`);
 }
@@ -1387,7 +1410,7 @@ function gatewaySection(g) {
   const gws = g.gateways || [];
   const odd = gws.filter(x => x.differs);
   const gwList = gws.length > 1
-    ? `<details data-k="gw-procs" class="gw-list"><summary>Gateways (${gws.length}${odd.length ? `, ${odd.length} with an older backend list` : ''})</summary>` +
+    ? `<details${fold('gw-procs')} class="gw-list"><summary>Gateways (${gws.length}${odd.length ? `, ${odd.length} with an older backend list` : ''})</summary>` +
       gws.map(x => `<div class="gw-row"><span>pid <b>${esc(x.pid)}</b></span> <span class="small muted">started ${esc(x.started_at || '?')} · ${x.backends.length} backends</span>` +
         (x.differs ? ` ${badge('older list', 'warn')}` : '') + `</div>`).join('') + `</details>` : '';
   // R2735: the whole backend list sits in one drawer (closed by default, kept across refreshes); the summary
@@ -1407,7 +1430,7 @@ function gatewaySection(g) {
       (b.last_error ? `<div class="w-held">${esc(b.last_error)}</div>` : '') + `</div>`;
   }).join('');
   const list = bes.length
-    ? `<details data-k="gw-backends" class="gw-list"><summary>Backends (${bes.length})</summary>${rows}</details>`
+    ? `<details${fold('gw-backends')} class="gw-list"><summary>Backends (${bes.length})</summary>${rows}</details>`
     : `<div class="empty">No backends loaded.</div>`;
   return sub(head) +
     `<div class="kv"><span>state <code>${esc(g.path)}</code></span>${g.updated_at ? `<span>updated <b>${esc(g.updated_at)}</b></span>` : ''}${g.pid && !(g.count > 1) ? `<span>pid <b>${esc(g.pid)}</b></span>` : ''}</div>` +
@@ -1511,7 +1534,7 @@ function instBlock(i, claimInfo) {
   }
   const procs = i.processes || [];
   // R207: collapsed by default (the open state survives re-renders via data-k)
-  if (procs.length) out.push(`<details data-k="procs-${esc(i.id)}"><summary class="sub">processes (${procs.length})</summary><ul class="procs">${procs.map(p => procRow(p)).join('')}</ul></details>`);
+  if (procs.length) out.push(`<details${fold(`procs-${i.id}`)}><summary class="sub">processes (${procs.length})</summary><ul class="procs">${procs.map(p => procRow(p)).join('')}</ul></details>`);
   // R3441: no per-session list of the daemon's actions (state, lease and errors above already say what matters)
   out.push('</div>');
   return out.join('');
@@ -1595,7 +1618,7 @@ async function loadSkill() {
   btn.textContent = 'Post card';
   btn.title = `Post the card below to this plan's workload (\`ab plan run <plan> ${topic}\`)`;
   morph(meta, esc(p.title) + (req ? ` · ${cardLinks(esc(req.id))} ${badge(req.state)} is running it` : ''));
-  morph(body, `<details class="skillcard" open><summary>The card ${esc(p.label)} posts</summary><div class="msg agent"><div class="body"><b>${esc(p.title)}</b>\n${md(p.body || '')}</div></div></details>`);
+  morph(body, `<details class="skillcard"${fold(`skill-${p.label}`, true)}><summary>The card ${esc(p.label)} posts</summary><div class="msg agent"><div class="body"><b>${esc(p.title)}</b>\n${md(p.body || '')}</div></div></details>`);
 }
 async function skillRun() {
   const topic = S.skillTopic; if (!topic) return;
@@ -1612,7 +1635,7 @@ async function skillRun() {
 // Any card on this board by id (GET /api/card): opened from a linked id in agent text or the page
 // url's #R477 (the header's Card id box went in R5051). Shows its text, result, notes, the cards it names with their results (open under a
 // notice: that is its conclusion), its children and the cards that name it. ← goes back along the ids opened.
-S.cardStack = []; S.cardOpen = new Map();   // data-ck of a related row -> the user opened (true) / closed it
+S.cardStack = [];
 function openCard(id, push = true) {
   id = String(id || '').trim().toUpperCase();
   if (!/^[RDCPNI]\d+$/.test(id)) { toast('A card id looks like R123 or N45', true); return; }
@@ -1625,10 +1648,10 @@ function cardBack() { if (S.cardStack.length > 1) { S.cardStack.pop(); S.cardSig
 function cardRow(r, notice) {
   const head = `${esc(r.kind)} ${cardLinks(esc(r.id))} ${r.kind === 'notice' ? '' : badge(r.waiting ? 'waiting' : r.state)} ${esc(r.from || '')}${byMember(r)} → ${esc(r.to || '')} · ${idsText(r.title)}${r.t ? ' · ' + age(r.t) + ' ago' : ''}`;
   if (r.result === undefined) return `<div class="crow small">${head}</div>`;
-  const k = `cr-${S.cardStack[S.cardStack.length - 1]}-${r.id}`, isOpen = S.cardOpen.has(k) ? S.cardOpen.get(k) : !!(notice && r.result);
+  const k = `cr-${S.cardStack[S.cardStack.length - 1]}-${r.id}`;
   // R6927: the conclusion line sits in the row itself; the full result opens on a click
-  return `<details class="crow" data-ck="${esc(k)}"${isOpen ? ' open' : ''}><summary>${head}${r.conclusion ? `<div class="concl">${esc(r.conclusion)}</div>` : ''}</summary>` +
-    `<div class="msg agent res"><div class="who">${r.waiting ? 'result (not live yet)' : 'result'}</div><div class="body">${r.result ? resMd(r.result, r.id) : '(no result yet)'}</div></div></details>`;
+  return `<details class="crow"${fold(k, notice && r.result)}><summary>${head}${r.conclusion ? `<div class="concl">${esc(r.conclusion)}</div>` : ''}</summary>` +
+    `<div class="msg agent res"><div class="who">${r.waiting ? 'result (not live yet)' : 'result'}</div><div class="body">${r.result ? resMd(r.result, r.id, k) : '(no result yet)'}</div></div></details>`;
 }
 async function loadCard() {
   const id = S.cardStack[S.cardStack.length - 1], body = $('#card-body');
@@ -1646,7 +1669,7 @@ async function loadCard() {
     `<div class="msg agent"><div class="who">${esc(c.kind)} <b>${esc(c.id)}</b> ${c.kind === 'notice' ? '' : badge(c.waiting ? 'waiting' : c.state)} from ${esc(c.from || '')}${c.by && c.by !== c.from ? ' (' + esc(c.by) + ')' : ''}${byMember(c)} →${esc(c.to || '')} · ${age(c.t)} ago` +
     `${c.parent ? ' · parent ' + cardLinks(esc(c.parent)) : ''}</div><div class="body"><b>${idsText(c.title)}</b>${c.body ? '\n' + md(c.body) : ''}</div></div>` +
     (c.waiting ? `<div class="msg sys">waiting on ${esc((c.wait_on || []).join(', ') || '…')}</div>` : '') +
-    (c.result ? `<div class="msg agent res"><div class="who">${c.waiting ? 'result (not live yet)' : 'result'}${c.closed_t ? ' · ' + age(c.closed_t) + ' ago' : ''}</div><div class="body">${resMd(c.result, c.id)}</div></div>` : '') +
+    (c.result ? `<div class="msg agent res"><div class="who">${c.waiting ? 'result (not live yet)' : 'result'}${c.closed_t ? ' · ' + age(c.closed_t) + ' ago' : ''}</div><div class="body">${resMd(c.result, c.id, `card-${c.id}`)}</div></div>` : '') +
     c.notes.map(n => `<div class="msg ${n.from === 'user' ? 'user' : 'agent'}"><div class="who">note from ${esc(n.from || '')} · ${age(n.t)} ago</div><div class="body">${md(n.text)}</div></div>`).join('') +
     sec('Cards it names', c.names) + sec('Sub-cards', c.children) + sec('Named by', c.named_by));
 }
@@ -1760,7 +1783,7 @@ function accountPickerHtml(acc) {
     <div class="adapter-row"><select id="account-select">${opts}</select>
       <button id="account-use" class="small" title="Workers started from now on run under this account; plan usage and the plan limit follow it">Use</button>
       <button id="account-remove" class="small ghost" title="Delete the selected stored account">Remove</button></div>
-    <details data-k="account-add"><summary class="muted small">Add an account</summary>
+    <details${fold('account-add')}><summary class="muted small">Add an account</summary>
       <div class="adapter-row"><input id="account-name" placeholder="name, e.g. second" autocomplete="off">
         <input id="account-token" type="password" placeholder="token" autocomplete="off">
         <button id="account-add" class="small">Add and use</button></div>
@@ -2281,8 +2304,12 @@ document.addEventListener('click', e => {
 }, true);
 $('#card-close').addEventListener('click', closeCard);
 $('#card-back').addEventListener('click', cardBack);
-$('#card-body').addEventListener('toggle', e => {
-  const k = e.target.dataset && e.target.dataset.ck; if (k) S.cardOpen.set(k, e.target.open);
+// R8918: a <details> with a key: its state goes into FOLD (only when unlike its default, data-kd), from where the
+// next redraw draws it. toggle does not bubble: capture it. A toggle idiomorph's patch caused reads back the state
+// that redraw drew from FOLD, so it changes nothing.
+document.addEventListener('toggle', e => {
+  const d = e.target; if (!d || d.tagName !== 'DETAILS' || !d.dataset.k) return;
+  if (d.open === !!d.dataset.kd) FOLD.delete(d.dataset.k); else FOLD.set(d.dataset.k, d.open);
 }, true);
 window.addEventListener('hashchange', () => { const m = /^#([RDCPNI]\d+)$/i.exec(location.hash); if (m) openCard(m[1]); });
 $('#fam-form').addEventListener('submit', async e => {

@@ -65,6 +65,34 @@ def current_head(start=PKG_DIR, run=None):
     return out if rc == 0 and re.fullmatch(r'[0-9a-f]{40}', out) else None
 
 
+UPSTREAM_RE = re.compile(r'^Sync with upstream ([0-9a-f]{7,40})\s*$')   # publish_mirrors.json "message"
+
+
+def upstream_of(head, start=PKG_DIR, run=None):
+    """R8728: the dev-repo sha a run-copy commit was built from ('Sync with upstream <sha>', the mirror's commit
+    message, mirror.py), else None: a process running from the run copy (ship.py) has the dev commits up to it."""
+    if not head:
+        return None
+    rc, out = (run or _git)(['-C', start, 'log', '-1', '--format=%s', head])
+    m = UPSTREAM_RE.search(out) if rc == 0 else None
+    return m.group(1) if m else None
+
+
+def dev_repos(family_dir):
+    """R8728: the family's Code repos (policy worktrees), where a dev sha named in a restart wait is looked up
+    when the process runs a run copy that does not have it."""
+    try:
+        from ..publish import change_repos
+        return [r for r, _b in change_repos(family_dir).values()]
+    except Exception:
+        return []
+
+
+def with_dev(rec, family_dir):
+    """-> rec plus `dev_repos` for commit_loaded, when the process runs a run copy (`upstream` recorded)."""
+    return dict(rec, dev_repos=dev_repos(family_dir)) if rec and rec.get('upstream') else rec
+
+
 def head_at(t, repo, run=None, limit=500):
     """-> the sha the checked-out branch of `repo` pointed at at time `t` (newest reflog entry not after t)."""
     run = run or _git
@@ -212,8 +240,30 @@ def commit_loaded(commit, rec, repo=None, run=None, pkg=PKG_DIR):
             if not _untouched_since(sha, head, rec, repo, run, pkg):
                 verdict = False
         elif rc != 0:
-            return None                                    # unknown sha: can't tell
+            v = _in_upstream(sha, rec, repo, run, pkg)     # R8728: a dev sha, the process runs the run copy
+            if v is None:
+                return None                                # unknown sha: can't tell
+            verdict = verdict and v
     return verdict
+
+
+def _in_upstream(sha, rec, repo, run, pkg):
+    """R8728: the process runs a run copy built from dev sha rec['upstream']: `sha` (unknown to the run copy) is
+    loaded when it is an ancestor of that dev sha in one of rec['dev_repos'], or merged after it without touching a
+    file the process loaded. None when no dev repo has both shas."""
+    up = rec.get('upstream')
+    if not up:
+        return None
+    sub = os.path.relpath(os.path.abspath(pkg), os.path.abspath(repo))
+    for dev in rec.get('dev_repos') or ():
+        if run(['-C', dev, 'cat-file', '-e', f'{up}^{{commit}}'])[0] != 0:
+            continue
+        rc, _ = run(['-C', dev, 'merge-base', '--is-ancestor', sha, up])
+        if rc == 0:
+            return True
+        if rc == 1:
+            return _untouched_since(sha, up, rec, dev, run, os.path.join(dev, sub))
+    return None
 
 
 def _untouched_since(sha, head, rec, repo, run, pkg):
@@ -257,7 +307,7 @@ def check_now(family_dir, board=None, run=None, alive=running, repo=None):
     rw = load_rewrites(family_dir)     # shas the merge queue's rebase rewrote (R373)
     out = {}
     for proc, mod in (('daemon', selfrestart), ('console', console)):
-        rec = mod.read_record(family_dir)
+        rec = with_dev(mod.read_record(family_dir), family_dir)   # R8728: dev shas vs a run copy
         if rec and started(rec) and alive(rec):
             n = b.resolve_restarts(proc, started(rec), loaded=lambda c, rec=rec: commit_loaded(map_commits(c, rw), rec, repo=repo, run=run))
             if n:

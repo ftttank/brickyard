@@ -286,6 +286,8 @@ def _parser():
     s.add_argument('rest', nargs=argparse.REMAINDER)
     from .publish import add_parser as _publish_parser
     _publish_parser(sub)
+    from .ship import add_parser as _ship_parser
+    _ship_parser(sub)
     return p
 
 
@@ -436,6 +438,9 @@ def main(argv=None):
     if a.cmd == 'publish':                         # R1464: the one way an instance pushes (checks in publish.py)
         from .publish import main as publish_main
         return publish_main(a, who)
+    if a.cmd == 'ship':                            # R8728: publish + move the run copy forward (ship.py)
+        from .ship import main as ship_main
+        return ship_main(a, who)
     needs_wl = a.cmd in ('post', 'claim', 'read', 'inbox') or (a.cmd == 'list' and a.mine)
     if needs_wl and not wl:
         print('ab: unknown workload (pass --as or set AB_WORKLOAD)', file=sys.stderr)

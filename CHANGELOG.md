@@ -10,6 +10,24 @@ commits behind a section.
 
 <!-- ab publish adds the newest section below this line -->
 
+### 2026-12-05 (GitHub `b70f46a` → `20eabf8`; 16 commits, 50 files, +2116 / −710 lines)
+- daemon, console and watchdog start the [release] run copy (brickyard/release.py): restarts and watchdog starts retarget python/src/cwd, a daemon from another checkout hands over after its first tick, the watchdog task runs the run copy; AB_RELEASE=off in tests (`0594f01`)
+- docs/daemon.md: orphan_replies returns the answer to the asking card (R3865), not a forward card (`67a724e`)
+- live pid tests start the base interpreter: a Windows venv python.exe is a launcher whose child (another pid) writes the record (`746ee8e`)
+- README: ab and brickyard are one CLI; developing brickyard while it runs (run copy in [release], ab ship, merged is not live, urgent fixes) (`8c88b40`)
+- ab ship (publish the run copy's mirror, fast-forward the run copy, reinstall when pyproject.toml changed; the daemons restart themselves); restart waits naming a dev sha are checked through the run copy's 'Sync with upstream <sha>' (loaded.upstream_of / commit_loaded) (`6044ca2`)
+- the run copy's venv gets the test extras (ab ship reinstalls with [test]; the merge queue runs the suite with the daemon's Python); a suite run that fails with 'No module named pytest' says the branch is not at fault (`ec57d45`)
+- tools/rename_knowledge.py, the one-time rewrite of the old project name in every family's knowledge/ and skills/ (anchor prefix, paths, module names; as_of moved past the rename commit where no counted commit came before it; pairings it renews marked seen) (`19b16a2`)
+- start-sort-change: drop the repeated 'technical choices included: decide ... write the choice and why' half-sentence (the user preference sentence says it; R6099 one rule one place) (`0906841`)
+- merge queue checks failed tests on base first; base/env broken -> one item, branches wait (`5135884`)
+- console folds: open state in one table (FOLD) drawn into the html; drop the never-remove-open morph rule; keys for result blocks, fixed ids for thread messages (`318f2eb`)
+- tests pinned on the old morph rule / notice details now check the fold() form (`5f41e6b`)
+- Plan checklist: refill against the thread, after only for what cannot start without it, dropped as id: why (`91f75bd`)
+- every card a worker takes carries modify; delete start-sort-self (`043d8e7`)
+- test_userprefs asserts start-sort-change wording now that start-sort-self is gone (R8894) (`05b32f1`)
+- widen the at-once bound in test_poke_during_follow_up_tick_wakes_before_interval (flaked at 63ms under full suite) (`de623a6`)
+- children/child: waits count a child awaiting merge or merge failed as not finished (`20eabf8`)
+
 ### 2026-12-05 (GitHub `b7b6e54` → `ee7f626`; 60 commits, 262 files, +8262 / −3442 lines)
 - started_idle docstring says why no tick between release and the action (from knowledge daemon-tests-idle-instance-needs-a-claim) (`8f612f0`)
 - an image with no text can be sent as a New task or a Quote (`8359062`)

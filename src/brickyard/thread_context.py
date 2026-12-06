@@ -212,7 +212,7 @@ def thread_lines(it, items, budget=BUDGET_TOKENS):
     clist = []
     if checklist:
         clist = [f'=== The latest checklist on the Quote chain (R8587): {src["id"]}\'s, handed in with its '
-                 'result. Items copied from earlier lists keep their ids; `dropped:` says what was left out. ===',
+                 'result. Items carried on from earlier lists keep their ids; `dropped:` says what was left out. ===',
                  checklist]
     budget -= sum(tokens(x) for x in clist)
 
@@ -259,7 +259,8 @@ SPLIT_NOTE_LIST = ('=== Making the plan (R8385): this card is authorized and Quo
                    'card has no children for them yet, first apply what this card\'s own words add, drop or change '
                    'to the checklist above ({src}\'s), then post each item left as a card of its own (`ab post --to '
                    '<workload> --parent <id> --title … --body …`, the body the item as written with its id; one '
-                   'with `after <id>`: `--after <that item\'s card>`); not the `dropped:` ones; do at most one '
+                   'with `after <id>`: `--after <that item\'s card>` only if it cannot start without that card\'s '
+                   'output, else post it now (R8929)); not the `dropped:` ones; do at most one '
                    'yourself, then `ab wait <id> --on children` and sum them up. ===')
 
 
@@ -290,7 +291,7 @@ def checklist_missing(it, items, text):
     lost = [x for x in old if x not in named]
     if not lost:
         return ''
-    return (f'leaves out {", ".join(lost)} of {src}\'s list (the nearest one this card builds on): copy each '
+    return (f'leaves out {", ".join(lost)} of {src}\'s list (the nearest one this card builds on): list each '
             'item still to do with its own id, or name it on the `dropped:` line with why (done by which card, '
             'overturned by what)')
 

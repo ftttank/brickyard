@@ -397,13 +397,14 @@ def task_thread(snap, it, notes, questions, children=(), hosted=()):
             raw.append({'t': e['t'], 'who': 'user' if user else 'agent', 'kind': 'note', 'seq': e['seq'],
                         'by': e.get('by'), 'instance': None if user else who_inst, 'text': _clip(e.get('text'), 4000)})
         elif op == 'wait':
-            raw.append({'t': e['t'], 'who': 'agent', 'kind': 'wait', 'by': e.get('by'), 'instance': who_inst,
+            # R8918: seq = the message's fixed id on the console page (msgKey), as for a note
+            raw.append({'t': e['t'], 'who': 'agent', 'kind': 'wait', 'seq': e['seq'], 'by': e.get('by'), 'instance': who_inst,
                         'on': list(e.get('on') or []), 'commit': e.get('commit'), 'text': _clip(e.get('note'), 4000),
                         'conclusion': e.get('conclusion')})
         elif op == 'done' and not e.get('settled'):
             # R6617: the event holds only what this round added; `given` = how many earlier results above it
             # continues (the console shows one folded line for them instead of the text again)
-            raw.append({'t': e['t'], 'who': 'agent', 'kind': 'done', 'by': e.get('by'), 'instance': who_inst,
+            raw.append({'t': e['t'], 'who': 'agent', 'kind': 'done', 'seq': e['seq'], 'by': e.get('by'), 'instance': who_inst,
                         'text': _clip(e.get('result'), 6000), 'given': given, 'conclusion': e.get('conclusion')})
         else:
             label = {'claim': f'claimed by {e.get("by") or ""}'.strip() + (f' ({who_inst})' if who_inst else ''),

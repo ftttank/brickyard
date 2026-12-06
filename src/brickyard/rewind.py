@@ -311,7 +311,7 @@ def finish(fdir, key, info, res, run=worktrees.git):
     """The merge queue's result for rewind `key`. -> the entry."""
     e = load(fdir).get(key) or {}
     st = res.get('status')
-    if st == 'requeued':
+    if st in ('requeued', 'base_broken'):     # R8890: base itself fails tests: not this revert's fault, it waits
         return update(fdir, key, state='queued')
     if st == 'merged':
         _cleanup(e, info, run)

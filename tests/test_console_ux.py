@@ -152,8 +152,9 @@ class OptionsServerTest(ServerBase):
         self.assertIn("/^(INPUT|TEXTAREA|SELECT)$/.test(f.tagName)", js)
         self.assertIn("morph(el, html);", js)                            # the three columns (rerender)
         self.assertIn("morph(log, v.turns.map(", js)                     # the attach log, polled every 2s
-        self.assertIn("morph(body, `<details class=\"skillcard\" open>", js)   # a Playbook's page (R4893; its page: view went in R8245)
-        self.assertIn("name === 'open' && how === 'remove'", js)         # a <details> the user opened stays open
+        self.assertIn("morph(body, `<details class=\"skillcard\"${fold(`skill-${p.label}`, true)}>", js)   # a Playbook's page (R4893; its page: view went in R8245)
+        # R8918: a <details> the user opened stays open because the redraw draws it open (FOLD), not by a patch rule
+        self.assertNotIn("name === 'open' && how === 'remove'", js)
         self.assertNotRegex(js, r"\$\('#(tasks|waiting|sessions)'\)\.innerHTML")
         code, lib, ctype = self.c.get('/idiomorph.js')                   # vendored, served by the console itself
         self.assertEqual((code, ctype.split(';')[0]), (200, 'text/javascript'))
@@ -835,7 +836,10 @@ class ConsoleRestartLiveTest(unittest.TestCase):
 
     def test_restart_a_real_console(self):
         env = dict(os.environ, PYTHONPATH=console.SRC_DIR)
-        p = subprocess.Popen([sys.executable, '-m', 'brickyard.ui', '--family-dir', self.fdir, '--port', '0',
+        # the record's pid is checked against p.pid: a Windows venv python.exe is a launcher whose child is
+        # the real interpreter (another pid); brickyard needs no venv package, so start the real one
+        real_py = getattr(sys, '_base_executable', None) or sys.executable
+        p = subprocess.Popen([real_py, '-m', 'brickyard.ui', '--family-dir', self.fdir, '--port', '0',
                               '--no-attach'], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL)
         self.pids.append(p.pid)

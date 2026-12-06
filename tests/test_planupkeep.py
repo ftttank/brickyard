@@ -218,6 +218,7 @@ class BudgetTests(Base):
         self.assertEqual(len(items), 1)
         self.assertEqual(items[0]['to'], 'scripts')         # family 'fam' is no workload: first ai workload
         self.assertIn('--invalidate', items[0]['body'])
+        self.assertIs(items[0]['modify'], False)            # R8894: plan files only, stated when posted
         _, view, _ = self.f.run(T0 + 60, plan_budget_kb=1)
         self.assertEqual(view['plan_upkeep']['trim'], 'open')
         b = self.f.at(T0 + 100)
@@ -245,6 +246,7 @@ class BudgetTests(Base):
         self.assertIn('big.md', it['title'])
         self.assertIn('git -C', it['body'])
         self.assertNotIn('--invalidate', it['body'])
+        self.assertIs(it['modify'], False)                     # R8894: knowledge/ only
 
     def test_knowledge_dir_total_has_no_cap(self):
         """R2137: a big knowledge/ dir no longer asks for a trim; only a file over FILE_BUDGET does."""
@@ -301,6 +303,7 @@ class BudgetTests(Base):
         its = [i for i in self.f.board.fold(now=T0).values() if i.get('type') == pu.BUDGET_TYPE]
         self.assertEqual(len(its), 1)
         self.assertIn('Session 2020-01-01', its[0]['body'])
+        self.assertIs(its[0]['modify'], False)              # R8894: plan files only
         _, view, _ = self.f.run(T0 + 60, plan_budget_kb=1, plan_archive_cmd='python -c pass')
         self.assertEqual(view['plan_upkeep']['archive'], 'backoff')
         self.assertEqual(view['plan_upkeep']['budget'], 'open')
@@ -557,6 +560,8 @@ class KnowledgeStaleTests(Base):
         self.assertNotIn('knowledge/r.md', body)        # R9 is no review item on this board: its open counts
         self.assertIn('1 unused entry to archive or keep', rs[0]['title'])
         self.assertRegex(rs[0]['title'], r'knowledge: \d+ stale entr(y|ies) to review')
+        self.assertIs(rs[0]['modify'], False)           # R8894: a review changes only knowledge/
+        self.assertIn('move candidate', body)
         extra = knowstale.unused_extra({'c.md': 3, 'a.md': 3}, [], {'unused_seen': {'c.md': T0}}, T0 + 86400)
         self.assertEqual(extra, [('a.md', 3)])          # c.md was listed a day ago: not again within 30 days
         self.assertEqual(knowstale.unused_extra({'c.md': 3}, [], {'unused_seen': {'c.md': T0}}, T0 + 31 * 86400),
@@ -970,6 +975,7 @@ class KnowledgeCondenseTests(Base):
         self.assertEqual(cs[0]['body'].count('- knowledge/a'), CONDENSE_PART)
         self.assertIn('context collapse', cs[0]['body'])
         self.assertIn('condensed: merged', cs[0]['body'])
+        self.assertIs(cs[0]['modify'], False)                           # R8894: knowledge/ only
         self.assertEqual(self.up(T0 + 3), 'open')
         self.f.at(T0 + 4).claim(cs[0]['id'], 'scripts', 'w-2')
         self.f.at(T0 + 5).done(cs[0]['id'], 'w-2', 'condensed: merged 0, deleted 0, archived 0, moved 0, kept 8')

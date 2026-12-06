@@ -21,7 +21,7 @@ import subprocess
 import sys
 import time
 
-from .. import detach, legacy
+from .. import detach, legacy, release
 from ..board import Board
 from ..control.common import iso, now as _now, paths
 from ..lock import FileLock, LockTimeout
@@ -108,7 +108,7 @@ def _kill(rec, wait_s=15.0):
 def _env(rec):
     env = dict(os.environ)
     pp = rec.get('pythonpath') or selfrestart.SRC_DIR
-    rest = [x for x in (env.get('PYTHONPATH') or '').split(os.pathsep) if x and x != pp]
+    rest = [x for x in (env.get('PYTHONPATH') or '').split(os.pathsep) if x and x not in (pp, selfrestart.SRC_DIR)]
     env['PYTHONPATH'] = os.pathsep.join([pp] + rest)
     env.pop(selfrestart.TAKEOVER_ENV, None)
     return env
@@ -127,7 +127,9 @@ def _wait_record(read, new, wait_s):
 
 
 def start_daemon(fdir, rec, spawn=detach.spawn, wait_s=REPORT_WAIT):
-    """-> (ok, message). `rec` = the daemon.json to start from (its argv / cwd / log)."""
+    """-> (ok, message). `rec` = the daemon.json to start from (its argv / cwd / log); started with the
+    configured run copy's python and source when there is one (R8698-2, brickyard/release.py)."""
+    rec = release.retarget(rec)
     log = rec.get('log') or selfrestart.default_log(fdir)
     try:
         new, how = spawn(rec['argv'], log, cwd=rec.get('cwd') or None, env=_env(rec))
@@ -140,6 +142,7 @@ def start_daemon(fdir, rec, spawn=detach.spawn, wait_s=REPORT_WAIT):
 
 
 def start_console(fdir, rec, spawn=detach.spawn, wait_s=REPORT_WAIT):
+    rec = release.retarget(rec)            # R8698-2
     log = console.log_path(fdir)
     try:
         new, how = spawn(rec['argv'], log, cwd=rec.get('cwd') or None, env=_env(rec))
@@ -297,12 +300,14 @@ def task_name(fdir):
 
 def task_command(fdir, python=None):
     """-> (program, arguments): pythonw (no window) running `watchdog` with brickyard's src on sys.path and
-    its output in _runtime/logs/watchdog.log."""
-    exe = python or sys.executable
+    its output in _runtime/logs/watchdog.log. Python and src: the configured run copy's when there is one
+    (R8698-2), else this interpreter and source."""
+    exe = python or release.python()
     w = os.path.join(os.path.dirname(exe), 'pythonw.exe')
     if os.name == 'nt' and os.path.isfile(w):
         exe = w
-    code = (f"import os,sys;sys.path.insert(0,r'{selfrestart.SRC_DIR}');"
+    src = selfrestart.SRC_DIR if python else release.src_dir()
+    code = (f"import os,sys;sys.path.insert(0,r'{src}');"
             f"os.environ['{detach.LOG_ENV}']=r'{log_path(fdir)}';"
             "from brickyard.daemon.cli import main;sys.exit(main())")
     args = subprocess.list2cmdline(['-c', code, '--family-dir', os.path.abspath(fdir), 'watchdog'])

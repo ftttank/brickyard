@@ -297,6 +297,7 @@ class DaemonEtaCheckTest(unittest.TestCase):
         self.assertIn(f'check on {self.id}', c['title'])
         self.assertIn('silent for', c['body'])
         self.assertIn('git -C /wt/x', c['body'])
+        self.assertIs(c['modify'], False)                      # R8894: a read-only check, stated when posted
         self.assertTrue(any(a['action'] == 'eta_check' for a in t.actions))
         self.assertIn(c['id'], Board(self.b.root).fold()[self.id]['notes'][-1]['text'])
         self.b.claim(c['id'], 'scripts', 'inst-1')             # the check itself running long is not checked

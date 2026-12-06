@@ -17,7 +17,10 @@ takes every branch that is ready (of one repo and base) and lands them as one tr
   3. the full test suite ONCE, in the last worktree (worktree config `test`, default `python -m pytest -q`, plus
      `-n auto --dist loadgroup` when pytest-xdist is installed, R2221), at below-normal CPU priority. Failures
      are rerun once by themselves, serially (node ids, like `--lf`): passing then =
-     flaky, logged by name, merged anyway. Still failing: the stack is bisected for the first branch that
+     flaky, logged by name, merged anyway. Still failing: R8890 first those tests alone on base itself (a
+     detached checkout, base_probe); failing there too, base or the environment is broken: no branch gets an
+     item, each is `base_broken` and stays queued, core posts ONE item for base (none while one for the same tests
+     is open) and tries the branches again once base moves or that item closes. Passing on base: the stack is bisected for the first branch that
      breaks it, running only the failed tests at each step (R2219: seconds, not a suite each); it gets a request
      item naming the failed tests, the rest (and branches that conflicted with it) are restacked without it at
      once and the full suite runs once more; passing, they all land. Branches not merged are reset to their
@@ -121,7 +124,13 @@ def run_tests(cmd, cwd, timeout=1800):
         return 124, out + f'\n[merge queue] test run timed out after {timeout}s'
     except OSError as e:
         return 127, f'[merge queue] could not run {cmd!r}: {e}'
-    return p.returncode, (p.stdout or '') + (p.stderr or '')
+    out = (p.stdout or '') + (p.stderr or '')
+    if p.returncode != 0 and 'No module named pytest' in out:
+        # R8802: not the branch's fault -- the interpreter running the suite (the daemon's, the [release] run
+        # copy's venv when one is configured) lacks the test extras
+        out += (f'\n[merge queue] the suite\'s Python has no pytest; the branch is not at fault. Install the test '
+                f'extras into it: {sys.executable} -m pip install -e "<its checkout>[test]"')
+    return p.returncode, out
 
 
 def _sha(run, cwd, ref):
@@ -207,6 +216,35 @@ def probe(info, path, tests, names, timeout):
     ok = rc == 0 and bool(pr) and not pr.get('failed') and not pr.get('errors')
     return {'ok': ok, 'tests': {k: pr.get(k) for k in ('passed', 'failed', 'errors', 'skipped')} if pr else None,
             'returncode': rc, 'failed_names': pr.get('failed_names') or list(names), 'output': out[-OUTPUT_TAIL:]}
+
+
+def base_path(repo):
+    """R8890: the throw-away checkout of base the queue runs failed tests in, beside the repo."""
+    r = os.path.abspath(repo).rstrip('/\\')
+    return os.path.join(os.path.dirname(r), os.path.basename(r) + '-basecheck')
+
+
+def base_probe(info, run, tests, names, timeout):
+    """R8890: run the tests `names` (node ids; None: the full suite) on base itself, in a detached worktree made
+    for it and removed after. A test that fails there is not any branch's fault (the base or the environment is
+    broken). -> dict like probe()'s / suite()'s plus `base_sha`, or None when no checkout of base could be made."""
+    import shutil
+    repo, path = info['repo'], base_path(info['repo'])
+    run(['-C', repo, 'worktree', 'remove', '--force', path])         # one a dead train left behind
+    if os.path.isdir(path):
+        shutil.rmtree(path, ignore_errors=True)
+    run(['-C', repo, 'worktree', 'prune'])
+    rc, _ = run(['-C', repo, 'worktree', 'add', '--detach', '-q', path, info['base']], timeout=300)
+    if rc != 0:
+        return None
+    try:
+        r = probe(info, path, tests, names, timeout) if names else suite(info, path, tests, timeout)
+        return dict(r, base_sha=_sha(run, path, 'HEAD'))
+    finally:
+        run(['-C', repo, 'worktree', 'remove', '--force', path])
+        if os.path.isdir(path):
+            shutil.rmtree(path, ignore_errors=True)
+        run(['-C', repo, 'worktree', 'prune'])
 
 
 # R769: the queue's rebases record conflicts and replay resolutions git has seen (an instance resolved the same
@@ -395,8 +433,8 @@ def _locate(infos, stack, full, tests, timeout):
 
 def merge_train(infos, run=worktrees.git, tests=run_tests, timeout=1800, planned=None):
     """Land several branches of one repo and base with ONE full-suite run (R532 merge train). -> one result
-    per info, in order, each with `status`: merged | conflict | tests_failed | merge_failed | requeued | dirty |
-    nothing | gone | error.
+    per info, in order, each with `status`: merged | conflict | tests_failed | merge_failed | requeued |
+    base_broken (R8890: the failed tests fail on base too; `failed_names`, `base_sha`) | dirty | nothing | gone | error.
 
     Each ready branch is rebased in its own worktree onto the one before it (the first onto base), so the last
     worktree holds all of them; the suite runs there once. 0 failures (after rerunning failures by themselves,
@@ -449,6 +487,8 @@ def merge_train(infos, run=worktrees.git, tests=run_tests, timeout=1800, planned
     timed('rebase', build, ready)
     full_runs = probes = 0
     passed = None
+    base_bad, base_good, base_rep, base_whole = set(), set(), None, False     # R8890: what failed on base itself
+    broken = None
     while stack:
         top = stack[-1]
         r = timed('suite', suite, infos[top], infos[top]['path'], tests, timeout)
@@ -456,6 +496,33 @@ def merge_train(infos, run=worktrees.git, tests=run_tests, timeout=1800, planned
         if r['ok']:
             passed = r
             break
+        # R8890: the failed tests on base alone first. Failing there too = base / environment broken: no branch
+        # is to blame, none is handed back; they wait in the queue for the fix (one item, core.merge_done).
+        names = r.get('rerun_failed')
+        if names:
+            new = [x for x in names if x not in base_bad and x not in base_good]
+            if new:
+                b = timed('suite', base_probe, infos[stack[0]], run, tests, new, timeout)
+                probes += 1
+                if b and not b['ok']:
+                    bad = set(b.get('failed_names') or new) & set(new)
+                    base_bad |= bad
+                    base_good |= set(new) - bad
+                    base_rep = b
+                elif b:
+                    base_good |= set(new)
+            own = [x for x in names if x not in base_bad]
+            if not own:
+                broken = base_rep
+                break
+            r = dict(r, rerun_failed=own)
+        elif r.get('returncode') != 124 and not base_whole:      # no test names (collection error, no pytest)
+            base_whole = True
+            b = timed('suite', base_probe, infos[stack[0]], run, tests, None, timeout)
+            full_runs += 1
+            if b and not b['ok']:
+                broken = b
+                break
         n, rep, np, nf = timed('suite', _locate, infos, stack, r, tests, timeout)
         probes, full_runs = probes + np, full_runs + nf
         b = stack[n - 1]
@@ -468,9 +535,18 @@ def merge_train(infos, run=worktrees.git, tests=run_tests, timeout=1800, planned
         del stack[n - 1:]
         waiting = []
         timed('rebase', build, sorted(rest))      # their train order; each is put back on tip0 before its rebase
+    if broken is not None:
+        bad = sorted(base_bad) or broken.get('rerun_failed') or broken.get('failed_names') or []
+        for i in stack + waiting:
+            res = results[i]
+            _reset(run, infos[i], res)
+            res.update(status='base_broken', failed_names=bad, tests=broken.get('tests'),
+                       returncode=broken.get('returncode'), base_sha=broken.get('base_sha'),
+                       output=broken.get('rerun_output') or broken.get('output') or '')
+        stack, waiting = [], []
     for i in ready:
         res = results[i]
-        if res.get('status') == 'tests_failed':
+        if res.get('status') in ('tests_failed', 'base_broken'):
             res.update(suite_runs=full_runs, probe_runs=probes)
     for i in waiting:
         res = results[i]
@@ -746,6 +822,23 @@ def _side_text(commits, items):
             r = r[:SIDE_RESULT_MAX] + ('…' if len(r) > SIDE_RESULT_MAX else '')
             lines.append(f'  {c["item"]}「{it.get("title") or ""}」' + (f' 结果：{r}' if r else '（还没有结果）'))
     return '\n'.join(lines) or '- （git 没找到改过这些文件的提交）'
+
+
+def base_item_text(info, res, branch):
+    """R8890: -> (title, body) of the ONE item for a base (or environment) that fails tests by itself."""
+    base, names = info['base'], res.get('failed_names') or []
+    sha = (res.get('base_sha') or '')[:10]
+    title = (f'[merge] {base} 本身测试不过（合并队列暂停）：' + (', '.join(names[:3]) + (' …' if len(names) > 3 else '')
+                                                             if names else f'退出码 {res.get("returncode")}'))
+    body = (f'合并队列给 {branch} 等分支跑全量测试失败后，把失败的测试单独在 {base}（{sha}，不带任何分支）上又跑了一次，'
+            f'还是失败：坏的是 {base} 本身或跑测试的环境（解释器、依赖），不是这些分支。所以分支都没有退回、也不会各发一张卡，'
+            f'它们留在队列里：{base} 有新提交、或这张卡关掉后自动重试（R8890）。\n\n在 {base} 上也失败的测试：\n'
+            + ('\n'.join(f'- {n}' for n in names) or '（没解析出测试名，整套测试在它上面就失败，看下面的输出）')
+            + f'\n\n输出末尾：\n```\n{(res.get("output") or "").strip()[-OUTPUT_TAIL:]}\n```\n\n'
+            f'怎么处理：在你自己的 worktree 里查原因。代码问题：修好、提交、ab done，修复分支合入后其余分支自动重排；'
+            f'环境问题（如解释器缺包，实例里 pip install 会被拒）：发请求给用户说明要装什么，再 ab wait --on user；'
+            f'环境修好后 ab done 这张卡，队列就重试。仓库：{info["repo"]}，基线：{base}。')
+    return title[:200], body
 
 
 def item_text(rec, info, res, items=None):

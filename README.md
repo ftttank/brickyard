@@ -108,6 +108,26 @@ python -m brickyard [--board DIR] [--as WORKLOAD] [--instance ID] <cmd>
   inbox [--peek] [--all]
 ```
 Exit codes: 0 ok, 2 usage/identity, 3 conflict (lost CAS), 4 not found/not allowed.
+The installed commands `ab` (short name) and `brickyard` are the same CLI.
+
+## Developing brickyard while it runs your boards
+The maintainer works in a private development repo and publishes this repo from it (family names and the
+license replaced on the way). The machine does not run the development checkout: it runs a separate *run copy*,
+a plain clone of this repo with its own venv (`pip install -e`), named in `~/.config/brickyard/config.toml`:
+```
+[release]
+path = "<dir>/brickyard-stable"
+python = "<dir>/brickyard-stable/.venv/Scripts/python.exe"
+remote = "https://github.com/ftttank/brickyard.git"
+branch = "main"
+```
+With that section, every process brickyard starts itself (daemon restart, watchdog, console) uses the run copy,
+and a daemon started from another checkout hands over to it after its first tick. A merge into the development
+repo therefore changes nothing that is running. `ab ship --item <id>` publishes, fast-forwards the run copy and
+reinstalls only when `pyproject.toml` changed; the daemon and console notice their loaded files changed and
+restart themselves. **Merged is not live; shipped is.** An urgent fix goes the same way: merge, then
+`ab ship`. If the run copy cannot start, the running daemon stays up and says so; without `[release]` everything
+runs from the checkout that started it.
 
 ## Board format
 `<project>/.planning/<family>/_board/board.jsonl`, append-only, one event per line:

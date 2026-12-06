@@ -269,6 +269,7 @@ class KeepTest(unittest.TestCase):
         tick(self.fdir, rt)
         got = cards()
         self.assertEqual([(c['to'], c['kind']) for c in got], [('user', 'request'), ('scripts', 'request')])
+        self.assertEqual([c.get('modify') for c in got], [None, True])   # R8894: the worker's card states it
         body = got[1]['body']
         for want in ('net guard', 'python guard.py', 'link down', 'line 39', 'ab proc add --keep'):
             self.assertIn(want, body)

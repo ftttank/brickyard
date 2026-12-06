@@ -250,12 +250,12 @@ class PlaybooksTest(ServerBase):
         self.assertIn('id="manual-menu"', self.c.get('/')[1])
 
     def test_reflect_command_states_no_modify(self):
-        """R3556: `ab plan reflect` (an instance can run it) posts the card without `modify`; only the click
-        on the console's button authorizes it."""
+        """R3556: `ab plan reflect` (an instance can run it) states no `modify` of its own. R8894: the board then
+        writes True, what no value always meant (board_base.may_modify), so the card carries the field."""
         from brickyard.plan import post_manual
         code, _, rid = post_manual(self.fdir, 'reflect')
         self.assertEqual(code, 0)
-        self.assertIsNone(self.items()[rid].get('modify'))
+        self.assertIs(self.items()[rid].get('modify'), True)
 
     def test_no_acceptance_row_or_button(self):
         """R2449: acceptance.md and its discussion button are gone (nothing read the file, the button was never used)."""
@@ -274,7 +274,7 @@ class PlaybooksTest(ServerBase):
         # R1438: a daemon request ([merge] conflict) folds too; R1955: so does any item an instance posted, unless to you
         # R2002: a daemon notice to you (auto-restart, merged) folds too: R1955's condition alone had unfolded it
         self.assertIn("if ((x.by === 'daemon' || x.to !== 'user') && body) {", js)
-        self.assertIn('<details class="msg agent ntc" data-k="ntc-${esc(t.id)}-${esc(x.id)}">', js)
+        self.assertIn('<details class="msg agent ntc"${mid}${fold(`ntc-${t.id}-${x.id}`)}>', js)   # R8918
         self.assertIn('details.msg.ntc > summary', self.c.get('/app.css')[1])
 
     def test_sessions_titles_inside_cards(self):

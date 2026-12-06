@@ -216,7 +216,10 @@ class LiveHandOverTest(unittest.TestCase):
         env = dict(os.environ, PYTHONPATH=selfrestart.SRC_DIR)
         env.pop(selfrestart.TAKEOVER_ENV, None)
         with open(self.log, 'a', encoding='utf-8') as out:
-            p = subprocess.Popen([sys.executable, '-m', 'brickyard.daemon', '--family-dir', self.fdir,
+            # the record's pid is checked against p.pid: a Windows venv python.exe is a launcher whose
+            # child is the real interpreter (another pid); brickyard needs no venv package, so start the real one
+            real_py = getattr(sys, '_base_executable', None) or sys.executable
+            p = subprocess.Popen([real_py, '-m', 'brickyard.daemon', '--family-dir', self.fdir,
                                   '--runtime', 'fake', 'run'], env=env, stdin=subprocess.DEVNULL, stdout=out,
                                  stderr=subprocess.STDOUT, cwd=self.tmp.name)
         self.pids.append(p.pid)

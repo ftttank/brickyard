@@ -24,6 +24,7 @@ os.environ['PYTHONIOENCODING'] = 'utf-8'
 os.environ['AB_MEMORY_SNAPSHOT'] = '0'   # R1172: no daemon tick in a test snapshots the real ~/.claude/projects
 os.environ['AB_GLOBAL_POLICY'] = 'off'   # R3122: no test reads the user's ~/.config/brickyard/policy.json
 os.environ['AB_ACCOUNTS'] = 'off'        # R478: nor the user's ~/.config/brickyard/accounts.json
+os.environ['AB_RELEASE'] = 'off'         # R8698-2: nor its [release] run copy (processes start from this checkout)
 
 
 @pytest.fixture(autouse=True)

@@ -418,7 +418,7 @@ def request_budget(family, name, board_root, view, policy, now, state):
             'Done when every file is within budget, or say what has to stay and why.')
     Board(board_root, clock=lambda: now).post('request', wl, 'reconcile',
                                               f'{", ".join(over)} still over {int(limit // 1024)}KB after archiving',
-                                              body, type=BUDGET_TYPE)
+                                              body, type=BUDGET_TYPE, modify=False)   # R8894: plan files only
     return 'posted'
 
 
@@ -482,7 +482,8 @@ def request_trim(family, name, board_root, view, policy, now):
     if not wl:
         return 'no-workload'
     if kt:
-        Board(board_root, clock=lambda: now).post('request', wl, 'reconcile', kt[0], kt[1], type=TRIM_TYPE)
+        Board(board_root, clock=lambda: now).post('request', wl, 'reconcile', kt[0], kt[1], type=TRIM_TYPE,
+                                                  modify=False)      # R8894: knowledge/ only
         return 'posted'
     fp_posix = fp.replace('\\', '/')
     body = (f'findings.md is {size // 1024}KB, over the {int(limit // 1024)}KB budget (reconcile checks it every '
@@ -494,7 +495,8 @@ def request_trim(family, name, board_root, view, policy, now):
             'the budget, or when nothing more can go: say which entries you kept and why.')
     Board(board_root, clock=lambda: now).post('request', wl, 'reconcile',
                                               f'findings.md over budget ({size // 1024}KB > {int(limit // 1024)}KB): '
-                                              'archive stale entries', body, type=TRIM_TYPE)
+                                              'archive stale entries', body, type=TRIM_TYPE,
+                                              modify=False)          # R8894: findings.md only
     return 'posted'
 
 

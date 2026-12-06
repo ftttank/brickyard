@@ -121,8 +121,9 @@ def mark_live(fdir, proc, started_t=None):
     try:
         b = Board(paths(fdir)['board'])
         if b.exists():
-            from .loaded import commit_loaded, current_head
+            from .loaded import commit_loaded, current_head, upstream_of, with_dev
             rec = {'head': current_head()}         # the code this process just loaded (R331: by commit)
+            rec = with_dev(dict(rec, upstream=upstream_of(rec['head'])), fdir)   # R8728: a run copy
             n = b.resolve_restarts(proc, _now() if started_t is None else started_t,
                                    loaded=lambda c: commit_loaded(c, rec) if rec['head'] else None)
             if n:
@@ -176,6 +177,7 @@ def cmd_run(a, fdir):
         return e
 
     first = True
+    to_run_copy = rec is not None    # R8698-2: tried once, after the first tick (that one keeps its `startup`)
     turn_poke = os.path.join(runtime_dir(fdir), TURN_POKE_FILE)
     chained = False
     try:
@@ -208,6 +210,10 @@ def cmd_run(a, fdir):
                 top = slowest(LAST_PHASES.get('phases'))     # R3342: which steps took the time
                 print(f'{iso(_now())} daemon: slow tick {took:.1f}s ({n_acts} actions'
                       + (', follow-up' if chained else '') + ')' + (f': {top}' if top else ''), flush=True)
+            if to_run_copy:
+                to_run_copy = False
+                if _to_run_copy(fdir, rec, release, reacquire, log):
+                    return 0
             if rec is not None and self_restart(fdir, rec, release, reacquire, log, rt=rt):
                 return 0
             chained = _between_ticks(interval, board_root, poke_poll, turn_poke, pre, chained,
@@ -324,6 +330,27 @@ def _wait_next_tick(interval, board_root, poke_poll, turn_poke=None, base=None, 
             return
         if turn_poke and read_turn_poke(turn_poke) != turn_base:
             return
+
+
+def _to_run_copy(fdir, rec, release, reacquire, log, hand_over=None):
+    """R8698-2: a daemon started from any checkout other than the configured run copy ([release] in the machine
+    config, brickyard/release.py) hands over to it after its first tick: the daemon always runs the run copy,
+    whoever started it (the old record, a manual `python -m`). If the run copy's daemon does not come up, this
+    one keeps running and says so on the board. -> True when the run copy took over (the caller exits)."""
+    from .. import release as runcopy
+    if not runcopy.elsewhere():
+        return False
+    ok, msg = (hand_over or selfrestart.hand_over)(fdir, rec, release, reacquire)
+    log({'action': 'daemon_restart', 'id': 'run-copy', 'ok': ok, 'reason': msg})
+    if not ok:
+        print(f'{iso(_now())} daemon: could not hand over to the run copy: {msg}', flush=True)
+        try:
+            Board(paths(fdir)['board']).post('notice', 'user', 'daemon',
+                                             f'daemon did not move to the run copy: {msg}'[:200],
+                                             f'{msg}\n\nIt keeps running from {selfrestart.SRC_DIR}.')
+        except Exception as e:
+            log({'action': 'tick_error', 'error': f'run-copy notice: {e!r}'})
+    return ok
 
 
 def self_restart(fdir, rec, release, reacquire, log, hand_over=None, auto_due=None, rt=None):

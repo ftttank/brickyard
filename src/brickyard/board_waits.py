@@ -174,13 +174,28 @@ def wait_deadline_at(w, default_deadline_s=None):
     return None if dl is None else (w.get('t') or 0) + dl
 
 
-def child_blocks(items, parent, cid):
-    """Does item `cid` still hold `parent`'s child:/children wait? Open/claimed/missing, or a user question
-    answered but not acted on yet (R886)."""
+MERGE_WORDS = {'pending': 'awaiting merge', 'failed': 'merge failed'}
+
+
+def child_pending(items, parent, cid, label):
+    """What item `cid` still holds of `parent`'s child:/children wait -> one pending entry, or None.
+    Open/claimed/missing; done but its branch not on the base yet (R8973: awaiting merge or merge failed --
+    R8191 counts a card finished only once merged; R8869 summed up R8894 while its branch was unmerged);
+    or a user question answered but not acted on yet (R886). `label`: how the entry names the child."""
     o = items.get(cid)
     if o is None or o['state'] in ('open', 'claimed'):
-        return True
-    return unread_answer(o, parent, items)
+        return f'{label} ({o["state"] if o else "missing"})'
+    am = awaiting_merge(o)
+    if am:
+        return f'{label} ({MERGE_WORDS[am]})'
+    if unread_answer(o, parent, items):
+        return f'user:{cid} (answered, not acted on)'
+    return None
+
+
+def child_blocks(items, parent, cid):
+    """Does item `cid` still hold `parent`'s child:/children wait? (child_pending)"""
+    return child_pending(items, parent, cid, f'child:{cid}') is not None
 
 
 def wait_gate(items, it, on, w, facts=None):
@@ -199,11 +214,9 @@ def wait_gate(items, it, on, w, facts=None):
     if on == 'children':
         kids = it.get('children') or []
         for c in kids:
-            o = items.get(c)
-            if o is None or o['state'] in ('open', 'claimed'):
-                g['pending'].append(f'child:{c} ({o["state"] if o else "missing"})')
-            elif unread_answer(o, it, items):
-                g['pending'].append(f'user:{c} (answered, not acted on)')
+            p = child_pending(items, it, c, f'child:{c}')
+            if p:
+                g['pending'].append(p)
         met = sum(1 for c in kids if not child_blocks(items, it, c))
         text = f'children {met}/{len(kids)} done'
         unacted = answers_not_acted_on(g['pending'])
@@ -212,14 +225,18 @@ def wait_gate(items, it, on, w, facts=None):
         g.update(met=not g['pending'], done=met, total=len(kids), text=text)
     elif kind in ('child', 'after'):
         o = items.get(ref)
-        if o is None or o['state'] in ('open', 'claimed'):
+        if kind == 'child':
+            p = child_pending(items, it, ref, on)
+            if p:
+                g['pending'].append(p)
+        elif o is None or o['state'] in ('open', 'claimed'):
             g['pending'].append(f'{on} ({o["state"] if o else "missing"})')
-        elif kind == 'child' and unread_answer(o, it, items):
-            g['pending'].append(f'user:{o["id"]} (answered, not acted on)')
         met = not g['pending']
-        # the bar of an after: gate counts done/cancelled; a child: one also waits for an answer to be acted on
+        # the bar of an after: gate counts done/cancelled; a child: one also waits for its merge (R8973) and for
+        # an answer to be acted on
         shown = met if kind == 'child' else bool(o and o['state'] in ('done', 'cancelled'))
-        text = f'{kind} {ref} {"done" if shown else (o["state"] if o else "missing")}'
+        am = awaiting_merge(o) if (o and kind == 'child') else None
+        text = f'{kind} {ref} {"done" if shown else (MERGE_WORDS[am] if am else (o["state"] if o else "missing"))}'
         if answers_not_acted_on(g['pending']):   # R2988
             text = f'{kind} {ref} answered, not acted on yet (`ab read {ref}` once handled)'
         g.update(met=met, done=int(shown), text=text)

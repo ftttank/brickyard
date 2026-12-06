@@ -1131,7 +1131,7 @@ class PeerTests(Base):   # R345: every instance is a peer; instances follow the 
         (follow,) = self._user_cards(q)
         self.assertNotIn('another round of discussion', follow['body'])
         self.assertNotIn('do not treat the line as', follow['body'])
-        self.assertFalse(follow['modify'])                # R7096 A: a pick alone authorizes nothing
+        self.assertIs(follow['modify'], False)            # R7096 A: a pick alone authorizes nothing (R8894: stated)
 
     def test_answer_with_allow_changes_makes_an_authorized_card(self):   # R7096 A
         i2, t2, q = self._two_peers_one_asks_and_stops('pick A or B', options=self.AB)
@@ -3079,8 +3079,10 @@ class PokeTests(unittest.TestCase):
         self.assertLess(took, 5.0)                               # not the 10s interval
         self.assertGreaterEqual(took, 0.03)                      # but after the 2*poke_poll pause: no spin
         t0 = _t.monotonic()
-        self.assertTrue(_between_ticks(10.0, self.dir, 0.02, tp, pre, chained=False))
-        self.assertLess(_t.monotonic() - t0, 0.03)               # after a normal tick: at once
+        # after a normal tick: at once. poke_poll=1.0 so the chained pause would be 2s -- a wide gap from
+        # "at once" that survives full-suite load (R8969: a 0.03s bound flaked at 0.063s)
+        self.assertTrue(_between_ticks(10.0, self.dir, 1.0, tp, pre, chained=False))
+        self.assertLess(_t.monotonic() - t0, 1.0)
 
     def test_poke_between_tick_end_and_wait_is_not_lost(self):
         # R3138: the wait uses the pre-tick tokens, so a post right after the check still wakes it

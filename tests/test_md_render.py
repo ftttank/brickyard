@@ -2,6 +2,7 @@
 Runs the real app.js functions under node; skipped when node is not installed."""
 import json
 import os
+import re
 import shutil
 import subprocess
 import unittest
@@ -197,6 +198,65 @@ class MdRenderTests(unittest.TestCase):
                       v['second'])
         self.assertEqual(v['second'].count('reftitle'), 2)
         self.assertEqual(v['redraws'], 1)                                    # the page redrew once, after the answer
+
+    def test_open_fold_stays_with_its_message(self):
+        """R8918 (R8902/R8914): the block the user opened is drawn open by its key (card + message + block), wherever
+        the message moves: a message inserted above it, that one dropped again, a new round that folds its round."""
+        basis = lambda c: c + '\n\n[details]\nbasis: why ' + c + '\n[/details]'
+        a = {'t': 5, 'who': 'agent', 'kind': 'done', 'seq': 5, 'by': 'w', 'instance': 'w', 'round': 1,
+             'text': basis('A'), 'conclusion': 'A'}
+        note = {'t': 3, 'who': 'agent', 'kind': 'note', 'seq': 3, 'by': 'w', 'instance': 'w', 'round': 1, 'text': 'hi'}
+        ntc = {'t': 4, 'who': 'agent', 'kind': 'item', 'id': 'N2', 'item_kind': 'notice', 'by': 'daemon', 'to': 'user',
+               'title': 'merged', 'text': basis('N'), 'state': 'open', 'round': 1}
+        user = {'t': 8, 'who': 'user', 'kind': 'note', 'seq': 8, 'by': 'user', 'text': 'more', 'round': 2}
+        b = {'t': 9, 'who': 'agent', 'kind': 'done', 'seq': 9, 'by': 'w', 'instance': 'w', 'round': 2,
+             'text': basis('B'), 'conclusion': 'B'}
+        out = thread({'fold': [['m-R1-e5-basis', True]], 'threads': [
+            [a], [note, ntc, a], [note, a], [note, a, user, b]]})
+        opened = lambda h: re.findall(r'<details[^>]*data-k="([^"]+)"[^>]*\bopen\b', h)
+        for h in out:
+            self.assertEqual(opened(h), ['m-R1-e5-basis'], h)
+            self.assertIn('id="m-R1-e5"', h)                       # a fixed id, so a patch pairs it with itself
+        self.assertIn('data-k="m-R1-N2-t-basis"', out[1])        # the notice's own blocks have their own keys
+        self.assertIn('data-k="rnd-R1-1"', out[3])               # round 1 folded, A's block inside it still open
+        self.assertIn('data-k="m-R1-e9-basis"', out[3])
+        ids = re.findall(r' id="([^"]+)"', out[3])
+        self.assertEqual(len(ids), len(set(ids)))
+
+    def test_every_details_has_its_state_in_the_html(self):
+        """R8918: no patch rule keeps `open` any more, so a <details> that a redraw draws without its state would
+        fold again at the next poll: each one is drawn by fold() (FOLD), or from a state table of its own."""
+        with open(APP, encoding='utf-8') as f:
+            js = f.read()
+        self.assertNotIn('beforeAttributeUpdated', js)
+        tags = re.findall(r'<details\b[^>]*>', re.sub(r'(?m)^\s*//.*$', '', js))
+        self.assertGreater(len(tags), 15)
+        own = ('${fold(', 'resK(', "S.policyOpen ? ' open'", "opened.has(g.name) ? ' open'",
+               "S.openAudit.has(key) ? ' open'", "open ? ' open'")
+        self.assertEqual([t for t in tags if not any(o in t for o in own)], [])
+
+
+THREAD = r"""
+const fs = require('fs');
+const src = fs.readFileSync(process.argv[1], 'utf8');
+const cut = (x, y) => src.slice(src.indexOf(x), src.indexOf(y));
+global.S = { state: {} }; global.render = () => {}; global.$ = () => ({ hidden: true }); global.api = async () => ({});
+global.age = () => '1s'; global.badge = x => x; global.subBadge = x => x; global.idsText = x => x;
+global.etaLine = () => ''; global.questionBox = () => '';
+const io = JSON.parse(fs.readFileSync(0, 'utf8'));
+eval(cut('function esc(', 'function age(') + cut('function msgKey(', 'function etaLine(') +
+  `;io.fold.forEach(([k, o]) => FOLD.set(k, o));
+  process.stdout.write(JSON.stringify(io.threads.map(th => threadHtml({ id: 'R1', thread: th }))));
+  clearTimeout(REF.timer);`);
+"""
+
+
+def thread(io):
+    r = subprocess.run(['node', '-e', THREAD, APP], input=json.dumps(io), stdout=subprocess.PIPE,
+                       stderr=subprocess.PIPE, text=True, encoding='utf-8')
+    if r.returncode:
+        raise AssertionError(r.stderr)
+    return json.loads(r.stdout)
 
 
 TITLED = r"""

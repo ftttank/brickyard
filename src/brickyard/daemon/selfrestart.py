@@ -90,8 +90,11 @@ def write_record(family_dir, args, pid=None, now=None, log=None):
            'argv': [sys.executable, '-m', 'brickyard.daemon'] + list(args), 'cwd': detach.steady_cwd(os.getcwd()),
            'pythonpath': SRC_DIR, 'log': log or stdout_path() or default_log(fdir)}
     try:                                   # the commit its code is from: `ab wait --commit` checks against it (R331)
-        from .loaded import current_head
+        from .loaded import current_head, upstream_of
         rec['head'] = current_head()
+        up = upstream_of(rec['head'])      # R8728: runs the run copy, built from this dev sha
+        if up:
+            rec['upstream'] = up
     except Exception:
         pass
     if pid == os.getpid():                 # the code it loaded (R397): only those files make it stale
@@ -247,10 +250,13 @@ def mark_auto(family_dir, m):
 
 
 def _spawn(rec, family_dir):
+    from .. import release
+    rec = release.retarget(rec)            # R8698-2: the successor runs the configured run copy
     env = dict(os.environ)
     pp = rec.get('pythonpath')
     if pp:
-        rest = [x for x in (env.get('PYTHONPATH') or '').split(os.pathsep) if x and x != pp]
+        # this process's own src goes too: after a move to the run copy it must not stay on the path (R8698-2)
+        rest = [x for x in (env.get('PYTHONPATH') or '').split(os.pathsep) if x and x not in (pp, SRC_DIR)]
         env['PYTHONPATH'] = os.pathsep.join([pp] + rest)
     env[TAKEOVER_ENV] = str(rec['pid'])
     log = rec.get('log') or default_log(family_dir)   # appended: the old daemon's lines stay

@@ -126,7 +126,7 @@ def check(family, name, board_root, view, policy, now, state, wl_for=None):
     short = re.sub(r'^[^:]+:', '', anchor)
     Board(board_root, clock=lambda: now).post(
         'request', wl, 'reconcile', f'knowledge: condense {len(rows)} entries on {short}', body(family, anchor, rows),
-        type=CONDENSE_TYPE)
+        type=CONDENSE_TYPE, modify=False)     # R8894: knowledge/ only; a move into code is proposed
     done[anchor] = now
     st['posted'].append(now)
     return f'posted {short}'

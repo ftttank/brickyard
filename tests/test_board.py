@@ -117,7 +117,11 @@ class BoardTests(unittest.TestCase):
         b = Board(self.dir)
         no = b.post('request', 'scripts', 'user', 'why x', instance='ui', modify=False)['id']
         yes = b.post('request', 'scripts', 'user', 'fix y', instance='ui', modify=True)['id']
-        old = b.post('request', 'scripts', 'user', 'old z', instance='ui')['id']
+        seq = b.last_seq(b.events())
+        old = f'R{seq + 1}'                     # a card from before the field: written without it
+        with open(b.log, 'a', encoding='utf-8', newline='\n') as fh:
+            fh.write(json.dumps({'seq': seq + 1, 't': 1.0, 'op': 'post', 'id': old, 'kind': 'request',
+                                 'to': 'scripts', 'from': 'user', 'title': 'old z', 'instance': 'ui'}) + '\n')
         b.claim(no, 'scripts', 's1')
         b.claim(yes, 'scripts', 's2')
         b.claim(old, 'scripts', 's3')
@@ -129,7 +133,8 @@ class BoardTests(unittest.TestCase):
         self.assertIs(mod(b.post('request', 'scripts', 'scripts', 'part', instance='s1', modify=True)), False)
         self.assertIs(mod(b.post('request', 'scripts', 'scripts', 'part', instance='s2', parent=yes)), True)
         self.assertIs(mod(b.post('request', 'scripts', 'scripts', 'part', instance='s2')), True)
-        self.assertIsNone(mod(b.post('request', 'scripts', 'scripts', 'part', instance='s3', parent=old)))
+        # R8894: holding only an old card without the field: True, what no value always meant
+        self.assertIs(mod(b.post('request', 'scripts', 'scripts', 'part', instance='s3', parent=old)), True)
         self.assertIsNone(mod(b.post('request', 'user', 'scripts', 'may I?', instance='s1', refs=[no])))
         # the daemon's own card (no instance holds anything): the parent's
         self.assertIs(mod(b.post('request', 'scripts', 'daemon', '[merge] x', parent=no)), False)
@@ -137,6 +142,11 @@ class BoardTests(unittest.TestCase):
         self.assertIs(mod(b.post('request', 'scripts', 'daemon', '[merge] y', modify=True)), True)
         self.assertIs(mod(b.post('request', 'scripts', 'daemon', 'answer for x', parent=yes, modify=False)), False)
         self.assertIs(mod(b.post('request', 'scripts', 'daemon', 'as s1', instance='s1', modify=True)), False)
+        # R8894: reconcile states its value like the daemon; a person's card with none stated gets True
+        self.assertIs(mod(b.post('request', 'scripts', 'reconcile', 'knowledge: x', modify=False)), False)
+        self.assertIs(mod(b.post('request', 'scripts', 'user', 'typed', instance='cli')), True)
+        self.assertIs(mod(b.post('request', 'scripts', 'daemon', 'nothing to inherit')), True)
+        self.assertNotIn('modify', b.post('notice', 'scripts', 'daemon', 'fyi'))     # not a card a worker takes
         self.assertIn('modify: no (not authorized', ab(self.dir, 'scripts', 's1', 'show', no)[1])
         self.assertIn('modify: yes', ab(self.dir, 'scripts', 's2', 'show', yes)[1])
         self.assertNotIn('modify:', ab(self.dir, 'scripts', 's3', 'show', old)[1])

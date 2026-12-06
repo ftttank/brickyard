@@ -40,6 +40,8 @@ from .board_base import (  # noqa: F401
     _ARCHIVE_CACHE, _SNAP_CACHE, BoardError, Conflict, _archive_index, _clock, _dur_text, _get, _positive,
     _inherit_discuss, _inherit_modify, _read_jsonl, _safe, addressed_to, atomic_write, is_discuss, may_modify,
     poke_path, read_poke)
+# R8894: posters that are programs, not workers (no instance): the `modify` they pass is kept as stated
+SYSTEM_POSTERS = ('daemon', 'reconcile')
 from .board_text import (  # noqa: F401
     CHAIN_WHY, DELETE_RE, KNOWLEDGE_RE, NOTE_POINTER_MIN, NOTE_POINTER_RE, NOTE_REF_RE, QUOTE_MARK, SOURCES_RE, _merge_commits,
     DETAIL_CLOSE, DETAIL_OPEN, FIELDS, compose_fields, family_board, records_in_answer, split_details,
@@ -426,8 +428,10 @@ class Board:
         `cross_family` (R4165, the user's answer R4168): the poster is another family's worker (cli: `--as` names
         a family that is not this board's). Its card asks this family to fix or change something, so it is
         written modify=True (questions to the user carry none); the poster's own card's modify does not follow.
-        The daemon's own cards (`frm` 'daemon', no `instance`: Python callers only, no command has the flag) keep
-        what the daemon states: it works the value out from the items its card continues (daemon/core.py).
+        The daemon's and reconcile's own cards (`frm` in SYSTEM_POSTERS, no `instance`: Python callers only, no
+        command has the flag) keep what they state: each call site fixes its value (R8894: knowledge and plan upkeep
+        cards False, the daemon's stuck checks False, the rest from the items the card continues, daemon/core.py).
+        R8894: a request / incident to a worker that still has no value gets True (None always meant allowed).
         `origin` (R3350): {family, id} of the card on another family's board that this cross-family card was
         posted for; when this card is done or cancelled, its result is noted on that card (see _deliver_result).
         `urgent`: no effect on a real board (R885: no urgent wake, flag or badge; a ready item is taken as soon
@@ -484,6 +488,8 @@ class Board:
                 ev['modify'], ev['discuss'] = False, True
             elif modify is not None:
                 ev['modify'] = bool(modify)
+            elif kind in CLAIMABLE and to not in HUMAN:
+                ev['modify'] = True       # R8894: a person's card with no value stated (`ab post --as user`)
             if not hands_over:
                 return self.append(ev)
 
@@ -500,7 +506,7 @@ class Board:
                     ev['modify'] = False
                 return
             if frm not in HUMAN and to not in HUMAN:      # a question to the user carries none
-                if frm == 'daemon' and not instance and modify is not None:
+                if frm in SYSTEM_POSTERS and not instance and modify is not None:
                     ev['modify'] = bool(modify)
                     return
                 if cross_family:
@@ -509,6 +515,11 @@ class Board:
                 inherited = _inherit_modify(items, instance, parent)
                 if inherited is not None:
                     ev['modify'] = inherited
+            if kind in CLAIMABLE and to not in HUMAN and 'modify' not in ev:
+                # R8894 (the user, R8876): every card a worker takes carries modify, so no worker sorts it by
+                # itself (start-sort-self is gone). Nothing stated or inherited (an old card from before the
+                # field): True, what None always meant (may_modify), so no card gets less than it had.
+                ev['modify'] = True
         if hands_over:
             ev['hands_over'] = hands_over
         return self.append(ev, check)
@@ -1004,7 +1015,7 @@ class Board:
                     f'{item_id}（{it.get("title") or ""}）的结果：\n{it.get("result") or ""}')
             new = self.post('request', it.get('by') or it['to'], 'daemon',
                             f'合并后 {item_id}: {step}'[:200], body, refs=[item_id], parent=item_id,
-                            modify=it.get('modify'))['id']
+                            modify=it.get('modify') is not False)['id']    # R8894: a value always
         self.append({'op': 'merge', 'id': item_id, 'instance': AUTO, 'state': 'merged', 'followup': new}, check)
         return new
 
@@ -1066,7 +1077,7 @@ class Board:
             # noted back on that card (done -> parent note) and, by R3386, makes it unread for the user again
             ev = self.post('request', it.get('by') or it['to'], 'daemon',
                            f'复查 {it["id"]}: {it.get("title") or ""}'[:200], body, refs=[it['id']],
-                           parent=it['id'])
+                           parent=it['id'], modify=it.get('modify') is not False)   # R8894: as the card it checks
             self.append({'op': 'recheck_fired', 'id': it['id'], 'instance': AUTO, 'why': why, 'card': ev['id']})
             out.append((it['id'], ev['id'], why))
         return out

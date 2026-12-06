@@ -916,7 +916,8 @@ class Tick:
         rewrites = mergequeue.load_rewrites(self.family_dir)
 
         def commit_loaded(c, rec):    # a sha the merge queue's rebase rewrote counts as its new sha (R373)
-            return base_loaded(mergequeue.map_commits(c, rewrites), rec)
+            # R8728: a process on the run copy has dev shas up to its `upstream`, looked up in the Code repos
+            return base_loaded(mergequeue.map_commits(c, rewrites), loaded.with_dev(rec, self.family_dir))
         for proc, find, running in (('daemon', selfrestart.read_record, lambda r: True),
                                     ('console', console.find_record, console.is_running)):   # R60: a sibling's console
             try:
@@ -2729,9 +2730,10 @@ class Tick:
                 ev = self.board.post(
                     'request', wl, HUMAN[0], f'你对 {q["id"]} 的回复：{ans or "(空)"}'[:200], body,
                     refs=[q['id']], instance='daemon', hands_over=q['id'], discuss=discuss,
-                    # R3556/R7096 A: an answer with Allow changes authorizes; else as the cards it names (None: none says)
+                    # R3556/R7096 A: an answer with Allow changes authorizes; else as the cards it names
+                    # (R8894: none named or none says: False, as R7096 A has it: no tick, no authorization)
                     modify=True if (q['state'] == 'done' and q.get('allow'))
-                    else (self.modify_of(related) if related else None))
+                    else self.modify_of(related) is True)
             except Conflict as e:   # R3056: another route handed the answer on since this tick's fold
                 handled[q['id']] = 'delivered'
                 self.log('orphan_reply', workload=wl, id=q['id'], reason=str(e))
@@ -2809,7 +2811,8 @@ class Tick:
                 f'The long-running process `{label}` (pid {e["pid"]}, registered by {wl}/{inst} with '
                 f'`ab proc add --keep`) is no longer running. It ran {ran} (since {iso(started) if started else "?"}); '
                 f'noticed {iso(self.now)}. The daemon is not its parent, so the exit code is unknown.'
-                + (f'\n\nCommand: `{e["cmd"]}`' if e.get('cmd') else '') + note + log + f'\n\n{todo}')
+                + (f'\n\nCommand: `{e["cmd"]}`' if e.get('cmd') else '') + note + log + f'\n\n{todo}',
+                modify=True)    # R8894: find why it stopped and fix it, as before (no value = allowed)
             remove_proc(self.family_dir, wl, inst, e['pid'])
             self.log('kept_proc_gone', workload=wl, instance=inst, pid=e['pid'], id=ev['id'],
                      reason=f'{label}: posted {ev["id"]} to {to}')
@@ -2905,7 +2908,7 @@ class Tick:
                 f'{it["id"]} back in the queue; nothing else to press.')
             ev = self.board.post('request', it['to'], 'daemon',
                                  f'check on {it["id"]}: {fmt(g["elapsed_s"])} vs eta {fmt(g["eta_s"])}, {g["level"]}'[:200],
-                                 body, refs=[it['id']])
+                                 body, refs=[it['id']], modify=False)    # R8894: a read-only check
             seen[it['id']] = it.get('claim_t')
             checks.add(ev['id'])
             self.reg.data.setdefault('eta_check_of', {})[ev['id']] = {   # R6127: stuck_stops acts on a Stop answer
@@ -3323,6 +3326,13 @@ class Tick:
             return None
         if m.get('status') in mergequeue.FAILED_STATES and m.get('tip') == tip:
             return None    # failed at this tip and an item is out for it; a new commit on the branch tries again
+        if m.get('status') == 'base_broken' and m.get('tip') == tip:
+            # R8890: base itself failed; the branch stays queued: tried again once base moved (the fix landed)
+            # or the base item is closed (an environment fix has no commit)
+            it = self.items.get(m.get('item') or '')
+            if (it and it['state'] not in ('done', 'cancelled')
+                    and mergequeue._sha(self.git, info['repo'], info['base']) == m.get('base_sha')):
+                return None
         return dict(info, tip0=tip)
 
     def merge_recover(self, rec, m):
@@ -3388,10 +3398,31 @@ class Tick:
             ev = self.board.post('request', to, 'daemon', title, body, modify=True)
             m['item'] = ev['id']
             self.log('merge_failed', item=ev['id'], files=res.get('files'), failed=res.get('failed_names'), **kw)
+        elif st == 'base_broken':
+            m.update(item=self.base_broken_item(rec, info, res), base_sha=res.get('base_sha'))
+            self.log('merge_base_broken', item=m['item'], failed=res.get('failed_names'), **kw)
         else:
             self.log('merge_skipped', reason=(res.get('output') or '')[:200], **kw)
         rec['merge'] = m
         self.changed = True
+
+    def base_broken_item(self, rec, info, res):
+        """R8890: -> the id of THE item for base (or the environment) failing tests by itself: an open one already
+        posted for the same repo and base whose tests include these is reused (the branches of one train, and the
+        trains after it, all point at it); else one is posted to rec's workload and remembered (registry
+        `base_broken`)."""
+        key = f'{info.get("repo")}|{info.get("base")}'
+        known = self.reg.data.setdefault('base_broken', {})
+        names = set(res.get('failed_names') or [])
+        e = known.get(key) or {}
+        it = self.items.get(e.get('item')) or self.board.fold().get(e.get('item')) if e.get('item') else None
+        if it and it['state'] not in ('done', 'cancelled') and names <= set(e.get('names') or []):
+            return e['item']
+        title, body = mergequeue.base_item_text(info, res, info.get('branch'))
+        ev = self.board.post('request', rec['workload'], 'daemon', title, body, modify=True)
+        known[key] = {'item': ev['id'], 'names': sorted(names), 'base_sha': res.get('base_sha'), 't': self.now}
+        self.changed = True
+        return ev['id']
 
     def merge_secs(self, rec, m0, res):
         """R3127: -> where this branch's merge spent its time, in seconds, for the merged / merge_failed row:

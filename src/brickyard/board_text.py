@@ -546,8 +546,8 @@ def basis_problem(text):
 # field of its own, `--checklist`, not at the end of the answer, so later cards can read and check it item by
 # item instead of digging it out of the text. One item per line, five parts split by `|`:
 #   <id> | what to change | where | why | when it is done [| after <id>, <id>]
-# <id> is `R<card>-<n>`: a new item takes this card's id, one copied from an earlier list keeps its own; the
-# optional sixth part names items of this list it must wait for. One more line says which items of the earlier
+# <id> is `R<card>-<n>`: a new item takes this card's id, one carrying on an earlier list's item keeps its id; the
+# optional sixth part names items of this list it cannot start without (R8929: not ones only its check waits for). One more line says which items of the earlier
 # lists were left out and why: `dropped: <ids and why>` or `dropped: none`. A card with nothing to do writes
 # `none (<why>)`. Stored like the basis: on the done / wait event and in the details block.
 CHECKLIST_ID = re.compile(r'R\d+-\d+')

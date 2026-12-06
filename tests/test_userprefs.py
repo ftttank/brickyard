@@ -41,7 +41,7 @@ class UserPrefsTests(unittest.TestCase):
             self.assertIn('in Chinese, whatever', userprefs.prefs_text())
             self.assertIn('Be brief.', userprefs.prefs_text())
             b = briefs.peer_brief({}, CMDS, [], 'fam', 'fam', '/b', '/plan')
-            self.assertIn('only these do (R1446', b)
+            self.assertIn('Only these go to the user first (R1446', b)
             self.assertIn('it changes the goal or scope or spends money: post the options', b)
             self.assertNotIn('widens permissions', b)
 

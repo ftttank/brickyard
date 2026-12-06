@@ -345,8 +345,10 @@ class Suite:
     def __call__(self, cmd, cwd, timeout=None):
         self.calls.append((cmd, cwd))
         rerun = any('::' in str(c) for c in cmd)
-        if os.path.exists(os.path.join(cwd, 'FAIL')):
-            return 1, 'FAILED tests/test_x.py::test_y - boom\n1 failed, 2 passed in 0.1s\n'
+        fails = [n for f, n in (('FAIL', 'tests/test_x.py::test_y'), ('FAIL2', 'tests/test_x.py::test_z'))
+                 if os.path.exists(os.path.join(cwd, f)) and (not rerun or n in cmd)]
+        if fails:
+            return 1, ''.join(f'FAILED {n} - boom\n' for n in fails) + f'{len(fails)} failed, 1 passed in 0.1s\n'
         if os.path.exists(os.path.join(cwd, 'FLAKY')) and not self.flaked and not rerun:
             self.flaked = True
             return 1, 'FAILED tests/test_f.py::test_net - timeout\n1 failed, 2 passed in 0.1s\n'
@@ -473,6 +475,48 @@ class MergeTrainTest(unittest.TestCase):
         self.assertEqual([r['status'] for r in res], ['tests_failed', 'tests_failed'], res)
         self.assertEqual(git('-C', self.repo, 'rev-parse', 'master'), before)
         self.assertEqual([git('-C', i['path'], 'rev-parse', 'HEAD') for i in self.infos[:2]], tips)
+
+    def test_failure_on_base_too_blames_no_branch(self):
+        """R8890: the failed tests fail on base alone as well: no branch is handed back (each is base_broken and
+        stays as it was), nothing lands, no bisection; the check ran in a throw-away checkout of base."""
+        commit(self.repo, 'FAIL', 'x\n', msg='breaks the suite on master')
+        before = git('-C', self.repo, 'rev-parse', 'master')
+        tips = [commit(i['path'], f'f{n}.txt', f'{n}\n') for n, i in enumerate(self.infos)]
+        res = self.train()
+        self.assertEqual([r['status'] for r in res], ['base_broken'] * 3, res)
+        self.assertEqual(res[0]['failed_names'], ['tests/test_x.py::test_y'])
+        self.assertEqual(res[0]['base_sha'], before)
+        self.assertEqual(git('-C', self.repo, 'rev-parse', 'master'), before)
+        self.assertEqual([git('-C', i['path'], 'rev-parse', 'HEAD') for i in self.infos], tips)
+        base = mergequeue.base_path(self.repo)
+        self.assertEqual([c[1] for c in self.suite.calls], [self.infos[2]['path']] * 2 + [base])   # run, rerun, base
+        self.assertFalse(os.path.exists(base))
+        self.assertNotIn('basecheck', git('-C', self.repo, 'worktree', 'list'))
+        title, body = mergequeue.base_item_text(self.infos[0], res[0], self.infos[0]['branch'])
+        self.assertIn('master 本身', title)
+        self.assertIn('tests/test_x.py::test_y', body)
+
+    def test_branch_failure_passing_on_base_is_bisected(self):
+        """R8890: the base check passes: the branch is handed back as before (tests_failed), the rest land."""
+        commit(self.infos[0]['path'], 'f0.txt', '0\n')
+        commit(self.infos[1]['path'], 'FAIL', 'x\n')
+        res = self.train(2)
+        self.assertEqual([r['status'] for r in res], ['merged', 'tests_failed'], res)
+        self.assertIn(mergequeue.base_path(self.repo), [c[1] for c in self.suite.calls])
+
+    def test_base_and_branch_both_broken(self):
+        """R8890: base fails test_y, a branch also fails test_z: that branch is bisected and handed back for
+        test_z only; the others wait as base_broken (base still fails test_y), nothing lands."""
+        commit(self.repo, 'FAIL', 'x\n', msg='breaks the suite on master')
+        commit(self.infos[0]['path'], 'f0.txt', '0\n')
+        commit(self.infos[1]['path'], 'FAIL2', 'x\n')
+        commit(self.infos[2]['path'], 'f2.txt', '2\n')
+        res = self.train()
+        self.assertEqual([r['status'] for r in res], ['base_broken', 'tests_failed', 'base_broken'], res)
+        self.assertEqual(res[1]['failed_names'], ['tests/test_x.py::test_z'])
+        self.assertEqual(res[0]['failed_names'], ['tests/test_x.py::test_y'])
+        base = mergequeue.base_path(self.repo)
+        self.assertEqual(sum(1 for c in self.suite.calls if c[1] == base), 1)      # test_y is known bad: asked once
 
     def test_conflict_inside_train_is_requeued(self):
         commit(self.infos[0]['path'], 'a.txt', 'zero\n')
@@ -677,6 +721,50 @@ class DaemonMergeQueueTest(Base):
             self.board.done(fixer, holder, 'resolved')
             self.rt.finish(holder)
         self.assertIn('merge_start', self.kinds(self.acts(1)))
+
+    def test_broken_base_posts_one_item_and_branch_waits(self):
+        """R8890: master fails the suite by itself: one [merge] item for master (not one per branch, not again
+        while it is open), the branch stays queued untouched and lands by itself once master is fixed."""
+        commit(self.repo, 'FAIL', 'x\n', msg='breaks the suite on master')
+        a, wt = self.started()
+        tip = commit(wt, 'b.txt', 'b\n')
+        self.rt.finish(a)
+        acts = self.acts(4)
+        self.assertIn('merge_base_broken', self.kinds(acts))
+        self.assertNotIn('merge_failed', self.kinds(acts))
+        m = self.inst(a)['merge']
+        self.assertEqual(m['status'], 'base_broken')
+        items = [i for i in self.board.fold().values() if i['title'].startswith('[merge]')]
+        self.assertEqual(len(items), 1)
+        self.assertIn('master 本身', items[0]['title'])
+        self.assertEqual(m['item'], items[0]['id'])
+        self.assertEqual(git('-C', wt, 'rev-parse', 'HEAD'), tip)
+        self.assertNotIn('merge_start', self.kinds(self.acts(3)))          # waits while master is as it was
+        # the fix lands on master (here by hand): the branch is tried again and lands, no new item
+        git('-C', self.repo, 'rm', '-q', 'FAIL')
+        git('-C', self.repo, 'commit', '-q', '-m', 'fix master')
+        holder = self.board.fold()[items[0]['id']].get('instance')
+        if holder:
+            self.rt.finish(holder)
+        self.assertIn('merged', self.kinds(self.acts(4)))
+        self.assertEqual(len([i for i in self.board.fold().values() if i['title'].startswith('[merge]')]), 1)
+        self.assertTrue(os.path.exists(os.path.join(self.repo, 'b.txt')))
+
+    def test_broken_base_item_is_reused_while_open(self):
+        from brickyard.daemon.core import Tick
+        t = Tick(self.fam, self.rt, now=self.now)
+        t.refresh_board()
+        info = {'repo': self.repo, 'base': 'master', 'branch': 'b1'}
+        rec = {'id': 'i1', 'workload': 'scripts'}
+        res = {'failed_names': ['t.py::a'], 'base_sha': 'abc', 'output': 'boom'}
+        first = t.base_broken_item(rec, info, res)
+        self.assertEqual(t.base_broken_item(rec, dict(info, branch='b2'), res), first)        # same cause: reused
+        other = t.base_broken_item(rec, info, dict(res, failed_names=['t.py::b']))
+        self.assertNotEqual(other, first)                                                    # another cause
+        self.board.claim(other, 'scripts', 'x')
+        self.board.done(other, 'x', 'fixed')
+        t.refresh_board()
+        self.assertNotIn(t.base_broken_item(rec, info, dict(res, failed_names=['t.py::b'])), (first, other))
 
     def test_failed_merge_is_fixed_in_its_own_worktree(self):
         """R769 (merge queue / bors style): the instance that takes the [merge] item gets the failed branch's

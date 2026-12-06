@@ -447,8 +447,9 @@ class UnauthorizedTest(Base):
             self.assertNotIn('AB_MODIFY', s['env'])
             self.assertIn('Your own git worktree', s['brief'])
             self.assertNotIn('unauthorized', self.inst(s['instance']))
+        # R8894: a card posted with none stated is written modify True (what no value meant), so both say yes
         yes = [s for s in started if 'modify: yes' in s['brief']]
-        self.assertEqual(len(yes), 1)
+        self.assertEqual(len(yes), 2)
         self.assertIn("Your item's `modify:` line is `yes`", yes[0]['brief'])
 
     def test_grant_hands_the_item_to_a_successor_with_a_worktree(self):

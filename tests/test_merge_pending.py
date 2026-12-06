@@ -64,6 +64,39 @@ class BoardMergeTest(unittest.TestCase):
         self.assertIsNone(self.b.mark_merge(rid, 'merged'))
         self.assertEqual(len(self.b.fold()), n)
 
+    def test_children_wait_holds_until_the_child_is_merged(self):
+        # R8973 (R8191, R8869): a child done on a branch is not finished for its parent's children/child: wait
+        # until its branch is merged; a failed merge keeps holding until merged or dropped
+        par = self.b.post('request', 'w', 'user', 'sum up', modify=True)['id']
+        self.b.claim(par, 'w', 'p1')
+        kid = self.b.post('request', 'w', 'w', 'change it', parent=par, modify=True)['id']
+        self.b.wait(par, 'p1', ['children', f'child:{kid}'], 'waiting for the change')
+        self.b.claim(kid, 'w', 'i1')
+        self.b.done(kid, 'i1', 'changed', extra={'merge': dict(MERGE)})
+        self.b.settle()
+        it = self.b.fold()[par]
+        self.assertEqual(it['state'], 'claimed')
+        self.assertEqual(it['waiting']['pending'], [f'child:{kid} (awaiting merge)'] * 2)
+        self.b.mark_merge(kid, 'failed', fix='R99')
+        self.b.settle()
+        it = self.b.fold()[par]
+        self.assertEqual((it['state'], it['waiting']['pending']), ('claimed', [f'child:{kid} (merge failed)'] * 2))
+        self.b.mark_merge(kid, 'merged')
+        self.b.settle()
+        self.assertEqual(self.b.fold()[par]['state'], 'done')
+
+    def test_dropped_merge_releases_the_parent(self):
+        par = self.b.post('request', 'w', 'user', 'sum up')['id']
+        self.b.claim(par, 'w', 'p1')
+        kid = self.b.post('request', 'w', 'w', 'change it', parent=par)['id']
+        self.b.wait(par, 'p1', ['children'], 'waiting for the change')
+        self.b.claim(kid, 'w', 'i1')
+        self.b.done(kid, 'i1', 'changed', extra={'merge': dict(MERGE)})
+        self.b.mark_merge(kid, 'failed', fix='R99')
+        self.b.drop_merge(kid, 'redone elsewhere', 'w', 'i2')
+        self.b.settle()
+        self.assertEqual(self.b.fold()[par]['state'], 'done')
+
     def test_done_without_branch_is_live(self):
         rid = self.b.post('request', 'w', 'user', 'answer')['id']
         self.b.claim(rid, 'w', 'i1')

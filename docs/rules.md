@@ -106,8 +106,9 @@ per rule; the reasons and history live here (R3180).
   refusals, the permission layer) gets at most one clause; a rule for some items goes in only when the claimed
   item needs it (an `if:` on a fact, e.g. `modify no`: the item's `modify:` line, R3556, where
   `no` = not authorized to change what the family maintains, so no worktree and the `start-sort-unauthorized`
-  step; `yes` = authorized, the `start-sort-change` step (do it); `none` = no such line, the worker sorts the
-  item itself, `start-sort-self`); `ab` is spelled out in full once in the head. Full
+  step; `yes` = authorized, the `start-sort-change` step (do it); `none` = no such line (an old item, or the
+  item is not known yet), the same `start-sort-change` step: every new card carries the field, R8894);
+  `ab` is spelled out in full once in the head. Full
   wording of tool-call rules is the adapter's (`runtime_claude.write_rule`).
 - A skill only one plan family needs (R3436/R3438) is not a product change: it goes in that family's plan
   folder, `<family dir>/skills/<kind>/<topic>/RULE.md` (same format, committed with the plan repo, next to
