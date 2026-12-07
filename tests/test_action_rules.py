@@ -70,6 +70,25 @@ class ActionRulesHook(unittest.TestCase):
         self.assertEqual(actionrules.changed_given('i1', state_dir=self.state), ['plan'])
         self.assertEqual(actionrules.changed_given('i2', state_dir=self.state), [])
 
+    def test_knowledge_edit_in_a_worktree_copy_is_sent_to_the_home(self):
+        """R9809: the knowledge home is <main checkout>/.brickyard: an edit of the worktree's copy rides the branch
+        and conflicts at merge; the hook says where it belongs. The home's own copy gets the writing rules."""
+        main = os.path.join(self.tmp.name, 'repo', '.brickyard')
+        wt = os.path.join(self.tmp.name, 'repo-wt-1', '.brickyard', 'knowledge')
+        os.makedirs(os.path.join(main, 'knowledge'))
+        os.makedirs(wt)
+        with mock.patch('brickyard.knowledge.home', return_value=main):
+            t = self.call('Edit', file_path=os.path.join(wt, 'e.md'))
+            self.assertIn('wrong copy', t)
+            self.assertIn(f'{main}/knowledge/<file>', t)
+            self.assertIn('plan knowledge commit', t)
+            self.assertNotIn('Writing a knowledge entry', t)
+            t = self.call('Edit', file_path=os.path.join(main, 'knowledge', 'e.md'))
+            self.assertIn('Writing a knowledge entry', t)
+            self.assertNotIn('wrong copy', t)
+            self.assertIsNone(h.worktree_knowledge(h._full(os.path.join(wt, 'e.txt'), None), [self.plan], {}))
+        self.assertIsNone(h.worktree_knowledge(h._full(os.path.join(wt, 'e.md'), None), [self.plan], {}))   # home: plan folder
+
     def test_proc_rule_when_a_background_process_starts(self):
         self.assertIsNone(self.call('Bash', command='python -m pytest tests/test_x.py -q'))
         self.assertIsNone(self.call('Bash', command='ls 2>&1'))
@@ -107,14 +126,14 @@ class ActionRulesHook(unittest.TestCase):
         t = self.call('Bash', command='git -C /wt commit -m "R1: x"')
         self.assertNotIn(ar.COMMIT_RULE, t)
         for want in ('not by whether you tested it', 'passing tests do not cover it', 'Unsure: treat it as later',
-                     '--recheck "不设（<理由>）"', '--recheck "<what is counted', 'not in --result',   # R6802
+                     '"不设（<理由>）"', '`"<what is counted', 'not in `explain`',   # R6802
                      '--on merges:<n> --deadline', 'The card closes (done)', 'posts a new card', 'a fresh worker'):
             self.assertIn(want, t)
         self.assertIsNone(self.call('Bash', command='git -C /wt commit -m "R1: y"'))    # each topic: once
         env = dict(self.env, AB_INSTANCE='i2')
         self.assertIsNone(self.call('Bash', env=env, command='git -C /wt status'))
         t = self.call('Bash', env=env, command='git -C /wt commit -m "R1: x"')          # neither shown yet: both,
-        self.assertLess(t.index(ar.TEST_RULE), t.index('--recheck "<what is counted'))    # in the topics' order
+        self.assertLess(t.index(ar.TEST_RULE), t.index('`"<what is counted'))    # in the topics' order
         self.assertEqual(t.count('(shown once):'), 2)
 
     def test_refused_rule_before_a_call_that_is_refused_for_good(self):
@@ -201,7 +220,7 @@ class TopicFolders(unittest.TestCase):
         self.assertEqual([ar.RULES[k]['default'] for k in manual], [True])
         folders = [n for n in folders if n not in manual]
         self.assertEqual(list(ar.TOPICS), ['plan', 'proc', 'refused', 'commit', 'recheck',
-                                           'ask', 'split', 'knowledge'])
+                                           'ask', 'split', 'knowledge', 'knowledge-worktree'])
         # R2049: the other folders are the pieces of the start brief, and only they are named `start-…`
         self.assertEqual(sorted(ar.START), [n for n in folders if n.startswith('start-')])
         # R2084: ... and the messages sent to a running instance, named after who sends them
@@ -251,12 +270,12 @@ class TopicFolders(unittest.TestCase):
                     re.compile(arg)
         self.assertEqual(sorted(ar.HEADS), sorted(k for k in ar.TOPICS if ar.by_hook(k)))
         self.assertEqual(sorted(k for k in ar.TOPICS if ar.by_hook(k)),
-                         ['commit', 'knowledge', 'plan', 'proc', 'recheck', 'refused'])
+                         ['commit', 'knowledge', 'knowledge-worktree', 'plan', 'proc', 'recheck', 'refused'])
         # the brief names a topic in its one line, or says its words elsewhere (knowledge: the recording step);
         # R1853: `ab post` prints ask / split on every runtime, so the brief does not name them; R2183: recheck
         # is for few changes, so it costs no words in every brief (the hook gives it at the commit)
         self.assertEqual([k for k in ar.TOPICS if not ar.RULES[k]['pointer']],
-                         ['recheck', 'ask', 'split', 'knowledge'])
+                         ['recheck', 'ask', 'split', 'knowledge', 'knowledge-worktree'])
         self.assertEqual([k for k, r in ar.RULES.items() if r['pointer']],
                          ['plan', 'proc', 'refused', 'commit'])
         self.assertEqual({k for k, *_ in ar.hook_triggers()}, set(ar.HEADS))
@@ -599,7 +618,8 @@ class StartSkills(unittest.TestCase):
                                preclaim={'id': 'R1', 'lines': item, 'hints': []})
         self.assertIn('\n'.join(item) + '\n\n## Handing in the result\n', b)    # R6802: start-fields comes last
         self.assertNotIn('{', b.split('## Your item')[0])                     # every value was given
-        self.assertNotIn('{', b.split('## Handing in the result')[1])
+        # R9109-2: the section shows JSON (`{"fact", "from"}`), so only a `{name}` left unfilled counts
+        self.assertNotRegex(b.split('## Handing in the result')[1], r'\{[a-z][a-z-]*\}|\{if |\{end\}')
 
     def test_the_brief_is_the_start_skills_in_order(self):
         wt = {'info': {'repo': '/r', 'path': '/r-wt', 'branch': 'b', 'base': 'master'}, 'merge_queue': True,

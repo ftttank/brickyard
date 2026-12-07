@@ -169,16 +169,16 @@ Every start gets a self-contained brief (written to `_runtime/briefs/<instance>-
   Every brief also says: run only the test files for the code you changed; never the full suite (R532: only
   the merge queue runs it). The turn's test runs must end with 0 failures (R315): `ab done` / `ab wait` by an
   instance read its newest turn's raw output (`brickyard.turnaudit.gate`): the largest pytest run of the turn
-  must be clean, or each failing test must be named in `--result` and pass in a later run that names it.
+  must be clean, or each failing test must be named in the result's `explain` and pass in a later run that names it.
   `ab done --force` skips it.
 - **Notes added after the claim** (R532): a note by the user (`user`/`human`) on a claimed item, added after
   the claim, is "late" until something names it as `note <seq>` (`board.late_user_notes`: the done/wait
-  `--result`, the wait's result, or a later note by an instance). `ab show` prints `!!` before it and a summary
+  result's `explain`, the wait's result, or a later note by an instance). `ab show` prints `!!` before it and a summary
   line; the inbox (and so the prompt hook) lists it first, every time, for the instance holding the item (for a
   waiting item: every instance of the workload); the daemon sends a `user note` wake to the holding instance
   (when it is idle; always on since R5216); `ab done` / `ab wait` refuse (unless `done --force`) and
-  list the notes until `--result` has a `note <seq>: …` line for each.
-- **A result that points to a note** (R2630): `ab done` / `ab wait` refuse (unless `done --force`) a `--result`
+  list the notes until `explain` has a `note <seq>: …` line for each.
+- **A result that points to a note** (R2630): `ab done` / `ab wait` refuse (unless `done --force`) an `explain`
   that sends the reader to a note ("已在 note 里回答", "见 note 2590", "see the note") while the item holds an
   instance-written note of 200+ chars (`board.answer_left_in_note`). The user reads results (task card, a
   parent's children list, a Quote, question replies); an item with no task card of its own (one an instance
@@ -389,7 +389,13 @@ default next to the repo; `name`, default `<repo>-wt-{short}`; `branch`, default
   its instance is not in a turn, not starting/rotating/stopping, and holds no item it is still working on
   (every claim it keeps is an `ab wait`). **Merge train** (R532, `mergequeue.merge_train`): all branches ready
   in one tick (same repo and base as the oldest) go together: `rebase <base>` in the first worktree,
-  `rebase <previous tip>` in each next one, so the last worktree holds them all; the full suite runs ONCE,
+  `rebase <previous tip>` in each next one, so the last worktree holds them all. R9754-3, quick first: before
+  the full suite the train runs what `ab precheck` would pick on that worktree against base (GUARDS, the test
+  files of every file the stack changes) plus the files of the tests each branch last failed in the queue
+  (`<git-dir>/ab-merge-failed.json`, written when a branch is handed back), in parallel like the suite; skipped
+  when that is half the test files or more, or the test command is not pytest. Its failures are rerun once
+  like the suite's; still failing (names known) = the stack failed, and the train goes on to the base check and
+  bisection below without a full run (the item says `预检测试没过`); otherwise the full suite runs ONCE,
   there (worktree config `test`, default `python -m pytest -q -p no:cacheprovider`, with `AB_*` removed and the
   worktree's `src` on `PYTHONPATH`; `test_timeout`, default 1800 s; at below-normal CPU priority,
   `winproc.quiet_kw(low_priority=True)`, nice 10 on POSIX). Failures are rerun once by node id (what
@@ -404,7 +410,8 @@ default next to the repo; `name`, default `<repo>-wt-{short}`; `branch`, default
   first branch that breaks it; it gets the item, the rest of the stack (and branches that conflicted with a
   branch of the train) are rebased again without it at once and the full suite runs once more; repeat until
   a stack passes. Branches not merged are reset to their own commits. Then `merge --ff-only <tested sha>` in
-  the main checkout. The `merged` log line has `suite_runs` (full) and `probe_runs` (failed tests only). A
+  the main checkout. The `merged` log line has `suite_runs` (full), `probe_runs` (failed tests only) and
+  `quick_runs` (quick stages); `merge_failed` has them too, and `quick` when the quick stage found it. A
   rebase that stops on conflicts only in files the repo makes from its own code (R7221: `[tool.brickyard.regenerate]`
   in the repo's pyproject.toml maps a path to the command that writes it, `"{python}"` = the daemon's Python;
   here `tests/data/brief_baseline.txt`) deletes them, runs that command, stages the result and goes on; the

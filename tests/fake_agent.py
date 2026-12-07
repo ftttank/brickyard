@@ -59,7 +59,13 @@ def main():
                 rc, out = 1, 'nothing open'
         elif 'done' in st:
             target = held.pop(0) if st['done'] == 'held' and held else st['done']
-            rc, out = ab(['done', target, '--result', st.get('result', 'ok')], base)
+            # R9789: the result goes in as a fields file
+            path = os.path.join(os.path.dirname(os.path.abspath(a.board)), f'fields-{a.instance}-{i}.json')
+            with open(path, 'w', encoding='utf-8') as fh:
+                json.dump({'conclusion': '结论', 'explain': st.get('result', 'ok'),
+                           'basis': [{'fact': 'none (a test)', 'from': 'none'}], 'knowledge': 'none'}, fh,
+                          ensure_ascii=False)
+            rc, out = ab(['done', target, '--fields-file', path], base)
         elif 'release' in st:
             rc, out = ab(['release', st['release']], base)
         elif 'read' in st:

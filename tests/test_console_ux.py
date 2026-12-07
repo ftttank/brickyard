@@ -436,8 +436,8 @@ class FollowUpTest(ServerBase):
         """The R8524 -> R8531 -> R8540 case (R8565): a Plan card's checklist two rounds back, behind a side
         question that handed none, reaches the authorized card whole; the split note reads it."""
         from brickyard.thread_context import thread_lines
-        plan = ('R8524-1 | 内置公网地址 | 设置 | 地址固定 | 设置里看得到\n'
-                'R8524-2 | 加 join 按钮 | 左上角 | 成员申请加入 | 点了出申请 | after R8524-1\n'
+        plan = ('R8524-1 | 设置里内置固定公网地址\n'
+                'R8524-2 | 左上角加 join 按钮，点了出申请 | after R8524-1\n'
                 'dropped: none')
         items = {
             'R8524': {'id': 'R8524', 'state': 'done', 'title': 'plan', 'body': 'plan', 'modify': False,
@@ -457,11 +457,11 @@ class FollowUpTest(ServerBase):
         self.assertLess(text.index('--- ref R8531'), text.index('latest checklist'))   # after the rounds
         text = '\n'.join(thread_lines(items['R8540'], items, budget=300)[0])
         self.assertIn(plan, text)                                          # over budget: never cut
-        newer = plan.replace('dropped: none', 'R8531-1 | 修缓存 | 状态接口 | 每秒重算 | 走缓存\ndropped: none')
+        newer = plan.replace('dropped: none', 'R8531-1 | 状态接口改走缓存\ndropped: none')
         items['R8531'] = dict(items['R8531'], state='claimed', waiting={'note': 'x', 'checklist': newer})
         text = '\n'.join(thread_lines(items['R8540'], items)[0])
         self.assertIn("(R8587): R8531's", text)                            # the nearest list wins (a parked round too)
-        self.assertIn('R8531-1 | 修缓存', text)
+        self.assertIn('R8531-1 | 状态接口改走缓存', text)
 
     def test_thread_leaves_out_a_playbook_cards_rules(self):   # R6275 (#2): its result and the topic stay
         from brickyard.thread_context import thread_lines

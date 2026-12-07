@@ -139,6 +139,20 @@ class SupervisorTests(ResidentBase):
         self.assertIsNone(env['PYTHONPATH'])            # the supervisor's own import path is not leaked
         self.assertEqual(request(h['port'], 'GET', '/health')[1]['child_pid'], h['child_pid'])   # same process
 
+    def test_agent_hooks_are_served_by_the_supervisor(self):   # R9589: no process per tool call
+        h = self.start()
+        self.settle(h)
+        h2 = self.rt.send(dict(h, turn=1), 'ENV', self.wd, {})
+        self.assertEqual(json.loads(self.settle(h2)['result'])['hook_url'], f'http://127.0.0.1:{h["port"]}/hook')
+        code, r = request(h['port'], 'POST', '/hook', {'hook_event_name': 'PreToolUse', 'tool_name': 'Edit'})
+        self.assertEqual((code, r['hookSpecificOutput']['additionalContext']), (200, 'seen Edit'))
+        self.assertEqual(r['pid'], h['supervisor_pid'])            # answered in the supervisor itself
+        code, r = request(h['port'], 'POST', '/hook', {'tool_name': 'BOOM'})
+        self.assertEqual((code, r), (200, {}))                     # a broken hook lets the call through
+        self.assertIn('hook_failed', read(os.path.join(h['dir'], 'supervisor.log')))
+        self.assertEqual(raw(h['port'], 'POST', '/hook', b'{}', {})[0], 403)   # the header is still required
+        self.assertTrue(self.rt.health(h)['ok'])
+
     def test_one_turn_at_a_time(self):
         h = self.start(brief='SLOW 1.5')
         self.assertTrue(self.rt.alive(h))
@@ -202,6 +216,7 @@ class SupervisorTests(ResidentBase):
         wait_until(lambda: 'unsolicited_turn' in read(os.path.join(h['dir'], 'supervisor.log')))
         hl = self.rt.health(h)     # R7702: the host can see the agent ran a turn of its own
         self.assertEqual((hl['unsolicited_turns'], hl['unsolicited_busy'], hl['busy']), (1, False, False))
+        self.assertEqual((hl['unsolicited_last']['ok'], hl['unsolicited_last']['n']), (True, 1))   # R9960
         self.assertGreaterEqual(hl['unsolicited_t'], self.rt.telemetry(h)['ended_t'])
         h = self.rt.send(h, 'next', self.wd, {})
         t = self.settle(h)

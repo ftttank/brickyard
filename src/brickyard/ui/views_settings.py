@@ -238,6 +238,7 @@ def settings_entries(snap):
     nobody reads, and default_runtime.json unless it is what decides the worker, i.e. policy.json names no
     adapter; R1253 dropped the adapter folder and the latest start brief; R1398 dropped both policy.json rows:
     the drawer's Policy panel edits those files and shows their paths)."""
+    from .. import knowledge as kn
     from .. import userprefs
     from ..daemon.policy import default_runtime
     dpol = snap.dpol or {}
@@ -315,9 +316,9 @@ def settings_entries(snap):
         snap.p['plan'], g3), edit='goal'))
     out.append(_settings_entry(
         'knowledge/', 'Verified findings; a new worker gets the titles that fit its task and reads those entries.',
-        os.path.join(snap.fdir, 'knowledge'), g3))
+        os.path.join(kn.home(snap.fdir), 'knowledge'), g3))   # R9083-2: plan folder or <repo>/.brickyard
     # R3438: this plan's own Just-in-time skills (for this family only), when it has any
-    own = os.path.join(snap.fdir, 'skills')
+    own = os.path.join(kn.home(snap.fdir), 'skills')
     names = {'jit': 'Just-in-time skills', 'principle': 'Principles', 'playbooks': 'Playbooks',
              'manual': 'Playbooks (old folder name manual/; read as playbooks/)'}
     for kind in names:      # R4844: the plan's own skills/<kind>/, the ones it has (R4979: manual/ = playbooks/)
@@ -407,11 +408,24 @@ def worktree_settings(snap):
     wts = (snap.dpol or {}).get('worktrees') or {}
     rows = [{'workload': wl, 'repo': (c.get('repo') or '').replace('\\', '/'), 'base': c.get('base') or 'master'}
             for wl, c in sorted(wts.items()) if isinstance(c, dict)]
+    for r in rows:
+        r['origin'] = repo_origin(r['repo']) if r['repo'] else None
     g = global_policy_path()
     return {'rows': rows, 'default_workload': snap.family,
             'path': (g or '').replace('\\', '/') or None,
             'shared_checkouts': [] if rows else shared_checkouts(snap.dpol, snap.fdir),
             'same_repo': same_repo_warnings(snap), 'stray_keys': stray_worktree_keys(snap)}
+
+
+def repo_origin(repo):
+    """R9095-1: the Code row's remote, read from git each time (git is the only record; the policy never stores
+    it): `git remote get-url origin` -> the URL, '' when the repo has no origin (or is not a git repo)."""
+    from ..daemon.worktrees import git
+    if not os.path.isdir(repo):
+        return ''
+    rc, out = git(['-C', repo, 'remote', 'get-url', 'origin'], timeout=10)
+    # a token written into an https URL (https://<token>@github.com/...) is not shown
+    return re.sub(r'^(\w+://)[^/@]+@', r'\1', out.strip()) if rc == 0 else ''
 
 
 def stray_worktree_keys(snap):

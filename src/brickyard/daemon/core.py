@@ -45,14 +45,14 @@ import time
 from ..board import (AUTO, CLAIMABLE, HUMAN, Board, Conflict, delivered_to, is_discuss, late_user_notes, links,
                      may_modify)
 from ..board import count_since as board_count_since
-from ..board import answer_taken, awaiting_merge, deps_done, merges_after, picked_option, question_owner, round_questions, round_unanswered
+from ..board import answer_taken, awaiting_merge, deps_done, merges_after, picked_option, question_owner, round_questions, round_unanswered, event_text
 from ..control.common import iso, now as _now, paths, read_json
 from ..control.planupkeep import PLAN_QUESTION_TYPES
 from ..control.reconcile import decide, load_policy as load_control_policy, read_decisions, reconcile
 from ..control.status import MARK_KEEP_S, mark_keepers, retire_marks, write_status
 from ..handoff import PRED_ENV, handoffs, held_claims, reserved_items, successor_pending, write_handoff
 from ..lock import FileLock, LockTimeout
-from .. import memsnap
+from .. import memsnap, release
 from ..procs import pid_alive, proc_ctime, proc_exe, same_process  # noqa: F401  (pid_alive re-exported)
 from ..turnaudit import allowed_by
 from .. import actionrules
@@ -782,7 +782,7 @@ class Tick:
             if r['state'] != 'stopping':
                 self.live.setdefault(r['workload'], set()).add(r['id'])
         for step in (self.hot_quotes, self.proposals, self.rotations, self.cancelled_claims, self.stuck_stops, self.cancelled_branches, self.stopping,
-                     self.merges, self.merge_landings, self.release_retries, self.lost_handovers, self.wakes, self.authorizations, self.limit_resumes, self.orphan_replies,
+                     self.merges, self.merge_landings, self.stale_merges, self.release_retries, self.lost_handovers, self.wakes, self.authorizations, self.limit_resumes, self.orphan_replies,
                      self.kept_procs,
                      self.eta_checks, self.consoles, self.wait_commits, self.restart_waits, self.gate_waits,
                      self.deadline_waits, self.user_waits, self.denials, self.compact_board, self.archive,
@@ -860,9 +860,19 @@ class Tick:
             waits = [it for it in self.board.fold().values()
                      if it['state'] == 'claimed' and (it.get('waiting') or {}).get('commit') and any(
                          p.split(' ', 1)[0].startswith('restart:') for p in it['waiting'].get('pending') or ())]
-            repo = waits and (getattr(self, 'code_repo', None) or loaded.repo_root(run=self.git))  # tests swap
+            # tests swap code_repo; R9163: on the run copy, the dev repo the waits' shas come from
+            repo = waits and (getattr(self, 'code_repo', None) or loaded.wait_repo(self.family_dir, run=self.git))
             rw = mergequeue.load_rewrites(self.family_dir) if repo else {}
             found, missing, known = {}, {}, {}
+            subj = {}
+
+            def ids_for(iid, sha):  # R9602: a wait may name another item's commit (R9299 waited on R9220's):
+                # its own subject's id ("R9220: ...") finds it redone / queued, not only the waiting item's id
+                if sha not in subj:
+                    rc, out = self.git(['-C', repo, 'log', '-1', '--format=%s', sha])
+                    m = re.match(r'(R\d+):', out.strip()) if rc == 0 else None
+                    subj[sha] = m and m.group(1)
+                return [iid] + ([subj[sha]] if subj[sha] and subj[sha] != iid else [])
             merged, unmerged = {}, {}       # R747: per item, for the console (已合并 / 等待合并)
             for it in (waits if repo else ()):
                 w = it['waiting']
@@ -877,8 +887,10 @@ class Tick:
                     tw = mergequeue.twins(repo, 'HEAD', [cur] if cur == sha else [cur, sha], run=self.git)
                     new = next(iter(tw.values()), None)
                     how = 'twin'
-                    if not new:
-                        new, how = mergequeue.by_item(repo, 'HEAD', it['id'], (w.get('t') or 0) - 60, run=self.git), 'item'
+                    for iid in ([] if new else ids_for(it['id'], sha)):
+                        new, how = mergequeue.by_item(repo, 'HEAD', iid, (w.get('t') or 0) - 60, run=self.git), 'item'
+                        if new:
+                            break
                     if new:
                         found[sha] = new
                         self.log('wait_commit_superseded', id=it['id'], commit=sha, now_on=new[:12], how=how)
@@ -899,7 +911,15 @@ class Tick:
                     return False
                 rc, out = self.git(['-C', repo, 'for-each-ref', '--contains', s, 'refs/heads/'])
                 return rc != 0 or bool(out.strip())     # can't tell: keep waiting
-            lost = {iid: shas for iid, shas in missing.items() if not any(on_branch(s) for s in shas)}
+            def queued(iid):     # R9163: a merge train rebases the branch (the old sha is on no branch) and
+                # writes the rewrite only at the ff, after the suite: a commit for the item on an unmerged branch
+                # means it is still on its way
+                rc, out = self.git(['-C', repo, 'log', '--branches', '--not', 'HEAD', '--format=%H',
+                                    f'--grep=^{iid}:', '-n', '1'])
+                return rc != 0 or bool(out.strip())     # can't tell: keep waiting
+            lost = {iid: shas for iid, shas in missing.items()
+                    if not any(on_branch(s) for s in shas)
+                    and not any(queued(i) for s in shas for i in ids_for(iid, s))}
             if lost and self.board.release_lost_commit_waits(lost):
                 self.log('wait_commit_lost_released', items=lost)
         except Exception as e:      # never fail a tick over this
@@ -916,7 +936,7 @@ class Tick:
         rewrites = mergequeue.load_rewrites(self.family_dir)
 
         def commit_loaded(c, rec):    # a sha the merge queue's rebase rewrote counts as its new sha (R373)
-            # R8728: a process on the run copy has dev shas up to its `upstream`, looked up in the Code repos
+            # R9157: a dev sha the run copy does not have yet is not loaded (looked up in the Code repos)
             return base_loaded(mergequeue.map_commits(c, rewrites), loaded.with_dev(rec, self.family_dir))
         for proc, find, running in (('daemon', selfrestart.read_record, lambda r: True),
                                     ('console', console.find_record, console.is_running)):   # R60: a sibling's console
@@ -946,12 +966,12 @@ class Tick:
                 # R2577: from the waiting instance's own merge on (0 while its branch has not landed)
                 return merges_after(self.reg.actions(since_t=t), t, inst, self.reg.instances)[0]
 
-            def count_since(source, pattern, t):
+            def count_since(source, pattern, t, card=None):
                 # R2323: `count:<source>:<n>` — a bounded regex count, never a command. An error is logged and
                 # counts 0, so the card is not met wrongly; its required --deadline still releases it.
                 try:
                     recs = self.reg.actions(since_t=t) if source == 'actions' else self.board.events()
-                    return board_count_since(source, recs, pattern, t)
+                    return board_count_since(source, recs, pattern, t, card)
                 except Exception as e:
                     self.log('count_gate_error', source=source, pattern=str(pattern)[:80], error=repr(e)[:200])
                     return 0
@@ -1124,6 +1144,7 @@ class Tick:
             if h is not None:
                 rec['health_ok_t'] = self.now     # its last heartbeat, shown when it goes (R343)
                 self.note_background(rec, h)
+                self.note_background_turn(rec, h)
             return
         if h.get('ok') is None:
             rec['health_misses'] = rec.get('health_misses', 0) + 1
@@ -1163,6 +1184,35 @@ class Tick:
             rec.pop('bg', None)
             return
         rec['bg'] = {'t': t, 'turns': int(h.get('unsolicited_turns') or 0), 'busy': busy}
+
+    def note_background_turn(self, rec, h):
+        """R9960: a turn the agent ran by itself (woken by its own background job) is judged like one of ours for
+        the plan limit. Before, only our turns were: one refused there left the instance holding its claim, not
+        cut off, so neither the move to a switched account nor the resume after the reset (limit_resumes) saw it
+        (R6493 sat 4h). Each such result once (rec['bg_seen_t'], its end time); not while a turn of ours runs
+        (that turn's own end decides)."""
+        last = h.get('unsolicited_last')
+        if not isinstance(last, dict) or not last.get('ended_t') or rec['turn'].get('running'):
+            return
+        if last['ended_t'] <= (rec.get('bg_seen_t') or 0):
+            return
+        rec['bg_seen_t'] = last['ended_t']
+        if last.get('session'):
+            rec['handle']['session'] = last['session']
+        if last.get('ok', True):
+            rec.pop('limit_cut', None)
+            return
+        if not hit_plan_limit(last):
+            return
+        rec['last_error'] = last.get('error') or 'turn failed'
+        self.log('turn_end', workload=rec['workload'], instance=rec['id'], turn=f'bg{last.get("n")}', ok=False,
+                 error=rec['last_error'], reason='a turn the agent ran by itself hit the plan usage limit')
+        until = last.get('plan_usage_resets_t')
+        if not isinstance(until, (int, float)):
+            until = last['ended_t'] + PLAN_LIMIT_FALLBACK   # counted from the refusal, not from when we saw it
+        if until > self.now:   # a refusal seen only after its window reset (a daemon restart) holds nothing
+            self.hold_plan_limit(rec, dict(last, plan_usage_resets_t=until))
+        rec['limit_cut'] = True   # limit_resumes: resumed once the window reset, or moved to a switched account
 
     def note_statuses(self):
         """R8254: every tick, each instance record gets its `status` (registry.instance_status), the one place
@@ -1776,6 +1826,7 @@ class Tick:
         from .. import gittrack
         from ..board import BoardError
         from ..itemview import cites_user_answer, item_lines, knowledge_related
+        from ..knowledge import knowledge_dir
         cands = [i for i in sorted(self.ready(wl), key=lambda i: i['seq'])
                  if modify is None or only or may_modify(i) == modify]
         for it in ([i for i in cands if i['id'] == only] if only else cands[:3]):
@@ -1791,13 +1842,16 @@ class Tick:
                 cur = self.items.get(it['id']) or it
                 strong, more = knowledge_related(_posix(plan_dir) if plan_dir else None, cur,
                                                  self.items)   # R3403; R5559: items for a Quote's quoted card
-                if plan_dir and os.path.isdir(os.path.join(plan_dir, 'knowledge')):   # R4423: file hook's bar
+                if plan_dir and knowledge_dir(plan_dir):   # R4423: file hook's bar (R9083-2: where it lives)
                     from .. import knowhints
                     knowhints.save_scores(knowhints.scores_path(runtime_dir(self.family_dir), inst),
                                           _posix(plan_dir), cur, self.items)
                     # R6275 (#15): what the brief lists, the file hook does not name again
                     knowhints.save_listed(runtime_dir(self.family_dir), inst, [n for n, _t in strong + more])
-                pre = {'id': it['id'], 'lines': item_lines(cur, self.items), 'hints': strong, 'more': more,
+                if plan_dir:        # R9911: the file hook names pending rechecks on a file the instance touches
+                    from .. import recheckfiles
+                    recheckfiles.save(runtime_dir(self.family_dir), inst, _posix(plan_dir), self.items, it['id'])
+                pre ={'id': it['id'], 'lines': item_lines(cur, self.items), 'hints': strong, 'more': more,
                        'answers': cites_user_answer(cur, self.items)}   # R585: the brief fits the item
             except Exception as e:   # the claim stands; the brief then shows the bare item (and every rule)
                 pre = {'id': it['id'], 'lines': [f'title: {it.get("title")}', '---', it.get('body') or ''],
@@ -2388,7 +2442,7 @@ class Tick:
     def ready(self, wl):
         resv = self.reserved()
         return [i for i in self.items.values() if i['kind'] in CLAIMABLE and i['to'] == wl and i['state'] == 'open'
-                and i['id'] not in resv
+                and i['id'] not in resv and not i.get('assignee')   # R9163: a member's card: their runner
                 and deps_done(i, self.items)]
 
     def asker(self, q, ours):
@@ -2487,7 +2541,7 @@ class Tick:
                     if got and got not in {f'instance:{t}' for t in takers}:
                         continue   # R3056: the answer is already handed to someone else (an item resumed on it)
                     verb = 'done' if e['op'] == 'done' else 'cancelled'
-                    ans = e.get("result") or e.get("reason") or ""
+                    ans = (event_text(e) if e["op"] == "done" else None) or e.get("reason") or ""
                     hint = _reply_hint(it, ans, e['op'] == 'done', self.items)[1]
                     hint = ' -- ' + hint if hint else ''
                     qline[len(lines)] = it['id']
@@ -2508,7 +2562,7 @@ class Tick:
                     # R532: the user added a note to an item an instance of ours already claimed
                     lines.append(f'user note {e["seq"]} on {it["id"]} you hold ({it["title"]}): '
                                  f'{" ".join((e.get("text") or "").split())[:300]} -- handle it; ab done/wait '
-                                 f'need "note {e["seq"]}: <what you did>" in --result')
+                                 f'need "note {e["seq"]}: <what you did>" in explain')
                     if it.get('instance'):
                         holders.add(it['instance'])
             if not lines:
@@ -2614,7 +2668,7 @@ class Tick:
             kind, hint = _reply_hint(q, ans, q['state'] == 'done', self.items)
             note = (f'The user {verb} {q["id"]} ({q["title"]}), the question this item waited on, with:\n\n'
                     f'{ans or "(none)"}\n\nContinue this item from that answer (do not ask it again); '
-                    f'`ab read {q["id"]}` and name {q["id"]} in your --result.'
+                    f'`ab read {q["id"]}` and name {q["id"]} in your explain.'
                     + (f' Note (R2904/R2994): {hint}.' if hint else ''))
             if not plan_q and not restart:
                 # R3865 (the user, R3855 A): the answer always goes back to the card that asked; no forward item.
@@ -2722,8 +2776,8 @@ class Tick:
                     f'(`ab show {q["id"]}`) for what was asked. ' + (
                         'It was a question reconcile asked about the whole plan. ' if plan_q else '') +
                     'Act on the answer (or, if it is a question/pushback, answer it: explain and say what you '
-                    f'changed). Then `ab read {q["id"]}` and name {q["id"]} in your --result; this card is the '
-                    'user\'s, so write the answer itself in --result.' + (f'\n\nNote (R2904/R2994): {hint}.' if hint else ''))
+                    f'changed). Then `ab read {q["id"]}` and name {q["id"]} in your explain; this card is the '
+                    'user\'s, so write the answer itself in explain.' + (f'\n\nNote (R2904/R2994): {hint}.' if hint else ''))
             # R7652: an answer to a Discuss only card's question goes on as Discuss only (and so authorizes nothing)
             discuss = is_discuss(q) or self.discuss_of(related)
             try:
@@ -2897,7 +2951,7 @@ class Tick:
                 + (f'- its worktree: `git -C {wt} log --oneline -5`, `git -C {wt} status --short`, `git -C {wt} diff --stat`\n'
                    if wt else '')
                 + f'- the item, its notes and children: `ab show {it["id"]}`\n\n'
-                'Then finish this item with your verdict in --result, in the language of '
+                'Then finish this item with your verdict in explain, in the language of '
                 f'{it["id"]}: (a) progressing (what it is doing, why it takes long) -> just the verdict; '
                 f'(b) going in circles, waiting on something that will not come, or stuck -> post a question to '
                 f'the user, say what you saw and recommend one: `ab post --to user --kind request --type '
@@ -3146,13 +3200,27 @@ class Tick:
         """Land the ready worktree branches (of one repo and base) as one train: stacked rebases, ONE full
         suite, ff-only (mergequeue.merge_train, R532). The work runs in a thread; its results are applied on a
         later tick."""
-        if self.dry or not self.pol.get('merge_queue'):
+        if self.dry:
             return
         runner = self.merge_runner
+        if not self.pol.get('merge_queue'):       # R9104-1: the Cooperate switch still needs the merge lock
+            for inst, res in runner.poll(self.family_dir) or ():
+                if inst.startswith('cooperate:'):
+                    self.cooperate_switch_done(res)
+            if not runner.busy(self.family_dir):
+                self.cooperate_switch(runner, [])
+            return
         got = runner.poll(self.family_dir) or ()
         for inst, res in got:
+            if inst.startswith('cooperate:'):
+                self.cooperate_switch_done(res)
+                continue
+            if inst.startswith('member:'):
+                self.delivery_done(inst[len('member:'):], res)
+                continue
             self.merge_done(inst, res)
         self.merge_sync_done(next((r['sync'] for _, r in got if isinstance(r, dict) and r.get('sync')), None))
+        self.release_follow_done(next((r['release'] for _, r in got if isinstance(r, dict) and r.get('release')), None))
         mine = runner.running_for(self.family_dir)
         from .. import rewind      # R2051: the console's Rewind lands its revert branch through this queue
         def elsewhere(e):             # a rewind another daemon process merges (a `tick` beside `run`)
@@ -3176,7 +3244,12 @@ class Tick:
         from . import selfrestart
         if selfrestart.draining_merges(self.family_dir):
             return                    # R826: the daemon restarts itself once its last train ended; next train after
-        if not self.merge_round_open():
+        from .. import members
+        sw = members.switch_pending(self.family_dir)
+        if sw == 'enable':            # R9104-1: turned at once, not on the round's cadence; no train beside it
+            self.cooperate_switch(runner, [])
+            return
+        if sw != 'disable' and not self.merge_round_open():
             return                    # R837: not this round yet, or a restart goes first
         order = sorted(self.reg.instances.values(),
                        key=lambda r: (r.get('stopped_t') or r.get('started_t') or 0, r['id']))
@@ -3188,13 +3261,26 @@ class Tick:
         for key, info in rewind.candidates(self.family_dir, self.pol, run=self.git):
             if not train or (info['repo'], info['base']) == (train[0][1]['repo'], train[0][1]['base']):
                 train.append(({'id': 'rewind:' + key, 'workload': 'rewind'}, info))
-        if not train:
+        for rec, info in self.delivery_candidates():          # R9045-2: members' card branches, fetched in the train
+            if not train or (info['repo'], info['base']) == (train[0][1]['repo'], train[0][1]['base']):
+                train.append((rec, info))
+        if sw == 'disable':
+            if not self.cooperate_switch(runner, train, check_only=True):
+                return                # refused (members' cards): the switch stays on, merging goes on next tick
+        elif not train:
             return
         for rec, info in train:
             if rec['id'].startswith('rewind:'):
                 rewind.update(self.family_dir, rec['id'][len('rewind:'):], state='merging', info=info,
                               pid=os.getpid(), ctime=proc_ctime(os.getpid()), exe=proc_exe(os.getpid()))
                 self.log('merge_start', workload='rewind', instance=rec['id'], branch=info['branch'], train=len(train))
+                continue
+            if rec['id'].startswith('member:'):
+                self.reg.data.setdefault('deliveries', {})[info['item']] = {
+                    'state': 'merging', 'commit': info['commit'], 't': self.now, 'pid': os.getpid(),
+                    'ctime': proc_ctime(os.getpid()), 'exe': proc_exe(os.getpid())}
+                self.log('merge_start', workload=rec['workload'], instance=rec['id'], branch=info['branch'],
+                         train=len(train), member=info['member'], commit=info['commit'])
                 continue
             rec['merging'] = {'pid': os.getpid(), 'ctime': proc_ctime(os.getpid()), 'exe': proc_exe(os.getpid()),
                               't': self.now, 'branch': info['branch'], 'tip0': info.get('tip0')}
@@ -3204,12 +3290,70 @@ class Tick:
         if cad:                       # R837: this round's start; the next one is due a cadence later
             self.reg.data['merge_round'] = {'t': self.now, 'cadence': cad, 'next': self.now + cad, 'wait': None}
         self.save()
-        from .. import members
         sync = members.cooperate_brief(self.family_dir)['enabled']    # R9012: pull/push only with Cooperate on
-        fn = self.merge_fn or (lambda infos, g=self.git, f=self.family_dir: mergequeue.merge_train(
-            infos, run=g, timeout=max(i.get('test_timeout') or 1800 for i in infos),
-            planned=lambda rw: mergequeue.add_rewrites(f, rw), sync=sync))      # on disk before the ff (R579)
+        fn = self.merge_fn or (lambda infos, g=self.git, f=self.family_dir: mergequeue.follow_release(
+            infos, mergequeue.merge_train(
+                infos, run=g, timeout=max(i.get('test_timeout') or 1800 for i in infos),
+                planned=lambda rw: mergequeue.add_rewrites(f, rw), sync=sync,        # on disk before the ff (R579)
+                passed_file=mergequeue.passed_path(f)),                              # R9754-2
+            run=g))                   # R9157: merged = live, the run copy moves to the new base inside the train
+        if any(i.get('delivery') for _, i in train):
+            fn = mergequeue.with_deliveries(fn, run=self.git)      # R9045-2: fetch those first, in the thread
+        if sw == 'disable':
+            self.cooperate_switch(runner, train, fn=fn)
+            return
         runner.start(self.family_dir, [r['id'] for r, _ in train], [i for _, i in train], fn)
+
+    def cooperate_switch(self, runner, train, check_only=False, fn=None):
+        """R9104-1: carry out a pending Cooperate on/off request (members.request_switch) in the merge lock: in the
+        runner's thread, as a train is, so no train runs beside it. On: mergequeue.cooperate_enable. Off: refused
+        while a member holds a claimed card (named in the answer); else the delivered branches (`train`, already
+        marked merging) land first with sync on, then mergequeue.cooperate_disable syncs every repo. Results come
+        back through poll as the pseudo instance `cooperate:<op>` (cooperate_switch_done). -> False when refused."""
+        from .. import members
+        op = members.switch_pending(self.family_dir)
+        if not op:
+            return False
+        if op == 'disable':
+            names = {m['name'].lower() for m in members.listing(self.family_dir) if not m.get('revoked')}
+            held = sorted(it['id'] for it in self.items.values()
+                          if it.get('state') == 'claimed' and str(it.get('by') or '').lower() in names)
+            if held:
+                msg = ('有成员已领还没交的卡，没关闭：' + '、'.join(held)
+                       + '。等它们交卡，或在成员列表里吊销那个成员后再关')
+                members.finish_switch(self.family_dir, op, False, msg, now=self.now, held=held)
+                self.log('cooperate_switch', op=op, ok=False, held=held)
+                self.changed = True
+                return False
+            if check_only:
+                return True
+        raw = read_policy_raw(self.family_dir)
+        repos = mergequeue.family_repos(self.pol, raw if isinstance(raw, dict) else {})
+        g = self.git
+        if op == 'enable':
+            runner.start(self.family_dir, ['cooperate:enable'], [{'cooperate': 'enable'}],
+                         lambda infos: [mergequeue.cooperate_enable(g, repos)])
+        else:
+            insts = [r['id'] for r, _ in train] + ['cooperate:disable']
+            infos = [i for _, i in train] + [{'cooperate': 'disable'}]
+            runner.start(self.family_dir, insts, infos,
+                         lambda infos: mergequeue.cooperate_disable(g, repos, infos[:-1], fn))
+        self.log('cooperate_switch_start', op=op, repos=[r for r, _ in repos], train=len(train))
+        return True
+
+    def cooperate_switch_done(self, res):
+        """R9104-1: the daemon's answer to a switch request goes into cooperate.json (the console shows it)."""
+        from .. import members
+        op = res.get('op')
+        if op not in ('enable', 'disable'):       # the thread died: the request stays and is tried again
+            self.log('cooperate_switch', ok=False, error=(res.get('output') or '')[:300])
+            return
+        members.finish_switch(self.family_dir, op, res.get('ok'), res.get('message'), now=self.now,
+                              overwritten=res.get('overwritten'), missing=res.get('missing') or [])
+        self.log('cooperate_switch', op=op, ok=bool(res.get('ok')), message=(res.get('message') or '')[:500],
+                 repos=[{k: r.get(k) for k in ('repo', 'how', 'overwritten', 'kept', 'status', 'push', 'ok')}
+                        for r in res.get('repos') or []])
+        self.changed = True
 
     def merge_sync_done(self, s):
         """R9012: log a train's pull/push with GitHub (mergequeue.sync_in/sync_out, Cooperate on). A join that
@@ -3221,18 +3365,64 @@ class Tick:
                  output=(s.get('output') or '')[-500:] or None)
         prev = self.reg.data.get('merge_sync') or {}
         cur = {'status': s.get('status'), 'push': s.get('push'), 'remote_sha': s.get('remote_sha'), 't': self.now}
-        if s.get('status') == 'conflict':
-            cur['item'] = prev.get('item') if prev.get('status') == 'conflict' else None
+        if s.get('status') in ('conflict', 'no_upstream'):    # R9104-1: both stop merging until the user acts
+            cur['item'] = prev.get('item') if prev.get('status') == s.get('status') else None
             if not cur['item']:
-                files = ', '.join(s.get('files') or []) or '?'
                 name = str(s.get('ref') or '').replace('refs/heads/', '')
-                body = (f"合并队列在合并前把 GitHub 上的 {s.get('remote')}/{name} 拉下来并入本地主分支时冲突了"
-                        f"（别人推上去的改动和这边的改动改了同一处）：{files}。已撤销这次并入，本地照常合并，"
-                        f"但在冲突解决前不会推送。请在主仓库里手动 `git merge {s.get('remote')}/{name}`、解决冲突并提交；"
-                        f"之后下一轮合并会自动推送。")
-                ev = self.board.post('request', 'user', 'daemon', f'[merge] 与 GitHub 上的 {name} 冲突，需要手动合并', body)
+                repo = s.get('repo') or '主仓库'
+                if s.get('status') == 'conflict':
+                    files = ', '.join(s.get('files') or []) or '?'
+                    title = f'[merge] 与 GitHub 上的 {name} 冲突，解决前不合并'
+                    body = (f"合并队列在合并前把 GitHub 上的 {s.get('remote')}/{name} 拉下来并入本地主分支时冲突了"
+                            f"（别人推上去的改动和这边的改动改了同一处）：{files}。已撤销这次并入；解决前不合并，"
+                            f"排队的分支都留在队列里。请在 {repo} 里手动 `git merge {s.get('remote')}/{name}`、"
+                            f"解决冲突并提交；下一轮合并就照常合并并推送。")
+                else:
+                    title = f'[merge] {repo} 没有 origin 远程，协作开着时不合并'
+                    body = (f"协作开着，但 {repo} 找不到要同步的远程（origin 被删了，或没有跟踪配置）："
+                            f"合并队列停了，排队的分支都留在队列里。把 origin 加回来"
+                            f"（`git -C {repo} remote add origin <云端仓库地址>`）后下一轮自动恢复。"
+                            f"关协作也要先和云端同步一次，所以没有 origin 时关不掉。")
+                ev = self.board.post('request', 'user', 'daemon', title, body)
                 cur['item'] = ev['id']
         self.reg.data['merge_sync'] = cur
+        self.changed = True
+
+    def release_follow_done(self, f):
+        """R9157: log how the run copy followed a train (release.follow). When it could not move (local changes,
+        its own commits, a failed fetch) or the reinstall failed: ONE notice to the user per state, since nothing of
+        what merged is live until it is sorted out by hand."""
+        if not f:
+            return
+        self.log('release_follow', **{k: v for k, v in f.items() if k != 'output'},
+                 output=(f.get('output') or '')[-500:] or None)
+        bad = f.get('status') in release.PROBLEMS or f.get('pip') == 'failed'
+        key = f"{f.get('status')}:{f.get('pip')}:{(f.get('old') or '')[:12]}" if bad else None
+        prev = self.reg.data.get('release_follow') or {}
+        cur = {'status': f.get('status'), 'pip': f.get('pip'), 'new': f.get('new'), 't': self.now, 'key': key}
+        if bad and prev.get('key') != key:
+            path = f.get('path') or '?'
+            why = {'dirty': '运行版里有未提交的改动',
+                   'diverged': '运行版有开发 master 里没有的提交（分叉了）',
+                   'detached': '运行版不在跟踪的分支上',
+                   'fetch_failed': '从本机开发仓库取 master 失败',
+                   'error': '快进时出错'}.get(f.get('status'), '')
+            if f.get('pip') == 'failed':
+                title = '[release] 运行版已前移，但 pip install -e 失败'
+                body = (f'合并列车落地后运行版 {path} 已快进到 {(f.get("new") or "")[:7]}，pyproject.toml 变了，'
+                        f'但重新安装失败（代码照样生效，新依赖/入口没装上）。请手动运行：\n\n'
+                        f'"<运行版 python>" -m pip install -e "{path}[test]"\n\n{f.get("output") or ""}')
+            else:
+                title = '[release] 运行版没跟上开发 master：合并的改动还没生效'
+                body = (f'合并列车落地了 {f.get("branch")}，但运行版 {path} 没有前移：{why}。'
+                        f'运行版停在 {(f.get("old") or "")[:7]}，开发 master 在 {(f.get("new") or "")[:7] or "?"}。'
+                        f'在运行版目录里清掉改动或多出的提交（git status / git log）后，下一趟合并会自动快进；'
+                        f'这期间新合并的 brickyard 代码都不会生效。\n\n{f.get("output") or ""}')
+            ev = self.board.post('notice', 'user', 'daemon', title[:200], body)
+            cur['item'] = ev['id']
+        elif bad:
+            cur['item'] = prev.get('item')
+        self.reg.data['release_follow'] = cur
         self.changed = True
 
     def merge_landings(self):
@@ -3263,6 +3453,9 @@ class Tick:
                 if left and ((since and last.get('status') == 'merged') or not recs):
                     tw = mergequeue.twins(m['repo'], m['base'], [mergequeue.map_sha(s, rw) for s in left], run=self.git)
                     left = [s for s in left if mergequeue.map_sha(s, rw) not in tw]
+                    # R9551: a merge commit (a sibling branch merged in as the base) is dropped by the train's
+                    # rebase and has no twin; once the branch merged it counts as landed
+                    left = [s for s in left if s not in mergequeue.merge_commits(m['repo'], [s], run=self.git)]
                 if not left:
                     new = self.board.mark_merge(it['id'], 'merged')
                     self.log('merge_landed', item=it['id'], branch=m.get('branch'), followup=new)
@@ -3276,6 +3469,106 @@ class Tick:
                     self.log('merge_landing_failed', item=it['id'], branch=m.get('branch'), fix=last.get('item'))
         except Exception as e:          # never fail a tick over this
             self.log('merge_landings_error', error=repr(e)[:200])
+
+    STALE_EVERY = 600       # R9806: seconds between two looks for stale awaiting-merge records (git work)
+    STALE_AGE = 1200        # a card done this long ago had its chance in a train
+    REDONE_AGE = 7200       # a commit with its id from another card counts this long after the done (or on failed)
+
+    def stale_merges(self):
+        """R9806 (R9754-1, R9723): settle awaiting-merge records merge_landings cannot see land, then delete the
+        branches nobody will land. For a card done at least STALE_AGE ago whose branch is not in a train:
+        a) every recorded commit's change is on its base by patch-id (`git cherry`: author or subject changed, so
+           no twin) -> merged;
+        b) once failed or REDONE_AGE old: a commit on base whose message starts with its id changed code (the
+           work redone by another card, R9166 by R9502) -> merged, the commit named on the card;
+        c) its branch is gone, no live instance holds it, and a) / b) found nothing -> dropped.
+        Each mark leaves a note on the card. Then a dropped or merged card's branch that still exists, with no
+        live / merging / held instance on it and no awaiting card recording it, is deleted with its worktree when
+        every commit of it not on base is one those cards recorded (worktree with tracked changes kept)."""
+        if self.dry or self.now - (self.reg.data.get('stale_merge_t') or 0) < self.STALE_EVERY:
+            return
+        self.reg.data['stale_merge_t'] = self.now
+        try:
+            self._stale_marks()
+            self._stale_branches()
+        except Exception as e:          # never fail a tick over this
+            self.log('stale_merges_error', error=repr(e)[:200])
+
+    def _on_branch(self, br):
+        return [r for r in self.reg.instances.values() if br and (r.get('worktree') or {}).get('branch') == br]
+
+    def _stale_marks(self):
+        items = self.board.fold()
+        rw = mergequeue.load_rewrites(self.family_dir)
+        heads = {}
+        for it in items.values():
+            am = awaiting_merge(it)
+            m = it.get('merge') or {}
+            age = self.now - (it.get('closed_t') or self.now)
+            if not am or not m.get('repo') or age < self.STALE_AGE:
+                continue
+            repo, base, br = m['repo'], m.get('base') or 'HEAD', m.get('branch')
+            recs = self._on_branch(br)
+            if any(r.get('merging') for r in recs):
+                continue
+            shas = [mergequeue.map_sha(s, rw) for s in m.get('shas') or []]
+            how, text = None, None
+            if shas and not mergequeue.patch_left(repo, base, shas, run=self.git):
+                how, text = 'patch', (f'它记的提交按内容（git cherry 的 patch-id）都已在 {base} 上，只是提交号变了，'
+                                      f'daemon 自动认作已合并')
+            if not how and (am == 'failed' or age >= self.REDONE_AGE):
+                sha = mergequeue.redone(repo, base, it['id'], shas, run=self.git)
+                if sha:
+                    how, text = 'redone', (f'带本卡号的提交 {sha[:7]} 已合进 {base}（这份改动由别的卡重做后合入），'
+                                           f'daemon 自动认作已合并；原分支 {br or "?"} 不再合')
+            if not how and br:
+                if repo not in heads:
+                    heads[repo] = mergequeue.branches(repo, run=self.git)
+                if heads[repo] is not None and br not in heads[repo] \
+                        and all(r['state'] in TERMINAL for r in recs):
+                    how = 'gone'
+            if how == 'gone':
+                self.board.drop_merge(it['id'], f'分支 {br} 已不存在，它的提交不在 {base} 上，也没找到别的卡重做的提交；'
+                                                f'没有东西会再合它（daemon 自动撤销）', 'daemon', AUTO)
+            elif how:
+                new = self.board.mark_merge(it['id'], 'merged')
+                self.board.note(it['id'], text + (f'；合并后的步骤已发成 {new}' if new else '') + '。', 'daemon', AUTO)
+            if how:
+                self.log('merge_stale', item=it['id'], branch=br, how=how)
+
+    def _stale_branches(self):
+        items = self.board.fold()
+        live = {(it.get('merge') or {}).get('branch') for it in items.values() if awaiting_merge(it)}
+        known, cand = {}, {}
+        for it in items.values():
+            m = it.get('merge') or {}
+            br = m.get('branch')
+            if it.get('state') != 'done' or m.get('state') not in ('merged', 'dropped') or not br or br in live \
+                    or not m.get('repo') or br == m.get('base'):
+                continue
+            key = (m['repo'], br)
+            known.setdefault(key, []).extend(m.get('shas') or [])
+            cand.setdefault(key, m.get('base') or 'HEAD')
+        heads = {}
+        rw = mergequeue.load_rewrites(self.family_dir)
+        for (repo, br), base in cand.items():
+            if repo not in heads:
+                heads[repo] = mergequeue.branches(repo, run=self.git)
+            if not heads[repo] or br not in heads[repo]:
+                continue
+            recs = self._on_branch(br)
+            if any(r['state'] not in TERMINAL or r.get('merging') or (r.get('cancelled') or {}).get('hold')
+                   for r in recs):
+                continue
+            shas = known[(repo, br)] + [mergequeue.map_sha(s, rw) for s in known[(repo, br)]]
+            if not mergequeue.only_given_up(repo, base, br, shas, run=self.git):
+                continue
+            ok, msg = mergequeue.drop_branch(repo, br, run=self.git)
+            if ok:
+                for r in recs:
+                    r['worktree_released'] = True
+                self.changed = True
+            self.log('stale_branch', repo=repo, branch=br, ok=ok, reason=msg)
 
     def merge_round_open(self):
         """R837 (policy merge_cadence): -> True when a train may start now. One train per round at most: the next
@@ -3357,7 +3650,9 @@ class Tick:
         if m.get('status') == 'base_broken' and m.get('tip') == tip:
             # R8890: base itself failed; the branch stays queued: tried again once base moved (the fix landed)
             # or the base item is closed (an environment fix has no commit)
-            it = self.items.get(m.get('item') or '')
+            # R9565: the item is posted by merge_done in this very tick, after self.items was folded: read the board
+            # (else the branches went straight into the next train, R9564)
+            it = self.items.get(m.get('item') or '') or self.board.fold().get(m.get('item') or '')
             if (it and it['state'] not in ('done', 'cancelled')
                     and mergequeue._sha(self.git, info['repo'], info['base']) == m.get('base_sha')):
                 return None
@@ -3412,7 +3707,9 @@ class Tick:
         if st == 'merged':
             m['commit'] = res.get('commit')
             self.log('merged', commit=res.get('commit'), tests=res.get('tests'), train=res.get('train'),
-                     suite_runs=res.get('suite_runs'), probe_runs=res.get('probe_runs'), flaky=res.get('flaky') or None,
+                     suite_runs=res.get('suite_runs'), probe_runs=res.get('probe_runs'),
+                     quick_runs=res.get('quick_runs'), flaky=res.get('flaky') or None,     # R9754-3
+                     suite_skipped=res.get('suite_skipped') or None,       # R9754-2
                      regenerated=res.get('regenerated') or None, **kw)     # R7221
             if rec['state'] in ('stopped', 'failed') and info:
                 removed, msg = worktrees.release(info, run=self.git)
@@ -3425,7 +3722,9 @@ class Tick:
             # R3556: repairing a branch is work its owner was allowed (only an instance that may modify has one)
             ev = self.board.post('request', to, 'daemon', title, body, modify=True)
             m['item'] = ev['id']
-            self.log('merge_failed', item=ev['id'], files=res.get('files'), failed=res.get('failed_names'), **kw)
+            self.log('merge_failed', item=ev['id'], files=res.get('files'), failed=res.get('failed_names'),
+                     suite_runs=res.get('suite_runs'), probe_runs=res.get('probe_runs'),
+                     quick_runs=res.get('quick_runs'), quick=res.get('quick') or None, **kw)     # R9754-3
         elif st == 'base_broken':
             m.update(item=self.base_broken_item(rec, info, res), base_sha=res.get('base_sha'))
             self.log('merge_base_broken', item=m['item'], failed=res.get('failed_names'), **kw)
@@ -3433,6 +3732,75 @@ class Tick:
             self.log('merge_skipped', reason=(res.get('output') or '')[:200], **kw)
         rec['merge'] = m
         self.changed = True
+
+    def delivery_candidates(self):
+        """R9045-2: -> [(pseudo rec `member:<id>`, info)] of the cards members handed in with a branch (item
+        `delivery` + a pending `merge` record, memberwork.done) that the next train takes. The hand-in is the
+        trigger: nothing scans the remote. Not taken again: a delivery whose commit was already turned back
+        (registry `deliveries`), or one another live daemon process is merging. One this process lost mid-train
+        (a restart) is taken again; fetch_delivery clears what it left."""
+        known = self.reg.data.get('deliveries') or {}
+        raw = None
+        out = []
+        for it in sorted(self.items.values(), key=lambda i: i['seq']):
+            d, m = it.get('delivery'), it.get('merge') or {}
+            if not d or awaiting_merge(it) != 'pending' or m.get('branch') != d.get('branch') or not m.get('repo'):
+                continue
+            e = known.get(it['id']) or {}
+            if e.get('commit') == d['commit']:
+                if e.get('state') in mergequeue.RETURNED:
+                    continue
+                if (e.get('state') == 'merging' and e.get('pid') != os.getpid()
+                        and same_process(e.get('pid'), e.get('ctime'), e.get('exe'))):
+                    continue
+            if raw is None:
+                raw = read_policy_raw(self.family_dir)
+            cfg = worktrees.config(self.pol, raw if isinstance(raw, dict) else {}, it['to']) or {}
+            info = {'delivery': True, 'item': it['id'], 'member': d.get('member'), 'repo': m['repo'],
+                    'base': m.get('base') or 'master', 'branch': d['branch'], 'commit': d['commit'],
+                    'path': mergequeue.delivery_path(m['repo'], it['id']),
+                    'test': cfg.get('test'), 'test_timeout': cfg.get('test_timeout')}
+            out.append(({'id': 'member:' + it['id'], 'workload': it['to']}, info))
+        return out
+
+    def delivery_done(self, item_id, res):
+        """R9045-2: a member's delivery came back from the train. Landed (or its change was in base already):
+        the card is marked merged (its --after-merge step goes out as for any card). Rejected (no such branch on
+        the remote, or its tip is not the commit handed in), a conflict with base, or failing tests: the card goes
+        back to its member (reopened, still assigned to them, with a note saying why), so only their runner
+        takes it again. Anything else (the remote unreachable, a sync that failed, base broken, a refused ff):
+        it stays queued and the next round tries again."""
+        st = res.get('status')
+        known = self.reg.data.setdefault('deliveries', {})
+        known[item_id] = {'state': st, 'commit': res.get('commit_in') or res.get('commit'), 't': self.now}
+        mergequeue.add_rewrites(self.family_dir, res.get('rewrites'))
+        it = self.board.fold().get(item_id) or {}
+        d = it.get('delivery') or {}
+        kw = dict(workload=it.get('to'), instance='member:' + item_id, branch=res.get('branch'), status=st,
+                  member=d.get('member'))
+        self.changed = True
+        if st in ('merged', 'nothing'):
+            known.pop(item_id, None)
+            try:
+                new = self.board.mark_merge(item_id, 'merged')
+            except Conflict:
+                new = None              # merge_landings saw it first
+            self.log('merged', commit=res.get('commit'), tests=res.get('tests'), train=res.get('train'),
+                     remote_deleted=res.get('remote_deleted'), remote_output=res.get('remote_output'),
+                     followup=new, **kw)
+            return
+        if st not in mergequeue.RETURNED:
+            self.log('merge_skipped', reason=(res.get('output') or '')[:200], **kw)
+            return
+        why = delivery_return_text(it, d, res)
+        try:
+            self.board.drop_merge(item_id, why, 'daemon', AUTO)
+            self.board.reopen(item_id)
+        except Conflict as e:           # changed under us (cancelled, redone): nothing to hand back
+            self.log('merge_failed', error=str(e)[:200], **kw)
+            return
+        self.log('merge_failed', returned=d.get('member'), files=res.get('files'), failed=res.get('failed_names'),
+                 why=res.get('why'), **kw)
 
     def base_broken_item(self, rec, info, res):
         """R8890: -> the id of THE item for base (or the environment) failing tests by itself: an open one already
@@ -3469,6 +3837,27 @@ class Tick:
         if start:
             secs['total'] = round(max(0.0, now - start), 1)
         return secs
+
+
+def delivery_return_text(it, d, res):
+    """R9045-2: why a member's card came back to them (the note on the reopened card; their runner reads it)."""
+    br, base, st = d.get('branch') or res.get('branch'), res.get('base') or 'master', res.get('status')
+    sha = (d.get('commit') or '')[:10]
+    if st == 'rejected' and res.get('why') == 'missing':
+        what = f'云端没有分支 {br}：交卡前先把它推上去（只推 {br}，不推 {base}）'
+    elif st == 'rejected':
+        what = (f'云端 {br} 的最新提交是 {(res.get("got") or "?")[:10]}，不是交卡时写的 {sha}：'
+                f'推完再交，交卡时填推上去的那个提交号')
+    elif st == 'conflict':
+        what = (f'{br} 变基到 {base} 时冲突（' + '、'.join(res.get('files') or ['git 没列出文件'])
+                + f'）：在你的 clone 里 pull {base}、把 {br} rebase 上去解决冲突，推上去后再交卡')
+    else:
+        names = res.get('failed_names') or []
+        what = (f'{br} 变基到 {base} 后全量测试没过（' + ('、'.join(names[:5]) or f'退出码 {res.get("returncode")}')
+                + f'）：修好、推上去后再交卡')
+    tail = (res.get('output') or '').strip()[-1000:]
+    return (f'合并队列没合 {br}（{sha}），卡退回给 {d.get("member") or "成员"}：{what}。'
+            + (f'\n输出末尾：\n```\n{tail}\n```' if tail and st != 'rejected' else ''))
 
 
 WAIT_MISSING_AFTER = 1800   # R579: a restart wait's commit still not on HEAD after this long is shown in red

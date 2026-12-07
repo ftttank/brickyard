@@ -548,7 +548,8 @@ def manual_body(plan_dir, topic):
     rs = actionrules.rules_of(d)
     body = rs[topic]['body']
     fam = d.replace('\\', '/')
-    values = {'plan': fam, 'family': actionrules.family_name(d), 'workload': _manual_target(d) or '',
+    values = {'plan': fam, 'khome': kn.home(d).replace('\\', '/'),
+              'family': actionrules.family_name(d), 'workload': _manual_target(d) or '',
               'skills-src': actionrules.HERE.replace('\\', '/'),
               'family-skills': actionrules.family_skills_dir(d).replace('\\', '/')}
     if '{stale-list}' in body:
@@ -794,7 +795,7 @@ def archive_main(argv):
             lines, mt = _read_keep(p)
             print(apply(p, lines, mt, planner(lines, mt), a.dry_run))
         fp = os.path.join(a.plan_dir, 'findings.md')
-        if os.path.isdir(os.path.join(a.plan_dir, kn.KNOWLEDGE_DIR)):
+        if kn.knowledge_dir(a.plan_dir):
             if a.findings_section or a.invalidate:
                 print('findings.md: plan uses knowledge/, nothing archived: delete the expired '
                       'knowledge/<slug>.md and commit it instead (findings_archive.md is frozen)')
@@ -936,6 +937,37 @@ def drop_front_matter(text, *keys):
     return '\n'.join([ln for ln in lines[:end] if not pat.match(ln)] + lines[end:])
 
 
+def knowledge_commit(plan_dir, files, message, timeout=None):
+    """R9083-3 `ab plan knowledge commit`: `git -C <knowledge home> commit -m <message> -- <files>` in the Code repo's
+    base lock (kn.commit_lock), so a commit straight on base never lands between the merge train's steps that move
+    base (sync_in's join, ff + push). -> exit code: git's, 1 when the lock stayed held."""
+    import subprocess
+    from .lock import LockTimeout
+    from .winproc import quiet_kw
+    kh = kn.home(plan_dir)
+    rels = [os.path.relpath(f, kh).replace('\\', '/') if os.path.isabs(f) else f.replace('\\', '/') for f in files]
+    out = [r for r in rels if r.startswith('../') or r == '..']
+    if out:
+        print(f'not under the knowledge home {kh}: {", ".join(out)}', file=sys.stderr)
+        return 2
+    lk = kn.commit_lock(kh)
+    if timeout is not None and hasattr(lk, 'timeout'):
+        lk.timeout = timeout
+    try:
+        with lk:
+            r = subprocess.run(['git', '-C', kh, 'commit', '-q', '-m', message, '--'] + rels, capture_output=True,
+                               text=True, encoding='utf-8', errors='replace', timeout=120,
+                               stdin=subprocess.DEVNULL, **quiet_kw())
+    except LockTimeout:
+        print(f'the merge train held the base lock of {os.path.dirname(kh)} too long; nothing committed: run the '
+              'same command again', file=sys.stderr)
+        return 1
+    text = (r.stdout or '') + (r.stderr or '')
+    if text.strip():
+        print(text.strip(), file=sys.stderr if r.returncode else sys.stdout)
+    return r.returncode
+
+
 def knowledge_main(argv):
     """`ab plan knowledge find <plan_dir> <path|anchor>`: entries whose anchor/watch covers it (a directory anchor
     covers its files) or lies under it. `ab plan knowledge stamp <plan_dir> [<file>...]`: write as_of (the
@@ -988,6 +1020,11 @@ def knowledge_main(argv):
     pr.add_argument('plan_dir')
     pr.add_argument('--min', type=float, default=None, help='score floor (tuning; default knowhints.PAIR_MIN)')
     pr.add_argument('--top', type=int, default=None, help='pairs per entry (default knowhints.PAIR_TOP)')
+    co = sub.add_parser('commit', help='commit knowledge/ (or skills/) files of the knowledge home, in the merge '
+                                       "train's base lock (R9083-3: waits while the train moves base)")
+    co.add_argument('plan_dir')
+    co.add_argument('files', nargs='+', help='knowledge/<file> (relative to the knowledge home) or an absolute path')
+    co.add_argument('-m', '--message', required=True, help='"R<id>: <what>"')
     a = ap.parse_args(argv)
     kd = kn.knowledge_dir(a.plan_dir)
     if not kd:
@@ -1027,8 +1064,18 @@ def knowledge_main(argv):
         return 0
     if a.cmd == 'near':      # R6636: merge / new / none, before writing (Mem0's UPDATE / ADD / NOOP)
         from .board import Board
-        from . import knowhints
-        items = Board(os.path.join(os.path.abspath(a.plan_dir), '_board')).fold() if a.id else {}
+        from . import knowhints, remote
+        if a.id and os.environ.get(remote.ENV):     # R9045-4: a member's machine reads the card over the API
+            try:
+                cfg = remote.config()
+                got = remote.fetch(cfg, a.id.strip().upper())['item']
+            except remote.RemoteError as e:
+                print(f'ab: {e}', file=sys.stderr)
+                return e.code
+            items = {got['id']: got}
+            a.id = got['id']
+        else:
+            items = Board(os.path.join(os.path.abspath(a.plan_dir), '_board')).fold() if a.id else {}
         it = items.get(a.id) if a.id else None
         if a.id and not it:
             print(f'{a.id}: no such item', file=sys.stderr)
@@ -1072,9 +1119,9 @@ def knowledge_main(argv):
             if use is None:
                 print('no transcripts found')
                 return 1
-            got = {n: k for n, (k, u) in use.items() if not u and k >= knowstale.UNUSED_MIN_ITEMS}
+            got = knowstale.unused_candidates(a.plan_dir, use, time.time())
             print(f'{len(got)} archive candidates (listed on >= {knowstale.UNUSED_MIN_ITEMS} items in '
-                  f'{a.unused} days, opened by none):')
+                  f'{a.unused} days, opened by none, added >= {knowstale.UNUSED_MIN_AGE:g} days ago):')
             for n, k in sorted(got.items(), key=lambda x: (-x[1], x[0])):
                 print(f'  {n}\tlisted on {k} items')
             rest = sorted(((n, k, u) for n, (k, u) in use.items() if n not in got),
@@ -1143,6 +1190,8 @@ def knowledge_main(argv):
         for e in knowhints.load(a.plan_dir, archive=a.archive):
             print(f'{pre}{e["name"]}\t{e["title"]}{"  (stale)" if e["stale"] else ""}')
         return 0
+    if a.cmd == 'commit':
+        return knowledge_commit(a.plan_dir, a.files, a.message)
     if a.cmd == 'rules':     # R531: the writing rules on demand (a runtime's hook may show them on an edit)
         print(kn.write_rules(a.plan_dir.replace('\\', '/').rstrip('/'), os.environ.get('AB_PLAN_LINT') or None))
         return 0

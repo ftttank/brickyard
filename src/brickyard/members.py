@@ -240,6 +240,41 @@ def disable(fdir):
     _coop_update(fdir, fn)
 
 
+def request_switch(fdir, op, now=None):
+    """R9104-1: the console only records the wish to turn Cooperate on / off; the daemon carries it out in its merge
+    lock (core.cooperate_switch: push / sync the code first) and then calls finish_switch. Asking for the state it
+    is already in drops a pending request the other way."""
+    if op not in ('enable', 'disable'):
+        raise MemberError('op must be enable or disable')
+
+    def fn(c):
+        if c['enabled'] == (op == 'enable'):
+            c.pop('switch', None)
+        else:
+            c['switch'] = {'op': op, 't': now or time.time()}
+    _coop_update(fdir, fn)
+
+
+def switch_pending(fdir):
+    """-> 'enable' / 'disable' while such a request waits for the daemon, else None."""
+    sw = _coop(fdir).get('switch')
+    return sw.get('op') if isinstance(sw, dict) and sw.get('op') in ('enable', 'disable') else None
+
+
+def finish_switch(fdir, op, ok, message, now=None, **extra):
+    """R9104-1: the daemon's answer to a switch request: ok -> the switch is turned (enable / disable above);
+    either way the outcome is kept in `last_switch` for the console. A request made meanwhile the other way stays."""
+    if ok:
+        (enable if op == 'enable' else disable)(fdir)
+
+    def fn(c):
+        sw = c.get('switch')
+        if isinstance(sw, dict) and sw.get('op') == op:
+            c.pop('switch')
+        c['last_switch'] = dict(extra, op=op, ok=bool(ok), message=str(message or ''), t=now or time.time())
+    _coop_update(fdir, fn)
+
+
 def regen(fdir):
     """A new code for an enabled family (the old one stops working). -> the code."""
     def fn(c):
@@ -385,6 +420,7 @@ def cooperate_status(fdir):
     def row(r):
         return {k: r.get(k) for k in ('id', 'name', 'created', 'decided')}
     return {'enabled': c['enabled'], 'code': c.get('code') if c['enabled'] else None, 'public_url': PUBLIC_URL,
+            'switching': switch_pending(fdir), 'last_switch': c.get('last_switch'),      # R9104-1
             'pending': [row(r) for r in c['requests'] if r.get('state') == 'pending'],
             'approved': [row(r) for r in c['requests'] if r.get('state') == 'approved'],
             'members': listing(fdir), 'funnel': funnel_status(), 'max_pending': MAX_PENDING}
@@ -394,15 +430,15 @@ def cooperate_brief(fdir):
     """R8635-2: what /api/state carries for the owner's ⚙ red dot: {'enabled', 'pending' (count)}; one small file
     read, no tailscale call (cooperate.json sits in _runtime/, so the state cache sees it change)."""
     c = _coop(fdir)
-    return {'enabled': c['enabled'], 'pending': sum(r.get('state') == 'pending' for r in c['requests'])}
+    return {'enabled': c['enabled'], 'pending': sum(r.get('state') == 'pending' for r in c['requests']),
+            'switching': switch_pending(fdir)}          # R9104-1: the page redraws the section while it is set
 
 
 def cooperate_op(fdir, op, rid=None, name=None, now=None):
-    """POST /api/cooperate: enable | disable | regen | approve | reject (id) | revoke (name). -> the new status."""
-    if op == 'enable':
-        enable(fdir)
-    elif op == 'disable':
-        disable(fdir)
+    """POST /api/cooperate: enable | disable (R9104-1: a request the daemon carries out) | regen | approve | reject
+    (id) | revoke (name). -> the new status."""
+    if op in ('enable', 'disable'):
+        request_switch(fdir, op, now)
     elif op == 'regen':
         regen(fdir)
     elif op in ('approve', 'reject'):

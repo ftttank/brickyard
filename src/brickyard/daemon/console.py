@@ -60,11 +60,8 @@ def write_record(family_dir, args, host, port, url=None, pid=None, now=None):
            'argv': [sys.executable, '-m', 'brickyard.ui'] + _without_family_dir(args) + ['--family-dir', fdir],
            'cwd': detach.steady_cwd(os.getcwd()), 'pythonpath': SRC_DIR, 'host': host, 'port': port, 'url': url}
     try:                                   # the commit its code is from: `ab wait --commit` checks against it (R331)
-        from .loaded import current_head, upstream_of
+        from .loaded import current_head
         rec['head'] = current_head()
-        up = upstream_of(rec['head'])      # R8728: runs the run copy, built from this dev sha
-        if up:
-            rec['upstream'] = up
     except Exception:
         pass
     if pid == os.getpid():                 # the code it loaded (R397): only those files make it stale

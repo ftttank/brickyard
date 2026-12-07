@@ -18,6 +18,7 @@ from brickyard.turnaudit import (allowed_by, audit, current_turn, denial_key, ga
                                   parallel_report, parallelism, per_message, pytest_run, serial_lookups, summary)
 from runtime_claude import event_tool_events  # noqa: E402
 from test_daemon import Base  # noqa: E402
+from test_board import fields  # noqa: E402
 
 DENY = ('Permission for this tool use was denied. It requires approval, and this session has no approval '
         'surface — nobody can answer a permission prompt here — so it was denied automatically.')
@@ -60,6 +61,11 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(pytest_run('pytest', '314 passed in 104.33s (0:01:44)')['passed'], 314)
         self.assertEqual(pytest_run('pytest', '1 error in 0.5s')['errors'], 1)
         self.assertIsNone(pytest_run('pytest', 'collected 3 items'))
+        # R9565: pytest 9's subtests count on the line; the subtests are not counted as tests
+        r = pytest_run('pytest', 'FAILED tests/test_backends.py::DeepSeekTests::test_stop\n'
+                                 '1 failed, 1466 passed, 1 skipped, 15 subtests passed in 575.68s (0:09:35)')
+        self.assertEqual((r['failed'], r['passed'], r['skipped']), (1, 1466, 1))
+        self.assertEqual(r['failed_names'], ['tests/test_backends.py::DeepSeekTests::test_stop'])
 
     def test_denial_key_groups_the_same_kind(self):
         self.assertEqual(denial_key('Bash', 'cd C:/a && git -C C:/b log --oneline'), 'Bash: git log')
@@ -219,14 +225,14 @@ class CliGateTests(unittest.TestCase):
 
     def test_done_refused_while_the_full_run_failed(self):
         self.write_turn(call(1, 'python -m pytest', FULL_FAIL))
-        rc, out = self.ab('done', self.rid, '--result', 'ok')
+        rc, out = self.ab('done', self.rid, *fields(self.fam + '/_board'))
         self.assertNotEqual(rc, 0, out)
         self.assertIn('not done', out)
         self.assertEqual(self.board.fold()[self.rid]['state'], 'claimed')
-        rc, out = self.ab('wait', self.rid, '--on', 'restart:daemon', '--result', 'ok')
+        rc, out = self.ab('wait', self.rid, '--on', 'restart:daemon', *fields(self.fam + '/_board'))
         self.assertNotEqual(rc, 0, out)
         self.write_turn(call(1, 'python -m pytest', FULL_FAIL) + call(2, 'python -m pytest', '295 passed in 9s'))
-        rc, out = self.ab('done', self.rid, '--result', 'ok')
+        rc, out = self.ab('done', self.rid, *fields(self.fam + '/_board'))
         self.assertEqual(rc, 0, out)
 
 

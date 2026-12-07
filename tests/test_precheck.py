@@ -7,6 +7,7 @@ from unittest import mock
 
 from brickyard import precheck
 from brickyard.cli import main as ab_main
+from test_board import fields  # noqa: E402
 
 
 def git(repo, *args):
@@ -89,6 +90,18 @@ class PrecheckTests(unittest.TestCase):
         os.remove(os.path.join(self.repo, 'src', 'brickyard', 'actionrules', 'proc', 'RULE.md'))
         self.assertEqual(precheck.plan(self.repo, 'master')['tests'], ['tests/test_mentions.py'])
 
+    def test_tests_the_merge_queue_saw_fail_are_picked(self):
+        """R9754-3: the fixer of a `[merge] … 测试没过` card gets those tests in `ab done`'s precheck, by file."""
+        self.assertEqual(precheck.merge_failed(self.repo), [])
+        self.w('src/brickyard/eta.py', 'y = 2\n')
+        self.assertTrue(precheck.record_merge_failed(self.repo, ['tests/test_other.py::T::test_a',
+                                                                 'tests/test_eta.py::test_ok', 'tests/gone.py::x']))
+        self.assertEqual(len(precheck.merge_failed(self.repo)), 3)
+        pl = precheck.plan(self.repo, 'master')
+        self.assertEqual(pl['failed'], ['tests/test_other.py'])          # test_eta.py is picked anyway; gone.py is gone
+        self.assertEqual(pl['tests'], ['tests/test_eta.py', 'tests/test_other.py'])
+        self.assertIn('tests/test_other.py', precheck.check(self.repo, 'master', list_only=True)[1][-2])
+
     def test_picked_file_drops_its_guard(self):
         self.w('tests/test_board.py', 'class BoardTests: pass  # changed\n')
         self.assertEqual(precheck.plan(self.repo, 'master')['guards'], [])
@@ -160,6 +173,37 @@ class PrecheckTests(unittest.TestCase):
         self.assertIsNone(precheck.gate(dict(env, PYTEST_CURRENT_TEST='x')))   # never recurses into a test run
         self.assertIsNone(precheck.gate({}))                                # no worktree: interactive use
 
+    def test_gate_skips_tests_the_instance_just_passed_on_this_state(self):
+        # R9588: tests/conftest.py records a passing run against HEAD + uncommitted state; the gate then does not
+        # run those tests again, unless the code changed after the run or the run did not cover every target.
+        env = {'AB_WORKTREE': self.repo, 'AB_WORKTREE_BASE': 'master'}
+        self.w('src/brickyard/eta.py', 'y = 2\n')
+        targets = precheck.plan(self.repo, 'master')
+        targets = targets['guards'] + targets['tests']
+        self.assertFalse(precheck.covered_already(self.repo, targets))
+        self.assertFalse(precheck.record_run(self.repo, 'stale', ['tests/test_eta.py'], []))   # changed mid-run
+        fp = precheck.fingerprint(self.repo)
+        self.assertTrue(precheck.record_run(self.repo, fp, ['tests/test_eta.py'], []))
+        self.assertFalse(precheck.covered_already(self.repo, targets))                    # the guard not yet
+        self.assertTrue(precheck.record_run(self.repo, fp, [], [precheck.GUARDS[0]]))     # a second run adds up
+        self.assertTrue(precheck.covered_already(self.repo, targets))
+        self.assertTrue(precheck.covered_already(self.repo, targets + ['tests/conftest.py']))   # a helper: no tests
+        with mock.patch.object(precheck, 'run_pytest', return_value=(0, '1 passed')) as rp, \
+                mock.patch.object(precheck, 'node_check', return_value=([], '')):
+            self.assertIsNone(precheck.gate(env))
+            rp.assert_not_called()
+            self.w('src/brickyard/eta.py', 'y = 3\n')                                    # edited after the run
+            self.assertFalse(precheck.covered_already(self.repo, targets))
+            self.assertIsNone(precheck.gate(env))
+            self.assertEqual(rp.call_count, 1)
+        self.w('src/brickyard/eta.py', 'y = 4\n')                                        # a state not yet passed
+        fp = precheck.fingerprint(self.repo)
+        self.assertTrue(precheck.record_run(self.repo, fp, ['tests/test_eta.py'], [precheck.GUARDS[0]]))
+        with mock.patch.object(precheck, 'run_pytest', return_value=(0, '1 passed')) as rp, \
+                mock.patch.object(precheck, 'node_check', return_value=([('a.js', 'SyntaxError')], '')):
+            self.assertIn('not done', precheck.gate(env))                                # node --check still runs
+            rp.assert_not_called()
+
     def test_done_refuses_when_the_gate_fails_and_claim_prints_the_item(self):
         import contextlib
         import io
@@ -176,11 +220,11 @@ class PrecheckTests(unittest.TestCase):
         err = io.StringIO()
         with mock.patch('brickyard.cli._precheck_gate', return_value='not done: precheck failed in x'), \
                 contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
-            self.assertNotEqual(ab_main(base + ['done', 'R1', '--result', 'r\nknowledge: none']), 0)
+            self.assertNotEqual(ab_main(base + ['done', 'R1', *fields(board, explain='r')]), 0)
         self.assertIn('precheck failed', err.getvalue())
         with mock.patch('brickyard.cli._precheck_gate', return_value=None), \
                 contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(ab_main(base + ['done', 'R1', '--result', 'r\nknowledge: none']), 0)
+            self.assertEqual(ab_main(base + ['done', 'R1', *fields(board, explain='r')]), 0)
 
     def test_guards_exist_in_this_repo(self):
         repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

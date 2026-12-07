@@ -219,7 +219,7 @@ set: the click authorizes it, R3556); while one is open it posts no second. `POS
   `title`, a one-line confirm consequence, a one-line hint inside a closed `<details>`, a `.warn` line shown
   only while something is wrong now. Guard: test_ui_power `test_console_static_files_are_english_only` fails
   on kana, CJK ideographs or fullwidth forms in app.js / index.html / app.css (not CJK punctuation, so the 「」
-  around card titles pass); only `const KN_LINE` is exempt. Board content the daemon writes into items stays in
+  around card titles pass); nothing is exempt (R9109-4 removed `KN_LINE`). Board content the daemon writes into items stays in
   the user's language. No filler notes for a normal state; show counts. Check: grep
   `[\x{4e00}-\x{9fff}]` in `src/brickyard/ui` (skip demo.py, router.py); tests test_ui, test_autorestart,
   test_eta.
@@ -227,15 +227,35 @@ set: the click authorizes it, R3556); while one is open it posts no second. `POS
   `el.innerHTML = …`, which drops selections, half-made clicks and focus (R1209, R1220). A node other code
   fills gets `data-keep`. IME: `render()` skips a non-forced redraw of a column only while a composition is
   open in it (`composingIn()`, R1431).
-- Results and bodies render with `resMd()`, not `md()`. A result is handed in as fields (R6802: `ab done` /
-  `ab wait` `--result`, `--sources`, `--changes`, `--recheck`, `--knowledge`; what goes in each is the start
-  skill `start-fields`). The board stores the answer with the record fields in a `[details]` … `[/details]`
-  block under it (`board_text.compose_fields`); `resMd()` shows the answer and folds the blocks under a
-  "details" line (`resParts`); the `basis:` field (R7936) is taken out of it into its own "basis" fold right
-  under the answer / conclusion (R7964). On a plan family's board `--result` is refused when it holds records: a labelled
-  sources / recheck / knowledge / commits / tests line, or a file name, function name or commit id the card's
-  own words do not use (`board_text.records_in_answer`; a fenced code block and a URL are left alone). A result
-  written before that keeps its `knowledge:` receipt line, which `resMd()` hides (R1025, R1739).
+- Results are stored, passed on and drawn as fields, never cut out of text (R9109).
+  - Handed in: an instance writes one JSON object to a file and runs `ab done <id> --fields-file <path>` (`wait`
+    too). `src/brickyard/result_schema.json` is the one definition: keys, their order, the checks
+    (`result_schema.validate`; a refusal names the JSON path, e.g. `basis[1].from`) and the brief's line for each
+    field (`result_schema.brief_lines`, start-fields). Keys in order: `conclusion` (one line, ≤200), `explain`
+    (shown as 阐述: what the user reads), `basis` (1-6 `{fact, from, overturns?}`: each fact with where it came
+    from; there is no separate sources field), `checklist` (`{id, what, after?}` objects since R9665; an older round may also hold where / why / done, shown as extra columns; a Plan
+    card), `dropped` (`{id, why}`), `changes`, `recheck`, `knowledge`. A `|` inside a cell is plain text. The old
+    one-option-per-field form is still taken until R9299 removes it.
+  - Stored: the round's fields dict on the done / wait event (`board_text.RESULT_FIELDS` = the schema's keys); the
+    result text is only put together when shown whole (`fields_text`, for `ab show` and raw lines). An old text
+    round (a `[details]` block, a `|` checklist, a trailing `knowledge:` receipt line, R1739) is converted on read
+    by `board_text.legacy_fields`, the only place text is split; the log is not rewritten. Every reader of a
+    round's parts goes through `board_text.item_rounds`.
+  - Passed on (Thread so far, `thread_context`): every earlier round gives its conclusion and basis facts, a
+    fact's `from` cut down to the card ids in it; the quoted round gives conclusion, explain, every fact with its
+    full `from`, and changes (no recheck, no knowledge); the latest checklist and dropped along the Quote chain
+    are carried whole. So a decision later rounds must follow goes into the checklist item it binds or the
+    conclusion, never only into explain (the start-fields brief says so; nothing checks it).
+  - Drawn: every payload that carries a result also carries `rounds` (`board_text.result_view` for a card,
+    `event_view` for one thread event): oldest first, each a fields dict plus `more` (the board's own text around
+    a settled wait's note) and `item` (the checklist item a code card was posted for, parsed from its body, on a
+    round with changes). `resFields()` / `resAny()` draw conclusion, explain (folded under "more" when short), then
+    folds for basis (fact + from table), checklist, changes (with `item` above), recheck, knowledge; earlier rounds
+    fold under "earlier rounds". The page splits no result text. Plain text (bodies, a cancel reason) renders with
+    `resMd()` (md + card titles).
+  - On a plan family's board `explain` is refused when it holds records: a labelled sources / recheck /
+    knowledge / commits / tests line, or a file name, function name or commit id the card's own words do not use
+    (`board_text.records_in_answer`; a fenced code block and a URL are left alone).
 - Quote cards: the earlier rounds come from refs (`views.quote_rounds`, oldest first, drawn as ask/answer
   bubbles by `quotedHtml`); the body's cut copy is for the instance only (`ab show`) and is not drawn (R1764; the "raw text" fold was
   dropped in R232).
@@ -280,24 +300,84 @@ the owner's own page, never on one opened with a member token):
 - **Tailscale Funnel**: on / off / unknown, read from `tailscale funnel status` (the console never turns it on).
   When it is not on, the section shows the command to type on this machine, e.g. `tailscale funnel --bg 8765`.
 
-While sharing is on, the merge queue also keeps each repo's base in step with GitHub (R9012): every round it
-first fetches the branch base tracks (else `origin`'s branch of the same name) and joins it into base (fast-forward,
-or a merge commit when both sides have new commits; never a rebase), then pushes base after the merge (no force).
-Remote unreachable or the push refused: merging goes on locally and the next round tries again (`merge_sync` in the
-daemon log). A join that conflicts is aborted and asks you once (a `[merge]` request): merge it by hand in the main
-checkout; until then nothing is pushed. Off: no fetch, no push, as before.
+Where things live (R9045). Code, knowledge and family skills live in each code repository, all of it on GitHub in a
+**private** repo (knowledge and skills are its `.brickyard/` folder; the public mirror `ab publish brickyard-public`
+leaves `.brickyard/` out). Only the board (cards, claims, heartbeats) stays on the owner's machine. A member reaches
+the board only through the public Funnel address with their token, to take and hand in cards; they read code and
+knowledge from their own clone.
+
+Before turning sharing on (owner):
+- Every code repository of this family needs an `origin` remote. The ⚙ drawer's **Code** section shows a
+  **Remote** line under each repo: red "No remote" means sharing cannot be turned on; it shows the command to make a
+  private GitHub repo, or add your own with `git remote add origin <url>`. Git is the only record of the remote.
+- Add each member as a collaborator on the private GitHub repo(s). They can then read everything in it, knowledge
+  included, and GitHub gives them write access (a personal repo has no narrower role).
+- Turn Tailscale Funnel on (above) and keep this machine on and awake: when it sleeps, members cannot take or hand
+  in cards and nothing merges.
+
+What the switch does (the daemon does it inside the merge lock, even with the merge queue off; the console only
+records the wish and shows the outcome under the switch):
+- **Off** (the normal state when you work alone): master and the copy brickyard runs from stay on this machine and
+  never touch GitHub. A merge is live at once; the public repo is pushed only when you run `ab publish` by hand.
+- **On**: this machine's master wins. It is pushed over GitHub's; commits that were only on GitHub are kept under
+  `refs/brickyard/overwritten/<time>` (the switch line says how many) before a lease-guarded force push.
+- **While on**, every merge round first fetches GitHub's base and joins it into local base (fast-forward, or a merge
+  commit when both moved; never a rebase), then pushes base after the merge (no force). If GitHub cannot be reached
+  or the fetch/join fails, the **whole** round waits and is tried next round (`merge_sync` in the daemon log); a
+  push refused is retried next round. A join that conflicts asks you once (a `[merge]` request): merge it by hand in
+  the main checkout; until then nothing merges.
+- **Turning off** is refused while a member still has a card in hand (it names them). Otherwise branches already
+  waiting in the merge queue land, then one last full sync of every repo runs. A repo with no `origin` makes that
+  sync fail, so put the remote back before turning off.
+
+Member cards. A card a member posts (questions included) or is assigned runs only on that member's runner, with
+their own Claude login and quota; nothing on the owner's machine runs it, and the owner cannot take it over (post
+your own card instead). While their runner is not running the card simply waits, shown as "waiting for
+<member>'s runner". The runner pushes only the card's branch `ab/<id>`; at hand-in the host's merge queue fetches
+that branch, checks it is the handed-in commit, tests and merges it like any other card, pushes master and deletes
+the branch. Refused, conflicting or failing tests: the card goes back to the same member with the reason. GitHub
+branch protection is not available on a free private repo, so "members never push master" rests on the runner
+(it pushes only `ab/<id>`, and its clone carries a pre-push hook refusing any other ref).
+
+Setting up a member's machine (the member does this):
+1. Get the join code from the owner, click the join icon next to the family buttons in your own console, apply with
+   the code and a name, and wait for the owner to approve (your console checks every 15 s while open). After
+   approval it shows **Open shared board**.
+2. Accept the GitHub collaborator invite, clone the code repository, and install brickyard from that clone:
+
+   ```
+   git clone <private repo url> brickyard
+   python -m pip install -e brickyard
+   ```
+3. Log in to Claude Code on this machine (the runner starts it with your login and quota).
+4. Write `~/.brickyard/runner.json`. `family_dir` is the family folder on this machine you joined from (it gives
+   the address, token and family name); `repo` is the clone URL:
+
+   ```
+   {"family_dir": "C:/path/to/your/family", "repo": "<private repo url>",
+    "usd_per_day": 5, "max_concurrent_turns": 1}
+   ```
+   Without a joined family folder, give `url`, `family` and `token` instead. Other keys (`base`, `home`,
+   `poll_s`, `agent`, ...) have defaults; an unknown key is refused with the list of known ones.
+5. Run it, and leave it running while you want your cards worked on:
+
+   ```
+   python -m brickyard.runner run       # or: once (one poll), status (last state)
+   ```
+   It keeps its own clone and per-card worktrees under `~/.brickyard/runner`, and prints when the board cannot be
+   reached, the owner turned sharing off, the host's merge queue is stopped or blocked, or today's spend cap is
+   reached.
 
 There is no address box and no "add member by hand" button: the command line keeps those.
 
 ```
 python -m brickyard.members --family-dir <family> add alice        # prints alice's token once
 python -m brickyard.members --family-dir <family> list | revoke alice
-python -m brickyard.members --family-dir <family> coordinator public https://host.tailnet.ts.net
 ```
 
 A member's browser opens `https://<public address>/?family=<name>#token=<token>` (the page keeps the token in
-that browser). On a member's own terminal, `coordinator join <url> <token>` records the address the runner (step
-2, not built yet) will use; `coordinator local` drops it. Tokens and join credentials are stored as SHA-256 in
+that browser). On a member's own terminal, `coordinator join <url> <token>` records the address and token without
+the console's join flow; `coordinator local` drops it. Tokens and join credentials are stored as SHA-256 in
 `_runtime/members.json` and `_runtime/cooperate.json`.
 
 ## Ingress router (`brickyard/ui/router.py`)

@@ -38,7 +38,7 @@ One folder per topic (R1250), `<kind>/<topic>/RULE.md`, holds everything about i
                          instance and line (not once per topic): the family skill `denied` the daemon writes
                          (daemon/deniedskill.py), one refused kind of call per line
                 trigger  one line per moment that gives it:
-                           <PreToolUse|PostToolUse> <Tool,Tool> path <plan-file|knowledge-entry|outside-plan|home-config>
+                           <PreToolUse|PostToolUse> <Tool,Tool> path <plan-file|knowledge-entry|worktree-knowledge|outside-plan|home-config>
                            <PreToolUse|PostToolUse> <Tool,Tool> command <regex searched in the command>
                            <PreToolUse|PostToolUse> <Tool,Tool> input <tool_input key that is set>
                            ab-post <question|task|part> printed by `ab post` itself (cli.ask_dep_hint / split_hint,
@@ -157,10 +157,10 @@ FACTS = {
                 'runtime with `parallel_calls`)',
     'field': '(start-fields, R6802) which of the result\'s fields the text is for: `brief` (the start brief: every '
              'field), `brief-plan` (the same, for a workload with a plan folder: the knowledge field too), or one '
-             'field\'s name (`result`, `checklist`, `sources`, `changes`, `recheck`, `knowledge`) when `ab done` / `ab wait` '
+             'field\'s key of result_schema.json (`explain`, `basis`, `checklist`, …) when `ab done` / `ab wait` '
              'refuse that field and print its line (`field_text`)',
-    'checklist': '(start-fields, R8584) the text lists the `--checklist` field: the item is a Plan card (`modify` '
-                 '`discuss`), or `ab done` / `ab wait` refuse that field',
+    'checklist': '(start-fields, R8584) the text lists the `checklist` and `dropped` fields: the item is a Plan card '
+                 '(`modify` `discuss`), or `ab done` / `ab wait` refuse that field',
     'worktree': 'the worker has its own git worktree',
     'merge-queue': 'the daemon\'s merge queue lands the branch (policy `merge_queue`)',
     'merge-fix': 'the worktree is that of a branch whose merge failed',
@@ -197,12 +197,16 @@ VALUES = {
     'item': 'a blank line, then the item as `ab show` prints it (with the results of its parent / after / refs)',
     'hints': 'the knowledge entries found for the item, one per line',
     'plan': 'the plan folder',
+    'khome': 'the folder that holds knowledge/ and skills/: `<Code repo>/.brickyard` once the family moved them '
+             'there (R9083-2), else the plan folder; knowledge git runs here',
     'needs-user': 'what goes to the user first: the user\'s `ask_user_for` list joined with the family policy\'s '
                   '`require_approval`',
     'asks': 'the family policy\'s `require_approval`, in words',
     'knowledge-pointer': 'what to record of what the item taught and where (the plan\'s knowledge/, else '
                          'findings.md): the skill `value-knowledge`',
     'skills': 'the Just-in-time skills a hook gives (a worker without the hook could miss them), by name',
+    'result-fields': '(start-fields, R9109-2) one line per field of a result, from result_schema.json '
+                     '(result_schema.brief_lines)',
     'pending': 'what the user asked the retired worker', 'rules': 'the coordination rules given',
     'repo': 'the repo', 'worktree': 'the worker\'s worktree', 'branch': 'its branch', 'base': 'the base branch',
     'fix-id': 'the board item of the failed merge',
@@ -413,9 +417,13 @@ def family_name(family):
 
 
 def family_skills_dir(family):
-    """`<family dir>/skills`, the family's own skills (R3438), or None for a bare name."""
+    """`<family dir>/skills`, the family's own skills (R3438), or None for a bare name. R9083-2: under the knowledge
+    home (`<Code repo>/.brickyard/skills` once the family moved it there; knowledge.home)."""
     d = family_dir(family)
-    return os.path.join(d, FAMILY_SKILLS) if d else None
+    if not d:
+        return None
+    from .. import knowledge as kn
+    return os.path.join(kn.home(d), FAMILY_SKILLS)
 
 
 def rules_of(family=None):
@@ -560,6 +568,9 @@ def _values(body, plan_dir, lint_cmd):
     `… plan knowledge` command, `{lint-then}` the lint step (empty without a lint command), `{entries-max}` /
     `{entry-kb}` the limits lint enforces. brickyard.knowledge is imported only for a body that names one."""
     out = {'plan': plan_dir, 'lint-then': ''}
+    if '{khome}' in body:
+        from .. import knowledge as kn
+        out['khome'] = kn.home(plan_dir) if os.path.isabs(plan_dir) else plan_dir
     if '{knowledge-cmd}' in body or '{entries-max}' in body or '{entry-kb}' in body:
         from .. import knowledge as kn
         out.update({'knowledge-cmd': kn.find_cmd(lint_cmd), 'lint-then': kn.lint_then(plan_dir, lint_cmd),
@@ -602,11 +613,23 @@ def render(topic, facts, values, family=None):
     return ['\n'.join(out)]
 
 
+def fields_facts_values(facts, values):
+    """R9109-2: `values` with `result-fields`, the brief's field lines (result_schema.brief_lines) for these
+    facts: the knowledge field for a workload with a plan folder (`field` brief-plan), checklist and dropped for a
+    Plan card (`checklist`); a single field's name as `field`: that field's line alone, with its refusal words."""
+    from .. import result_schema
+    f = facts.get('field')
+    only = f if f in result_schema.keys() else None
+    return dict(values, **{'result-fields': result_schema.brief_lines(
+        {'plan': f == 'brief-plan', 'checklist': bool(facts.get('checklist'))}, values, only)})
+
+
 def field_text(field, values):
-    """R6802: what the start skill `start-fields` says about one field of a result (`result`, `sources`,
-    `changes`, `recheck`, `knowledge`): the line `ab done` / `ab wait` print when they refuse that field, so the
+    """R6802: what the start skill `start-fields` says about one field of a result (a key of result_schema.json:
+    `explain`, `basis`, `checklist`, …): the line `ab done` / `ab wait` print when they refuse that field, so the
     words at the refusal are the words of the brief. `values`: `ab`, and `knowledge-pointer` for that field."""
-    return render('start-fields', {'field': field, 'checklist': field == 'checklist'}, values)[0].strip()
+    facts = {'field': field, 'checklist': field in ('checklist', 'dropped')}
+    return render('start-fields', facts, fields_facts_values(facts, values))[0].strip()
 
 
 def posted(topic, facts, values):

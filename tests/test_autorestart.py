@@ -467,6 +467,7 @@ class AutoDaemonTest(unittest.TestCase):
         self.assertFalse(selfrestart.draining_merges(self.fdir, pid=os.getpid() + 1))   # an older daemon's hold
         # the tick starts no new train while draining
         t = Tick(self.fdir, FakeRuntime())
+        t.refresh_board()             # R9181: merges() reads the board (members' handed-in card branches)
         t.pol['merge_queue'], t.dry = True, False
         asked = []
         t.merge_candidate = lambda rec: asked.append(rec['id'])
@@ -485,6 +486,7 @@ class AutoDaemonTest(unittest.TestCase):
         with `stale` ([(file, mtime)]) or up to date."""
         from brickyard.daemon.mergequeue import SyncRunner
         t = Tick(self.fdir, FakeRuntime(), now=now)
+        t.refresh_board()             # R9181: merges() reads the board (members' handed-in card branches)
         t.pol['merge_queue'], t.dry = True, False
         t.merge_candidate = lambda rec: {'branch': 'b', 'repo': 'r', 'base': 'master', 'path': 'p'}
         t.merge_fn = lambda infos: (self.trains.append(now), [{'status': 'merged'} for _ in infos])[1]

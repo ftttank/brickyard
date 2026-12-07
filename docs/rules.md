@@ -17,8 +17,8 @@ inbox each turn; nothing here depends on a particular model or tool vendor.
 | record a decision others must follow | `ab post --to * --kind decision`; readers run `ab read <id>` | repeating it in chat |
 | report progress / a finished analysis | `ab post --kind report` with a pointer to the file | pasting it into a message |
 | flag an anomaly | `ab post --kind incident` | waking someone |
-| answer a request | `ab done <id> --result "<file / commit / one-line answer>"` | an acknowledgement message |
-| hand on, half done, merged but not loaded yet | `ab wait <id> --on restart:<proc>\|children\|child:<id>\|after:<id>\|merges:<n>\|user --result …` | `done` before it is live |
+| answer a request | `ab done <id> --fields-file <json>` (conclusion, explain, basis, …: result_schema.json) | an acknowledgement message |
+| hand on, half done, merged but not loaded yet | `ab wait <id> --on restart:<proc>\|children\|child:<id>\|after:<id>\|merges:<n>\|user --fields-file <json>` | `done` before it is live |
 
 - No acknowledgements, no "got it", no FYI wakes. The poster sees your `done`
   result in its own inbox at its next turn.

@@ -7,7 +7,7 @@ is shown in full once per instance.
 import json
 import os
 
-from .board import CLAIMABLE, HUMAN, _safe, addressed_to, atomic_write, delivered_to, deps_done, late_user_notes
+from .board import CLAIMABLE, HUMAN, _safe, addressed_to, atomic_write, delivered_to, deps_done, late_user_notes, event_text
 
 
 def _cursor_path(board, instance):
@@ -28,7 +28,7 @@ def set_cursor(board, instance, seq):
 
 
 def _ready(it, items):
-    return deps_done(it, items)
+    return deps_done(it, items) and not it.get('assignee')   # R9168: a member's card is their runner's
 
 
 def _line(s, n):
@@ -72,13 +72,13 @@ def compute(board, workload, instance, advance=True, max_lines=12, max_chars=150
     for it in claimed_by_me + [i for i in items.values() if i.get('waiting') and i.get('by') == workload]:
         for n in late_user_notes(it):     # R532: level-triggered until answered, shown first (never cut)
             lines.append(f'  !! user note {n["seq"]} on {it["id"]} (added after it was claimed): '
-                         f'{_line(n["text"], 120)} -> handle it; ab done/wait need "note {n["seq"]}: …" in --result')
+                         f'{_line(n["text"], 120)} -> handle it; ab done/wait need "note {n["seq"]}: …" in explain')
     for it in new_for_me:
         wait = '' if _ready(it, items) else f' (waits on {",".join(it["after"])})'
         lines.append(f'  new {it["kind"]} {it["id"]} from {it["from"]}: {_line(it["title"], 90)}{wait}')
     for e, it in replies:
         verb = 'done' if e['op'] == 'done' else 'cancelled'
-        lines.append(f'  {it["id"]} {verb}: {_line(e.get("result") or e.get("reason"), 90)}')
+        lines.append(f'  {it["id"]} {verb}: {_line((event_text(e) if e["op"] == "done" else None) or e.get("reason"), 90)}')
     summary = []
     if open_mine:
         summary.append(f'{len(open_mine)} open for {workload}: ' + ', '.join(i['id'] for i in open_mine[:8]))

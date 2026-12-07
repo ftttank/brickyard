@@ -34,6 +34,6 @@ Notes on the cases:
 takes it and reports on the board". Then continue the current task.
 
 ## Results come back through the board
-Spawned instances and other workloads report with `done --result` / `report` posts, which reach
+Spawned instances and other workloads report with `done --fields-file` / `report` posts, which reach
 the requester's inbox at its next turn. No acknowledgements, no FYI messages; the user sees
 pending and finished work on the board view / dashboard.

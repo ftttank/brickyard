@@ -75,7 +75,7 @@ class FlushWordingTests(unittest.TestCase):
         b = briefs.start_brief({}, CMDS, [], 'fam', 'fam', '/b', '/plan', False)
         self.assertNotIn('"knowledge: none"', b)
         self.assertIn('/plan/findings.md', b)
-        self.assertIn('- `--knowledge "<entry or none>"`', b)
+        self.assertIn('- `"knowledge"` (always)', b)       # R9109-2: a key of the fields file
         self.assertNotIn('knowledge', briefs.start_brief({}, CMDS, [], 'fam', 'fam', '/b', None, False))
 
     def test_user_question_template_uses_option_buttons(self):

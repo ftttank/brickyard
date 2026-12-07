@@ -273,6 +273,8 @@ class SettingsTest(ServerBase):
             # R7391: 'w' is no workload of this family (scripts, female, ...): the row gets a warning
             w = self.c.get('/api/settings')[1]['worktrees']
             self.assertEqual(w['stray_keys']['keys'], ['w'])
+            self.assertEqual(w['rows'][0]['origin'], '')     # R9095-1: read from git; none -> '' (red on the page)
+            self.assertIn('${wtRemoteHtml(r)}', self.c.get('/app.js')[1])
             self.assertIn('scripts', w['stray_keys']['workloads'])
             self.assertIn('${strayKeysWarn(w.stray_keys)}', self.c.get('/app.js')[1])
             # R1398: the global policy file is not a roster row; the Policy panel names it

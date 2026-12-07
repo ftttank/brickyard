@@ -8,5 +8,5 @@ if:
   - preclaim
   - hints
 ---
-Knowledge entries that may bear on it, best first (read the ones that fit; files under `{plan}/knowledge/`; every entry's title: `{ab} plan knowledge list "{plan}"`):
+Knowledge entries that may bear on it, best first (read the ones that fit; files under `{khome}/knowledge/`; every entry's title: `{ab} plan knowledge list "{plan}"`):
 {hints}

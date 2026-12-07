@@ -193,6 +193,61 @@ class BackgroundTests(OperatorBase):
         self.assertEqual(self.state(a), 'idle')
         self.assertNotIn('bg', self.rec(a)['status'])
 
+    LIMIT_ERR = "You've hit your 5-hour limit · resets 5:50pm"
+
+    def own_turn_refused(self, a, resets):   # R9960: health reports the agent's own turn the plan limit refused
+        ended = self.rec(a)['turn']['ended_t']
+        self.rt.health_of[a] = {'ok': True, 'process': True, 'unsolicited_t': ended + 60, 'unsolicited_turns': 1,
+                                'unsolicited_busy': False,
+                                'unsolicited_last': {'ok': False, 'error': self.LIMIT_ERR, 'plan_usage_pct': 100.0,
+                                                     'plan_usage_resets_t': resets, 'session': f'sess-{a}', 'n': 1,
+                                                     'ended_t': ended + 60}}
+        self.now = ended + 120
+
+    def test_own_turn_hitting_the_limit_resumes_after_the_reset(self):   # R9960 (R6493 sat until its lease ran out)
+        a = self.started_idle(keep_claim=True)
+        sent = len(self.rt.sent(a))
+        resets = self.rec(a)['turn']['ended_t'] + 30 * 60
+        self.own_turn_refused(a, resets)
+        self.tick()
+        rec = self.rec(a)
+        self.assertEqual((rec['state'], rec.get('limit_cut'), rec['fails']), ('active', True, 0))
+        self.assertEqual(self.reg().data['plan_limit']['until'], resets)
+        self.tick()
+        self.assertEqual(len(self.rt.sent(a)), sent)                 # nothing while the window holds
+        self.now = resets + 1
+        self.tick()
+        new = self.rt.sent(a)[sent:]
+        self.assertEqual(len(new), 1)                                # one resume, then no more
+        self.assertIn('cut off by the plan usage limit', new[0]['text'])
+        self.rt.finish(a)
+        self.tick()
+        self.tick()
+        self.assertEqual(len(self.rt.sent(a)), sent + 1)             # the same report is not judged twice
+
+    def test_own_turn_hitting_the_limit_moves_to_a_switched_account(self):   # R9960 + R1686
+        self.rt.acct = 'a'
+        self.rt.account = lambda: self.rt.acct
+        self.rt.account_names = lambda: ['a', 'b']
+        a = self.started_idle(keep_claim=True)
+        self.own_turn_refused(a, self.rec(a)['turn']['ended_t'] + 3 * 3600)
+        self.tick()
+        self.assertEqual(len(self.rt.started()), 1)                  # a is selected and held: nothing moves
+        self.rt.acct = 'b'                                           # the user switches
+        self.tick()
+        self.assertEqual(len(self.rt.started()), 2)
+        succ = self.rt.started()[1]
+        self.assertEqual(succ['env'].get('AB_ACCOUNT'), 'b')
+        self.assertEqual((self.rec(a)['state'], self.rec(a)['successor']), ('stopped', succ['instance']))
+
+    def test_own_turn_ok_clears_nothing_held(self):   # R9960: an own turn that went fine holds nothing
+        a = self.started_idle(keep_claim=True)
+        self.own_turn_refused(a, self.now + 3600)
+        self.rt.health_of[a]['unsolicited_last'].update(ok=True, error=None, plan_usage_pct=40.0)
+        self.tick()
+        self.assertNotIn('limit_cut', self.rec(a))
+        self.assertFalse(self.reg().data.get('plan_limit'))
+
     def test_question_to_the_user_open_is_waiting(self):
         a = self.started_idle(keep_claim=True)
         q = self.board.post('request', 'user', 'scripts', 'which one?', instance=a)['id']

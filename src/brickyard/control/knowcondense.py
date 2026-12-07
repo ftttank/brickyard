@@ -78,26 +78,27 @@ def gate(view, policy, now, st, wl_name):
 
 def body(family, anchor, rows):
     fam = family.replace('\\', '/')
+    kh = kn.home(family).replace('\\', '/')     # R9083-2: knowledge git runs in its home
     lst = '\n'.join(f'- knowledge/{n}: {(fm.get("title") or "").strip()}' for n, fm in rows)
     return (f'{len(rows)} live knowledge entries are anchored on {anchor} (R6643: reconcile condenses knowledge/ '
             'one topic at a time while the family is idle; knowledge/ only grows otherwise, R6603).\n\n'
             f'{lst}\n\n'
             'Read them all and the code they are about, then per entry one of:\n'
             '1) merge: two or more say overlapping things -> keep the best one, add to it only the facts the others '
-            f'have that it lacks (edit those lines, do not rewrite the entry), `git -C "{fam}" rm -q` the others, '
+            f'have that it lacks (edit those lines, do not rewrite the entry), `git -C "{kh}" rm -q` the others, '
             'and stamp the kept one (`ab plan knowledge stamp`).\n'
             '2) delete: the code, a code comment or docs/*.md already say it -> `git rm` the entry.\n'
             '3) move: a stable rule ("always/never X") that is written nowhere else -> put it into a code comment '
             'next to the code it governs or into that area\'s docs/*.md (in your own worktree, naming the entry), '
             'then delete the entry. This card carries no permission to change code unless the board says it '
             'does: without it, keep the entry and name it as a move candidate in the result.\n'
-            f'4) archive: only history (a removed feature, a research note, a one-off event) -> `git -C "{fam}" mv '
+            f'4) archive: only history (a removed feature, a research note, a one-off event) -> `git -C "{kh}" mv '
             'knowledge/<file> knowledge/archive/<file>` (out of every live path, R6638).\n'
             '5) keep: a live, distinct fact workers still need.\n'
             'Incremental edits only: do not rewrite the set into one new text (wholesale rewrites thin knowledge '
             'out, "context collapse", ACE arXiv 2510.04618). Do not touch entries outside this list.\n'
-            f'Run `ab plan lint "{fam}"`, then `git -C "{fam}" commit -m "R<id>: condense knowledge on {anchor}" -- '
-            'knowledge/`. In the result say per entry what you did and why, and end with one line exactly like '
+            f'Run `ab plan lint "{fam}"`, then `ab plan knowledge commit "{fam}" -m "R<id>: condense knowledge on '
+            f'{anchor}" knowledge/` (R9083-3: in the merge train\'s base lock). In the result say per entry what you did and why, and end with one line exactly like '
             '`condensed: merged 2, deleted 1, archived 0, moved 0, kept 3` (merged = entries folded into another '
             'and removed).')
 

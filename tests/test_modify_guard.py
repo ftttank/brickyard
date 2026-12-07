@@ -63,7 +63,7 @@ class ModifyGuard(unittest.TestCase):
             self.assertIsNotNone(out, tool)
             hso = out['hookSpecificOutput']
             self.assertEqual((hso['hookEventName'], hso['permissionDecision']), ('PreToolUse', 'deny'))
-            for part in (i, 'not authorized', 'code repo', '--result', 'ticking Allow changes'):
+            for part in (i, 'not authorized', 'code repo', 'in your explain', 'ticking Allow changes'):
                 self.assertIn(part, hso['permissionDecisionReason'])
         wt = os.path.join(self.tmp.name, 'proj-wt-abcd1234', 'x.py')        # an instance worktree of the Code repo
         for refused in (os.path.join(self.repo, 'README.md'), os.path.join(self.ref, 'a.py'), wt,

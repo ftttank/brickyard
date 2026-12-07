@@ -7,4 +7,4 @@ trigger: start
 if:
   - answer
 ---
-Acting on a user's answer: name the question id (`--ref <qid>` or in --result) or run `ab read <qid>`.
+Acting on a user's answer: name the question id (`--ref <qid>` or in `explain`) or run `ab read <qid>`.

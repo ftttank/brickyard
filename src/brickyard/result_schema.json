@@ -1,0 +1,82 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "brickyard:result-fields",
+  "title": "The result of one round, handed in with `ab done <id> --fields-file <path>` / `ab wait <id> --on <condition> --fields-file <path>` (R9109-2)",
+  "description": "The one definition of a result's fields: their keys and order (board_text.RESULT_FIELDS follows it), what is checked (result_schema.validate) and what the brief says of each (result_schema.brief_lines: `x-brief`, shown when `x-show` holds; `x-when` says when the field is needed; `x-refused` is added when that field is refused).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["conclusion", "explain", "basis", "knowledge"],
+  "properties": {
+    "conclusion": {
+      "type": "string", "minLength": 1, "maxLength": 200, "pattern": "^[^\\n]*$",
+      "x-when": "always",
+      "x-brief": "the answer in one sentence (one line, at most 200 chars); a parent, a later card and the console's rows show only this line."
+    },
+    "explain": {
+      "type": "string", "minLength": 1,
+      "x-name": "阐述", "x-when": "always",
+      "x-brief": "for the user to read, only what no other field holds: each thing the item asked, answered in plain words until it is clear (checked from first-hand records: commit, result file, child results); what is missing, where you did it another way or read the user's words narrower or wider, a choice you made for them and why; what the user does next. A number says what it counts, a small sample is \"preliminary\". Not retold (the user reads them too): this card's conclusion, basis and to-do list, this card's `given`, a result in Thread so far (name its id, write what is new). No records in it (refused): file and function names, commit ids and test lists go in a basis item's `from` or in `changes`; a path or command the user is to open or type goes in a fenced code block.",
+      "x-refused": "A record is a line labelled sources / recheck / knowledge / commits / tests, or the name of a file, a function or a commit that the card's own words do not use: say what the thing is or does, and put its name in `changes` (you changed it) or a basis item's `from` (you read it)."
+    },
+    "basis": {
+      "type": "array", "minItems": 1, "maxItems": 6,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["fact", "from"],
+        "properties": {
+          "fact": {"type": "string", "minLength": 1, "maxLength": 250},
+          "from": {"type": "string", "minLength": 1},
+          "overturns": {"type": "string", "pattern": "^R\\d+"}
+        }
+      },
+      "x-when": "always",
+      "x-brief": "the facts the conclusion rests on, each `{\"fact\", \"from\"}` (at most 6 of 250 chars). `fact`: a premise, number or assumption (not what you did), as what this round adds to or overturns in the cards it builds on, with their ids (`\"overturns\": \"<id>\"` for one it overturns); a first round too. `from`: a card id, file:line, commit, log, link or tool name (a design question: look first and name it); never \"given 1\". Later cards carry every round's conclusion and facts. No fact (e.g. relaying the user): `[{\"fact\": \"none (<why>)\", \"from\": \"none\"}]`.",
+      "x-refused": "A question about the current state: `from` is the first-hand record you read (file:line, commit, log, item id), not an old conclusion."
+    },
+    "checklist": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "what"],
+        "properties": {
+          "id": {"type": "string", "pattern": "^R\\d+-\\d+$"},
+          "what": {"type": "string", "minLength": 1},
+          "after": {"type": "array", "items": {"type": "string", "pattern": "^R\\d+-\\d+$"}}
+        }
+      },
+      "x-when": "a Plan card: always", "x-show": "checklist",
+      "x-brief": "the things to do, each `{\"id\", \"what\"}` (R10009: `what` is one sentence saying what it is to achieve, plus the choices this or an earlier round settled for it (the user's pick, a limit, a number to reach); not the steps, files or functions: the card that does it decides those), plus `\"after\": [<ids>]` only for one that cannot start without those items' output (one where only the check or one part waits: two items, R8929); the id is `R<this card>-<n>` for a new item, the earlier id for one that carries an earlier item on (its `what` as the latest round decided). Nothing to do: `[]`, and why in `explain`."
+    },
+    "dropped": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "why"],
+        "properties": {
+          "id": {"type": "string", "pattern": "^R\\d+-\\d+$"},
+          "why": {"type": "string", "minLength": 1}
+        }
+      },
+      "x-when": "a Plan card", "x-show": "checklist",
+      "x-brief": "each item of the earlier list not carried on in `checklist`: `{\"id\", \"why\"}`, the why naming the card that did it, overturned its premise or covers it; `[]` when none."
+    },
+    "changes": {
+      "type": "string",
+      "x-when": "a change",
+      "x-brief": "the commit ids, the files and functions changed, the tests run and what they showed."
+    },
+    "recheck": {
+      "type": "string",
+      "x-when": "a change whose effect shows only in later runs",
+      "x-brief": "as the skill `recheck` says at your first commit, or `none (<why>)`."
+    },
+    "knowledge": {
+      "type": "string", "minLength": 1,
+      "x-when": "always", "x-show": "plan",
+      "x-brief": "the knowledge entry you added or changed (its file name without .md, or its title), or `none`. Record what the item taught: {knowledge-pointer}."
+    }
+  }
+}

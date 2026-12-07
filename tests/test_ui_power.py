@@ -141,14 +141,13 @@ class PowerTest(ServerBase):
         self.assertIn('<span id="power" class="power"', js)
 
     def test_console_static_files_are_english_only(self):
-        # R435: the console chrome is English only. The one allowed CJK line is the KN_LINE regex, which
-        # parses a result's "knowledge:" / "知识：" receipt line (user content, not a label).
+        # R435: the console chrome is English only. R9109-4: no exception left (the KN_LINE regex, which hid an
+        # old result's "知识：" receipt line, went with the page's result parsing; legacy_fields reads it now).
         import re
         cjk = re.compile('[぀-ヿ㐀-鿿＀-￯]')
         for name in ('/app.js', '/index.html', '/app.css'):
             text = self.c.get(name)[1]
-            bad = [ln.strip()[:80] for ln in text.splitlines()
-                   if cjk.search(ln) and not ln.startswith('const KN_LINE')]
+            bad = [ln.strip()[:80] for ln in text.splitlines() if cjk.search(ln)]
             self.assertEqual(bad, [], name)
 
 

@@ -146,6 +146,11 @@ def analyze(family_dir, now, policy):
         insts = [s for s in statuses if s['workload'] == n]
         live = [s for s in insts if s['live']]
         mine = [i for i in items.values() if i['kind'] in CLAIMABLE and i['to'] == n]
+        # R9168: a member's card (assignee) is their runner's, not this machine's: it neither asks for an instance
+        # here (ready / waiting) nor keeps one alive (claimed); listed apart as 'members'
+        members = sorted((i for i in mine if i.get('assignee') and (i['state'] == 'open' or i.get('member'))),
+                         key=lambda i: i['seq'])
+        mine = [i for i in mine if not (i.get('assignee') and (i['state'] == 'open' or i.get('member')))]
         ready = sorted((i for i in mine if i['state'] == 'open' and _deps_done(i, items) and i['id'] not in reserved),
                        key=lambda i: i['seq'])
         waiting = sorted((i for i in mine if i['state'] == 'open' and not _deps_done(i, items)), key=lambda i: i['seq'])
@@ -160,7 +165,7 @@ def analyze(family_dir, now, policy):
             'instances': insts, 'live': live,
             'ending': [s for s in insts if not s['stale'] and s['state'] == 'ending'],
             'stale': [s for s in insts if s['stale']],
-            'ready': ready, 'waiting': waiting, 'claimed': claimed,
+            'ready': ready, 'waiting': waiting, 'claimed': claimed, 'members': members,
             'reserved': sorted(i['id'] for i in mine if i['id'] in reserved),
             'context_pct': max(ctx) if ctx else None, 'last_activity': last,
             'seen_instances': len({s['instance'] for s in insts}

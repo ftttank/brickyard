@@ -39,6 +39,7 @@ Changelog = "https://github.com/ftttank/brickyard/blob/main/CHANGELOG.md"
 [project.scripts]
 ab = "brickyard.cli:main"          # the short name, kept (R8704)
 brickyard = "brickyard.cli:main"
+brickyard-runner = "brickyard.runner:main"   # R9179: a member's runner for a shared board
 
 # R7221: files made from the code; a merge-queue rebase that conflicts only in these regenerates them
 # (the file is deleted first; "{python}" = the daemon's Python) instead of handing the branch back
@@ -49,5 +50,6 @@ brickyard = "brickyard.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
+"brickyard" = ["result_schema.json"]       # R9109-2: the result fields' one definition
 "brickyard.ui" = ["static/*"]
 "brickyard.actionrules" = ["*/*/RULE.md"]   # <kind>/<topic>/RULE.md (R1250, R4844); read at import

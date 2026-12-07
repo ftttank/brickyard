@@ -6,13 +6,25 @@ import re
 from .board_base import BROADCAST, HUMAN, ITEM_ID_RE, RECHECK_LINE_RE, RECHECK_NONE_RE
 
 
-def has_recheck_line(text):
-    """R2735: True when `text` has a 复查:/recheck: line that does not opt out (不设/无/none/no/n/a/empty)."""
+def recheck_line(text):
+    """R2735 -> the value of `text`'s first 复查:/recheck: line that does not opt out (不设/无/none/no/n/a/empty),
+    else ''. Only old results (legacy_fields) are read this way: a round since R9109-1 has its `recheck` field."""
     for line in (text or '').splitlines():
         m = RECHECK_LINE_RE.match(line)
         if m and not RECHECK_NONE_RE.match(m.group(2).strip()):
-            return True
-    return False
+            return m.group(2).strip()
+    return ''
+
+
+def has_recheck_line(text):
+    """R2735: True when `text` has a 复查:/recheck: line that does not opt out."""
+    return bool(recheck_line(text))
+
+
+def recheck_set(f):
+    """R9109-3: does the round with fields `f` name a recheck (its `recheck` field, not an opt-out)?"""
+    v = ' '.join(str((f or {}).get('recheck') or '').split())
+    return bool(v) and not RECHECK_NONE_RE.match(v)
 
 
 def links(it):
@@ -319,28 +331,15 @@ def subtree(items, it, limit=50):
 NOTE_REF_RE = re.compile(r'(?:note|备注)\s*#?\s*(\d+)', re.I)
 
 
-KNOWLEDGE_RE = re.compile(r'^\W*(knowledge|知识)\s*[:：]\s*(\S.*)$', re.I | re.M)
-
-
-SOURCES_RE = re.compile(r'^\W*(sources?|来源)\s*[:：]\s*\S', re.I | re.M)
-
-
-def sources_missing(board_root, answer):
-    """R1876: True when a `done --qa` answer on a plan family's board (`<family>/_board` next to task_plan.md,
-    i.e. a plan family's) has no 'sources:' / '来源:' line: "look for what exists" and "evidence, not theory"
-    are checked mechanically at this moment. Other boards: False."""
-    return family_board(board_root) and not SOURCES_RE.search(answer or '')
-
-
-def knowledge_missing(board_root, answer):
-    """-> where the knowledge goes (findings.md, or the knowledge/ dir) when a done/wait --result must declare what
-    the item taught (R1025, preStop) and `answer` has no acceptable 'knowledge: <entry>' / 'knowledge: none' line,
-    else ''. Only a plan family's board (`<family>/_board`) with a `<family>/findings.md` or `<family>/knowledge/`
+def knowledge_missing(board_root, knowledge):
+    """-> where the knowledge goes (findings.md, or the knowledge/ dir) when a done/wait must declare what the
+    item taught (R1025, preStop) and `knowledge` (the round's knowledge field, R9109-3: read from the field, not
+    from a line of the text) is not an acceptable '<entry>' / 'none', else ''. Only a plan family's board (`<family>/_board`) with a `<family>/findings.md` or `<family>/knowledge/`
     asks for it: elsewhere there is nowhere to put the knowledge.
 
-    findings.md only: any knowledge line passes (as before R1351). With knowledge/ (R1351): a line passes when
-    it names 'none', an entry's file slug or title under knowledge/, or a findings.md `###` heading (so results
-    written before and after the switch to knowledge/ both pass)."""
+    findings.md only: any value passes (as before R1351). With knowledge/ (R1351): it passes when it names
+    'none', an entry's file slug or title under knowledge/, or a findings.md `###` heading (so results written
+    before and after the switch to knowledge/ both pass)."""
     from . import knowledge as kn
     root = os.path.abspath(board_root)
     if os.path.basename(root) != '_board':
@@ -350,7 +349,7 @@ def knowledge_missing(board_root, answer):
     fp = os.path.join(family, kn.FINDINGS)
     if not kd and not os.path.isfile(fp):
         return ''
-    cited = [m.group(2) for m in KNOWLEDGE_RE.finditer(answer or '')]
+    cited = [' '.join(str(knowledge or '').split())] if str(knowledge or '').strip() else []
     if not kd:
         return '' if cited else fp
     known = kn.names(family)
@@ -417,9 +416,9 @@ def delete_words(it):
 
 # R6802 (the user, R6831 A): a result is handed in as fields, not one text. `--result` is what the user reads; the
 # records behind it (what was read, what was changed, how to recheck it, what it taught) each have a field of
-# their own. The board stores one text, the answer followed by a details block of `<field>: <value>` lines, so
-# every reader of a result (the recheck line, the knowledge line, Thread so far, a Quote) keeps working; the
-# console folds the block away (app.js resParts).
+# their own. Up to R9109-1 the board stored one text, the answer followed by a details block of `<field>: <value>`
+# lines; now it stores the fields (RESULT_FIELDS below) and only shows a result whole in this text form; the
+# console draws the fields (result_view, R9109-4). The block is split only by legacy_fields (an old round).
 DETAIL_OPEN, DETAIL_CLOSE = '[details]', '[/details]'
 # R7936 (R7891/R7895): `basis` -- the premises this round's conclusion rests on -- is stored first in the block
 # R8584 (R8573-1): `checklist` -- the numbered things to do -- right after it
@@ -434,7 +433,7 @@ def compose_fields(answer, fields, conclusion=''):
     lines = []
     for k in FIELDS:
         v = str(fields.get(k) or '').strip()
-        if v:       # recheck / knowledge are read back as one line (has_recheck_line, KNOWLEDGE_RE)
+        if v:       # recheck / knowledge one line each (an old result's are read back by legacy_fields)
             lines.append(f'{k}: ' + (' '.join(v.split()) if k in ('recheck', 'knowledge') else v))
     if not lines:
         return answer
@@ -442,8 +441,7 @@ def compose_fields(answer, fields, conclusion=''):
 
 
 # R6927 (the user, R6957 A): a result has a one-line conclusion of its own (`ab done/wait --conclusion`). It heads
-# the stored text, and the done / wait event carries it apart (fold: it['conclusion'], waiting['conclusion'],
-# given[i]['conclusion']), so a reader that shows someone else's card -- Thread so far, the child result noted on
+# the text, and is a field of its own (R9109-1: `fields['conclusion']`, read through item_rounds), so a reader that shows someone else's card -- Thread so far, the child result noted on
 # the parent, the console's child and linked-card rows -- shows that line alone and the rest on `ab show` / a click.
 # A result without one (older results, a user's answer) is shown whole as before.
 CONCLUSION_MAX = 200
@@ -505,7 +503,10 @@ def body_repeats_problem(conclusion, answer, checklist=''):
             return (f'opens with the conclusion\'s verdict again ("{m.group(1)}"): the user reads the conclusion '
                     'right above it; start with what it does not say')
     ids, whats = [], []
-    for ln in (checklist or '').splitlines():
+    if isinstance(checklist, list):     # R9109-2: the item objects of a --fields-file
+        ids = [c['id'] for c in checklist]
+        whats = [_plain(c['what']) for c in checklist if len(_plain(c['what'])) >= 6]
+    for ln in (checklist or '').splitlines() if isinstance(checklist, str) else ():
         parts = [p.strip() for p in ln.split('|')]
         m = _LIST_HEAD.match(parts[0])
         if len(parts) >= 5 and m:
@@ -519,16 +520,16 @@ def body_repeats_problem(conclusion, answer, checklist=''):
             if (m and m.group(1) in ids) or any(w in _plain(ln) for w in whats):
                 hit.append(' '.join(ln.split())[:60])
         if len(hit) >= min(2, len(ids)):
-            return (f'lists the to-do items again ({len(hit)} line(s), e.g. "{hit[0]}"): they are in --checklist, '
-                    'which the user reads too; drop them from --result and say only what the list does not')
+            return (f'lists the to-do items again ({len(hit)} line(s), e.g. "{hit[0]}"): they are in checklist, '
+                    'which the user reads too; drop them from explain and say only what the list does not')
     return ''
 
 
 # R7936 (the user, R7891 / R7895): next to the conclusion, a required `--basis`: the premises, numbers and
 # assumptions this round's conclusion rests on, written as what it adds to or overturns in the rounds it builds
 # on (with their ids). Read in order along a Quote chain, the bases are the whole line of reasoning, so Thread so
-# far carries every round's conclusion + basis and never folds them. Stored like the conclusion: on the done /
-# wait event (fold: it['basis'], waiting['basis'], given[i]['basis']) and as the first line of the details block.
+# far carries every round's conclusion + basis and never folds them. Stored like the conclusion: a field of the
+# round (R9109-1: a list of {fact, from}), shown as the first line of the details block.
 BASIS_MAX = 600
 
 
@@ -544,23 +545,36 @@ def basis_problem(text):
 
 # R8584 (the user, R8573-1 / R8577 item 1, authorized R8581): a Plan card hands its numbered things to do in a
 # field of its own, `--checklist`, not at the end of the answer, so later cards can read and check it item by
-# item instead of digging it out of the text. One item per line, five parts split by `|`:
-#   <id> | what to change | where | why | when it is done [| after <id>, <id>]
+# item instead of digging it out of the text. One item per line, parts split by `|`:
+#   <id> | what it is to achieve, with the choices settled for it [| after <id>, <id>]
+# R10009 (the user, R10006): not the steps, files or functions; the card that does it decides those.
+# R9665 (the user, R9648): only these two parts; the where / why / when-done parts (R8584) repeated the what or
+# the explain, so they went. A line of the old five-part form (`<id> | what | where | why | done [| after]`) is
+# still read: its id, what and after, the rest left out.
 # <id> is `R<card>-<n>`: a new item takes this card's id, one carrying on an earlier list's item keeps its id; the
-# optional sixth part names items of this list it cannot start without (R8929: not ones only its check waits for). One more line says which items of the earlier
+# optional last part names items of this list it cannot start without (R8929: not ones only its check waits for). One more line says which items of the earlier
 # lists were left out and why: `dropped: <ids and why>` or `dropped: none`. A card with nothing to do writes
 # `none (<why>)`. Stored like the basis: on the done / wait event and in the details block.
 CHECKLIST_ID = re.compile(r'R\d+-\d+')
-CHECKLIST_PARTS = ('id', 'what to change', 'where', 'why', 'when it is done')
 _DROPPED = re.compile(r'^(?:dropped|去掉了)\s*[:：]\s*(.*)$', re.I)
 _AFTER = re.compile(r'^(?:after|在)\s*[:：]?\s*(.*?)(?:\s*之后)?$', re.I)
 _ITEM_MARK = re.compile(r'^\s*(?:[-*]\s+|\d+[.)、]\s*)?')      # a list marker in front of a line: ignored
 
 
+def _after_part(parts):
+    """-> the ids the last of `parts` (an item line split by `|`) waits for, or None when it is no `after` part."""
+    if len(parts) < 3:
+        return None
+    am = _AFTER.match(parts[-1])
+    ids = CHECKLIST_ID.findall(am.group(1)) if am else []
+    return ids or None
+
+
 def parse_checklist(text):
-    """R8584 -> (items, dropped): [{'id', 'what', 'where', 'why', 'done', 'after': [ids]}] and the dropped
-    line's text ('' when there is no such line). Lines that are neither an item nor the dropped line are left
-    out; checklist_problem says which. Blank lines and a leading list marker (`- `, `1. `) are ignored."""
+    """R8584 / R9665 -> (items, dropped): [{'id', 'what', 'after': [ids]}] and the dropped line's text ('' when
+    there is no such line). Lines that are neither an item nor the dropped line are left out (R9789: the text
+    form is only read now, from old rounds and a card's own words; nothing hands it in). Blank lines and a leading list marker (`- `, `1. `) are ignored. An old five-part line gives its
+    id, what and after alone."""
     items, dropped = [], ''
     for ln in (text or '').splitlines():
         s = _ITEM_MARK.sub('', ln, count=1).strip()
@@ -569,79 +583,37 @@ def parse_checklist(text):
             dropped = m.group(1).strip()
             continue
         parts = [p.strip() for p in s.split('|')]
-        if len(parts) >= 5 and CHECKLIST_ID.fullmatch(parts[0]):
-            am = _AFTER.match(parts[5]) if len(parts) > 5 else None
-            items.append({'id': parts[0], 'what': parts[1], 'where': parts[2], 'why': parts[3], 'done': parts[4],
-                          'after': CHECKLIST_ID.findall(am.group(1)) if am else []})
+        if len(parts) >= 2 and CHECKLIST_ID.fullmatch(parts[0]) and parts[1]:
+            items.append({'id': parts[0], 'what': parts[1], 'after': _after_part(parts) or []})
     return items, dropped
 
 
-def checklist_problem(text, required):
-    """R8584 -> why `text` is not a usable checklist ('' when it is). `required`: the card is a Plan card, so an
-    empty one is refused; otherwise empty is fine (a card that proposes nothing). Every other line must be an
-    item (`<id> | what | where | why | when done`, each part filled, the id `R<card>-<n>` and not used twice, an
-    `after` part naming items of this list), and there must be a `dropped:` line; `none (<why>)` alone is fine."""
-    t = (text or '').strip()
-    if not t:
-        return ('is empty: a Plan card hands in its numbered things to do here, or `none (<why>)` when there are '
-                'none' if required else '')
-    if re.fullmatch(r'none\s*[(（].+[)）]', t, re.S | re.I):
-        return ''
-    if re.fullmatch(r'none', t, re.I):
-        return 'says none without why: write `none (<why>)`'
-    seen, has_dropped, n = set(), False, 0
-    for i, ln in enumerate(t.splitlines(), 1):
-        s = _ITEM_MARK.sub('', ln, count=1).strip()
-        if not s:
-            continue
-        m = _DROPPED.match(s)
-        if m:
-            if not m.group(1).strip():
-                return f'line {i}: the dropped line is empty: name the items left out and why, or `dropped: none`'
-            has_dropped = True
-            continue
-        parts = [p.strip() for p in s.split('|')]
-        if not CHECKLIST_ID.fullmatch(parts[0]):
-            return (f'line {i} ("{s[:60]}") does not start with an item id `R<card>-<n>` (a new item: this '
-                    'card\'s id; a copied one: its own) followed by `|`, nor is it the `dropped:` line')
-        if len(parts) < 5:
-            return (f'item {parts[0]} has {len(parts)} part(s); it needs {len(CHECKLIST_PARTS)} split by `|`: '
-                    + ' | '.join(CHECKLIST_PARTS))
-        if len(parts) > 6:
-            return (f'item {parts[0]} has {len(parts)} parts (at most 6: ' + ' | '.join(CHECKLIST_PARTS)
-                    + ' | after <ids>); a `|` inside a part: write it another way')
-        empty = [CHECKLIST_PARTS[k] for k in range(1, 5) if not parts[k]]
-        if empty:
-            return f'item {parts[0]}: ' + ', '.join(empty) + ' is empty'
-        if parts[0] in seen:
-            return f'item {parts[0]} is listed twice'
-        if len(parts) == 6 and not (_AFTER.match(parts[5]) and CHECKLIST_ID.findall(parts[5])):
-            return (f'item {parts[0]}: the sixth part ("{parts[5][:40]}") is not `after <id>, <id>` (items of '
-                    'this list it waits for); leave it out when it waits for none')
-        seen.add(parts[0])
-        n += 1
-    for it in parse_checklist(t)[0]:
-        bad = [x for x in it['after'] if x not in seen]
-        if bad:
-            return f'item {it["id"]} waits for ' + ', '.join(bad) + ', which is not an item of this list'
-    if not n:
-        return 'has no item: write `<id> | what to change | where | why | when it is done` per line, or `none (<why>)`'
-    if not has_dropped:
-        return ('has no `dropped:` line: say which items of the earlier lists you left out and why, or '
-                '`dropped: none`')
-    return ''
+def _fields_of(d, key):
+    """The fields of one stored round `d` (a given entry, a waiting, a done item); one without `fields` (an item
+    built by hand, as tests do) is converted by legacy_fields from its `key` text."""
+    f = d.get('fields')
+    if isinstance(f, dict):
+        return norm_fields(f)
+    return legacy_fields(d.get(key), d.get('conclusion'), d.get('basis'), d.get('checklist'))
+
+
+def item_rounds(it):
+    """R9109-3 -> the fields of each round of `it`'s result, oldest first: the given rounds, then the current one
+    (the wait it is parked with, else the done result). Every reader of a result's parts goes through this."""
+    out = [_fields_of(g, 'text') for g in it.get('given') or ()]
+    w = it.get('waiting') if it.get('state') == 'claimed' else None
+    if w:
+        out.append(_fields_of(w, 'note'))
+    elif it.get('state') == 'done':
+        key = 'result_added' if it.get('given') and it.get('result_added') is not None else 'result'
+        out.append(_fields_of(it, key))
+    return out
 
 
 def result_rounds(it):
-    """R6927 / R7936 -> [(conclusion, basis)] of each round of `it`'s result that has a conclusion, oldest first:
-    the given rounds, then the current one (the wait it is parked with, else the done result); basis '' if none."""
-    out = [(g.get('conclusion'), g.get('basis')) for g in it.get('given') or ()]
-    w = it.get('waiting') if it.get('state') == 'claimed' else None
-    if w:
-        out.append((w.get('conclusion'), w.get('basis')))
-    elif it.get('state') == 'done':
-        out.append((it.get('conclusion'), it.get('basis')))
-    return [(c.strip(), (b or '').strip()) for c, b in out if c and c.strip()]
+    """R6927 / R7936 -> [(conclusion, basis)] of each round of `it`'s result that has a conclusion, oldest first
+    (item_rounds); basis is the facts as text, '' if none."""
+    return [(f['conclusion'].strip(), basis_text(f).strip()) for f in item_rounds(it) if f['conclusion'].strip()]
 
 
 def conclusions(it):
@@ -664,6 +636,182 @@ def split_details(text):
     text = text or ''
     details = '\n'.join(m.group(1).strip() for m in _DETAIL_BLOCK.finditer(text))
     return _DETAIL_BLOCK.sub('\n\n', text).strip(), details
+
+
+# R9109-1 (the user, R9109 / R9197 / R9209, authorized R9214): a result round is stored as its fields, one dict of
+# this shape and order, on the done / wait event (`fields`); the result text is only put together from them when
+# shown (fields_text). No `decisions` field (R9209): what later rounds must follow goes into a checklist item or
+# the conclusion. A round stored before (text + [details] block, conclusion / basis / checklist on the event) is
+# turned into the same shape when read (legacy_fields: the one place the old text is split), the log unchanged.
+#   conclusion str | explain str (shown as 阐述) | basis [{fact, from, overturns?}] |
+#   checklist [{id, what, after: [ids]}] (R9665; older rounds may hold where / why / done too) | dropped [{id, why}] | changes | recheck | knowledge str
+# R9109-2: result_schema.json defines them (keys, order, checks); a test keeps this tuple equal to its keys.
+RESULT_FIELDS = ('conclusion', 'explain', 'basis', 'checklist', 'dropped', 'changes', 'recheck', 'knowledge')
+_LIST_FIELDS = ('basis', 'checklist', 'dropped')
+_LEGACY_LINE = re.compile(r'^(' + '|'.join(FIELDS) + r'):[ \t]?(.*)$')
+_DROP_ID = re.compile(r'(R\d+-\d+)\s*[:：]\s*')
+# R1025 / R9109-4: the `knowledge: <entry>` receipt line an old answer (before R6802) ended with; read by
+# legacy_fields alone (a round since R9109-1 has its `knowledge` field, R9109-3)
+_LEGACY_KNOWLEDGE = re.compile(r'^\W*(knowledge|知识)\s*[:：]\s*(\S.*)$', re.I | re.M)
+
+
+def make_fields(conclusion='', explain='', basis='', checklist='', sources='', changes='', recheck='', knowledge=''):
+    """-> a fields dict (RESULT_FIELDS) from the text form a result had up to R9109-1 (the `ab done/wait` flags,
+    or the parts legacy_fields cut out of an old result): basis + sources become one basis item (fact, from),
+    the `|` checklist its item objects, its `dropped:` line one object per item id named."""
+    s = lambda v: str(v or '').strip()      # noqa: E731
+    b, src = s(basis), s(sources)
+    items, dropped = parse_checklist(checklist)
+    d = s(dropped)
+    if not d or re.fullmatch(r'none|无', d, re.I):
+        drops = []
+    else:
+        cut = _DROP_ID.split(d)             # [lead, id, why, id, why, …]
+        drops = [{'id': cut[i], 'why': cut[i + 1].strip().rstrip('；;，,').strip()} for i in range(1, len(cut) - 1, 2)]
+        if cut[0].strip() or not drops:
+            drops.insert(0, {'id': '', 'why': cut[0].strip().rstrip('；;，,').strip() or d})
+    return {'conclusion': s(conclusion), 'explain': s(explain),
+            'basis': [{'fact': b, 'from': src}] if (b or src) else [],
+            'checklist': items, 'dropped': drops, 'changes': s(changes),
+            'recheck': ' '.join(s(recheck).split()), 'knowledge': ' '.join(s(knowledge).split())}
+
+
+def legacy_fields(text, conclusion=None, basis=None, checklist=None):
+    """R9109-1 -> the fields of a round stored before R9109-1: its text (conclusion line, answer, [details]
+    block), and the conclusion / basis / checklist its event carried apart (they win over the block's copy).
+    The only reader of the old text form; a user's answer (plain text) becomes its explain alone."""
+    answer, details = split_details(text)
+    rec, cur = {}, None
+    for ln in details.splitlines():
+        m = _LEGACY_LINE.match(ln)
+        if m:
+            cur = m.group(1)
+            rec[cur] = [m.group(2)]
+        elif cur:
+            rec[cur].append(ln)
+    rec = {k: '\n'.join(v).strip() for k, v in rec.items()}
+    c = (conclusion or '').strip()
+    if c and answer.startswith(c):
+        answer = answer[len(c):].strip()
+    # a result from before the details block (R6802) wrote its 复查:/recheck: line in the text itself (R2735)
+    recheck = rec.get('recheck') or recheck_line(answer)
+    # R1739 / R9109-4: a result from before R6802 ends its answer with the `knowledge:` receipt line (R1025): it is
+    # the knowledge field, not text for the user (the console's KN_LINE hid it until R9109-4)
+    kn = [m.group(2).strip() for m in _LEGACY_KNOWLEDGE.finditer(answer)]
+    if kn:
+        answer = re.sub(r'\n{3,}', '\n\n', _LEGACY_KNOWLEDGE.sub('', answer)).strip()
+    return make_fields(c, answer, basis or rec.get('basis'), checklist or rec.get('checklist'), rec.get('sources'),
+                       rec.get('changes'), recheck, rec.get('knowledge') or (kn[-1] if kn else ''))
+
+
+def norm_fields(f):
+    """`f` (a stored fields dict) with every RESULT_FIELDS key, in order, and nothing else."""
+    f = f or {}
+    return {k: list(f.get(k) or []) if k in _LIST_FIELDS else str(f.get(k) or '') for k in RESULT_FIELDS}
+
+
+def event_fields(e, key='result'):
+    """R9109-1 -> the fields of the round a done (`key` 'result') / wait (`key` 'note') event hands in: its
+    `fields`, else (an event from before R9109-1) legacy_fields of its text."""
+    if isinstance(e.get('fields'), dict):
+        return norm_fields(e['fields'])
+    return legacy_fields(e.get(key), e.get('conclusion'), e.get('basis'), e.get('checklist'))
+
+
+def event_text(e, key='result'):
+    """R9109-1 -> the text of a done / wait event's round: the text the board wrote itself (a settled wait's
+    result with its tail, a user's answer, an old event), else put together from its fields."""
+    t = e.get(key)
+    if t is None and isinstance(e.get('fields'), dict):
+        return fields_text(e['fields'])
+    return t
+
+
+def asked_item(it):
+    """R9109-4 -> the checklist item card `it` was posted for: the first `R<card>-<n> | …` item of its own text
+    (the body above a Quote block, else the title); None when it names none."""
+    own = (it.get('body') or '').split(QUOTE_MARK)[0].strip() or it.get('title') or ''
+    items = parse_checklist(own)[0]
+    return items[0] if items else None
+
+
+def _view(f, item, more=''):
+    r = norm_fields(f)
+    if more:
+        r['more'] = more
+    if item and r['changes']:
+        r['item'] = item
+    return r
+
+
+def event_view(e, key, it):
+    """R9109-4 -> [the round a done (`key` 'result') / wait ('note') event of card `it` hands in], as the console
+    draws it (result_view)."""
+    return [_view(event_fields(e, key), asked_item(it))]
+
+
+def result_view(it):
+    """R9109-4 (the user, R9109): `it`'s result as the console draws it, so the page splits no text: its rounds,
+    oldest first (the given ones, then the wait it is parked with or its done result), each a fields dict
+    (RESULT_FIELDS) plus `more`, the text the board wrote around them (a settled wait's header and child
+    results), and `item`, the checklist item the card was posted for (asked_item), on a round with changes.
+    [] when it has no result to draw (open, working, cancelled: a cancel reason is plain text)."""
+    item = asked_item(it)
+    out = [_view(g['fields'] if isinstance(g.get('fields'), dict)
+                 else legacy_fields(g.get('text'), g.get('conclusion'), g.get('basis'), g.get('checklist')), item)
+           for g in it.get('given') or ()]
+    w = it.get('waiting') if it.get('state') == 'claimed' else None
+    if w:
+        f, text, note = w.get('fields'), w.get('note'), ''
+    elif it.get('state') == 'done':
+        text = it.get('result_added') if it.get('given') else it.get('result')
+        f, note = it.get('fields'), ((it.get('waited') or {}).get('note') or '').strip()
+    else:
+        return out
+    if not isinstance(f, dict):
+        if not (text or '').strip():
+            return out
+        f = legacy_fields(text)
+    more = ''
+    if note and text and note in text and text.strip() != note:       # board_waits.settled_result around the note
+        more = '\n'.join(x.strip() for x in text.split(note) if x.strip())
+    out.append(_view(f, item, more))
+    return out
+
+
+def basis_text(f):
+    """The basis facts of fields `f` as text, one per line (what Thread so far shows under a conclusion)."""
+    return '\n'.join(b['fact'] + (f'（推翻 {b["overturns"]}）' if b.get('overturns') else '')
+                     for b in f.get('basis') or () if (b.get('fact') or '').strip())
+
+
+def checklist_text(f):
+    """The checklist and dropped items of fields `f` in the `|` line form ('' when there are neither). An item
+    stored before R9665 with where / why / done shows them after its what, in brackets."""
+    old = lambda c: '; '.join(f'{k}: {c[k]}' for k in ('where', 'why', 'done') if c.get(k))   # noqa: E731
+    lines = [' | '.join([c.get('id', ''), c.get('what', '') + (f' ({old(c)})' if old(c) else '')]
+                        + (['after ' + ', '.join(c['after'])] if c.get('after') else []))
+             for c in f.get('checklist') or ()]
+    drops = f.get('dropped') or []
+    if lines or drops:
+        lines.append('dropped: ' + ('; '.join((d['id'] + ': ' if d.get('id') else '') + (d.get('why') or '')
+                                              for d in drops) or 'none'))
+    return '\n'.join(lines)
+
+
+def fields_text(f):
+    """R9109-1: the result text of fields `f`, put together when shown: the conclusion line, the explain, then
+    the [details] block (compose_fields). Only for showing it whole (the console, `ab show`, a raw log line):
+    readers of its parts take them from the fields (item_rounds, R9109-3)."""
+    f = norm_fields(f)
+    froms = []
+    for b in f['basis']:
+        x = (b.get('from') or '').strip()
+        if x and x not in froms:
+            froms.append(x)
+    return compose_fields(f['explain'], {'basis': basis_text(f), 'checklist': checklist_text(f),
+                                         'sources': '\n'.join(froms), 'changes': f['changes'],
+                                         'recheck': f['recheck'], 'knowledge': f['knowledge']}, f['conclusion'])
 
 
 # What `--result` may not hold (records_in_answer). A label line belongs to the field of that name; a name only

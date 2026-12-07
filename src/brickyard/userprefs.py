@@ -6,7 +6,7 @@ $AB_CONFIG is not used here, so a family's shim config never hides the user's se
 
   [user]
   language     = "item"        # "item": answer in the language the item is written in; or a fixed one, e.g. "zh"
-  explain_in   = "result"      # "result": explanations/summaries go in --result, no new .md unless asked; "file"
+  explain_in   = "result"      # "result": explanations/summaries go in explain, no new .md unless asked; "file"
   ask_user_for = ["scope", "permissions", "irreversible", "money"]   # (G1) what only the user decides
   style        = "..."         # (G7) how to write to the user, one or two sentences
 (R2472: the `principles` key is gone: a judgment a tool can see the moment of is a Just-in-time skill; an old
@@ -75,8 +75,8 @@ def language_text(prefs):
 
 def explain_text(prefs):
     if prefs['explain_in'] == 'file':
-        return 'longer explanations and summaries may go in a file; name it in --result'
-    return 'explanations and summaries go in --result, not in a new .md file, unless a file is asked for'
+        return 'longer explanations and summaries may go in a file; name it in explain'
+    return 'explanations and summaries go in explain, not in a new .md file, unless a file is asked for'
 
 
 def prefs_text(prefs=None):

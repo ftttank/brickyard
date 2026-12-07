@@ -18,6 +18,18 @@ import os
 
 import pytest
 
+# R9590: a daemon worker's own test run (AB_INSTANCE set; the merge queue strips AB_* before its run) yields the CPU:
+# below-normal priority (inherited by its xdist workers, as the merge train's suite in mergequeue.run_tests), so the
+# agents and the daemon come first, and `-n auto` takes at most half the cores (pytest_xdist_auto_num_workers below),
+# so several workers' runs and the train share the machine. Not idle priority: under a full train that would starve
+# the tests that wait on real processes for a bounded time.
+_IN_WORKER = bool(os.environ.get('AB_INSTANCE'))
+if _IN_WORKER and os.name == 'nt':
+    import ctypes as _ct
+    _ct.windll.kernel32.SetPriorityClass(_ct.windll.kernel32.GetCurrentProcess(), 0x00004000)   # BELOW_NORMAL
+elif _IN_WORKER and hasattr(os, 'nice'):
+    os.nice(10)
+
 for _k in [k for k in os.environ if k.startswith('AB_')] + ['PYTHONPATH', 'CONTEXT_GUARD_WINDOW']:
     os.environ.pop(_k, None)
 os.environ['PYTHONIOENCODING'] = 'utf-8'
@@ -34,17 +46,42 @@ def _own_policy_file(tmp_path, monkeypatch):
     monkeypatch.setenv('AB_GLOBAL_POLICY', str(tmp_path / 'ab_policy.json'))
 
 
-def _sync_stdin_handle():
+def _sync_std_handles(fds=(0,)):
     if os.name != 'nt':
         return
     import _winapi
     import ctypes
     import msvcrt
-    try:
-        h = msvcrt.get_osfhandle(0)
-    except OSError:
-        return
-    ctypes.windll.kernel32.SetStdHandle(_winapi.STD_INPUT_HANDLE, ctypes.c_void_p(h))
+    which = {0: _winapi.STD_INPUT_HANDLE, 1: _winapi.STD_OUTPUT_HANDLE, 2: _winapi.STD_ERROR_HANDLE}
+    for fd in fds:
+        try:
+            h = msvcrt.get_osfhandle(fd)
+        except OSError:
+            continue
+        ctypes.windll.kernel32.SetStdHandle(which[fd], ctypes.c_void_p(h))
+
+
+def _sync_stdin_handle():
+    _sync_std_handles((0,))
+
+
+# R9590: the same stale-handle bug on fd 1/2 kept pytest-xdist from starting in a daemon worker. A shell that runs
+# `pytest ... 2>&1` hands the process ONE OS handle for both stdout and stderr; fd capture's dup2 onto fd 1 closes
+# it, so STD_ERROR_HANDLE names a closed handle and execnet's Popen of each xdist worker (stderr inherited) fails:
+# "[WinError 6] The handle is invalid" or "EOFError: couldn't load message header". The merge queue passes
+# separate pipes, so it never hit this. Before the nodes start, point all three std handles at the current fds.
+@pytest.hookimpl(optionalhook=True)
+def pytest_xdist_setupnodes(config, specs):
+    _sync_std_handles((0, 1, 2))
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_xdist_auto_num_workers(config):
+    """R9590: `-n auto` in a daemon worker = half the cores, at most 8 (the slowest file's run is bound by its
+    longest tests, not by more workers); elsewhere (the merge queue, a person, CI) xdist's own default."""
+    if not _IN_WORKER:
+        return None
+    return max(2, min(8, (os.cpu_count() or 2) // 2))
 
 
 # trylast wrappers run inside the capture plugin's wrappers, i.e. after it has redirected fd 0 for this phase
@@ -83,6 +120,78 @@ SERIAL_TESTS = {
 
 def pytest_configure(config):
     config.addinivalue_line('markers', 'xdist_group(name): run in one pytest-xdist worker (--dist loadgroup)')
+
+
+# R9588: `ab done` / `ab wait` run the precheck (guards + the tests for the changed files) and took minutes, up to
+# 10, right after the instance had run the same tests on the same code. A session that passes records what ran
+# against the worktree's state (precheck.record_run: HEAD + uncommitted changes); the precheck skips the tests
+# already covered on exactly that state. Only when the code under test is this checkout's src (an instance's
+# worktree run without `-o pythonpath=<worktree>/src` imports the main checkout's brickyard) and nothing was
+# filtered out; on the xdist controller only (it gets every worker's reports).
+_REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_RUN = {}
+
+
+def _same_checkout():
+    import brickyard
+    here = os.path.normcase(os.path.realpath(os.path.join(_REPO, 'src')))
+    return os.path.normcase(os.path.realpath(brickyard.__file__)).startswith(here + os.sep)
+
+
+def _filtered(config):
+    opt = lambda name: config.getoption(name, None)   # noqa: E731
+    return bool(opt('keyword') or opt('markexpr') or opt('deselect') or opt('lf'))
+
+
+def pytest_sessionstart(session):
+    _RUN.clear()
+    if hasattr(session.config, 'workerinput') or _filtered(session.config):
+        return
+    try:
+        if not _same_checkout():
+            return
+        from brickyard import precheck
+        fp = precheck.fingerprint(_REPO)
+    except Exception:
+        return
+    if fp:
+        _RUN.update(fp=fp, nodes=set(), dropped=set())
+
+
+def pytest_deselected(items):
+    if _RUN:
+        _RUN['dropped'].update(str(i.path) for i in items)
+
+
+def pytest_runtest_logreport(report):
+    if _RUN:
+        _RUN['nodes'].add(report.nodeid)
+
+
+def _rel(path):
+    return os.path.relpath(os.path.abspath(path), _REPO).replace(os.sep, '/')
+
+
+def pytest_sessionfinish(session, exitstatus):
+    if not _RUN or exitstatus != 0 or not _RUN['nodes']:
+        return
+    cfg = session.config
+    root, here = str(cfg.rootpath), str(cfg.invocation_params.dir)
+    dropped = {_rel(p) for p in _RUN['dropped']}
+    nodes = {_rel(os.path.join(root, n.split('::', 1)[0])) + ('::' + n.split('::', 1)[1] if '::' in n else '')
+             for n in _RUN['nodes']}
+    whole = [_rel(os.path.join(here, a)) for a in cfg.args if '::' not in a]   # files / dirs given as a whole
+    files = set()
+    for n in nodes:
+        f = n.split('::', 1)[0]
+        if f not in dropped and f.startswith('tests/') and any(w in ('.', '') or f == w or f.startswith(w + '/')
+                                                               for w in whole):
+            files.add(f)
+    try:
+        from brickyard import precheck
+        precheck.record_run(_REPO, _RUN['fp'], files, nodes)
+    except Exception:
+        pass
 
 
 def pytest_collection_modifyitems(config, items):

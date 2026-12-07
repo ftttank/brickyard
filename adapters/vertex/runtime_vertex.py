@@ -290,6 +290,7 @@ class Vertex(Runtime):
     """brickyard Runtime over Vertex Gemini. Entry point of adapters/vertex/adapter.json."""
     name = 'vertex'
     label = 'Vertex-Gemini'          # in the setup step: "You are a headless <label> agent"
+    stop_grace = 10.0                # stop(): seconds a worker process gets to end its turn before it is killed
     default_auth = 'vertex'          # this backend is the service account; the gemini one passes auth='api_key'
     secret_env = SECRET_ENV          # kept from the agent's bash tool
 
@@ -540,7 +541,7 @@ class Vertex(Runtime):
                 return
             with open(handle['stop_file'], 'w', encoding='utf-8') as fh:
                 fh.write('stop\n')                           # the worker ends the turn after the current step
-            end = time.time() + 10
+            end = time.time() + self.stop_grace
             while self.alive(handle) and time.time() < end:
                 time.sleep(0.2)
             if self.alive(handle):

@@ -42,7 +42,8 @@ HEAD = ('---\n'
 
 
 def rule_path(family_dir):
-    return os.path.join(family_dir, 'skills', 'jit', TOPIC, 'RULE.md')
+    from .. import knowledge as kn      # R9083-2: the family's skills/ sit in its knowledge home
+    return os.path.join(kn.home(family_dir), 'skills', 'jit', TOPIC, 'RULE.md')
 
 
 def chained(text):

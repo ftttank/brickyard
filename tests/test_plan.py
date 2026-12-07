@@ -500,7 +500,7 @@ def test_write_rules_and_pointer(tmp_path, capsys, monkeypatch):
     r = kn.write_rules(d, 'ab plan lint')
     for s in ('Updating = rewriting', 'only adds lines', 'inside a sentence', '`evidence:`', 'expires',
               f'ab plan knowledge stamp "{d}" knowledge/<file>', f'`ab plan lint "{d}"` until clean',
-              '-- knowledge/<file>', 'at most 5 entries per file', '6KB', 'split by `#symbol`',
+              f'ab plan knowledge commit "{d}" -m "R<id>: <what>" knowledge/<file>', 'at most 5 entries per file', '6KB', 'split by `#symbol`',
               'code_repos', 'auto-commits', 'never checked', '`file:<path>`'):   # R1218: anchor/staleness rules
         assert s in r, s
     monkeypatch.setenv('AB_PLAN_LINT', 'ab plan lint')

@@ -53,7 +53,8 @@ unused (R6642)
     When a review is really posted, knowaudit.usage reads the instances' transcripts of the last UNUSED_DAYS days
     (cached per transcript in <plan>/_runtime/knowledge-usage.json, at most UNUSED_BUDGET seconds of parsing per
     review; candidates only once all are read). An entry the brief or file hook listed on >= UNUSED_MIN_ITEMS items
-    and no instance opened or edited (review and Reflect instances left out) is an archive candidate: its stale row
+    and no instance opened or edited (review and Reflect instances left out), and that was first committed at
+    least UNUSED_MIN_AGE days ago (R9296: a few hours of listings prove nothing), is an archive candidate: its stale row
     is marked, and up to REVIEW_PART such entries that are not stale go into the first part as a section of their
     own (once per UNUSED_DAYS each, state unused_seen). Every review also asks whether each entry is worth keeping;
     the archive step is a `git mv` into knowledge/archive/ (R6638), undone by moving it back.
@@ -544,13 +545,20 @@ def _parse_log(out):
     return rows
 
 
-def _commit(family, rel, msg):
-    rc, out = _git(['commit', '-q', '-m', msg, '--', rel], family)
+def _commit(kh, rel, msg):
+    """kh: the knowledge home (knowledge.home, R9083-2): the folder `rel` (knowledge/<file>) is relative to.
+    R9083-3: in the Code repo's base lock (no commit beside the merge train's join / ff / push); held: retried later."""
+    from ..lock import LockTimeout
+    try:
+        with kn.commit_lock(kh):
+            rc, out = _git(['commit', '-q', '-m', msg, '--', rel], kh)
+    except LockTimeout:
+        return False
     return rc == 0 or 'nothing to commit' in out or 'no changes added' in out
 
 
-def _tracked(family, rel):
-    rc, out = _git(['ls-files', '--error-unmatch', '--', rel], family)
+def _tracked(kh, rel):
+    rc, out = _git(['ls-files', '--error-unmatch', '--', rel], kh)
     return rc == 0
 
 
@@ -562,6 +570,7 @@ def check(family, name, board_root, view, policy, now, state, wl_for=None, secs=
     kd = kn.knowledge_dir(family)
     if not kd:
         return None
+    kh = os.path.dirname(kd)        # R9083-2: git runs where knowledge/ is (plan folder or <repo>/.brickyard)
     st = state.setdefault('knowledge', {})
     every = float(policy.get('plan_knowledge_every') or 0)
     if st.get('t') and now - st['t'] < every:
@@ -613,9 +622,9 @@ def check(family, name, board_root, view, policy, now, state, wl_for=None, secs=
             age = (datetime.strptime(today, '%Y-%m-%d') - datetime.strptime(since, '%Y-%m-%d')).days \
                 if kn._DATE_RE.match(since) else 0
             limit = float(policy.get('knowledge_stale_delete') or 0) / 86400
-            if limit and age >= limit and _tracked(family, rel):
-                rc, out = _git(['rm', '-q', '--', rel], family)
-                if rc == 0 and _commit(family, rel, f'reconcile: delete {rel}: stale since {since}, not reviewed in '
+            if limit and age >= limit and _tracked(kh, rel):
+                rc, out = _git(['rm', '-q', '--', rel], kh)
+                if rc == 0 and _commit(kh, rel, f'reconcile: delete {rel}: stale since {since}, not reviewed in '
                                                     f'{int(limit)} days (R2155): {_str(fm, "stale")[:100]}'):
                     deleted.append(n)
                     pending.pop(n, None)
@@ -664,13 +673,13 @@ def check(family, name, board_root, view, policy, now, state, wl_for=None, secs=
     lap('entries')
     for n in list(pending):     # commit the marks; a failed commit (index.lock, hook) is retried next check
         rel = f'{kn.KNOWLEDGE_DIR}/{n}'
-        if n not in live or _commit(family, rel, f'reconcile: {rel} is stale (R2155)') or pending[n] >= 4:
+        if n not in live or _commit(kh, rel, f'reconcile: {rel} is stale (R2155)') or pending[n] >= 4:
             pending.pop(n)
         else:
             pending[n] += 1
     for n in list(unmark):
         rel = f'{kn.KNOWLEDGE_DIR}/{n}'
-        if n not in live or _commit(family, rel, f'reconcile: {rel} is no longer stale: no counted commit since its '
+        if n not in live or _commit(kh, rel, f'reconcile: {rel} is no longer stale: no counted commit since its '
                                                  'as_of (symbol-level check, R1488)') or unmark[n] >= 4:
             unmark.pop(n)
         else:
@@ -678,7 +687,7 @@ def check(family, name, board_root, view, policy, now, state, wl_for=None, secs=
     for n in list(restamp):
         rel = f'{kn.KNOWLEDGE_DIR}/{n}'
         tries, why = restamp[n]
-        if n not in live or _commit(family, rel, f'reconcile: {rel} re-stamped {why} (R8258)') or tries >= 4:
+        if n not in live or _commit(kh, rel, f'reconcile: {rel} re-stamped {why} (R8258)') or tries >= 4:
             restamp.pop(n)
         else:
             restamp[n] = [tries + 1, why]
@@ -800,6 +809,8 @@ def pairs_section(family, pairs):
 # undone by moving the file back.
 UNUSED_DAYS = 30          # window of instance transcripts looked at
 UNUSED_MIN_ITEMS = 3      # listed on at least this many items (one listing proves little)
+UNUSED_MIN_AGE = UNUSED_DAYS / 2   # R9296: days since the entry's first commit before it can be a candidate (not
+#                                    as_of: a re-stamp moves it, so old entries would never qualify)
 UNUSED_BUDGET = 8.0       # seconds of transcript parsing per review; the rest waits for the next review (cached)
 SKIP_TITLES = ('Reflect:',)   # instances that open entries to review them, not to use them (also REVIEW_TYPE)
 
@@ -833,13 +844,51 @@ def entry_use(family, view, now, days=UNUSED_DAYS, tdir=None, budget=UNUSED_BUDG
     return {n: (len(listed.get(n, ())), len(used.get(n, ()))) for n in live}
 
 
+def entry_born(family):
+    """R9296 -> {entry name in knowledge/: unix time of the first commit that added it there (a move back from
+    archive/ keeps the older add)}; one git log for all. {} when git can't tell."""
+    kd = kn.knowledge_dir(family)
+    if not kd:
+        return {}
+    rc, out = _git(['log', '--diff-filter=AR', '--relative', '--name-only', '--format=%x00%ct', '--', '.'], kd)
+    if rc:
+        return {}
+    born, t = {}, None
+    for line in out.splitlines():       # newest first: the last time seen for a name is its oldest add
+        line = line.strip()
+        if line.startswith('\0'):
+            t = float(line[1:] or 0)
+        elif line and t is not None and '/' not in line:
+            born[line] = t
+    return born
+
+
+def unused_candidates(family, use, now):
+    """R6642/R9296: the entries of entry_use's `use` listed on >= UNUSED_MIN_ITEMS items, opened on none, and
+    first committed at least UNUSED_MIN_AGE days before `now` (not in git: the file's mtime) -> {name: listed}."""
+    got = {n: k for n, (k, u) in use.items() if not u and k >= UNUSED_MIN_ITEMS}
+    if not got:
+        return got
+    born, kd = entry_born(family), kn.knowledge_dir(family)
+
+    def age(n):
+        t = born.get(n)
+        if t is None:
+            try:
+                t = os.path.getmtime(os.path.join(kd, n))
+            except OSError:
+                return 0
+        return now - t
+    return {n: k for n, k in got.items() if age(n) >= UNUSED_MIN_AGE * 86400}
+
+
 def unused(family, view, now, days=UNUSED_DAYS, tdir=None, budget=UNUSED_BUDGET):
-    """R6642 -> {entry name: items it was listed on} for the entries listed on >= UNUSED_MIN_ITEMS items and
-    opened or edited on none (entry_use), or None as entry_use."""
+    """R6642 -> {entry name: items it was listed on} for the archive candidates (unused_candidates), or None as
+    entry_use."""
     use = entry_use(family, view, now, days, tdir, budget)
     if use is None:
         return None
-    return {n: k for n, (k, u) in use.items() if not u and k >= UNUSED_MIN_ITEMS}
+    return unused_candidates(family, use, now)
 
 
 def unused_extra(cands, stale, st, now, days=UNUSED_DAYS, limit=None):
@@ -865,6 +914,7 @@ def review_body(family, stale, days, pairs=(), cands=None, extra=()):
     """cands ({name: items listed on}, R6642): stale rows of these get the ARCHIVE CANDIDATE mark; extra
     ([(name, items)]): unused entries that are not stale, listed in a section of their own."""
     fam = family.replace('\\', '/')
+    kh = kn.home(family).replace('\\', '/')     # R9083-2: knowledge git runs in its home
     cands = cands or {}
     mark = lambda n: (f' ARCHIVE CANDIDATE (listed on {cands[n]} items in {UNUSED_DAYS} days, opened on none)'  # noqa
                       if n in cands else '')
@@ -874,7 +924,7 @@ def review_body(family, stale, days, pairs=(), cands=None, extra=()):
                f'each: archive it (step 5), or keep it for a concrete reason; a kept one is listed again after '
                f'{UNUSED_DAYS} days if still unused.\n{ex}\n\n') if extra else '')
     if not stale and not extra:
-        return (pairs_section(family, pairs) + f'\nRun `ab plan lint "{fam}"`, then `git -C "{fam}" commit -m '
+        return (pairs_section(family, pairs) + f'\nRun `ab plan lint "{fam}"`, then `git -C "{kh}" commit -m '
                 '"R<id>: cross-check knowledge" -- knowledge/<files>`.')
     rows = '\n'.join(f'- knowledge/{n}: {_str(fm, "stale")} (stale since {_str(fm, "stale_since") or "?"}; '
                      f'anchor {_str(fm, "anchor") or "-"}){mark(n)}' for n, fm in stale)
@@ -891,15 +941,16 @@ def review_body(family, stale, days, pairs=(), cands=None, extra=()):
             '2) partly wrong, or it reads as a per-task history (R-id paragraphs, old and new numbers side by side; '
             'the lint names these): rewrite it to what holds now, R ids go to evidence:, then stamp it the same '
             'way (R474).\n'
-            f'3) obsolete or superseded: `git -C "{fam}" rm -q knowledge/<file>` (history stays in git log).\n'
+            f'3) obsolete or superseded: `git -C "{kh}" rm -q knowledge/<file>` (history stays in git log).\n'
             '4) a stable rule ("always/never do X", unchanged for a while): move it where it is enforced or always '
             'read, then delete the entry (R2128 option B): best into code or a test; a short line used by almost '
             'every task into the worker brief / rules; a convention for one area into that area\'s docs/*.md or a '
             'code comment. This card changes only knowledge/ (modify: no, R8894): keep the entry and name it in the '
             'result as a move candidate, with where it would go. Anything in the '
             'user\'s home config (skills, hooks, settings): ask the user, keep the entry.\n'
-            + ARCHIVE_STEP.format(fam=fam, ud=UNUSED_DAYS) +
-            f'Run `ab plan lint "{fam}"`, then `git -C "{fam}" commit -m "R<id>: review knowledge" -- knowledge/<files>` '
+            + ARCHIVE_STEP.format(fam=kh, ud=UNUSED_DAYS) +
+            f'Run `ab plan lint "{fam}"`, then `ab plan knowledge commit "{fam}" -m "R<id>: review knowledge" '
+            'knowledge/<files>` '
             '(an archived entry: both knowledge/<file> and knowledge/archive/<file>). '
             'In the result list every entry: stamped (name the file or function you compared it with) / rewritten '
             '/ deleted / moved (where) / archived / kept, with the reason.' + tail)

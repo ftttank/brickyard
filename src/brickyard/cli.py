@@ -13,17 +13,19 @@ import re
 import sys
 
 from . import gittrack, identity
-from .board import (DEFAULT_LEASE_S, HUMAN, KINDS, OLD_KINDS, Board, BoardError, answer_left_in_note, delete_words, knowledge_missing, late_user_notes, sources_missing,
+from .board import (DEFAULT_LEASE_S, HUMAN, KINDS, OLD_KINDS, Board, BoardError, answer_left_in_note, delete_words, knowledge_missing, late_user_notes,
                     bundled_options, full_answer, parse_option,
-                    FIELDS, basis_problem, checklist_problem, compose_fields, conclusion_problem, family_board, records_in_answer,
+                    conclusion_problem, family_board, records_in_answer,
+                    fields_text,
                     is_discuss, waiting_on)
 from .inbox import compute
 from .itemview import item_lines
 from .thread_context import checklist_missing
 
 REWRITE_HELP = ('R6617: a card that waited and came back shows its earlier results as `given` (the user has read them); '
-                '--result then holds only what is new and the board puts the given text in front. Pass --rewrite when '
-                'the conclusion itself changed: --result is then the whole result and replaces the given text')
+                'the fields file then holds only what is new and the board puts the given text in front. Pass '
+                '--rewrite when the conclusion itself changed: the file is then the whole result and replaces the '
+                'given text')
 
 
 def _nearest_note(plan_dir, it, result):
@@ -68,46 +70,17 @@ def _subcommand_at(argv):
 
 
 def _field_args(s):
-    """R6802: the record fields of a result (`ab done` / `ab wait`), next to --result. What goes in each is the
-    start skill `start-fields`; the board stores them as the details block under the answer (compose_fields)."""
-    s.add_argument('--conclusion', default='', help='R6927: the conclusion in one line; readers of other cards '
-                   '(Thread so far, the parent, the console rows) show this line alone')
-    s.add_argument('--basis', default='', help='R7936: the premises, numbers and assumptions the conclusion rests '
-                   'on, as what this round adds to or overturns in the cards it builds on (name their ids); a later '
-                   'card\'s Thread so far carries it with the conclusion; "none (<why>)" when there is none')
-    s.add_argument('--checklist', default='', help='R8584: the numbered things to do (a Plan card: required), one '
-                   'per line "<R<card>-<n>> | what to change | where | why | when it is done [| after <ids>]", then '
-                   '"dropped: <items of earlier lists left out and why>" or "dropped: none"; or "none (<why>)"')
-    s.add_argument('--sources', default='', help='what you read to answer (links, tool names, file:line, commit, '
-                   'log, item id), or "none needed (<why>)"')
-    s.add_argument('--changes', default='', help='what you changed: commit ids, files and functions, the tests '
-                   'you ran and what they showed')
-    s.add_argument('--recheck', default='', help='a change whose effect shows only later: "<what is counted, in '
-                   'which record, how> | now <n> | expected <n> | when <n merges or days>", or "none (<why>)"')
-    s.add_argument('--knowledge', default='', help='the knowledge entry you added or changed (file name without '
-                   '.md, or title), or "none"')
-    s.add_argument('--result-file', metavar='PATH', help='R7512: read --result from this UTF-8 file instead (text '
-                   'with a code block, a backtick or a $: a shell would run or expand them inside double quotes)')
-
-
-def _read_result_file(a):
-    """R7512: `done` / `wait` take --result or --result-file (exactly one); the file's text becomes a.result."""
-    path = getattr(a, 'result_file', None)
-    if path and a.result is not None:
-        raise BoardError('pass --result or --result-file, not both')
-    if path:
-        try:
-            with open(path, encoding='utf-8-sig') as fh:
-                a.result = fh.read().strip('\n')
-        except OSError as e:
-            raise BoardError(f'--result-file: cannot read {path}: {e.strerror or e}') from None
-    if not (a.result or '').strip():
-        raise BoardError('--result (or --result-file) is required and must not be empty')
+    """R9109-2: the result as one JSON file of fields (--fields-file, result_schema.json). R9299: the old form,
+    one option per field (--result, --conclusion, --basis, ...), is gone: no done / wait event handed in that way
+    came after the fields file went live (R9789 counted 75)."""
+    s.add_argument('--fields-file', metavar='PATH', help='R9109-2 (required): the result as one JSON object '
+                   'of fields (conclusion, explain, basis, checklist, dropped, changes, recheck, knowledge; the '
+                   'brief\'s "Handing in the result" and result_schema.json say what goes in each)')
 
 
 def _field_refusal(b, cmd, field, why):
     """R6802: one field of the result is refused: say why, then what the brief says about that field and no
-    other (the start skill `start-fields`, actionrules.field_text)."""
+    other (the start skill `start-fields`, actionrules.field_text). `field`: a key of result_schema.json."""
     from . import actionrules
     from .knowledge import write_pointer
     plan = os.path.dirname(os.path.abspath(b.root))
@@ -115,6 +88,40 @@ def _field_refusal(b, cmd, field, why):
     if field == 'knowledge':
         values['knowledge-pointer'] = write_pointer(plan, os.environ.get('AB_PLAN_LINT') or None)
     return BoardError(f'not {cmd}: {why}\nThis field: {actionrules.field_text(field, values)}')
+
+
+def _read_fields_file(b, a):
+    """R9109-2: --fields-file -> a.fields (in result_schema order), a.conclusion, a.has_checklist and the
+    explain text, after result_schema.validate; a refusal names the first wrong JSON path and prints what the
+    brief says of that field."""
+    from . import result_schema
+    from .board_text import norm_fields
+    if not a.fields_file:      # checked here, not by argparse: an old --result is then named as unknown first
+        raise BoardError(f'not {a.cmd}: --fields-file <path> is required (the result as one JSON file, R9109-2)')
+    try:
+        data = result_schema.read(a.fields_file)
+    except ValueError as e:
+        raise BoardError(f'not {a.cmd}: --fields-file: {e}') from None
+    bad = result_schema.validate(data)
+    if bad:
+        path, why = bad[0]
+        top = re.match(r'[a-z]+', path)
+        more = f' ({len(bad) - 1} more: ' + ', '.join(p for p, _ in bad[1:6]) + ')' if len(bad) > 1 else ''
+        msg = f'{path} {why}{more} (R9109-2).'
+        if top and top.group(0) in result_schema.keys():
+            raise _field_refusal(b, a.cmd, top.group(0), msg)
+        raise BoardError(f'not {a.cmd}: {msg}')
+    f = norm_fields(data)
+    for k in ('conclusion', 'explain', 'changes', 'recheck', 'knowledge'):
+        f[k] = f[k].strip()
+    f['recheck'], f['knowledge'] = ' '.join(f['recheck'].split()), ' '.join(f['knowledge'].split())
+    f['basis'] = [dict({'fact': x['fact'].strip(), 'from': x['from'].strip()},
+                       **({'overturns': x['overturns'].strip()} if x.get('overturns') else {})) for x in f['basis']]
+    f['checklist'] = [dict({k: c[k].strip() for k in ('id', 'what')},
+                           after=list(c.get('after') or [])) for c in f['checklist']]
+    f['dropped'] = [{'id': d['id'].strip(), 'why': d['why'].strip()} for d in f['dropped']]
+    a.fields, a.conclusion, a.has_checklist = f, f['conclusion'], 'checklist' in data
+    return f['explain']
 
 
 def _parser():
@@ -164,10 +171,10 @@ def _parser():
         s.add_argument('id')
     s = sub.add_parser('done')
     s.add_argument('id')
-    s.add_argument('--result', help='the answer itself, or what changed, for the user to read (or --result-file)')
     _field_args(s)
-    s.add_argument('--qa', action='store_true', help='a pure question-and-answer item: on a plan family board it '
-                   'needs --sources (R1876)')
+    # R1876's sources check went with the old --sources (R9789: every basis item has its `from`); --qa is still
+    # accepted, and ignored, since briefs name it for a question-and-answer card
+    s.add_argument('--qa', action='store_true', help=argparse.SUPPRESS)
     s.add_argument('--force', action='store_true')
     s.add_argument('--no-autocommit', action='store_true',
                    help="leave uncommitted changes alone (they aren't this task's); its commits are still recorded")
@@ -190,8 +197,6 @@ def _parser():
                    'line (as JSON) after the wait. Needs --deadline. The card closes (done) as soon as nothing else '
                    'is pending; once n match (or at the deadline) the daemon posts a new card for a fresh instance '
                    'to judge the data (R2388)')
-    s.add_argument('--result', help='the result it finishes with: the answer itself, or what '
-                   'changed, for the user to read (or --result-file)')
     _field_args(s)
     s.add_argument('--rewrite', action='store_true', help=REWRITE_HELP)
     s.add_argument('--commit', help='the merged commit(s) that take effect at the restart')
@@ -201,7 +206,7 @@ def _parser():
                    'none by default')
     s.add_argument('--resume', action='store_true',
                    help='work is left to do once the conditions are met (e.g. re-measure after the restart): put '
-                   'the item back to open with --result as the next step, instead of settling it done. With '
+                   'the item back to open with the result as the next step, instead of settling it done. With '
                    'restart:<proc> it needs --commit. A children / child: / after: wait always resumes (R601)')
     s.add_argument('--settle', action='store_true',
                    help='gone (R601), accepted and ignored: a children / child: / after: wait always comes back '
@@ -286,8 +291,6 @@ def _parser():
     s.add_argument('rest', nargs=argparse.REMAINDER)
     from .publish import add_parser as _publish_parser
     _publish_parser(sub)
-    from .ship import add_parser as _ship_parser
-    _ship_parser(sub)
     return p
 
 
@@ -344,7 +347,7 @@ def foreign_to_check(board_root, to, wl):
             f'posted here is never claimed (no cross-family forwarding). Post it on that family\'s board: '
             f'`ab --board "{other}" --as {wl} post --to <a workload of {to}, usually {to}> ...` (same ab '
             'command, only --board changed; no --parent/--after there, that board has none of your ids). '
-            'Then write "handed to <family> R<id>" in your item\'s --result and close it normally; when that '
+            'Then write "handed to <family> R<id>" in your item\'s explain and close it normally; when that '
             'card closes, its result is noted back on the item you hold here (R3350; --origin <id> picks another).')
     return (f'`{to}` is not a workload in this family\'s Workloads spec ({", ".join(names) or "none"}): nobody '
             'will claim it. Cancel it (`ab cancel <id> --reason ...`) unless that workload is being added.')
@@ -401,6 +404,10 @@ def main(argv=None):
         except Exception:
             pass
     argv = sys.argv[1:] if argv is None else list(argv)
+    pre = _subcommand_at(argv)
+    if os.environ.get('AB_REMOTE') and not (pre is not None and argv[pre] in ('plan', 'code', 'rules', 'precheck')):
+        from .remote import main as remote_main   # R9045-4: a member's machine: the board is the host's API
+        return remote_main(argv)
     if argv and argv[0] == 'ui':                  # `ab ui ...` = the web console (python -m brickyard.ui)
         from .ui.__main__ import main as ui_main
         return ui_main(argv[1:])
@@ -438,9 +445,6 @@ def main(argv=None):
     if a.cmd == 'publish':                         # R1464: the one way an instance pushes (checks in publish.py)
         from .publish import main as publish_main
         return publish_main(a, who)
-    if a.cmd == 'ship':                            # R8728: publish + move the run copy forward (ship.py)
-        from .ship import main as ship_main
-        return ship_main(a, who)
     needs_wl = a.cmd in ('post', 'claim', 'read', 'inbox') or (a.cmd == 'list' and a.mine)
     if needs_wl and not wl:
         print('ab: unknown workload (pass --as or set AB_WORKLOAD)', file=sys.stderr)
@@ -514,70 +518,67 @@ def main(argv=None):
             # R6802: the result arrives in fields; the board stores the answer with the record fields in a
             # details block under it. From here on a.result is that whole text, `answer` what the user reads.
             # R6927: the one-line conclusion heads it (and travels apart on the event, see board_text.conclusions)
-            _read_result_file(a)
-            answer = a.result
-            a.conclusion = (a.conclusion or '').strip()
-            a.result = compose_fields(answer, {k: getattr(a, k, '') for k in FIELDS}, a.conclusion)
+            # R9109-1: the board stores the round as its fields; a.result is the text they show as, which the
+            # checks below read. R9109-2: one JSON file of fields, checked against result_schema.json
+            answer = _read_fields_file(b, a)
+            a.result = fields_text(a.fields)
         if a.cmd in ('done', 'wait') and not (a.cmd == 'done' and a.force):
             if family_board(b.root):
                 bad = conclusion_problem(a.conclusion)
                 if bad:
-                    raise _field_refusal(b, a.cmd, 'conclusion', f'--conclusion {bad} (R6927).')
-                bad = basis_problem(a.basis)
-                if bad:
-                    raise _field_refusal(b, a.cmd, 'basis', f'--basis {bad} (R7936).')
+                    raise _field_refusal(b, a.cmd, 'conclusion', f'conclusion {bad} (R6927).')
                 folded = b.fold()
-                bad = checklist_problem(a.checklist, is_discuss(folded.get(a.id)))   # a Plan card: required
+                bad = not a.has_checklist and is_discuss(folded.get(a.id)) and (
+                    'is missing: a Plan card hands in its things to do, or `[]` and why in `explain`')
                 if bad:
-                    raise _field_refusal(b, a.cmd, 'checklist', f'--checklist {bad} (R8584).')
+                    raise _field_refusal(b, a.cmd, 'checklist', f'checklist {bad} (R8584).')
                 if folded.get(a.id):     # R8586: the nearest list it builds on: each item copied or dropped
-                    bad = checklist_missing(folded[a.id], folded, a.checklist)
+                    bad = checklist_missing(folded[a.id], folded, a.fields)
                     if bad:
-                        raise _field_refusal(b, a.cmd, 'checklist', f'--checklist {bad} (R8586).')
+                        raise _field_refusal(b, a.cmd, 'checklist', f'checklist {bad} (R8586).')
                 labels, names = records_in_answer(a.conclusion + '\n' + answer, b.fold().get(a.id) or {})
                 if labels:
                     own = [k for k in labels if k != 'details']
-                    raise _field_refusal(b, a.cmd, 'result', (
-                        '--result has a line labelled ' + ' / '.join(labels) + ': '
-                        + ('pass that text in ' + ', '.join('--' + k for k in own) + ' instead, without the label'
+                    raise _field_refusal(b, a.cmd, 'explain', (
+                        'explain has a line labelled ' + ' / '.join(labels) + ': '
+                        + ('pass that text in ' + ', '.join({'sources': 'basis[].from'}.get(k, k) for k in own)
+                           + ' instead, without the label'
                            if own else 'the details block is written by the board from the other fields')
                         + ' (R6802).'))
                 if names:
-                    raise _field_refusal(b, a.cmd, 'result', (
-                        f'--result names {len(names)} thing(s) that only someone who has read the code can place: '
-                        + ', '.join(names[:8]) + (', …' if len(names) > 8 else '') + ' (R6802).'))
+                    raise _field_refusal(b, a.cmd, 'explain', (
+                        f'explain names {len(names)} thing(s) that only someone who has read the code '
+                        'can place: ' + ', '.join(names[:8]) + (', …' if len(names) > 8 else '') + ' (R6802).'))
                 from .board_text import body_repeats_problem     # R8590: no retelling of conclusion / checklist
-                bad = body_repeats_problem(a.conclusion, answer, getattr(a, 'checklist', ''))
+                bad = body_repeats_problem(a.conclusion, answer, a.fields['checklist'])
                 if bad:
-                    raise _field_refusal(b, a.cmd, 'result', f'--result {bad} (R8590).')
+                    raise _field_refusal(b, a.cmd, 'explain', f'explain {bad} (R8590).')
             late = late_user_notes(b.fold().get(a.id) or {}, a.result)
             if late:
                 raise BoardError(
-                    f'not done: the user added {len(late)} note(s) to {a.id} after it was claimed that your --result '
-                    'does not answer (R532). Say how you handled each one in --result, one line per note starting '
+                    f'not done: the user added {len(late)} note(s) to {a.id} after it was claimed that your explain '
+                    'does not answer (R532). Say how you handled each one in explain, one line per note starting '
                     '"note <n>: " (done / not done and why):\n'
                     + '\n'.join(f'  note {n["seq"]}: {" ".join(n["text"].split())[:300]}' for n in late))
-            # R6617: a card with `given` text: the result is that text + --result, and the answer checks judge
+            # R6617: a card with `given` text: the result is that text + this round's, and the answer checks judge
             # the whole (the knowledge line stays per round: what this round taught)
             whole = full_answer(b.fold().get(a.id) or {}, a.result, a.rewrite)
             left = answer_left_in_note(b.fold().get(a.id) or {}, whole)
             if left:
                 raise BoardError(
-                    f'not {a.cmd}: --result points to a note instead of holding the answer (R2630). The user reads '
+                    f'not {a.cmd}: explain points to a note instead of holding the answer (R2630). The user reads '
                     'the result (the console, the parent\'s children list, a Quote); notes do not show there, so an '
-                    'answer left only in a note is lost to them. Write the answer itself into --result (shorten it '
+                    'answer left only in a note is lost to them. Write the answer itself into explain (shorten it '
                     'if you like) and drop the pointer. The note(s) it points to:\n'
                     + '\n'.join(f'  note {n["seq"]}: {" ".join(n["text"].split())[:300]}…' for n in left))
-            fp = knowledge_missing(b.root, a.result)
+            fp = knowledge_missing(b.root, a.fields['knowledge'])     # R9109-3: the field itself
             if fp and os.path.isdir(fp):
                 e = _field_refusal(b, a.cmd, 'knowledge', (
-                    f'--knowledge names no entry under {fp} (R1025/R1351); "none" when the item taught nothing new. '
+                    f'knowledge names no entry under {fp} (R1025/R1351); "none" when the item taught nothing new. '
                     'An entry marked `stale:` does not count until it is re-checked and stamped (R2155).'))
                 raise BoardError(str(e) + _nearest_note(os.path.dirname(fp), b.fold().get(a.id), a.result))
             if fp:
-                raise _field_refusal(b, a.cmd, 'knowledge', '--knowledge is empty (R1025).')
-            if a.cmd == 'done' and a.qa and sources_missing(b.root, whole):
-                raise _field_refusal(b, a.cmd, 'sources', 'an answer (--qa) needs --sources (R1876).')
+                raise _field_refusal(b, a.cmd, 'knowledge', 'knowledge is empty (R1025).')
             from .turnaudit import current_turn, gate
             why = gate((current_turn(b.root, inst) or {}).get('pytest') or [], a.result)
             if why:
@@ -614,13 +615,8 @@ def main(argv=None):
                 extra = dict(extra, merge=merge)
             if a.rewrite:          # R6617
                 extra = dict(extra, rewrite=True)
-            if (a.conclusion or '').strip():     # R6927
-                extra = dict(extra, conclusion=a.conclusion.strip())
-            if (a.basis or '').strip():          # R7936
-                extra = dict(extra, basis=a.basis.strip())
-            if (a.checklist or '').strip():      # R8584
-                extra = dict(extra, checklist=a.checklist.strip())
-            ev = b.wait(a.id, inst, on, a.result, a.commit, deadline_s=deadline_s, resume=a.resume or bool(dep),
+            extra = dict(extra, fields=a.fields)     # R9109-1 (R6927, R7936, R8584: all in the fields)
+            ev = b.wait(a.id, inst, on, None, a.commit, deadline_s=deadline_s, resume=a.resume or bool(dep),
                         count_pattern=a.count_pattern, extra=extra)
             _restart_waits_now(b, a)
             it = b.fold()[a.id]
@@ -667,13 +663,8 @@ def main(argv=None):
                 extra = dict(extra, after_merge=step)
             if a.rewrite:          # R6617
                 extra = dict(extra, rewrite=True)
-            if (a.conclusion or '').strip():     # R6927
-                extra = dict(extra, conclusion=a.conclusion.strip())
-            if (a.basis or '').strip():          # R7936
-                extra = dict(extra, basis=a.basis.strip())
-            if (a.checklist or '').strip():      # R8584
-                extra = dict(extra, checklist=a.checklist.strip())
-            ev = b.done(a.id, inst, a.result, a.force, extra)
+            extra = dict(extra, fields=a.fields)     # R9109-1 (R6927, R7936, R8584: all in the fields)
+            ev = b.done(a.id, inst, None, a.force, extra)
             n = sum(len(c) for c in (ev.get('commits') or {}).values())
             note = f' ({n} commit{"s" * (n != 1)} recorded)' if 'commits' in ev else ''
             if ev.get('merge'):     # R8198

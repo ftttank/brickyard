@@ -24,7 +24,28 @@ def git(*args, cwd=None):
                           stdin=subprocess.DEVNULL).stdout.strip()
 
 
+_TEMPLATE = {}
+
+
 def make_repo(path):
+    """A repo on master with one commit (a.txt). R9591: made once per test process and copied after that: each
+    git process costs 0.2-1 s on a loaded Windows machine and the 6 calls of a fresh init were the biggest part of
+    many tests' setUp. The copy has no absolute path in it (a plain repo, no remote, no worktree)."""
+    import shutil
+    import tempfile
+    tpl = _TEMPLATE.get('repo')
+    if not tpl or not os.path.isdir(tpl):
+        import atexit
+        root = tempfile.mkdtemp(prefix='by-repo-template-')
+        atexit.register(shutil.rmtree, root, ignore_errors=True)
+        tpl = _TEMPLATE['repo'] = _init_repo(os.path.join(root, 'repo'))
+    if os.path.lexists(path):
+        raise FileExistsError(path)
+    shutil.copytree(tpl, path)
+    return path
+
+
+def _init_repo(path):
     os.makedirs(path)
     git('init', '-q', '-b', 'master', cwd=path)
     git('config', 'user.email', 't@example.invalid', cwd=path)

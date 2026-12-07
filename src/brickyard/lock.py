@@ -79,3 +79,22 @@ class FileLock:
         finally:
             os.close(self.fd)
             self.fd = None
+
+
+BASE_LOCK_TIMEOUT = 100.0   # under an instance's 2-minute command limit; the holders keep it for seconds
+
+
+def base_lock_path(repo):
+    """R9083-3: the lock file of a repo's main checkout base (one per repo on this machine, outside the repo so it
+    is never a tracked or untracked file of it)."""
+    import hashlib
+    import tempfile
+    key = os.path.normcase(os.path.abspath(repo)).rstrip('\\/')
+    return os.path.join(tempfile.gettempdir(), f'brickyard-base-{hashlib.sha1(key.encode()).hexdigest()[:12]}.lock')
+
+
+def base_lock(repo, timeout=BASE_LOCK_TIMEOUT):
+    """R9083-3: what moves base in a repo's main checkout takes this lock: the merge train while it joins the
+    remote (sync_in) and while it fast-forwards and pushes (ff + sync_out), and a direct knowledge commit
+    (`ab plan knowledge commit`, knowstale). So a commit made during those steps waits for them, not the reverse."""
+    return FileLock(base_lock_path(repo), timeout=timeout)

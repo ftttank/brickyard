@@ -15,6 +15,9 @@ sys.path.insert(0, SRC)
 from brickyard import gittrack  # noqa: E402
 from brickyard.board import Board  # noqa: E402
 
+sys.path.insert(0, HERE)
+from test_board import fields  # noqa: E402
+
 HOOK = os.path.join(ROOT, '.githooks', 'commit-msg')
 CLEAN_ENV = ('AB_REPOS', 'AB_DAEMON', 'AB_INSTANCE', 'AB_WORKLOAD', 'AB_BOARD', 'AB_CONFIG', 'AB_GIT', 'AB_PLAN_DIR',
              'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE')
@@ -77,7 +80,7 @@ class GitTrackTests(unittest.TestCase):
         self.git('add', 'b.txt')
         self.git('commit', '-qm', f'{other}: not mine')     # another task's commit in the same range
         self.write('c.txt', 'left over\n')                  # never committed by the instance
-        code, out = self.ab('done', rid, '--result', 'ok', '--qa')
+        code, out = self.ab('done', rid, *fields(self.board), '--qa')
         self.assertEqual(code, 0, out)
         self.assertIn('2 commits recorded', out)
         subs = [s for _, s in next(iter(self.item(rid)['commits'].values()))]
@@ -94,7 +97,7 @@ class GitTrackTests(unittest.TestCase):
         self.assertEqual(self.ab('claim', rid)[0], 0)
         self.write('a.txt', 'two\n')
         self.git('commit', '-qam', f'{rid}: the fix')
-        code, out = self.ab('wait', rid, '--on', 'merges:1', '--deadline', '2d', '--result', 'ok')
+        code, out = self.ab('wait', rid, '--on', 'merges:1', '--deadline', '2d', *fields(self.board))
         self.assertEqual(code, 0, out)
         it = self.item(rid)
         self.assertEqual(it['state'], 'done')
@@ -104,13 +107,13 @@ class GitTrackTests(unittest.TestCase):
         rid = Board(self.board).post('request', 'w', 'user', 'a')['id']
         self.ab('claim', rid)
         self.write('c.txt', 'mine? no\n')
-        code, out = self.ab('done', rid, '--result', 'ok', '--qa', '--no-autocommit')
+        code, out = self.ab('done', rid, *fields(self.board), '--qa', '--no-autocommit')
         self.assertEqual(code, 0, out)
         self.assertEqual(self.item(rid)['commits'], {})
         self.assertIn('c.txt', self.git('status', '--porcelain'))
         rid2 = Board(self.board).post('request', 'w', 'user', 'b')['id']
         self.ab('claim', rid2, repos=False)                 # no AB_REPOS: nothing tracked, nothing committed
-        code, out = self.ab('done', rid2, '--result', 'ok', '--qa', repos=False)
+        code, out = self.ab('done', rid2, *fields(self.board), '--qa', repos=False)
         self.assertEqual(code, 0, out)
         self.assertNotIn('git_base', self.item(rid2))
         self.assertNotIn('commits', self.item(rid2))
@@ -127,7 +130,7 @@ class GitTrackTests(unittest.TestCase):
         self.write('a.txt', 'mine\n')
         self.git('commit', '-qam', f'{mine}: done properly')
         self.write('wip.txt', "i2's work in progress\n")
-        code, out = self.ab('done', mine, '--result', 'ok', '--qa')
+        code, out = self.ab('done', mine, *fields(self.board), '--qa')
         self.assertEqual(code, 0, out)
         self.assertIn('another instance works in this repo', out)
         self.assertIn('wip.txt', self.git('status', '--porcelain'))

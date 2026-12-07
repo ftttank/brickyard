@@ -142,6 +142,7 @@ def _start(pol, cmds, setup, family, workload, board_root, plan_dir, handoff=Fal
               'item': ''.join('\n' + ln for ln in pre.get('lines') or []),
               'hints': hint_text,
               'plan': plan_dir, 'needs-user': needs_user_text(pol), 'asks': '; '.join(asks),
+              'khome': kn.home(plan_dir) if plan_dir else plan_dir,     # R9083-2
               # R531: the brief only points at the knowledge writing rules; they arrive when an entry is written
               'knowledge-pointer': (kn.write_pointer(plan_dir, 'ab plan lint' if cmds.get('lint') else None)
                                     if plan_dir else ''),
@@ -152,7 +153,7 @@ def _start(pol, cmds, setup, family, workload, board_root, plan_dir, handoff=Fal
         f, v = worktrees.brief_parts(**worktree)
         facts.update(f)
         values.update(v)
-    return facts, values
+    return facts, actionrules.fields_facts_values(facts, values)    # R9109-2: the field lines, from the schema
 
 
 def start_brief(pol, cmds, setup, family, workload, board_root, plan_dir, has_handoff, preclaim=None,

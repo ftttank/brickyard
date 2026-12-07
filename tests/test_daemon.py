@@ -2681,44 +2681,54 @@ class ClaudeAdapterTests(unittest.TestCase):
         a = p.argv('x', self.tmp.name, self.env)
         self.assertEqual(a[a.index('--tools') + 1], 'Bash')
 
-    def test_checkpoint_settings_only_when_the_daemon_sets_a_limit(self):   # R299, R4440
-        a = self.rt.build_args('x', self.tmp.name, self.env, True)
-        post = json.loads(a[a.index('--settings') + 1])['hooks']['PostToolUse']
-        self.assertNotIn('handoff_hook.py', json.dumps(post))
-        a = self.rt.build_args('x', self.tmp.name, dict(self.env, AB_CHECKPOINT_S='600'), True)   # R6530: ignored
-        self.assertNotIn('handoff_hook.py', a[a.index('--settings') + 1])
-        for extra in ({'AB_ROTATE_TOKENS': '150000'},):
+    def hooks_of(self, env, first=True, resident=False):
+        a = self.rt.build_args('x', self.tmp.name, env, first, resident=resident)
+        return json.loads(a[a.index('--settings') + 1])['hooks']
+
+    def test_one_hook_per_event(self):   # R9589: hook_entry.py dispatches; was 3 processes before an Edit, 2 after
+        for env in (self.env, dict(self.env, AB_ROTATE_TOKENS='150000')):
             for first in (True, False):
-                a = self.rt.build_args('x', self.tmp.name, dict(self.env, **extra), first)
-                hook = json.loads(a[a.index('--settings') + 1])['hooks']['PostToolUse'][0]['hooks'][0]
-                self.assertEqual(hook['type'], 'command')
-                self.assertIn('handoff_hook.py', hook['command'])
-                self.assertTrue(hook['command'].endswith(' --checkpoint'), hook['command'])
+                hooks = self.hooks_of(env, first)
+                self.assertEqual(sorted(hooks), ['PostToolUse', 'PreToolUse'])
+                for ev in hooks:
+                    self.assertEqual(len(hooks[ev]), 1)
+                    self.assertEqual(len(hooks[ev][0]['hooks']), 1)
+                    h = hooks[ev][0]['hooks'][0]
+                    self.assertEqual(h['type'], 'command')
+                    self.assertIn('hook_entry.py', h['command'])
+                for gone in ('handoff_hook.py', 'plan_write_guard.py', 'action_rules_hook.py', 'modify_guard.py',
+                             'knowledge_rules_hook.py'):
+                    self.assertNotIn(gone, json.dumps(hooks))
+
+    def test_resident_hooks_go_to_the_supervisor(self):   # R9589: no process per tool call
+        from brickyard.resident import PORT_TOKEN
+        hooks = self.hooks_of(self.env, resident=True)
+        for ev in ('PreToolUse', 'PostToolUse'):
+            h = hooks[ev][0]['hooks'][0]
+            self.assertEqual((h['type'], h['url']), ('http', f'http://127.0.0.1:{PORT_TOKEN}/hook'))
+            self.assertEqual(h['headers'], {'X-AB-Resident': '1'})
+        self.assertNotIn('--board', json.dumps(hooks))    # the supervisor knows its board from its own environment
+
+    def test_checkpoint_settings_only_when_the_daemon_sets_a_limit(self):   # R299, R4440
+        # with the limit, PostToolUse has no matcher (every tool, Read/Grep too); without it only the action rules' tools
+        self.assertIn('matcher', self.hooks_of(self.env)['PostToolUse'][0])
+        self.assertIn('matcher', self.hooks_of(dict(self.env, AB_CHECKPOINT_S='600'))['PostToolUse'][0])   # R6530
+        for first in (True, False):
+            self.assertNotIn('matcher', self.hooks_of(dict(self.env, AB_ROTATE_TOKENS='150000'), first)['PostToolUse'][0])
 
     def test_plan_write_guard_on_every_instance(self):   # R1168
-        for env in (self.env, dict(self.env, AB_ROTATE_TOKENS='150000')):
+        for env in (self.env, dict(self.env, AB_ROTATE_TOKENS='150000'), {}):
             for first in (True, False):
-                a = self.rt.build_args('x', self.tmp.name, env, first)
-                pre = json.loads(a[a.index('--settings') + 1])['hooks']['PreToolUse']
-                self.assertEqual(pre[0]['matcher'], 'Write')
-                self.assertIn('plan_write_guard.py', pre[0]['hooks'][0]['command'])
-
-    def test_knowledge_rules_come_from_the_action_rules_hook(self):   # R531, R1252: no hook of their own
-        for env in (self.env, dict(self.env, AB_ROTATE_TOKENS='150000')):
-            a = self.rt.build_args('x', self.tmp.name, env, True)
-            settings = a[a.index('--settings') + 1]
-            self.assertNotIn('knowledge_rules_hook.py', settings)
-            self.assertEqual(len(json.loads(settings)['hooks']['PostToolUse']), 2 if env.get('AB_ROTATE_TOKENS') else 1)
+                self.assertIn('Write', self.hooks_of(env, first)['PreToolUse'][0]['matcher'].split('|'))
 
     def test_action_rules_hook_on_every_instance(self):   # R574
         for env in (self.env, dict(self.env, AB_ROTATE_TOKENS='150000')):
-            a = self.rt.build_args('x', self.tmp.name, env, True)
-            hooks = json.loads(a[a.index('--settings') + 1])['hooks']
-            self.assertEqual(hooks['PostToolUse'][-1]['matcher'], 'Read|Edit|Write|MultiEdit|Bash|PowerShell')  # R3406
-            self.assertIn('action_rules_hook.py', hooks['PostToolUse'][-1]['hooks'][0]['command'])
-            self.assertEqual(hooks['PreToolUse'][-1]['matcher'], 'Bash|PowerShell|Edit|Write|MultiEdit')   # R7212
-            self.assertIn('action_rules_hook.py', hooks['PreToolUse'][-1]['hooks'][0]['command'])
-            self.assertEqual(len(hooks['PreToolUse']), 3)
+            hooks = self.hooks_of(env)
+            if not env.get('AB_ROTATE_TOKENS'):
+                self.assertEqual(hooks['PostToolUse'][0]['matcher'], 'Read|Edit|Write|MultiEdit|Bash|PowerShell')  # R3406
+            # R7212: Bash|PowerShell|Edit|Write|MultiEdit, with the modify guard's tools (the instance has a board)
+            self.assertEqual(hooks['PreToolUse'][0]['matcher'],
+                             'Write|Edit|MultiEdit|NotebookEdit|Bash|PowerShell')
 
     def test_action_rules_matcher_takes_family_skill_tools(self):   # R4033
         fam = os.path.join(self.tmp.name, 'fam')
@@ -2727,24 +2737,24 @@ class ClaudeAdapterTests(unittest.TestCase):
             f.write('---\norder: 70\nbrief: you search the web\nstale_if: never\nhead: Before searching\n'
                     'when: first web search\ntrigger:\n  - PreToolUse WebSearch input query\n'
                     '  - PreToolUse WebFetch input url\n---\nread knowledge first\n')
-        a = self.rt.build_args('x', self.tmp.name, dict(self.env, AB_BOARD=os.path.join(fam, '_board')), True)
-        hooks = json.loads(a[a.index('--settings') + 1])['hooks']
-        self.assertEqual(hooks['PreToolUse'][-1]['matcher'],
-                         'Bash|PowerShell|Edit|Write|MultiEdit|WebSearch|WebFetch')
-        self.assertEqual(hooks['PostToolUse'][-1]['matcher'], 'Read|Edit|Write|MultiEdit|Bash|PowerShell')
+        hooks = self.hooks_of(dict(self.env, AB_BOARD=os.path.join(fam, '_board')))
+        self.assertEqual(hooks['PreToolUse'][0]['matcher'],
+                         'Write|Edit|MultiEdit|NotebookEdit|Bash|PowerShell|WebSearch|WebFetch')
+        self.assertEqual(hooks['PostToolUse'][0]['matcher'], 'Read|Edit|Write|MultiEdit|Bash|PowerShell')
 
     def test_modify_guard_on_every_board_instance(self):   # R3580
         a = self.rt.build_args('x', self.tmp.name, dict(self.env, AB_FAMILY_DIR='C:/p/.planning/fam'), True)
         s = json.loads(a[a.index('--settings') + 1])
-        g = s['hooks']['PreToolUse'][1]
-        self.assertEqual(g['matcher'], 'Write|Edit|MultiEdit|NotebookEdit')
+        g = s['hooks']['PreToolUse'][0]
+        self.assertTrue(set('Write|Edit|MultiEdit|NotebookEdit'.split('|')) <= set(g['matcher'].split('|')))
         cmd = g['hooks'][0]['command']
-        for part in ('modify_guard.py', '--board C:/p/.planning/fam/_board',
+        for part in ('hook_entry.py', '--board C:/p/.planning/fam/_board',
                      '--instance 11111111-2222-3333-4444-555555555555', '--family-dir C:/p/.planning/fam'):
             self.assertIn(part, cmd)
         self.assertIs(s['disableAllHooks'], False)     # a project settings file cannot switch the guard off
-        a = self.rt.build_args('x', self.tmp.name, {}, True)      # no board (a run outside the daemon): no guard
-        self.assertNotIn('modify_guard.py', a[a.index('--settings') + 1])
+        hooks = self.hooks_of({})      # no board (a run outside the daemon): no guard
+        self.assertNotIn('--board', json.dumps(hooks))
+        self.assertNotIn('NotebookEdit', hooks['PreToolUse'][0]['matcher'])
 
     def test_unauthorized_instance_loses_the_git_rules_that_change_a_repo(self):   # R3580
         from brickyard.board import Board
@@ -3024,23 +3034,31 @@ class PokeTests(unittest.TestCase):
         import threading
         import time as _t
         from brickyard.daemon.cli import _wait_next_tick
-        from brickyard.resident import write_turn_poke
+        from brickyard.board import read_poke
+        from brickyard.resident import read_turn_poke, write_turn_poke
         os.makedirs(self.dir, exist_ok=True)
         tp = os.path.join(self.tmp.name, 'turn_poke')
         write_turn_poke(tp)                                  # an older turn end, before the wait starts
+        # R9389: baselines read here, not in the thread -- under the full xdist suite the thread could
+        # start after the second write below and take it as its baseline (never woken, join timed out)
+        base = (read_poke(self.dir), read_turn_poke(tp))
         done = {}
 
         def wait():
             t0 = _t.monotonic()
-            _wait_next_tick(interval=10.0, board_root=self.dir, poke_poll=0.02, turn_poke=tp)
+            _wait_next_tick(interval=10.0, board_root=self.dir, poke_poll=0.02, turn_poke=tp, base=base)
             done['elapsed'] = _t.monotonic() - t0
 
         th = threading.Thread(target=wait)
         th.start()
         _t.sleep(0.1)
         self.assertNotIn('elapsed', done)                    # the stale token does not wake it
-        write_turn_poke(tp)                                  # a turn ends
-        th.join(timeout=5.0)
+        # a turn ends; rewritten until it wakes: on Windows os.replace fails while the poller has the
+        # file open and write_turn_poke drops that write (best effort; the daemon's interval covers it)
+        t_end = _t.monotonic() + 5.0
+        while th.is_alive() and _t.monotonic() < t_end:
+            write_turn_poke(tp)
+            th.join(timeout=0.2)
         self.assertIn('elapsed', done)
         self.assertLess(done['elapsed'], 5.0)
 

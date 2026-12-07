@@ -20,8 +20,10 @@ import re
 
 DENIED_RE = re.compile(r'permission\b[^\n]{0,80}\bdenied|denied by (?:the )?(?:auto|classifier|hook|policy)|'
                        r'blocked by (?:the )?(?:auto|classifier|hook|permission)', re.I)
-SUMMARY_RE = re.compile(r'^[=\s]*((?:\d+ (?:failed|passed|errors?|skipped|xfailed|xpassed|warnings?|deselected|'
-                        r'rerun)(?:, |\s)?)+)\s*in [\d.]+s', re.M)
+# R9565: pytest >= 9 adds `15 subtests passed` to the line once a test uses subTest; without `subtests? ` the
+# whole line missed, every failed name was lost and the merge queue took a flaky test for base broken (R9564)
+SUMMARY_RE = re.compile(r'^[=\s]*((?:\d+ (?:subtests? )?(?:failed|passed|errors?|skipped|xfailed|xpassed|warnings?|'
+                        r'deselected|rerun)(?:, |\s)?)+)\s*in [\d.]+s', re.M)
 COUNT_RE = re.compile(r'(\d+) (failed|passed|errors?|skipped)')
 FAILED_RE = re.compile(r'^(?:FAILED|ERROR) (\S+?)(?: - .*)?$', re.M)
 
@@ -212,7 +214,7 @@ def gate(runs, result_text=''):
     if missing:
         why.append('not named in the result: ' + ', '.join(missing[:8]))
     return (f'the full test run had {len(bad)} failing test(s); ' + '; '.join(why) +
-            '. Fix them, or (if one is really environmental) rerun each by itself, name it in --result and say why.')
+            '. Fix them, or (if one is really environmental) rerun each by itself, name it in explain and say why.')
 
 
 def audit_file(path, protocol):

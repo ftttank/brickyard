@@ -262,6 +262,10 @@ class DeepSeekTests(NoKeys):
         FakeDeepSeek.replies = [(200, reply_text('', tool_calls=[call('c1', 'bash', {
             'command': f'"{sys.executable}" -c "import time; time.sleep(3)"'})]))]
         rt = self.rt()
+        # R9564: under the loaded full suite the 3 s step plus its python start took over the 10 s grace and the
+        # worker was killed. A long grace here; the 'stopped' error (a killed worker leaves 'did not finish', see
+        # the next test) is what shows the stop file ended the turn, not the elapsed time.
+        rt.stop_grace = 60.0
         with mock.patch.dict(os.environ, {'DEEPSEEK_API_KEY': 'sk-test'}):
             h = rt.start('i3', 'w', 'sleep', self.work, self.env)
             end = time.time() + 20                   # a loaded machine can take over a second to start the worker
@@ -269,12 +273,10 @@ class DeepSeekTests(NoKeys):
                 time.sleep(0.05)
             self.assertEqual(len(FakeDeepSeek.seen), 1)   # the first step is under way
             self.assertTrue(rt.alive(h))
-            t0 = time.time()
             rt.stop(h)
             self.assertFalse(rt.alive(h))
-            self.assertLess(time.time() - t0, 9)     # ended by the stop file, not killed after the 10 s grace
         t = rt.telemetry(h)
-        self.assertEqual((t['ok'], t['error']), (False, 'stopped'))
+        self.assertEqual((t['ok'], t['error']), (False, 'stopped'))   # ended by the stop file, not killed
         self.assertEqual(len(FakeDeepSeek.seen), 1)
 
     def test_stop_kills_a_worker_that_does_not_stop(self):

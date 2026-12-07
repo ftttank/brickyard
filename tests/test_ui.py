@@ -1695,5 +1695,70 @@ class CardViewTest(ServerBase):
         self.assertIn('[RDCPNI]', js)                            # the same id letters as board.ITEM_ID_RE
 
 
+class MemberSeesNoPlanFilesTest(ServerBase):
+    """R9539 (R9045-4b): a member token reads the board through the host, never a plan file: no text of
+    task_plan.md, policy, knowledge, skills or _runtime in any MEMBER_GET reply; the owner's replies keep it."""
+    runtime = False
+    FWD = {'X-Forwarded-For': '203.0.113.9'}
+
+    def setUp(self):
+        super().setUp()
+        from brickyard import members
+        self.mk = {k: f'ZQX{k.upper()}MARK' for k in ('notes', 'owns', 'plan', 'know', 'skill', 'policy', 'status')}
+        with open(os.path.join(self.fdir, 'task_plan.md'), 'w', encoding='utf-8') as fh:
+            fh.write(SPEC.replace('shared scripts', self.mk['notes']).replace('bot config', self.mk['owns'])
+                     + f"\n## Notes\n{self.mk['plan']}\n")
+        os.makedirs(os.path.join(self.fdir, 'knowledge'))
+        with open(os.path.join(self.fdir, 'knowledge', 'k.md'), 'w', encoding='utf-8') as fh:
+            fh.write(f"# k\n{self.mk['know']}\n")
+        pb = os.path.join(self.fdir, 'skills', 'playbooks', 'ship')
+        os.makedirs(pb)
+        with open(os.path.join(pb, 'RULE.md'), 'w', encoding='utf-8') as fh:
+            fh.write(f"---\norder: 6\nbrief: {self.mk['skill']} it\nbutton: Ship\nstale_if: never, a test skill\n"
+                     f"trigger: button\n---\nShip {{plan}}.\n")
+        write_policy(self.fdir, dict(read_policy(self.fdir), notes=self.mk['policy']))
+        cid = self.board.post('request', 'scripts', 'user', 'a task on the board')['id']
+        self.board.claim(cid, 'scripts', 'scripts-1')
+        write_status(self.fdir, 'scripts', 'scripts-1', 'running', note=self.mk['status'])
+        self.cid = cid
+        self.auth = dict(self.FWD, Authorization='Bearer ' + members.add(self.fdir, 'alice'))
+
+    PATHS = ('/api/state', '/api/tasks', '/api/tasks?page=done', '/api/waiting', '/api/workloads',
+             '/api/route?text=%40scripts+hi', '/api/titles?ids={cid}', '/api/card?id={cid}')
+
+    def test_member_replies_hold_no_plan_file_text(self):
+        for p in self.PATHS:
+            p = p.format(cid=self.cid)
+            code, body, _ = self.c.get(p, headers=self.auth)
+            self.assertEqual(code, 200, (p, body))
+            raw = json.dumps(body, ensure_ascii=False)
+            for k, m in self.mk.items():
+                self.assertNotIn(m, raw, (p, k))
+            self.assertNotIn(json.dumps(self.fdir)[1:-1], raw, p)
+        for p in ('/api/sessions', '/api/attach?instance=x', '/api/manual?topic=ship', '/api/settings'):
+            self.assertEqual(self.c.get(p, headers=self.auth)[0], 403, p)
+        st = self.c.get('/api/state', headers=self.auth)[1]
+        self.assertEqual([t['id'] for t in st['tasks']['tasks']], [self.cid])     # the board stays readable
+        self.assertEqual(st['tasks']['tasks'][0]['claim']['by'], 'scripts')
+        self.assertEqual(self.c.get('/api/card?id=' + self.cid, headers=self.auth)[1]['title'], 'a task on the board')
+        self.assertIn('scripts', [t['name'] for t in self.c.get('/api/workloads', headers=self.auth)[1]['targets']])
+        for k in ('sessions', 'workloads', 'attach', 'reflect', 'manual', 'gateway', 'mcp'):
+            self.assertNotIn(k, st)
+
+    def test_owner_still_gets_them(self):
+        st = self.c.get('/api/state')[1]
+        raw = json.dumps(st, ensure_ascii=False)
+        for k in ('notes', 'owns', 'skill', 'status'):
+            self.assertIn(self.mk[k], raw, k)
+        self.assertEqual(st['tasks']['tasks'][0]['claim']['status_note'], self.mk['status'])
+
+    def test_page_copes_without_owner_parts(self):
+        with open(os.path.join(SRC, 'brickyard', 'ui', 'static', 'app.js'), encoding='utf-8') as fh:
+            js = fh.read()
+        for s in ('if (st.member) return memberSessions();', "const list = (st.attach && st.attach.instances) || [];",
+                  'if (!st || !st.attach) return;'):
+            self.assertIn(s, js)
+
+
 if __name__ == '__main__':
     unittest.main()

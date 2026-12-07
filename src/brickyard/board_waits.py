@@ -75,6 +75,9 @@ def count_record_text(source, rec):
         head = [f'op={rec["op"]}'] if rec.get('op') else []
         if rec.get('on'):
             head.append('on=' + ' '.join(map(str, rec['on'])))
+        if rec.get('op') == 'done' and rec.get('result') is None and isinstance(rec.get('fields'), dict):
+            from .board_text import fields_text      # R9109-1: a done round stored as fields alone
+            rec = dict(rec, result=fields_text(rec['fields']))
         txt = '\n'.join(head + [str(rec[k]) for k in COUNT_BOARD_FIELDS if rec.get(k)])
     else:
         txt = json.dumps(rec, ensure_ascii=False, sort_keys=True)
@@ -102,11 +105,58 @@ def merges_after(actions, t, inst=None, instances=None):
     return len(merged), None
 
 
-def count_since(source, records, pattern, t):
+ECHO_CONTEXT = 30      # R9295: chars of same-line context around a match compared with the card's own result
+
+
+def _own_ids(records, card):
+    """R9295: the waiting card and the cards posted under it (its recheck card, their children), in order."""
+    own = {card}
+    for r in records:
+        if r.get('op') == 'post' and r.get('id') and r.get('parent') in own:
+            own.add(r['id'])
+    return own
+
+
+def _is_echo(txt, rx, own_text):
+    """R9295: every match of `rx` in `txt` sits in a copy of the waiting card's own result: the match with up to
+    ECHO_CONTEXT chars on its line around it (quote marks '> ' dropped) occurs verbatim in `own_text`. A match
+    with no context to compare (a bare title) is never an echo."""
+    hits = list(rx.finditer(txt))
+    for m in hits:
+        s, e = m.span()
+        ls = txt.rfind('\n', 0, s) + 1
+        ls += re.match(r'(?:> ?)*', txt[ls:s]).end()
+        le = txt.find('\n', e)
+        le = len(txt) if le < 0 else le
+        win = txt[max(ls, s - ECHO_CONTEXT):min(le, e + ECHO_CONTEXT)]
+        if len(win) - (e - s) < 10 or win not in own_text:
+            return False
+    return bool(hits)
+
+
+def count_since(source, records, pattern, t, card=None):
     """R2323: how many `records` of `source` newer than `t` match `pattern` (the count: gate's progress;
-    the daemon and the console both use it). Raises re.error on a bad pattern; the caller logs it."""
+    the daemon and the console both use it). Raises re.error on a bad pattern; the caller logs it.
+    R9295: `card` = the waiting card. On the board its own result names what it counts (the recheck line), so
+    its echoes are not counted: records of the card and the cards posted under it (its recheck card), notes
+    '<id> done: …' relaying them, and any record whose every match lies in a verbatim copy of the card's result
+    (a merge or review card quoting it). R6642's count:board:3 was met by its own done + note + 1 real card."""
     rx = re.compile(pattern)
-    return sum(1 for r in records if (r.get('t') or 0) > (t or 0) and rx.search(count_record_text(source, r)))
+    recs = [r for r in records if (r.get('t') or 0) > (t or 0)]
+    if not card or source != 'board':
+        return sum(1 for r in recs if rx.search(count_record_text(source, r)))
+    own = _own_ids(records, card)
+    own_text = '\n'.join(count_record_text('board', r) for r in records
+                         if r.get('id') == card and r.get('op') in ('done', 'wait'))
+    relay = tuple(f'{i} done:' for i in own)
+    n = 0
+    for r in recs:
+        if r.get('id') in own or str(r.get('text') or '').startswith(relay):
+            continue
+        txt = count_record_text(source, r)
+        if rx.search(txt) and not (own_text and _is_echo(txt, rx, own_text)):
+            n += 1
+    return n
 
 
 # ---------------------------------------------------------------- what a card waits on (R2667)
@@ -118,7 +168,8 @@ class WaitFacts:
     """What a wait's judgement needs from outside the board file. Each part is optional; a gate whose fact is
     missing is judged from the stored state only (`resolved`).
     - merges_since(t, inst) -> merges counted (int) or (count, own branch still to land | None) (merges_after)
-    - count_since(source, pattern, t) -> matching records; may raise on a bad pattern (shown as `error`)
+    - count_since(source, pattern, t, card) -> matching records not echoing the waiting `card`'s own result
+      (R9295); may raise on a bad pattern (shown as `error`)
     - merge_status(it) -> where a restart wait's commit stands: merged | merging | queued | missing | None
     - default_deadline_s: policy wait_deadline_default (only for a wait with a merges: gate)"""
 
@@ -137,10 +188,50 @@ def dep_met(o, human=HUMAN):
     """R7525 = A: does the --after dependency `o` (an item, or None when missing) let its card start? Done, or a
     question to the user that was cancelled: cancelling a question means nobody waits for the answer any more.
     A cancelled task card still holds its card (cancelling a task often means what follows is not wanted
-    either); `ab cancel` lists the cards it holds (waiting_on)."""
+    either); `ab cancel` lists the cards it holds (waiting_on).
+    R9554: a done card whose branch is not on the base yet (awaiting merge / merge failed) still holds it: the
+    next card starts from master and would not see the change (R6307 merged the earlier branch in as its base).
+    Merged, dropped, or nothing to merge lets it go, as for a children wait (R8973)."""
     if not o:
         return False
-    return o.get('state') == 'done' or (o.get('state') == 'cancelled' and o.get('to') in human)
+    if o.get('state') == 'done':
+        return not awaiting_merge(o)
+    return o.get('state') == 'cancelled' and o.get('to') in human
+
+
+def dep_word(o):
+    """R9554: how an --after / after: dependency `o` stands, for a pending entry or a progress line: its state,
+    'missing', or 'awaiting merge' / 'merge failed' for a done card whose branch has not landed."""
+    if not o:
+        return 'missing'
+    am = awaiting_merge(o)
+    return MERGE_WORDS[am] if am else o['state']
+
+
+MERGE_HOLD_ALERT_S = 7200     # R9806: a card held this long by an awaiting-merge card is shown red
+
+
+def merge_holds(items, it, now, alert_s=MERGE_HOLD_ALERT_S):
+    """R9806 (R9754-1): the awaiting-merge (or merge-failed) cards holding `it` for at least `alert_s` ->
+    [{'id', 'state': 'pending'|'failed', 'since'}]: its --after deps while it is open, the child:/after: refs of
+    its wait while it waits. `since` = when the hold began (the later of the dep's done and `it` queuing / waiting)."""
+    if it.get('state') == 'open':
+        refs, t0 = list(it.get('after') or []), it.get('queued_t') or it.get('t') or 0
+    elif it.get('state') == 'claimed' and it.get('waiting'):
+        w = it['waiting']
+        refs = [p.split(' ', 1)[0].partition(':')[2] for p in w.get('pending') or []
+                if p.split(' ', 1)[0].partition(':')[0] in ('child', 'after')]
+        t0 = w.get('t') or 0
+    else:
+        return []
+    out = []
+    for r in dict.fromkeys(refs):
+        o = items.get(r)
+        am = awaiting_merge(o) if o else None
+        since = max(t0, (o or {}).get('closed_t') or 0)
+        if am and now - since >= alert_s:
+            out.append({'id': r, 'state': am, 'since': since})
+    return out
 
 
 def deps_done(it, items, human=HUMAN):
@@ -229,14 +320,13 @@ def wait_gate(items, it, on, w, facts=None):
             p = child_pending(items, it, ref, on)
             if p:
                 g['pending'].append(p)
-        elif o is None or o['state'] in ('open', 'claimed'):
-            g['pending'].append(f'{on} ({o["state"] if o else "missing"})')
+        elif o is None or o['state'] in ('open', 'claimed') or awaiting_merge(o):
+            g['pending'].append(f'{on} ({dep_word(o)})')
         met = not g['pending']
-        # the bar of an after: gate counts done/cancelled; a child: one also waits for its merge (R8973) and for
-        # an answer to be acted on
-        shown = met if kind == 'child' else bool(o and o['state'] in ('done', 'cancelled'))
-        am = awaiting_merge(o) if (o and kind == 'child') else None
-        text = f'{kind} {ref} {"done" if shown else (MERGE_WORDS[am] if am else (o["state"] if o else "missing"))}'
+        # the bar of an after: gate counts done/cancelled; both wait for the card's merge (R8973 child:, R9554
+        # after:: the resumed card goes on from the base) and a child: one for an answer to be acted on
+        shown = met if kind == 'child' else bool(o and o['state'] in ('done', 'cancelled') and not awaiting_merge(o))
+        text = f'{kind} {ref} {"done" if shown else dep_word(o)}'
         if answers_not_acted_on(g['pending']):   # R2988
             text = f'{kind} {ref} answered, not acted on yet (`ab read {ref}` once handled)'
         g.update(met=met, done=int(shown), text=text)
@@ -263,7 +353,7 @@ def wait_gate(items, it, on, w, facts=None):
             g['total'] = need
             if facts.count_since is not None:
                 try:
-                    have = facts.count_since(source, w.get('count_pattern'), w.get('t'))
+                    have = facts.count_since(source, w.get('count_pattern'), w.get('t'), it.get('id'))
                 except Exception as e:
                     g.update(error=repr(e)[:200], text=f'verifying: {source} count unreadable (bad pattern?)')
                 else:
@@ -303,8 +393,8 @@ def card_waits(items, it, facts=None):
             o = items.get(dep)
             met = dep_met(o)
             out.append({'on': f'after:{dep}', 'kind': 'after', 'ref': dep, 'resolved': False, 'met': met,
-                        'pending': [] if met else [f'after:{dep} ({o["state"] if o else "missing"})'],
-                        'text': f'{dep} {o["state"] if o else "missing"}', 'done': int(met), 'total': 1,
+                        'pending': [] if met else [f'after:{dep} ({dep_word(o)})'],
+                        'text': f'{dep} {dep_word(o)}','done': int(met), 'total': 1,
                         'branch': None, 'error': None, 'stage': 'not started', 'since': it.get('t'),
                         'deadline_at': None, 'on_expiry': None})
         return out

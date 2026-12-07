@@ -34,6 +34,9 @@ CORS preflight, which is never answered):
                                        wait=true blocks until it ends and returns its telemetry
     POST /stop {grace=20}              close the child's stdin, wait `grace` s, then end the child's process
                                        tree (it started it), then exit
+    POST /hook {agent hook input}      R9589: the agent's own hooks, answered in this process by the protocol's
+                                       optional `hook(data) -> dict` (no process per tool call); the child's
+                                       argv names the port as PORT_TOKEN, replaced here when it is started
 Files, in `<runtime_dir>/<log_name>/<instance>/`: resident.spec.json (what to run, written by the
 runtime), resident.json (pid, port, child pid, creation times; written once the port is bound),
 supervisor.log, child.err.txt, turn-N.prompt.md, turn-N.jsonl (raw stdout lines), turn-N.result.json.
@@ -64,6 +67,7 @@ from .runtime import Runtime, RuntimeError_, load_object
 from .winproc import background_kw, quiet_kw
 
 HEADER = 'X-AB-Resident'
+PORT_TOKEN = '{AB_RESIDENT_PORT}'   # R9589: in the child's argv, replaced by the supervisor's port at start
 LOOPBACK = ('127.0.0.1', 'localhost', '::1', '[::1]')
 HOST = '127.0.0.1'
 DEFAULT_PORTS = '47200-47299'
@@ -232,6 +236,7 @@ class Supervisor:
         self.carry_usd = 0.0
         self.bg_t = None      # R7702: newest output outside a turn we started (the agent woke itself)
         self.bg_turns = 0     # ... and how many such turns it closed
+        self.bg_last = None   # R9960: the result of the newest such turn (ok, error, plan usage, session)
         self.bg_jobs = 0      # R7737: background jobs the agent says are still running (protocol.background_jobs)
         self.ring =collections.deque(maxlen=RING)
         self.seq = 0
@@ -303,9 +308,11 @@ class Supervisor:
             kw['creationflags'] = background_kw()['creationflags']   # NEW_PROCESS_GROUP | NO_WINDOW
         else:
             kw['start_new_session'] = True
+        # R9589: the agent's hooks are served here (POST /hook): its argv names this port as PORT_TOKEN
+        argv = [a.replace(PORT_TOKEN, str(self.port)) if isinstance(a, str) else a for a in self.spec['argv']]
         err = open(self.path('child.err.txt'), 'ab')
         try:
-            self.child = subprocess.Popen(self.spec['argv'], cwd=self.spec['cwd'], env=env, stdin=subprocess.PIPE,
+            self.child = subprocess.Popen(argv, cwd=self.spec['cwd'], env=env, stdin=subprocess.PIPE,
                                           stdout=subprocess.PIPE, stderr=err, close_fds=True, **kw)
         finally:
             err.close()
@@ -395,6 +402,9 @@ class Supervisor:
                 tele = {'error': repr(e)}
             if tele.get('cost_usd'):
                 self.carry_usd += float(tele['cost_usd'])
+            # R9960: the host judges this turn too (a plan-limit refusal here left the instance cut off unseen)
+            self.bg_last = {k: tele.get(k) for k in ('error', 'plan_usage_pct', 'plan_usage_resets_t', 'session')}
+            self.bg_last.update(ok=tele.get('ok', True) is not False, n=self.bg_turns, ended_t=self.bg_t)
             self.log('unsolicited_turn', cost_usd=tele.get('cost_usd'), ok=tele.get('ok'))
 
     def open_turn_file(self, n):
@@ -505,6 +515,7 @@ class Supervisor:
                     'idle_s': None if self.busy else round(_now() - self.last_activity, 1),
                     # R7702: turns the agent ran by itself (woken by its own background work), not sent by us
                     'unsolicited_t': self.bg_t, 'unsolicited_turns': self.bg_turns,
+                    'unsolicited_last': self.bg_last,
                     'unsolicited_busy': bool(not self.busy and (self.state.get('_extra') or self.bg_jobs)),
                     'background_jobs': self.bg_jobs,
                     'stopping': self.stopping, 'events': self.seq,
@@ -555,6 +566,24 @@ class Supervisor:
         self.stopped.set()
         if self.server is not None:
             threading.Thread(target=self.server.shutdown, daemon=True).start()
+
+    def hook(self, data):
+        """R9589: one hook call of the agent (`POST /hook`, its JSON input) -> the JSON answer: the protocol's
+        `hook(data)`, {} when it has none or it raises (a broken hook lets the call through). Slow ones are
+        logged, so the cost stays visible."""
+        h = getattr(self.protocol, 'hook', None)
+        if h is None:
+            return {}
+        t0 = _now()
+        try:
+            out = h(data) or {}
+        except Exception as e:
+            self.log('hook_failed', error=repr(e)[:300], tool=data.get('tool_name'))
+            return {}
+        took = _now() - t0
+        if took > float(self.spec.get('hook_log_s', 0.5)):
+            self.log('hook_slow', took_s=round(took, 2), event=data.get('hook_event_name'), tool=data.get('tool_name'))
+        return out if isinstance(out, dict) else {}
 
     # ---------------------------------------------------------------- main
     def send_first(self, n, line):
@@ -672,6 +701,8 @@ def _make_handler(sup):
             except ValueError:
                 return self._err(400, 'body must be a JSON object')
             path = urlsplit(self.path).path
+            if path == '/hook':
+                return self._send(200, sup.hook(body))
             if path == '/turn':
                 text = body.get('text')
                 if not isinstance(text, str) or not text.strip():

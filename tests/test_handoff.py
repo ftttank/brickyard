@@ -163,7 +163,7 @@ class HandoffCoreTests(Tmp):
             steps += [
                 "Continue from the hand-off's next step (if the board shows it done already, take the next ready "
                 "item). "
-                'Record progress on the board as you go (`ab note <id>`, the `--result` of `ab done` / `ab wait`).',
+                'Record progress on the board as you go (`ab note <id>`, the result you hand in with `ab done` / `ab wait`).',   # R9220
             ]
             if pending_message:
                 steps.append(f'The user also asked your predecessor, and it did not get to it: {pending_message}')

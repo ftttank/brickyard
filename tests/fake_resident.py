@@ -33,7 +33,8 @@ class EchoProtocol:
         self.start_delay = start_delay
 
     def argv(self, instance_id, workdir, env, name=None, limits=None):
-        a = [self.python, HERE, '--instance', instance_id, '--exit-delay', str(self.exit_delay)]
+        a = [self.python, HERE, '--instance', instance_id, '--exit-delay', str(self.exit_delay),
+             '--hook-url', 'http://127.0.0.1:{AB_RESIDENT_PORT}/hook']     # R9589: the supervisor fills it in
         if self.start_delay:
             a += ['--start-delay', str(self.start_delay)]
         if self.crash_at_start:
@@ -64,6 +65,12 @@ class EchoProtocol:
             return [json.dumps({'op': 'answer', 'id': ev['id']})]
         return []
 
+    def hook(self, data):
+        """R9589: the agent's hook, served by the supervisor: echoes the input; BOOM raises."""
+        if data.get('tool_name') == 'BOOM':
+            raise ValueError('boom')
+        return {'hookSpecificOutput': {'additionalContext': f"seen {data.get('tool_name')}"}, 'pid': os.getpid()}
+
     def telemetry(self, events, state):
         t = {'ended': False, 'ok': None, 'session': None, 'cost_usd': None, 'context_pct': None, 'result': None}
         for ev in events:
@@ -82,6 +89,7 @@ def main():
     p.add_argument('--instance', required=True)
     p.add_argument('--exit-delay', type=float, default=0.0)
     p.add_argument('--crash-at-start', action='store_true')
+    p.add_argument('--hook-url', default='')
     p.add_argument('--start-delay', type=float, default=0.0)   # a slow start: nothing reads stdin meanwhile
     a = p.parse_args()
     if a.crash_at_start:
@@ -126,7 +134,7 @@ def main():
         reply = f'echo: {text}'
         if 'ENV' in text:
             reply = json.dumps({'AB_INSTANCE': os.environ.get('AB_INSTANCE'), 'cwd': os.getcwd(),
-                                'PYTHONPATH': os.environ.get('PYTHONPATH')})
+                                'PYTHONPATH': os.environ.get('PYTHONPATH'), 'hook_url': a.hook_url})
         if 'JOBS' in text:   # the jobs it leaves running when the turn ends (JOBS0: none left)
             out(ev='jobs', jobs=0 if 'JOBS0' in text else 2)
         total += COST

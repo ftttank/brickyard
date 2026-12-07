@@ -382,21 +382,46 @@ def _repo(path):
     _git(path, 'config', 'core.autocrlf', 'false')
 
 
+_TEMPLATE = {}
+
+
+def _template():
+    """R9728: KnowledgeStaleTests' starting repos, made once per test process and copied after that (each git process
+    costs 0.2-1 s on a loaded Windows machine; setUp ran 11 of them). 'git' is an empty repo's .git (for the plan
+    folder), 'code' the code repo with src/a.py and src/b.py committed. Neither holds an absolute path."""
+    root = _TEMPLATE.get('root')
+    if not root or not os.path.isdir(root):
+        import atexit
+        import shutil
+        root = tempfile.mkdtemp(prefix='by-upkeep-template-')
+        atexit.register(shutil.rmtree, root, ignore_errors=True)
+        empty = os.path.join(root, 'empty')
+        _repo(empty)
+        code = os.path.join(root, 'code')
+        _repo(code)
+        os.makedirs(os.path.join(code, 'src'))
+        for name, text in (('a.py', 'x = 1\n'), ('b.py', 'y = 1\n')):
+            with open(os.path.join(code, 'src', name), 'w', encoding='utf-8', newline='') as fh:
+                fh.write(text)
+        _git(code, 'add', '-A')
+        _git(code, 'commit', '-q', '-m', 'init')
+        _TEMPLATE['base'] = _git(code, 'rev-parse', '--short', 'HEAD')
+        _TEMPLATE['root'] = root
+    return root
+
+
 class KnowledgeStaleTests(Base):
     """R2155 (R2132-2): reconcile marks knowledge entries stale, asks for a review, deletes unreviewed ones."""
     DAY = 86400
 
     def setUp(self):
         Base.setUp(self)     # not super(): KnowledgeCondenseTests borrows this setUp
+        import shutil
+        tpl = _template()
         self.code = os.path.join(self.tmp.name, 'code')
-        _repo(self.code)
-        os.makedirs(os.path.join(self.code, 'src'))
-        self.write(os.path.join(self.code, 'src', 'a.py'), 'x = 1\n')
-        self.write(os.path.join(self.code, 'src', 'b.py'), 'y = 1\n')
-        _git(self.code, 'add', '-A')
-        _git(self.code, 'commit', '-q', '-m', 'init')
-        self.base = _git(self.code, 'rev-parse', '--short', 'HEAD')
-        _repo(self.f.dir)
+        shutil.copytree(os.path.join(tpl, 'code'), self.code)
+        self.base = _TEMPLATE['base']
+        shutil.copytree(os.path.join(tpl, 'empty', '.git'), os.path.join(self.f.dir, '.git'))
         from polfile import write_policy
         write_policy(self.f.dir, {'code_repos': {'code': self.code.replace('\\', '/')}})
         self.kd = os.path.join(self.f.dir, 'knowledge')
@@ -414,6 +439,12 @@ class KnowledgeStaleTests(Base):
         if commit:
             _git(self.f.dir, 'add', '--', f'knowledge/{name}.md')
             _git(self.f.dir, 'commit', '-q', '-m', 'add', '--', f'knowledge/{name}.md')
+
+    @staticmethod
+    def git_at(t):
+        """Environment for commits dated `t` (unix time)."""
+        d = f'@{int(t)} +0000'
+        return {'GIT_AUTHOR_DATE': d, 'GIT_COMMITTER_DATE': d}
 
     def change(self, path, msg):
         with open(os.path.join(self.code, path), 'a', encoding='utf-8') as fh:
@@ -536,17 +567,23 @@ class KnowledgeStaleTests(Base):
         from unittest import mock
         from brickyard import knowaudit
         from brickyard.control import knowstale
-        self.entry('a', anchor='code:src/a.py', as_of=self.base)      # will go stale, unused
-        self.entry('c', anchor='code:src/b.py', as_of=self.base)      # not stale, unused
-        self.entry('u', anchor='code:src/b.py', as_of=self.base)      # used once
-        self.entry('r', anchor='code:src/b.py', as_of=self.base)      # opened only by a review instance
-        recs = [{'file': f'{i}.jsonl', 'item': f'R{i}', 'listed': ['a.md', 'c.md', 'u.md', 'r.md'],
+        with mock.patch.dict(os.environ, self.git_at(T0 - 20 * self.DAY)):
+            self.entry('a', anchor='code:src/a.py', as_of=self.base)      # will go stale, unused
+            self.entry('c', anchor='code:src/b.py', as_of=self.base)      # not stale, unused
+            self.entry('u', anchor='code:src/b.py', as_of=self.base)      # used once
+            self.entry('r', anchor='code:src/b.py', as_of=self.base)      # opened only by a review instance
+        with mock.patch.dict(os.environ, self.git_at(T0 - 3600)):
+            self.entry('n', anchor='code:src/b.py', as_of=self.base)      # R9296: unused but added an hour ago
+        recs = [{'file': f'{i}.jsonl', 'item': f'R{i}', 'listed': ['a.md', 'c.md', 'u.md', 'r.md', 'n.md'],
                  'used': ['u.md'] if i == 1 else []} for i in range(1, 4)]
         recs.append({'file': 'rv.jsonl', 'item': 'R9', 'listed': [], 'used': ['r.md']})
         view = {'items': {'R9': {'type': knowstale.REVIEW_TYPE}}}
         with mock.patch.object(knowaudit, 'usage', lambda *a, **k: (recs, True)):
             self.assertEqual(knowstale.unused(self.f.dir, view, T0), {'a.md': 3, 'c.md': 3, 'r.md': 3})
             self.assertEqual(knowstale.unused(self.f.dir, {'items': {}}, T0), {'a.md': 3, 'c.md': 3})
+            # R9296: n.md, listed 3 times but added an hour before, is no candidate until UNUSED_MIN_AGE days pass
+            self.assertEqual(knowstale.unused(self.f.dir, {'items': {}}, T0 + 16 * self.DAY),
+                             {'a.md': 3, 'c.md': 3, 'n.md': 3})
             self.assertEqual(self.run_(T0), 'ok')
             self.change('src/a.py', 'R200: someone else changes a.py')
             self.assertTrue(self.run_(T0 + 20).startswith('marked 1'))
@@ -556,6 +593,7 @@ class KnowledgeStaleTests(Base):
         self.assertRegex(body, r'knowledge/a\.md: .*ARCHIVE CANDIDATE \(listed on 3 items')
         self.assertIn('knowledge/c.md: ARCHIVE CANDIDATE', body)
         self.assertNotIn('knowledge/u.md', body)
+        self.assertNotIn('knowledge/n.md', body)
         self.assertIn('knowledge/archive/<file>', body)
         self.assertNotIn('knowledge/r.md', body)        # R9 is no review item on this board: its open counts
         self.assertIn('1 unused entry to archive or keep', rs[0]['title'])

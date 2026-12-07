@@ -66,7 +66,8 @@ carries `member=<name>` in its trigger record.
 
 R8635-1 (Cooperate, plan R8524; brickyard.members):
 GET  /api/cooperate   owner only: {enabled, code, public_url, pending, approved, members, funnel} (no hashes/tokens)
-POST /api/cooperate   {op: enable|disable|regen|approve|reject|revoke, id?, name?} owner only (remote: 403)
+POST /api/cooperate   {op: enable|disable|regen|approve|reject|revoke, id?, name?} owner only (remote: 403);
+                      R9104-1: enable/disable only record the request (`switching`), the daemon turns it
 POST /api/join/apply  {code, name, credential?}  no token: a join request to the family whose code matches
 POST /api/join/claim  {credential, family?}      no token: how it stands; the member token once after approval
 
@@ -75,6 +76,18 @@ POST /api/joining     {op: apply, code, name, url?} -> send a join request to th
                       members.PUBLIC_URL) with a credential made here; {op: check} -> ask the host, store the
                       token on approval; {op: open} -> {link} to the host's board with the token; {op: forget}
 /api/state's `joining` = members.joining_status (none | pending | joined | rejected | unknown | lost; no secrets)
+
+R9163 (R9045-1, brickyard.memberwork; member token only, every body carries `api` = memberwork.API_VERSION):
+POST /api/member/version   {}                         -> {api, version} (no api check)
+POST /api/member/cards     {api}                      -> {ready, held}: the cards assigned to this member
+POST /api/member/claim     {api, id, instance, lease_s?} -> claim one (refused 403 while cooperate is off)
+POST /api/member/heartbeat {api, instance}            -> renew that runner instance's claims; {held}
+POST /api/member/release   {api, id, instance}
+POST /api/member/done      {api, id, instance, conclusion, basis, result, sources?.., branch?, commit?}
+                           R9045-4: or {api, id, instance, fields (a worker's fields file), branch?, commit?}
+POST /api/member/show      {api, id}                  -> {id, text (`ab show`, no local paths), item} (R9045-4)
+POST /api/member/post      {api, instance, kind, to, title, body, parent?, refs?, after?, options?, recommend?}
+POST /api/assign           {id, member|null}          owner only: whose runner works a card (null: the daemon)
 """
 import hashlib
 import json
@@ -85,11 +98,11 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-from .. import identity, members
+from .. import identity, members, memberwork
 from ..board import ITEM_ID_RE, Board, BoardError
 from ..control.common import paths
 from ..control.status import mark_keepers, retire_marks
-from . import actions, famadmin, router, views
+from . import actions, famadmin, memberview, router, views
 
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'static')
 STATIC_FILES = {'/': 'index.html', '/index.html': 'index.html', '/app.js': 'app.js', '/app.css': 'app.css',
@@ -105,10 +118,14 @@ STATE_FLOOR_MAX = 3.0
 LOOPBACK = ('127.0.0.1', 'localhost', '::1', '[::1]')
 # R8369: a tunnel (Tailscale Funnel/serve, cloudflared) or reverse proxy adds one of these; any of them = remote
 PROXY_HEADERS = ('X-Forwarded-For', 'X-Forwarded-Host', 'Forwarded', 'X-Real-IP', 'Tailscale-Funnel-Request',
-                 'Tailscale-User-Login', 'CF-Connecting-IP')
+                 'Tailscale-User-Login', 'CF-Connecting-IP',
+                 'X-AB-Member')   # R9179: a member's runner names itself remote (it then needs its token)
 MEMBER_GET = {'/api/state', '/api/tasks', '/api/waiting', '/api/card', '/api/titles', '/api/route',
               '/api/workloads'}
 MEMBER_POST = {'/api/submit', '/api/quote', '/api/answer', '/api/read'}
+# R9163 (R9045-1): a member's runner works its cards here (brickyard.memberwork): member token only; the owner
+# at loopback gets 403 (it has no member name). The owner assigns a card with POST /api/assign {id, member}.
+MEMBER_RUNNER = set(memberwork.ROUTES) | {memberwork.VERSION_PATH}
 # R8635-1: the two Cooperate calls anyone may make without a token (the join code / credential is the check),
 # and the owner's Cooperate controls, refused to any remote caller (403) even with a member token
 JOIN_PUBLIC = {'/api/join/apply', '/api/join/claim'}
@@ -482,12 +499,9 @@ class Families:
     def member_view(st, member):
         """R8369: what a member may see of the owner's state `st` (without `now`): only the family the token
         is for (the current one), no local paths, and the member's own name. R8635-3: not the owner's own
-        join requests to other boards."""
-        fams = [dict(f, dir=None, home=False) for f in st.get('families') or [] if f.get('current')]
-        # R8635-3: not the owner's own join requests to other boards ('joining');
-        # R8635-2: not the join requests to this board ('cooperate')
-        return dict({k: v for k, v in st.items() if k not in ('joining', 'cooperate')}, family_dir=None,
-                    member=member, families=fams)
+        join requests to other boards. R9539: a whitelist of board fields (memberview.state): nothing read
+        from or worked out of the plan folder (spec, policy, skills, _runtime)."""
+        return memberview.state(st, member)
 
     def member_state_reply(self, app, member, etag=None):
         """R8540: /api/state for a member, cut from the owner's cached state (state_core: same cache, same
@@ -664,6 +678,8 @@ def make_handler(fams):
             fn = routes.get(u.path)
             if fn is None:
                 return self._err(404, 'not found')
+            if member:   # R9539: a member's reply holds board fields only
+                return self._guard(lambda: self._send(200, memberview.reply(u.path, fn(fams.get(q.get('family'))))))
             self._guard(lambda: self._send(200, fn(fams.get(q.get('family')))))
 
         do_HEAD = do_GET
@@ -800,10 +816,12 @@ def make_handler(fams):
             if remote:
                 if not members.bearer(self.headers.get('Authorization')):
                     return self._refuse('a remote request needs Authorization: Bearer <member token>', 401)
-                if u.path not in MEMBER_POST:
+                if u.path not in MEMBER_POST and u.path not in MEMBER_RUNNER:
                     return self._refuse('not open to members (the board owner only)')
             elif not self._host_ok():
                 return self._refuse('bad Host header')
+            elif u.path in MEMBER_RUNNER:
+                return self._refuse('a member runner call: it needs a member token over the shared address')
             if self.headers.get('X-AB-UI') != '1':
                 return self._refuse('missing X-AB-UI header')
             n = int(self.headers.get('Content-Length') or 0)
@@ -821,6 +839,14 @@ def make_handler(fams):
                                            {k: v[0] for k, v in parse_qs(u.query).items()}.get('family'))
                 if err:
                     return self._err(*err)
+                if u.path in MEMBER_RUNNER:   # R9163: under the family's lock, like every board write here
+                    def runner():
+                        mapp = fams.get(body.get('family') or
+                                        {k: v[0] for k, v in parse_qs(u.query).items()}.get('family'))
+                        with mapp.lock:
+                            res = memberwork.handle(u.path, mapp.fdir, member, body)
+                        self._send(200, dict(res, ok=True))
+                    return self._guard(runner)
                 tr = body.get('trigger')   # R8369: who sent it, kept on the board event (actions.TRIGGER_KEYS)
                 body['trigger'] = dict(tr if isinstance(tr, dict) else {}, member=member)
             elif isinstance(body.get('trigger'), dict):
@@ -879,6 +905,7 @@ def make_handler(fams):
                 '/api/terminate': lambda: actions.terminate_family(f, app.now),
                 '/api/start': lambda: actions.start_family(f, app.now),
                 '/api/cooperate': lambda: members.cooperate_op(f, g('op', ''), g('id'), g('name'), app.now),
+                '/api/assign': lambda: memberwork.assign(f, g('id', ''), g('member'), app.now),   # R9163
             }
             fn = routes.get(u.path)
             if fn is None:

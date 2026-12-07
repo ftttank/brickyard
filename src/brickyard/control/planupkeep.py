@@ -56,7 +56,7 @@ import time
 from datetime import datetime
 
 from .. import knowledge as kn
-from ..board import CLAIMABLE, VERIFY_RE, Board, atomic_write
+from ..board import CLAIMABLE, VERIFY_RE, Board, atomic_write, event_text
 from .common import read_json, write_json
 
 STATE_FILE = 'plan_upkeep.json'
@@ -101,7 +101,7 @@ def done_lines(events, items, after_seq):
         who = claimer.get(it['id']) or e.get('instance') or '?'
         short = str(who)[:8]
         d = datetime.fromtimestamp(e['t'])
-        res = result_line(e.get('result'))
+        res = result_line(event_text(e))
         line = f'- {it["id"]} [{short}] done {d:%H:%M} — {_one(it["title"], TITLE_MAX)}' + (f' → {res}' if res else '')
         out.append((d.strftime('%Y-%m-%d'), it['id'], line))
     return out
@@ -443,18 +443,19 @@ def _knowledge_trim(family):
     total, big = u
     if not big:
         return None
-    kd = os.path.join(family, kn.KNOWLEDGE_DIR).replace('\\', '/')
+    kd = kn.knowledge_dir(family).replace('\\', '/')
+    kh = os.path.dirname(kd)        # R9083-2: knowledge git runs where knowledge/ is
     over = [f'{len(big)} file(s) over {kn.FILE_BUDGET // 1024}KB: '
             + ', '.join(f'{n} ({b // 1024}KB)' for n, b in big[:10])]
     title = 'knowledge/ over budget: ' + '; '.join(over)
     body = ('; '.join(over) + ' (reconcile checks it every tick; R1125 Q4, R1351). '
             f'Read the entries in `{kd}`. Delete each entry whose `keep-while` no longer holds, or that another entry '
             'supersedes (its history stays in git log; no archive file): '
-            f'`git -C "{family}" rm -q knowledge/<file>`. Merge entries on the same point into one file. Shorten a '
+            f'`git -C "{kh}" rm -q knowledge/<file>`. Merge entries on the same point into one file. Shorten a '
             'file over the per-file budget by rewriting it to what holds now (drop replaced states and per-task '
             'history, R474), or split it into entries that stand on their own (each with its own '
             '`title:` and `evidence:`). Run the plan lint, then commit with the paths: '
-            f'`git -C "{family}" commit -m "R<id>: trim knowledge" -- knowledge/<files>`. Do not touch task_plan.md. '
+            f'`ab plan knowledge commit "{family.replace(chr(92), "/")}" -m "R<id>: trim knowledge" knowledge/<files>`. Do not touch task_plan.md. '
             'Done when every file is within budget, or when nothing more can go: say which entries you kept and '
             'why.')
     return title, body

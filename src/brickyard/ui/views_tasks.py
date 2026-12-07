@@ -2,9 +2,9 @@
 wait / merge / restart status of a card, queue lines, and the question helpers the cards share."""
 import time
 
-from ..board import (LIVE, WaitFacts, answer_taken, awaiting_merge, count_since, followups, links, merges_after,
+from ..board import (LIVE, WaitFacts, answer_taken, awaiting_merge, count_since, followups, links, merge_holds, merges_after,
                      unmet_deps, wait_deadline_at as _deadline_at, wait_gate)
-from ..board_text import conclusions
+from ..board_text import conclusions, event_fields, event_text, event_view, legacy_fields, result_view
 
 
 def _conclusion(it):
@@ -52,7 +52,8 @@ def quote_rounds(snap, it, hops=QUOTE_ROUNDS):
         w = prev.get('waiting') if prev['state'] == 'claimed' else None
         res = (w or {}).get('note') if prev['state'] == 'claimed' else prev.get('result')
         out.append({'id': prev['id'], 'title': prev['title'], 'state': prev['state'], 'waiting': bool(w),
-                    't': prev['t'], 'asked': _clip(own_text(prev), 6000), 'result': _clip(res, 6000) if res else None})
+                    't': prev['t'], 'asked': _clip(own_text(prev), 6000), 'result': _clip(res, 6000) if res else None,
+                    'rounds': result_view(prev)})   # R9109-4
         cur = prev
     return out[::-1]
 
@@ -177,6 +178,7 @@ def tasks(snap, page=None, offset=0, limit=DONE_PAGE):
              'merge': awaiting_merge(it),      # R8198: 'pending' / 'failed' (delivered, awaiting merge) or None
              'unread': it['state'] in ('done', 'cancelled') and USER not in (it.get('readers') or []),
              'rewind': rewinds.get(it['id']),
+             'assignee': it.get('assignee'),   # R9168: a member's card: waits for their runner, not this daemon
              'progress': _progress(followups(items, it, cands=mine))}
         c['stage'] = task_stage(c)
         c['bucket'] = task_bucket(c)
@@ -279,7 +281,7 @@ def _task_card(snap, it, chosen_from, mine, questions, light, qlines, status_by)
         if x['kind'] != 'request' or x.get('from') != USER:
             notes.append({'id': x['id'], 'kind': x['kind'], 'from': x.get('from'), 'to': x['to'],
                           'title': x['title'], 'body': _clip(x.get('body'), 600), 't': x['t'],
-                          'state': x['state'], 'result': x.get('result')})
+                          'state': x['state'], 'result': x.get('result'), 'rounds': result_view(x)})
     children = [{'id': c, 'to': items[c]['to'], 'state': items[c]['state'], 'title': items[c]['title'],
                  'status': _sub_status(items[c]),  # R2537: done / working / needs_you / waiting / queued
                  # R2282: a question to the user; its result is the user's own answer, not an instance's
@@ -288,7 +290,8 @@ def _task_card(snap, it, chosen_from, mine, questions, light, qlines, status_by)
                  'cancelled_by': _canceller(items[c]) if items[c]['state'] == 'cancelled' else None,
                  'waiting': (items[c].get('waiting') or {}).get('pending'), 'eta': eta_card(snap, items[c]),
                  'recheck': c == recheck_card(it),   # R4121: shown as "recheck conclusion", result open
-                 'result': _clip(items[c].get('result'), 3000),
+                 'assignee': items[c].get('assignee'),   # R9168
+                 'result': _clip(items[c].get('result'), 3000), 'rounds': result_view(items[c]),   # R9109-4
                  'conclusion': _conclusion(items[c])} for c in it.get('children') or [] if c in items]
     thread = task_thread(snap, it, notes, questions, children=[c['id'] for c in children],
                          hosted=[x['id'] for x in mine if not snap.is_question(x)])
@@ -311,6 +314,7 @@ def _task_card(snap, it, chosen_from, mine, questions, light, qlines, status_by)
         'model': it.get('model'), 'effort': it.get('effort'), 'trigger': it.get('trigger'),   # R2717: what in the page sent it
         'wait': it.get('wait'), 't': it['t'], 'updated_seq': it['updated'],
         'route': _route_info(snap, it, chosen_from), 'claim': claim, 'result': it.get('result'),
+        'rounds': result_view(it),       # R9109-4: what the page draws of the result
         'timeline': timeline, 'notes': notes, 'questions': questions, 'thread': thread,
         'superseded': chosen_from, 'commits': gittrack_lines(it),
         'merge_info': _merge_info(it),   # R8198: the branch, the repair item, the --after-merge step and card
@@ -345,7 +349,8 @@ def _foreign_results(snap, item_id, kids):
         if e['op'] == 'note' and e.get('child') and e['child'] not in kids:
             fam, _, cid = str(e['child']).rpartition(':')
             out.append({'t': e['t'], 'who': 'agent', 'kind': 'xresult', 'seq': e['seq'], 'by': e.get('by'),
-                        'family': fam or None, 'id': cid, 'text': _clip(e.get('text'), 6000)})
+                        'family': fam or None, 'id': cid, 'text': _clip(e.get('text'), 6000),
+                        'rounds': [legacy_fields(e.get('text'))]})   # R9109-4: another board's result text
     return out
 
 
@@ -383,7 +388,7 @@ def task_thread(snap, it, notes, questions, children=(), hosted=()):
         if op in ('wait', 'done') and e.get('rewrite'):
             given = 0
         if op == 'wait':
-            wait_note = (e.get('note') or '').strip()
+            wait_note = (event_text(e, 'note') or '').strip()
         elif op == 'release' and e.get('drop_wait') and wait_note:
             given, wait_note = given + 1, ''
         elif op in ('reopen', 'reask'):
@@ -399,13 +404,15 @@ def task_thread(snap, it, notes, questions, children=(), hosted=()):
         elif op == 'wait':
             # R8918: seq = the message's fixed id on the console page (msgKey), as for a note
             raw.append({'t': e['t'], 'who': 'agent', 'kind': 'wait', 'seq': e['seq'], 'by': e.get('by'), 'instance': who_inst,
-                        'on': list(e.get('on') or []), 'commit': e.get('commit'), 'text': _clip(e.get('note'), 4000),
-                        'conclusion': e.get('conclusion')})
+                        'on': list(e.get('on') or []), 'commit': e.get('commit'), 'text': _clip(event_text(e, 'note'), 4000),
+                        'conclusion': event_fields(e, 'note')['conclusion'] or None,     # R9109-3
+                        'rounds': event_view(e, 'note', it)})   # R9109-4
         elif op == 'done' and not e.get('settled'):
             # R6617: the event holds only what this round added; `given` = how many earlier results above it
             # continues (the console shows one folded line for them instead of the text again)
             raw.append({'t': e['t'], 'who': 'agent', 'kind': 'done', 'seq': e['seq'], 'by': e.get('by'), 'instance': who_inst,
-                        'text': _clip(e.get('result'), 6000), 'given': given, 'conclusion': e.get('conclusion')})
+                        'text': _clip(event_text(e), 6000), 'given': given, 'conclusion': event_fields(e)['conclusion'] or None,
+                        'rounds': event_view(e, 'result', it)})   # R9109-4
         else:
             label = {'claim': f'claimed by {e.get("by") or ""}'.strip() + (f' ({who_inst})' if who_inst else ''),
                      'release': 'released (back in the queue)', 'renew': 'lease renewed', 'reopen': "reopened with the user's answer",
@@ -428,7 +435,7 @@ def task_thread(snap, it, notes, questions, children=(), hosted=()):
             continue
         raw.append({'t': n['t'], 'who': 'agent', 'kind': 'item', 'id': n['id'], 'item_kind': n['kind'],
                     'by': n['from'], 'to': n['to'], 'title': n['title'], 'text': n['body'], 'state': n['state'],
-                    'result': _clip(n.get('result'), 1500)})
+                    'result': _clip(n.get('result'), 1500), 'rounds': n.get('rounds')})
     qids = {q['id'] for q in questions}
     rc = recheck_card(it)
     for c in children:
@@ -649,6 +656,7 @@ def _waiting(snap, it):
     if not w or it['state'] != 'claimed':
         return None
     pending = []
+    held_by = {h['id']: h for h in merge_holds(snap.items, it, snap.now)}
     for p in w.get('pending') or []:
         on = p.split(' ', 1)[0]
         kind, _, ref = on.partition(':')
@@ -670,8 +678,12 @@ def _waiting(snap, it):
                 why = '；'.join(x for x in (restart_why(snap, None), why) if x)
         elif kind == 'child' and ref:     # R1963: a child stuck on a commit that is not on master
             why = lost_child_why(snap, ref)
+        held = held_by.get(ref) if kind in ('child', 'after') else None
+        if held:                           # R9806: held 2h+ by a card whose branch has not merged: red
+            why = '; '.join(x for x in (_hold_line(snap, held), why) if x)
         prog = gate_progress(snap, it, on) if kind in ('merges', 'count') else None   # R2889: 'merges 1/6'
-        pending.append({'on': on, 'text': text, 'why': why, 'progress': prog['text'] if prog else None})
+        pending.append({'on': on, 'text': text, 'why': why, 'progress': prog['text'] if prog else None,
+                        'held': bool(held)})
     # R2323: a pending count: gate means the code is delivered and only acceptance data is being collected
     verifying = any(p['on'].startswith('count:') for p in pending)
     # R2353: when a merges:/count: wait goes back to open by itself, or that it never will ('no deadline')
@@ -681,6 +693,21 @@ def _waiting(snap, it):
             'deadline_at': at, 'no_deadline': gated and at is None,
             'commit': w.get('commit'), 'result': w.get('note'),
             'by': it.get('by'), 'missing': _wait_set(snap, 'missing', it), 'merge': merge_status(snap, it)}
+
+
+def _hold_line(snap, h):
+    """R9806: one line on an awaiting-merge card holding another (merge_holds entry)."""
+    o = snap.items.get(h['id']) or {}
+    br = (o.get('merge') or {}).get('branch') or '?'
+    st = 'its merge failed' if h['state'] == 'failed' else 'its branch is not merged'
+    return (f'held {_mins(snap.now - h["since"])} by {h["id"]}: {st} ({br}); the daemon settles a stale record '
+            f'by itself, else `ab merge drop {h["id"]} --reason …`')
+
+
+def merge_hold_text(snap, it):
+    """R9806: the red line of a card held 2h+ by awaiting-merge cards (merge_holds), or None."""
+    hs = merge_holds(snap.items, it, snap.now)
+    return '; '.join(_hold_line(snap, h) for h in hs) or None
 
 
 def lost_child_why(snap, cid, depth=0):
@@ -877,7 +904,8 @@ def question_replies(snap, q):
             continue
         out.append({'id': it['id'], 'to': it['to'], 'state': it['state'], 'title': it['title'],
                     'by': it.get('by'), 'waiting': (it.get('waiting') or {}).get('pending'),
-                    'result': _clip(it.get('result') or (it.get('waiting') or {}).get('note'), 3000)})
+                    'result': _clip(it.get('result') or (it.get('waiting') or {}).get('note'), 3000),
+                    'rounds': result_view(it)})   # R9109-4
     return out
 
 
@@ -948,7 +976,16 @@ def queue_lines(snap):
                              'stuck': stuck.get(it['id'])}
         for it in w['waiting']:
             deps = unmet_deps(it, snap.items)
-            out[it['id']] = {'since': it['t'], 'ahead': None, 'why': [f'after {", ".join(deps)}'], 'stuck': None}
+            out[it['id']] = {'since': it['t'], 'ahead': None, 'why': [f'after {", ".join(deps)}'],
+                             'stuck': merge_hold_text(snap, it)}   # R9806: red when an unmerged card holds it 2h+
+        for it in w.get('members') or []:   # R9168: never this daemon's; only the member's runner takes it
+            if it['state'] != 'open':
+                continue
+            deps = unmet_deps(it, snap.items)
+            out[it['id']] = {'since': it.get('queued_t') or it['t'], 'ahead': None, 'member': it['assignee'],
+                             'why': [f'waiting for {it["assignee"]}\'s runner'] + ([f'after {", ".join(deps)}']
+                                                                                   if deps else []),
+                             'stuck': None}
     return out
 
 
@@ -1002,8 +1039,8 @@ def wait_facts(snap):
     def merges(t, inst=None):    # R2577: from the waiting instance's own merge on
         return merges_after(snap.actions(), t, inst, reg.instances if reg is not None else None)
 
-    def count(source, pattern, t):     # raises on a bad pattern: wait_gate shows it as unreadable
-        return count_since(source, snap.actions() if source == 'actions' else snap.events, pattern, t)
+    def count(source, pattern, t, card=None):     # raises on a bad pattern: wait_gate shows it as unreadable
+        return count_since(source, snap.actions() if source == 'actions' else snap.events, pattern, t, card)
     f = WaitFacts(merges, count, lambda it: merge_status(snap, it),
                   (getattr(snap, 'dpol', None) or {}).get('wait_deadline_default'))
     try:
@@ -1045,6 +1082,7 @@ def _card_row(o, with_result=False):
         res = (w or {}).get('note') if w else o.get('result')
         row['result'] = _clip(res, CARD_TEXT_MAX) if res else None
         row['conclusion'] = _conclusion(o)      # R6927
+        row['rounds'] = result_view(o)          # R9109-4: what the drawer draws of it
     return row
 
 

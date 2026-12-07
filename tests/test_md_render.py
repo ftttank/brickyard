@@ -14,7 +14,7 @@ RUNNER = r"""
 const fs = require('fs');
 const src = fs.readFileSync(process.argv[1], 'utf8');
 const a = src.indexOf('function esc('), b = src.indexOf('function age(');
-eval(src.slice(a, b) + ';global.md=md;global.resMd=resMd;global.resShort=resShort;global.byMember=byMember;');
+eval(src.slice(a, b) + ';global.md=md;global.resMd=resMd;global.resFields=resFields;global.resAny=resAny;global.byMember=byMember;');
 const inputs = JSON.parse(fs.readFileSync(0, 'utf8'));
 const fn = global[process.argv[2] || 'md'];
 process.stdout.write(JSON.stringify(inputs.map(s => Array.isArray(s) ? fn(...s) : fn(s))));
@@ -58,104 +58,58 @@ class MdRenderTests(unittest.TestCase):
         self.assertIn('<b>bold</b>', h)
         self.assertIn('<code>c</code>', h)
 
-    def test_result_hides_knowledge_line(self):
-        """R1739: the knowledge receipt (R1025) stays in the stored result but is not shown."""
-        a, b, c = render('did it\n\nknowledge: none', '答完了\n> 引用\n> knowledge: Some entry\n知识：none\n尾',
-                         '这是知识: 保留', fn='resMd')
-        self.assertEqual(a, 'did it')
-        self.assertNotIn('knowledge', b)
-        self.assertNotIn('知识', b)
-        self.assertIn('引用', b)
-        self.assertTrue(b.endswith('尾'))
-        self.assertIn('这是知识: 保留', c)         # mid-line mention is not the receipt line
-        (m,) = render('x\nknowledge: none')
-        self.assertIn('knowledge: none', m)      # plain md() is unchanged
-
-    def test_result_folds_the_details_blocks(self):
-        """R6802: the record fields (`[details]` … `[/details]`, one block per round) are folded under the answer."""
-        a, b = render('第一轮\n\n[details]\nsources: cli.py:404\nknowledge: none\n[/details]\n\n第二轮\n\n'
-                      '[details]\nchanges: d38a636\n[/details]', 'plain [details] in a line', fn='resMd')
-        answer, _, rest = a.partition('<details class="resrec">')
-        self.assertIn('第一轮', answer)
-        self.assertIn('第二轮', answer)
-        self.assertNotIn('sources', answer)
-        self.assertNotIn('d38a636', answer)
-        self.assertIn('<summary>details</summary>', rest)
-        for word in ('sources: cli.py:404', 'knowledge: none', 'changes: d38a636'):
-            self.assertIn(word, rest)
-        self.assertEqual(b, 'plain [details] in a line')
-
-    def test_conclusion_result_puts_details_beside_more(self):
-        """R7056/R7061 A: with a conclusion, `more` holds only the answer text and the records' `details` is a
-        sibling after it, not folded inside `more`."""
-        a, b = render(['一句结论\n\n正文\n\n[details]\nsources: x.py\n[/details]', None, '一句结论'],
-                      ['一句结论\n\n[details]\nchanges: abc\n[/details]', None, '一句结论'], fn='resShort')
-        more, _, rec = a.partition('</details>')
-        self.assertTrue(a.startswith('一句结论'))
-        self.assertIn('<summary>more</summary>', more)
-        self.assertIn('正文', more)
-        self.assertNotIn('resrec', more)
-        self.assertNotIn('sources', more)
-        self.assertTrue(rec.startswith('<details class="resrec"><summary>details</summary>'))
-        self.assertIn('sources: x.py', rec)
-        self.assertNotIn('more', b)                      # no answer text: no empty `more`, the details only
-        self.assertIn('changes: abc', b)
-
-    def test_basis_gets_its_own_fold(self):
-        """R7964: the `basis:` field leaves the records' `details` and gets its own `basis` fold right under the
-        conclusion; a multi-line basis stays whole, each round's basis is its own paragraph."""
-        a, b = render(['结论\n\n正文\n\n[details]\nbasis: 推翻 R1\n第二行\nsources: x.py\n[/details]', None, '结论'],
-                      ['结论\n\n[details]\nbasis: 第一轮\n[/details]\n\n[details]\nbasis: 第二轮\n'
-                       'changes: abc\n[/details]', None, '结论'], fn='resShort')
-        head, _, rest = a.partition('</details>')
-        self.assertTrue(head.startswith('结论<details class="resbasis"><summary>basis</summary>'))
-        self.assertIn('推翻 <a class="cardref" href="#R1" data-card="R1">R1</a>', head)    # ids stay linked
-        self.assertIn('第二行', head)
-        self.assertNotIn('x.py', head)
-        self.assertNotIn('basis:', a)
-        rec = rest.partition('<details class="resrec">')[2]
-        self.assertIn('sources: x.py', rec)
-        self.assertNotIn('推翻', rec)
-        self.assertIn('第一轮', b.partition('</details>')[0])
-        self.assertIn('第二轮', b.partition('</details>')[0])
-        self.assertNotIn('第', b.partition('<details class="resrec">')[2])
-        (c,) = render('答\n\n[details]\nbasis: none (x)\n[/details]', fn='resMd')
-        self.assertNotIn('resrec', c)                        # only a basis: no empty details fold
-        self.assertIn('<summary>basis</summary>', c)
-
-    def test_checklist_gets_its_own_open_block(self):
-        """R8588 (R8573 item 4): a Plan card's `checklist:` field (R8584) leaves the details and is shown (folded, R8707) as a
-        table, each item with the card it comes from; only the latest round's list; `dropped:` under it."""
-        res = ('结论\n\n正文\n\n[details]\nbasis: 承 R1\nchecklist: R5-1 | 旧项 | a | b | c\ndropped: none\n'
-               'sources: x.py\n[/details]\n\n[details]\nbasis: 第二轮\nchecklist: R8524-3 | 加 join 按钮 | 左上角 | '
-               '要能申请 | 点了能弹出 | after R8600-1\nR8600-1 | 新项 | b.py | 因为 | 测试过\n'
-               'dropped: R8524-2 已做完\nchanges: abc\n[/details]')
-        a, b = render([res, 'R8600', '结论'], [res, 'R8600'], fn='resShort')
-        self.assertNotIn('details open class="reschecklist"', a)  # R8707: folded by default
-        head, _, rest = a.partition('<details class="reschecklist">')
-        self.assertIn('resbasis', head)                         # under the conclusion and basis
-        block, _, tail = rest.partition('</details>')
-        self.assertIn('<summary>checklist (2)</summary>', block)
+    def test_result_draws_its_fields_in_order(self):
+        """R9109-4: a result comes as rounds of fields; the page draws conclusion, explain, basis (fact + from
+        table), checklist, changes (with the checklist item the card was posted for above them), recheck,
+        knowledge, in that order, each block below the explain folded."""
+        item = {'id': 'R9-4', 'what': '按栏显示', 'where': 'app.js', 'why': '一份拆法', 'done': '测试过', 'after': ['R9-1']}
+        rnd = {'conclusion': '结论', 'explain': '阐述 R5', 'basis': [{'fact': '事实 R1', 'from': 'a.py:3'}],
+               'checklist': [{'id': 'R8524-3', 'what': '加按钮', 'where': '左上角', 'why': '要能申请', 'done': '能弹出',
+                              'after': ['R8600-1']}],
+               'dropped': [{'id': 'R8524-2', 'why': '已做完'}], 'changes': 'abc123', 'recheck': '下周看',
+               'knowledge': 'some-entry', 'item': item}
+        short, full = render([[rnd], 'R9', 'k', True], [[rnd], 'R9', 'k'], fn='resFields')
+        order = ['结论', 'summary>more<', '阐述', 'summary>basis<', '事实', 'a.py:3', 'summary>checklist (1)<', '加按钮',
+                 'dropped: ', 'summary>changes<', 'for checklist item', '按栏显示', 'abc123', 'summary>recheck<', '下周看',
+                 'summary>knowledge<', 'some-entry']
+        at = [short.find(w) for w in order]
+        self.assertTrue(all(i >= 0 for i in at) and at == sorted(at), list(zip(order, at)))
+        self.assertIn('<th>fact</th><th>from</th>', short)
         link = '<a class="cardref" href="#{0}" data-card="{0}">{0}</a>'.format
-        self.assertIn('<th>item</th><th>from</th><th>what</th>', block)
-        self.assertIn('<td>' + link('R8524') + '</td><td>加 join 按钮</td><td>左上角</td>', block)
-        self.assertIn('<td>' + link('R8600') + '</td><td>新项</td>', block)
-        self.assertIn('dropped: ' + link('R8524') + '-2 已做完', block)
-        self.assertNotIn('旧项', a)                               # an earlier round's list is not shown again
-        self.assertNotIn('checklist:', a)
-        self.assertIn('sources: x.py', tail)                     # the other records stay in details
-        self.assertIn('changes: abc', tail)
-        self.assertNotIn('加 join', tail)
-        self.assertIn('class="reschecklist"', b)                 # no conclusion: resMd shows it too
-        (c,) = render(['结论\n\n[details]\nchecklist: none (没有要做的)\n[/details]', None, '结论'], fn='resShort')
-        self.assertIn('<summary>checklist</summary>', c)
-        self.assertIn('none (没有要做的)', c)
-        self.assertNotIn('resrec', c)
-        (e,) = render(['结论\n\n[details]\nchecklist: R9-1 | a | b | c | d\n去掉了：R9-2 重复\n[/details]', None, '结论'],
-                      fn='resShort')
-        self.assertIn('dropped: ' + link('R9') + '-2 重复', e)       # the Chinese form of the dropped line (R8584)
-        (d,) = render(['结论\n\n[details]\nbasis: x\n[/details]', None, '结论'], fn='resShort')
-        self.assertNotIn('reschecklist', d)                      # no checklist field: no block
+        self.assertIn('<td><code>R8524-3</code></td><td>' + link('R8524') + '</td><td>加按钮</td><td>左上角</td>', short)
+        self.assertIn('<code>R8600-1</code>', short)
+        self.assertIn('data-k="k-basis"', short)                    # each block keeps its state by key (R8918)
+        self.assertNotIn(' open', short)                             # folded by default (R8707)
+        self.assertNotIn('summary>more<', full)                      # not short: the explain is shown
+        self.assertLess(full.find('结论'), full.find('阐述'))
+        self.assertLess(full.find('阐述'), full.find('summary>basis<'))
+
+    def test_result_old_round_and_plain_text(self):
+        """R9109-4: an old round (legacy_fields) has one basis fact without a `from`; a round with no checklist,
+        changes or knowledge draws no empty block; the page splits no text: a [details] block in plain text
+        stays text; a cancelled card (no rounds) shows its reason."""
+        old = {'conclusion': '', 'explain': '答', 'basis': [{'fact': '旧依据', 'from': ''}], 'checklist': [],
+               'dropped': [], 'changes': '', 'recheck': '', 'knowledge': ''}
+        (a,) = render([[old], 'R9'], fn='resFields')
+        self.assertTrue(a.startswith('答'))
+        self.assertIn('<td>旧依据</td><td></td>', a)
+        for b in ('checklist', 'changes', 'recheck', 'knowledge', 'more'):
+            self.assertNotIn('summary>' + b, a)
+        (p,) = render(['x\n[details]\nbasis: y\n[/details]', 'R9'], fn='resMd')
+        self.assertIn('basis: y', p)
+        self.assertNotIn('<details', p)
+        c, e = render([{'result': '用户取消', 'rounds': []}, 'R9'], [{'rounds': [], 'result': None}, 'R9'], fn='resAny')
+        self.assertEqual((c, e), ('用户取消', ''))
+
+    def test_result_earlier_rounds_fold(self):
+        """R6617: the rounds a card gave before it came back fold under one line below the latest one."""
+        r = lambda c: {'conclusion': c, 'explain': '', 'basis': [], 'checklist': [], 'dropped': [], 'changes': '',
+                       'recheck': '', 'knowledge': ''}
+        (h,) = render([[r('一'), r('二'), r('三')], 'R9', 'k', True], fn='resFields')
+        latest, _, early = h.partition('<details class="researlier" data-k="k-earlier">')
+        self.assertEqual(latest, '三')
+        self.assertIn('earlier rounds (2)', early)
+        self.assertLess(early.find('一'), early.find('二'))
 
     def test_result_shows_titles_of_named_cards(self):
         """R6841: in a result, a named card's title stands beside its linked id: once per id, not for the result's
@@ -202,22 +156,22 @@ class MdRenderTests(unittest.TestCase):
     def test_open_fold_stays_with_its_message(self):
         """R8918 (R8902/R8914): the block the user opened is drawn open by its key (card + message + block), wherever
         the message moves: a message inserted above it, that one dropped again, a new round that folds its round."""
-        basis = lambda c: c + '\n\n[details]\nbasis: why ' + c + '\n[/details]'
+        basis = lambda c: [{'conclusion': c, 'basis': [{'fact': 'why ' + c, 'from': ''}]}]     # R9109-4: rounds
         a = {'t': 5, 'who': 'agent', 'kind': 'done', 'seq': 5, 'by': 'w', 'instance': 'w', 'round': 1,
-             'text': basis('A'), 'conclusion': 'A'}
+             'text': 'A', 'rounds': basis('A'), 'conclusion': 'A'}
         note = {'t': 3, 'who': 'agent', 'kind': 'note', 'seq': 3, 'by': 'w', 'instance': 'w', 'round': 1, 'text': 'hi'}
         ntc = {'t': 4, 'who': 'agent', 'kind': 'item', 'id': 'N2', 'item_kind': 'notice', 'by': 'daemon', 'to': 'user',
-               'title': 'merged', 'text': basis('N'), 'state': 'open', 'round': 1}
+               'title': 'merged', 'text': 'merged', 'result': 'N', 'rounds': basis('N'), 'state': 'open', 'round': 1}
         user = {'t': 8, 'who': 'user', 'kind': 'note', 'seq': 8, 'by': 'user', 'text': 'more', 'round': 2}
         b = {'t': 9, 'who': 'agent', 'kind': 'done', 'seq': 9, 'by': 'w', 'instance': 'w', 'round': 2,
-             'text': basis('B'), 'conclusion': 'B'}
+             'text': 'B', 'rounds': basis('B'), 'conclusion': 'B'}
         out = thread({'fold': [['m-R1-e5-basis', True]], 'threads': [
             [a], [note, ntc, a], [note, a], [note, a, user, b]]})
         opened = lambda h: re.findall(r'<details[^>]*data-k="([^"]+)"[^>]*\bopen\b', h)
         for h in out:
             self.assertEqual(opened(h), ['m-R1-e5-basis'], h)
             self.assertIn('id="m-R1-e5"', h)                       # a fixed id, so a patch pairs it with itself
-        self.assertIn('data-k="m-R1-N2-t-basis"', out[1])        # the notice's own blocks have their own keys
+        self.assertIn('data-k="m-R1-N2-r-basis"', out[1])        # the notice's own blocks have their own keys
         self.assertIn('data-k="rnd-R1-1"', out[3])               # round 1 folded, A's block inside it still open
         self.assertIn('data-k="m-R1-e9-basis"', out[3])
         ids = re.findall(r' id="([^"]+)"', out[3])

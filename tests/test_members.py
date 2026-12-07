@@ -184,7 +184,25 @@ class CooperateTest(ServerBase):
     def coop(self, op, **kw):
         code, res, _ = self.c.post('/api/cooperate', dict(kw, op=op))
         self.assertEqual(code, 200, res)
+        if op in ('enable', 'disable'):       # R9104-1: only a request; the daemon turns it (finish_switch)
+            self.assertEqual((res['switching'], res['enabled']), (op, op == 'disable'), res)
+            members.finish_switch(self.fdir, op, True, 'done')
+            res = self.c.get('/api/cooperate')[1]
+            self.assertEqual((res['switching'], res['last_switch']['ok']), (None, True), res)
         return res
+
+    def test_switch_is_a_request_until_the_daemon_turns_it(self):
+        """R9104-1: enable/disable only record the wish; a refusal keeps the switch where it was, with the reason;
+        asking for the state it is in drops the pending request."""
+        c, st, _ =self.c.post('/api/cooperate', {'op': 'enable'})
+        self.assertEqual((st['enabled'], st['code'], st['switching']), (False, None, 'enable'))
+        self.assertEqual(self.c.get('/api/state')[1]['cooperate']['switching'], 'enable')
+        members.finish_switch(self.fdir, 'enable', False, 'no origin')
+        st = self.c.get('/api/cooperate')[1]
+        self.assertEqual((st['enabled'], st['switching'], st['last_switch']['message']), (False, None, 'no origin'))
+        self.c.post('/api/cooperate', {'op': 'enable'})
+        self.c.post('/api/cooperate', {'op': 'disable'})                  # back to off: the request is dropped
+        self.assertIsNone(members.switch_pending(self.fdir))
 
     def apply(self, code, name, cred=None, headers=FWD):
         body = {'code': code, 'name': name}
@@ -211,7 +229,7 @@ class CooperateTest(ServerBase):
         st = self.c.get('/api/cooperate')[1]
         self.assertEqual([r['name'] for r in st['pending']], ['alice'])
         # R8635-2: the owner's /api/state carries the count for the ⚙ red dot
-        self.assertEqual(self.c.get('/api/state')[1]['cooperate'], {'enabled': True, 'pending': 1})
+        self.assertEqual(self.c.get('/api/state')[1]['cooperate'], {'enabled': True, 'pending': 1, 'switching': None})
         self.coop('approve', id=rid)
         self.assertEqual(self.c.get('/api/state')[1]['cooperate']['pending'], 0)
         c, res, _ = self.claim(self.CRED)
@@ -314,8 +332,9 @@ class JoinTwoConsolesTest(ServerBase):
         return c, res
 
     def code(self):
-        c, res, _ = self.c.post('/api/cooperate', {'op': 'enable'})
-        return res['code']
+        self.c.post('/api/cooperate', {'op': 'enable'})
+        members.finish_switch(self.fdir, 'enable', True, 'done')      # R9104-1: what the daemon does
+        return self.c.get('/api/cooperate')[1]['code']
 
     def test_apply_approve_open(self):
         code = self.code()

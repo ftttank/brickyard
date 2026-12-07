@@ -18,11 +18,79 @@ FILE_BUDGET = 6 * 1024      # R1125 Q4: one entry file; R2834: 4KB -> 6KB
 _TITLE_RE = re.compile(r'^title\s*:\s*(.+?)\s*$', re.M)
 
 
-def knowledge_dir(plan_dir):
-    """-> `<plan_dir>/knowledge` when it is a directory, else ''."""
+HOME_DIR = '.brickyard'     # R9083-2: <Code repo main checkout>/.brickyard holds knowledge/ and skills/
+_REPOS_MEMO = {}            # (plan dir, policy file, its mtime) -> the family's Code checkouts
+
+
+def _code_checkouts(plan_dir):
+    """-> the family's Code main checkouts (policy `worktrees.*.repo`, in order; not Reference `code_repos`)."""
+    from .daemon.policy import global_policy_path, read_policy_raw
+    g = global_policy_path()
+    try:
+        mt = os.path.getmtime(g) if g else None
+    except OSError:
+        mt = None
+    key = (os.path.normcase(os.path.abspath(plan_dir)), g, mt)
+    if key not in _REPOS_MEMO:
+        try:
+            wts = read_policy_raw(plan_dir).get('worktrees')
+        except Exception:   # an unreadable layer: no Code, the plan folder holds the knowledge
+            wts = None
+        out = []
+        for c in (wts.values() if isinstance(wts, dict) else ()):
+            r = c.get('repo') if isinstance(c, dict) else None
+            if isinstance(r, str) and os.path.isabs(r) and r not in out:
+                out.append(r)
+        if len(_REPOS_MEMO) > 64:
+            _REPOS_MEMO.clear()
+        _REPOS_MEMO[key] = out
+    return _REPOS_MEMO[key]
+
+
+def code_home(plan_dir):
+    """R9083-2 -> `<main checkout>/.brickyard` of the first of the family's Code repos that has that folder, else ''.
+    Knowledge is a file to push with the code (R8095, R8173): a family with a Code repo keeps knowledge/ and
+    skills/ there, so a member's clone has them. A Code repo without .brickyard/ (not moved yet; a repo pushed to a
+    public origin) keeps them in the plan folder: the folder is made by the one import commit, never here."""
     if not plan_dir:
         return ''
-    d = os.path.join(plan_dir, KNOWLEDGE_DIR)
+    for r in _code_checkouts(plan_dir):
+        h = os.path.join(r, HOME_DIR)
+        if os.path.isdir(h):
+            return os.path.normpath(h).replace('\\', '/')     # posix, as briefs write paths
+    return ''
+
+
+def home(plan_dir):
+    """R9083-2: the one place that says where a family's knowledge/ and skills/ are: code_home, else the plan
+    folder (a family without Code: it cannot cooperate, R9104-1). task_plan.md, _board and _runtime stay in the
+    plan folder either way. Git commands on knowledge run in this folder (`git -C <home> commit -- knowledge/<f>`).
+    R9045-4: on a member's machine (AB_REMOTE, brickyard.remote) it is the member's clone's .brickyard, whatever
+    plan_dir says: the owner's plan folder is not on that disk."""
+    if os.environ.get('AB_REMOTE'):
+        from .remote import remote_home
+        r = remote_home()
+        if r:
+            return r
+    return code_home(plan_dir) or plan_dir
+
+
+def commit_lock(kh):
+    """R9083-3: the lock a commit in the knowledge home `kh` takes: the Code repo's base lock (the merge train's)
+    when kh is `<main checkout>/.brickyard`, else none (a plan folder is its own git repo, no train touches it)."""
+    import contextlib
+    from .lock import base_lock
+    kh = os.path.normpath(kh or '')
+    if os.path.basename(kh) == HOME_DIR:
+        return base_lock(os.path.dirname(kh))
+    return contextlib.nullcontext()
+
+
+def knowledge_dir(plan_dir):
+    """-> `<home>/knowledge` when it is a directory, else ''."""
+    if not plan_dir:
+        return ''
+    d = os.path.join(home(plan_dir), KNOWLEDGE_DIR)
     return d if os.path.isdir(d) else ''
 
 
@@ -329,7 +397,8 @@ def write_pointer(plan_dir, lint_cmd=None):
     from . import actionrules
     know = bool(knowledge_dir(plan_dir))
     return actionrules.render('value-knowledge', {'knowledge': know, 'findings': not know},
-                              {'plan': plan_dir, 'knowledge-cmd': find_cmd(lint_cmd),
+                              {'plan': plan_dir, 'khome': home(plan_dir),
+                               'knowledge-cmd': find_cmd(lint_cmd),
                                'knowledge-brief': actionrules.RULES['knowledge']['brief']})[0]
 
 

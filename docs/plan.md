@@ -66,7 +66,7 @@ Paused means nobody starts instances: you, in an ordinary session, are the insta
 | see the work | `ab inbox` (`ab inbox --all` for everything) | what is open for `<workload>` |
 | add work | `ab post --to <workload> --title … --body …` | one item per thing to do; `--after <id>` for order |
 | take one | `ab claim <id>` | exit 3 = someone else has it |
-| finish | `ab done <id> --result "<pointer>"` | knowledge first: `knowledge/<slug>.md`, `ab plan lint <dir>`, `git add` + `git commit -- knowledge/<slug>.md` |
+| finish | `ab done <id> --fields-file <json>` | knowledge first: `knowledge/<slug>.md`, `ab plan lint <dir>`, `git add` + `git commit -- knowledge/<slug>.md` |
 | ask the user | `ab post --to user --kind request …`, then `ab wait <id> --on user` | the answer arrives in `ab inbox` |
 | keep files lean | `ab plan lint <dir>`, `ab plan archive <dir>` | what reconcile would run under a daemon |
 

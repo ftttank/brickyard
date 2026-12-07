@@ -466,9 +466,11 @@ def submit(fdir, text, to=None, now=None, images=None, model=None, trigger=None,
     if saved:
         ref = _image_ref(saved)
         body = (body + '\n\n' + ref) if body.strip() else ref
+    tr = clean_trigger(trigger)
     ev = _board(fdir).post('request', dest, USER, title, body, instance=UI_INSTANCE,
                            type=r['type'], wait=True, route={'how': r['how'], 'reason': r['reason']},
-                           model=model, effort=effort, trigger=clean_trigger(trigger), modify=flag, discuss=discuss)
+                           model=model, effort=effort, trigger=tr, modify=flag, discuss=discuss,
+                           assignee=(tr or {}).get('member'))   # R9163: a member's card runs on their runner
     return {'id': ev['id'], 'to': dest, 'modify': modify, 'model': model, 'effort': effort, 'route': {k: r[k] for k in ('how', 'reason', 'candidates', 'type')}}
 
 
@@ -486,7 +488,8 @@ def route_task(fdir, item_id, to, now=None):
     b.cancel(item_id, UI_INSTANCE, reason=f'routed to {to} in the console')   # CAS: fails if already routed
     ev = b.post('request', to, USER, it['title'], it.get('body') or '', refs=[item_id], instance=UI_INSTANCE,
                 type=it.get('type'), wait=True, model=it.get('model'), effort=it.get('effort'),
-                modify=it.get('modify'), discuss=bool(it.get('discuss')))
+                modify=it.get('modify'), discuss=bool(it.get('discuss')),
+                assignee=(it.get('trigger') or {}).get('member'))   # R9163: still the member's card
     return {'id': ev['id'], 'to': to, 'from_item': item_id}
 
 
@@ -580,9 +583,10 @@ def _follow_up(fdir, snap, it, title, body, type=None, model=None, trigger=None,
         r = router.route(body, snap.spec, snap.known, fallback=snap.family)
         to = r['workload'] or USER
     b = _board(fdir)
+    tr = clean_trigger(trigger)
     ev = b.post('request', to, USER, title, body, refs=[it['id']], instance=UI_INSTANCE,
-                type=type, wait=True, model=model, effort=effort, trigger=clean_trigger(trigger), modify=flag,
-                discuss=discuss)
+                type=type, wait=True, model=model, effort=effort, trigger=tr, modify=flag,
+                discuss=discuss, assignee=(tr or {}).get('member'))   # R9163
     return {'id': ev['id'], 'to': to, 'from_item': it['id'], 'modify': modify, 'effort': effort}
 
 

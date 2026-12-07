@@ -10,10 +10,11 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), 'src'))
 sys.path.insert(0, HERE)
 
 from brickyard.board import AUTO, Board, BoardError, Conflict, card_waits  # noqa: E402
-from test_board import Clock, ab  # noqa: E402
+from test_board import Clock, ab, fields  # noqa: E402
 
 # R2735: a recheck card is posted only when the result has a recheck line, so V carries one
 V = '怎么验证: 控制台 Tasks 里 R1 卡片显示 waiting\n复查: 看板日志里数 R1 显示 waiting 的次数 | 现在 0 | 预期 ≥1 | 何时 3 次合并'
+RV = V.split('复查: ', 1)[1]     # R9109-3: through `ab wait` the recheck is its own field (--recheck)
 
 
 class WaitingTests(unittest.TestCase):
@@ -204,21 +205,21 @@ class WaitingTests(unittest.TestCase):
         child = self.b.post('request', 'w', 'peer', 'part', parent=rid)['id']
         for i in (rid, agent, child):
             self.assertEqual(ab(self.dir, 'w', 'i1', 'claim', i)[0], 0)
-        self.assertEqual(ab(self.dir, 'w', 'i1', 'done', agent, '--result', 'ok')[0], 0)
-        code, out = ab(self.dir, 'w', 'i1', 'done', child, '--result', 'part done')
+        self.assertEqual(ab(self.dir, 'w', 'i1', 'done', agent, *fields(self.dir, explain='ok'))[0], 0)
+        code, out = ab(self.dir, 'w', 'i1', 'done', child, *fields(self.dir, explain='part done'))
         self.assertEqual(code, 0, out)
         code, out = ab(self.dir, 'w', 'i1', 'wait', rid, '--on', 'restart:console,restart:daemon',
-                       '--result', 'merged abc', '--commit', 'abc')
+                       *fields(self.dir, explain='merged abc'), '--commit', 'abc')
         self.assertEqual(code, 0, out)
         self.assertIn('restart:console, restart:daemon', out)
         code, out = ab(self.dir, 'w', 'i1', 'show', rid)
         self.assertIn('waiting: on restart:console, restart:daemon', out)
         self.assertIn('child result:', out)
         self.assertEqual(ab(self.dir, 'w', 'i1', 'note', rid, '--text', 'live since restart at 10:00')[0], 0)
-        self.assertEqual(ab(self.dir, 'w', 'i1', 'wait', rid, '--on', 'bogus', '--result', V)[0], 4)
+        self.assertEqual(ab(self.dir, 'w', 'i1', 'wait', rid, '--on', 'bogus', *fields(self.dir, explain=V))[0], 4)
         q = self.b.post('request', 'w', 'user', 'why?')['id']
         ab(self.dir, 'w', 'i1', 'claim', q)
-        self.assertEqual(ab(self.dir, 'w', 'i1', 'done', q, '--result', 'because', '--qa')[0], 0)
+        self.assertEqual(ab(self.dir, 'w', 'i1', 'done', q, *fields(self.dir, explain='because'), '--qa')[0], 0)
 
     def test_card_shows_where_it_is_stuck(self):
         from brickyard.ui import views
@@ -560,10 +561,11 @@ class WaitingTests(unittest.TestCase):
         w = it['recheck']
         self.assertEqual(w['count_pattern'], r'R\d+ 已复查')
         now, seen = self.clock.t, []
-        self.assertEqual(self.b.fire_rechecks(now, lambda t, i=None: 0, lambda s, p, t: seen.append((s, p, t)) or 1), [])
-        self.assertEqual(seen, [('board', r'R\d+ 已复查', w['t'])])
+        self.assertEqual(self.b.fire_rechecks(now, lambda t, i=None: 0,
+                                              lambda s, p, t, c=None: seen.append((s, p, t, c)) or 1), [])
+        self.assertEqual(seen, [('board', r'R\d+ 已复查', w['t'], rid)])     # R9295: told which card waits
         self.assertEqual(self.b.fire_rechecks(now, lambda t, i=None: 0), [])     # no counter given: count gates untouched
-        fired = self.b.fire_rechecks(now, lambda t, i=None: 0, lambda s, p, t: 2)
+        fired = self.b.fire_rechecks(now, lambda t, i=None: 0, lambda s, p, t, c=None: 2)
         self.assertEqual([(a, why) for a, _, why in fired], [(rid, 'met')])
         items = self.b.fold()
         self.assertEqual(items[rid]['state'], 'done')
@@ -585,6 +587,28 @@ class WaitingTests(unittest.TestCase):
                  {'t': 13, 'op': 'post', 'body': 'mentions count:board:1 in prose'}]
         self.assertEqual(count_since('board', board, r'(?m)^on=.*\bcount:', 10), 1)
         self.assertEqual(count_since('board', board, r'(?m)^op=wait$', 10), 2)
+
+    def test_count_since_skips_echoes_of_the_waiting_cards_own_result(self):
+        # R9295: R6642's count:board:3 was met by its own done, the 'R6642 done:' note to its parent and one real
+        # review card, because its result quoted the title text the regex looks for
+        from brickyard.board import count_since
+        res = ('2. 复查卡：没过期的候选单独列一节，标题后加“N unused entries to archive or keep”。同一条只列一次。\n'
+               '复查: 标题带“unused entries to archive or keep”的复查卡数量')
+        pat = r'unused entr(y|ies) to archive or keep'
+        board = [{'t': 11, 'op': 'wait', 'id': 'R1', 'result': res},
+                 {'t': 12, 'op': 'done', 'id': 'R1', 'result': res},
+                 {'t': 12, 'op': 'note', 'id': 'R0', 'text': 'R1 done: ' + res},
+                 {'t': 13, 'op': 'post', 'id': 'R5', 'from': 'daemon', 'title': '[merge] conflict',
+                  'body': '本方：\n> ' + res.replace('\n', '\n> ')},
+                 {'t': 14, 'op': 'post', 'id': 'R6', 'from': 'reconcile',
+                  'title': 'knowledge: 7 stale entries to review; 2 unused entries to archive or keep (part 1/5)'},
+                 {'t': 15, 'op': 'post', 'id': 'R7', 'parent': 'R1', 'title': '复查 R1', 'body': res},
+                 {'t': 16, 'op': 'wait', 'id': 'R7', 'result': '真正的只有 R6（标题写着“2 unused entries to archive or keep”）'},
+                 {'t': 17, 'op': 'post', 'id': 'R8', 'title': 'unused entries to archive or keep'}]
+        self.assertEqual(count_since('board', board, pat, 10), 8)              # no card given: every match counts
+        self.assertEqual(count_since('board', board, pat, 10, 'R1'), 2)        # R6 and the bare title R8
+        self.assertEqual(count_since('actions', [{'t': 11, 'id': 'R1', 'x': 'unused entries to archive or keep'}],
+                                     pat, 10, 'R1'), 1)                        # only the board has card echoes
 
     def test_daemon_gate_tick_counts_actions_and_logs_errors(self):
         from types import SimpleNamespace
@@ -618,10 +642,10 @@ class WaitingTests(unittest.TestCase):
         rid = self.b.post('request', 'w', 'user', 'fix')['id']
         rc, out = ab(self.dir, 'w', 'i1', 'claim', rid)
         self.assertEqual(rc, 0, out)
-        rc, out = ab(self.dir, 'w', 'i1', 'wait', rid, '--on', 'count:board:3', '--result', 'x')
+        rc, out = ab(self.dir, 'w', 'i1', 'wait', rid, '--on', 'count:board:3', *fields(self.dir, explain='x'))
         self.assertNotEqual(rc, 0, out)                                # no pattern: refused on the spot
         rc, out = ab(self.dir, 'w', 'i1', 'wait', rid, '--on', 'count:board:3', '--count-pattern', 'a:b,c',
-                     '--result', 'x\n' + V, '--deadline', '3d')
+                     *fields(self.dir, explain='x', recheck=RV), '--deadline', '3d')      # R9109-3: the field
         self.assertEqual(rc, 0, out)
         self.assertIn('closed: done', out)                             # R2388: says the card is closed
         w = self.b.fold()[rid]['recheck']
@@ -635,7 +659,7 @@ class WaitingTests(unittest.TestCase):
         rid = self.b.post('request', 'w', 'user', 'fix')['id']
         rc, out = ab(self.dir, 'w', 'i1', 'claim', rid)
         self.assertEqual(rc, 0, out)
-        rc, out = ab(self.dir, 'w', 'i1', 'wait', rid, '--on', 'merges:3', '--result', 'x\n' + V, '--deadline', '90m')
+        rc, out = ab(self.dir, 'w', 'i1', 'wait', rid, '--on', 'merges:3', *fields(self.dir, explain='x', recheck=RV), '--deadline', '90m')
         self.assertEqual(rc, 0, out)
         self.assertEqual(self.b.fold()[rid]['recheck']['deadline_s'], 5400)
 
@@ -677,9 +701,11 @@ class WaitingTests(unittest.TestCase):
         self.b.wait(rid2, 'i1', ['restart:console'], '旧结论', commit='abc1234', resume=True)
         self.b.resolve_restarts('console', self.clock.t + 2, loaded=lambda c: True)
         self.b.claim(rid2, 'w', 'i3')
-        rc, out = ab(self.dir, 'w', 'i3', 'done', rid2, '--rewrite', '--result', '新结论（整段重写）')
+        rc, out = ab(self.dir, 'w', 'i3', 'done', rid2, '--rewrite', *fields(self.dir, explain='新结论（整段重写）'))
         self.assertEqual(rc, 0, out)
-        self.assertEqual(self.b.fold()[rid2]['result'], '新结论（整段重写）')
+        res = self.b.fold()[rid2]['result']                      # R9789: the fields' text, the given one gone
+        self.assertTrue(res.startswith('结论\n\n新结论（整段重写）'), res)
+        self.assertNotIn('旧结论', res)
 
     def test_resume_restart_needs_commit(self):
         from brickyard.board import BoardError
@@ -721,7 +747,7 @@ class WaitingTests(unittest.TestCase):
             self.b.done(q, 'ui', 'A')
         n = len(self.b.events())
         rc, out = ab(self.dir, 'w', 'i1', 'wait', rid, '--on', ','.join(f'after:{q}' for q in qs),
-                     '--result', '两条候选等批准')
+                     *fields(self.dir, explain='两条候选等批准'))
         self.assertNotEqual(rc, 0, out)
         self.assertIn(f'ab show {qs[0]}', out)
         self.assertEqual(len(self.b.events()), n)               # nothing written: no wait, no release
@@ -746,7 +772,7 @@ class WaitingTests(unittest.TestCase):
         for flags in ((), ('--resume',), ('--settle',)):          # --settle is accepted and ignored
             rid = self.user_item()
             c = self.b.post('request', 'w', 'w', 'freeze tag', parent=rid)['id']
-            rc, out = ab(self.dir, 'w', 'i1', 'wait', rid, '--on', 'children', *flags, '--result', 'run Test A')
+            rc, out = ab(self.dir, 'w', 'i1', 'wait', rid, '--on', 'children', *flags, *fields(self.dir, explain='run Test A'))
             self.assertEqual(rc, 0, out)
             self.assertIn('R601', out)
             self.assertTrue(self.b.fold()[rid]['waiting']['resume'])
@@ -755,25 +781,25 @@ class WaitingTests(unittest.TestCase):
             it = self.b.fold()[rid]
             self.assertEqual(it['state'], 'open')                # back for a fresh instance, not done
             self.assertTrue(any('最终结论' in n['text'] for n in it['notes']))   # R6606: no copy of the wait result
-            self.assertEqual(it['given'][-1]['text'], 'run Test A')
+            self.assertIn('run Test A', it['given'][-1]['text'])     # R9789: the fields' text
         for on in ('child:{}', 'after:{}'):
             rid = self.user_item()
             c = self.b.post('request', 'w', 'w', 'part', parent=rid)['id']
-            rc, out = ab(self.dir, 'w', 'i1', 'wait', rid, '--on', on.format(c), '--result', 'x')
+            rc, out = ab(self.dir, 'w', 'i1', 'wait', rid, '--on', on.format(c), *fields(self.dir, explain='x'))
             self.assertEqual(rc, 0, out)
             self.assertTrue(self.b.fold()[rid]['waiting']['resume'])
 
     def test_dependency_wait_with_restart_needs_commit(self):
         rid = self.user_item()
         self.b.post('request', 'w', 'w', 'part', parent=rid)
-        rc, out = ab(self.dir, 'w', 'i1', 'wait', rid, '--on', 'children,restart:daemon', '--result', 'x')
+        rc, out = ab(self.dir, 'w', 'i1', 'wait', rid, '--on', 'children,restart:daemon', *fields(self.dir, explain='x'))
         self.assertEqual(rc, 4, out)
         self.assertIn('--commit', out)
         self.assertIsNone(self.b.fold()[rid]['waiting'])
 
     def test_other_waits_keep_their_default(self):
         rid = self.user_item()
-        rc, out = ab(self.dir, 'w', 'i1', 'wait', rid, '--on', 'user', '--result', 'x')
+        rc, out = ab(self.dir, 'w', 'i1', 'wait', rid, '--on', 'user', *fields(self.dir, explain='x'))
         self.assertEqual(rc, 0, out)                             # restart: / user keep their default
         self.assertFalse(self.b.fold()[rid]['waiting']['resume'])
 
@@ -796,7 +822,7 @@ class WaitingTests(unittest.TestCase):
             self.b.wait(rid, 'i1', ['merges:3'], 'x\n' + V)
         with self.assertRaises(BoardError):
             self.b.wait(rid, 'i1', ['restart:daemon', 'merges:3'], 'x\n' + V)
-        rc, out = ab(self.dir, 'w', 'i1', 'wait', rid, '--on', 'merges:3', '--result', 'x')
+        rc, out = ab(self.dir, 'w', 'i1', 'wait', rid, '--on', 'merges:3', *fields(self.dir, explain='x'))
         self.assertEqual(rc, 4, out)
         self.assertIn('--deadline', out)
         self.assertIsNone(self.b.fold()[rid]['waiting'])

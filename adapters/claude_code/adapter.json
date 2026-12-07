@@ -4,6 +4,7 @@
   "runtime": "runtime_claude.py:ClaudeCode",
   "options": {"mode": "resident", "ports": "47200-47299"},
   "credentials": "A logged-in `claude` CLI on PATH (Anthropic account). More accounts (R478): run `claude setup-token` while signed in to the other account and add the token it prints under Account in the console settings.",
+  "runner_agent": ["claude", "-p", "--output-format", "json", "--permission-mode", "acceptEdits", "--allowedTools", "Bash(git status:*)", "Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)", "Bash(git add:*)", "Bash(git commit:*)", "Bash(python -m pytest:*)"],
   "accounts": true,
   "models": ["claude-opus-5-5", "claude-opus-4-8", "claude-opus-4-6", "claude-fable-5-2"],
   "efforts": ["low", "medium", "high", "xhigh", "max"],

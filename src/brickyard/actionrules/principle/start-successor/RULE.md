@@ -14,7 +14,7 @@ You are the next instance of the long-lived workload `{workload}`; your predeces
 #. Claim back the work it released: `{handoff} reclaim --latest` (anything reported as lost was taken by another instance; leave it). It prints each card you get back as a fresh claim does: its fields, one line per linked card and its "Thread so far" (the earlier rounds of its Quote chain: the quoted one in full, the others' conclusion + basis); read that, not more.
 #. Check the board: `{ab-full} inbox` (one line per item). `ab show <id>` only a card whose line is not enough, never the children of a parent one by one: their conclusions are its `child result:` lines.
 #. {if plan}Plan `{plan}`: {end}{if knowledge}read the entries under knowledge/ that the hand-off's work touches; {end}{if findings}read findings.md where the work needs it; {end}{if plan}open task_plan.md only for a section the work needs, and do not read progress.md (the board's log: the hand-off and the cards carry the state).{end}
-#. Continue from the hand-off's next step (if the board shows it done already, take the next ready item). Record progress on the board as you go (`ab note <id>`, the `--result` of `ab done` / `ab wait`).
+#. Continue from the hand-off's next step (if the board shows it done already, take the next ready item). Record progress on the board as you go (`ab note <id>`, the result you hand in with `ab done` / `ab wait`).
 #. {if pending}The user also asked your predecessor, and it did not get to it: {pending}{end}{if rules}
 
 Coordination rules: {rules}{end}

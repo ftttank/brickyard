@@ -13,9 +13,10 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), 'src'))
 
 from brickyard import gittrack  # noqa: E402
-from brickyard.board import AUTO, Board, Conflict, awaiting_merge  # noqa: E402
+from brickyard.board import (AUTO, Board, Conflict, awaiting_merge, card_waits, deps_done,  # noqa: E402
+                             unmet_deps)
 from brickyard.ui.views_tasks import _sub_status, task_stage  # noqa: E402
-from test_board import Clock, ab  # noqa: E402
+from test_board import Clock, ab, fields  # noqa: E402
 from test_daemon import Base  # noqa: E402
 import test_mergequeue  # noqa: E402
 from test_mergequeue import commit, git  # noqa: E402
@@ -97,6 +98,47 @@ class BoardMergeTest(unittest.TestCase):
         self.b.settle()
         self.assertEqual(self.b.fold()[par]['state'], 'done')
 
+    def test_after_dependency_holds_until_merged(self):
+        # R9554 (R9520/R9541): a card posted --after a card done on a branch starts only once that branch is
+        # merged (R6307 had to merge the earlier branch in as its base); merge failed keeps holding it
+        rid = self.done_on_branch()
+        nxt = self.b.post('request', 'w', 'w', 'build on it', after=[rid])['id']
+        items = self.b.fold()
+        self.assertFalse(deps_done(items[nxt], items))
+        self.assertEqual(unmet_deps(items[nxt], items), [rid])
+        self.assertEqual(card_waits(items, items[nxt])[0]['pending'], [f'after:{rid} (awaiting merge)'])
+        self.b.mark_merge(rid, 'failed', fix='R99')
+        items = self.b.fold()
+        self.assertEqual(card_waits(items, items[nxt])[0]['text'], f'{rid} merge failed')
+        self.assertFalse(deps_done(items[nxt], items))
+        self.b.mark_merge(rid, 'merged')
+        items = self.b.fold()
+        self.assertTrue(deps_done(items[nxt], items))
+        self.assertEqual(card_waits(items, items[nxt]), [])
+
+    def test_after_dependency_released_by_drop(self):
+        rid = self.done_on_branch()
+        nxt = self.b.post('request', 'w', 'w', 'build on it', after=[rid])['id']
+        self.b.mark_merge(rid, 'failed', fix='R99')
+        self.b.drop_merge(rid, 'redone elsewhere', 'w', 'i2')
+        items = self.b.fold()
+        self.assertTrue(deps_done(items[nxt], items))
+
+    def test_after_wait_holds_until_merged(self):
+        # R9554: a paused card's after: gate also waits for the merge (it goes on from the base)
+        par = self.b.post('request', 'w', 'user', 'go on after it')['id']
+        self.b.claim(par, 'w', 'p1')
+        kid = self.b.post('request', 'w', 'w', 'change it')['id']
+        self.b.wait(par, 'p1', [f'after:{kid}'], 'waiting for the change')
+        self.b.claim(kid, 'w', 'i1')
+        self.b.done(kid, 'i1', 'changed', extra={'merge': dict(MERGE)})
+        self.b.settle()
+        it = self.b.fold()[par]
+        self.assertEqual((it['state'], it['waiting']['pending']), ('claimed', [f'after:{kid} (awaiting merge)']))
+        self.b.mark_merge(kid, 'merged')
+        self.b.settle()
+        self.assertNotIn('pending', self.b.fold()[par].get('waiting') or {})
+
     def test_done_without_branch_is_live(self):
         rid = self.b.post('request', 'w', 'user', 'answer')['id']
         self.b.claim(rid, 'w', 'i1')
@@ -147,7 +189,7 @@ class BoardMergeTest(unittest.TestCase):
         d = os.path.join(self.tmp.name, '_board')
         rid = self.b.post('request', 'w', 'user', 'x')['id']
         self.b.claim(rid, 'w', 'i1')
-        rc, out = ab(d, 'w', 'i1', 'done', rid, '--result', 'ok', '--after-merge', 'publish it')
+        rc, out = ab(d, 'w', 'i1', 'done', rid, *fields(d), '--after-merge', 'publish it')
         self.assertNotEqual(rc, 0, out)
         self.assertIn('--after-merge', out)
         self.assertEqual(self.b.fold()[rid]['state'], 'claimed')
@@ -214,6 +256,28 @@ class DaemonMergeLandingTest(Base):
         self.assertEqual(card['parent'], rid)
         self.assertEqual(self.kinds(self.acts(2)).count('merge_landed'), 0)     # once
 
+    def test_recorded_merge_commit_does_not_block_landing(self):
+        # R9551 (R9510 point 2, R6387): the card merged a sibling branch in as its base; the train's rebase drops
+        # that merge commit and no twin matches it, yet the card's work landed: it is merged, not failed
+        a, wt = self.started()
+        w = self.inst(a)['worktree']
+        side = os.path.join(self.tmp.name, 'side')
+        git('-C', self.repo, 'worktree', 'add', '-b', 'side', side, 'master')
+        commit(side, 'c.txt', 'c\n', msg='sibling work')
+        git('-C', wt, 'merge', '--no-ff', '-m', 'merge sibling', 'side')
+        mc = git('-C', wt, 'rev-parse', 'HEAD')
+        rid = self.board.post('request', 'scripts', 'user', 'change b', modify=True)['id']
+        self.board.claim(rid, 'scripts', a)
+        tip = commit(wt, 'b.txt', 'b\n', msg=f'{rid}: change b')
+        env = {'AB_WORKTREE': wt, 'AB_WORKTREE_REPO': w['repo'], 'AB_WORKTREE_BASE': w['base'],
+               'AB_WORKTREE_BRANCH': w['branch']}
+        rec = gittrack.merge_record({wt: [[mc, 'merge sibling'], [tip, 'change b']]}, env)
+        self.board.done(rid, a, 'changed b', extra={'merge': rec})
+        self.rt.finish(a)
+        self.acts(3)
+        it = self.board.fold()[rid]
+        self.assertEqual(it['merge']['state'], 'merged', self.kinds(self.acts(0)))
+
     def test_conflict_marks_failed_with_the_repair_item(self):
         a, wt = self.started()
         commit(self.repo, 'b.txt', 'master side\n')
@@ -239,6 +303,87 @@ class DaemonMergeLandingTest(Base):
         self.assertIsNone(awaiting_merge(it))
         self.assertEqual(it['merge']['state'], 'dropped')
         self.assertIn(fix, it['merge']['reason'])
+
+    # ---- R9806 (R9754-1): stale awaiting-merge records settle by themselves; given-up branches go
+    def side_card(self, msg_of=lambda rid: f'{rid}: change c', branch='stale'):
+        """A card done on branch `branch` (one commit on c.txt) that no instance holds or merges."""
+        side = os.path.join(self.tmp.name, branch)
+        git('-C', self.repo, 'worktree', 'add', '-q', '-b', branch, side, 'master')
+        rid = self.board.post('request', 'scripts', 'user', 'change c', modify=True)['id']
+        self.board.claim(rid, 'scripts', 'gone1')
+        sha = commit(side, 'c.txt', 'c\n', msg=msg_of(rid))
+        rec = {'repo': self.repo, 'base': 'master', 'branch': branch, 'path': side, 'shas': [sha]}
+        self.board.done(rid, 'gone1', 'changed c', extra={'merge': rec})
+        return rid, side, sha
+
+    def stale_tick(self, s):
+        return self.tick(advance=s)
+
+    def test_patch_on_base_under_another_subject_counts_merged_and_branch_goes(self):
+        rid, side, sha = self.side_card()
+        git('-C', self.repo, 'cherry-pick', sha)
+        git('-C', self.repo, 'commit', '-q', '--amend', '-m', 'someone else took it')     # no author/subject twin
+        self.tick()
+        self.assertEqual(awaiting_merge(self.board.fold()[rid]), 'pending')         # too young
+        acts = self.stale_tick(1300)
+        it = self.board.fold()[rid]
+        self.assertEqual(it['merge']['state'], 'merged', self.kinds(acts))
+        self.assertTrue(any('patch-id' in (n.get('text') or '') for n in it.get('notes') or []) or
+                        'patch-id' in str(it))
+        self.assertIn('stale_branch', self.kinds(acts))
+        self.assertEqual(git('-C', self.repo, 'branch', '--list', 'stale'), '')
+        self.assertFalse(os.path.isdir(side))
+
+    def test_redone_under_its_id_counts_only_after_two_hours_and_not_for_knowledge(self):
+        rid, side, sha = self.side_card()
+        os.makedirs(os.path.join(self.repo, '.brickyard', 'knowledge'), exist_ok=True)
+        commit(self.repo, '.brickyard/knowledge/x.md', 'k\n', msg=f'{rid}: knowledge')
+        acts = self.stale_tick(1300)
+        self.assertEqual(awaiting_merge(self.board.fold()[rid]), 'pending', self.kinds(acts))
+        self.stale_tick(7300)
+        self.assertEqual(awaiting_merge(self.board.fold()[rid]), 'pending')       # knowledge only: not the work
+        redo = commit(self.repo, 'd.txt', 'redone\n', msg=f'{rid}: redo it another way')
+        acts = self.stale_tick(700)
+        it = self.board.fold()[rid]
+        self.assertEqual(it['merge']['state'], 'merged', self.kinds(acts))
+        self.assertIn(redo[:7], str(it))
+        self.assertEqual(git('-C', self.repo, 'branch', '--list', 'stale'), '')  # its own commit was given up
+
+    def test_gone_branch_is_dropped_and_other_work_keeps_a_branch(self):
+        rid, side, sha = self.side_card()
+        git('-C', self.repo, 'worktree', 'remove', '--force', side)
+        git('-C', self.repo, 'branch', '-D', 'stale')
+        rid2, side2, _ = self.side_card(branch='keep')
+        commit(side2, 'e.txt', 'more\n', msg='work nobody recorded')
+        self.board.drop_merge(rid2, 'given up by hand', 'user', 'user')
+        acts = self.stale_tick(1300)
+        it = self.board.fold()[rid]
+        self.assertEqual(it['merge']['state'], 'dropped', self.kinds(acts))
+        self.assertIn('已不存在', it['merge']['reason'])
+        self.assertNotEqual(git('-C', self.repo, 'branch', '--list', 'keep'), '')  # an unrecorded commit on it
+        self.assertTrue(os.path.isdir(side2))
+
+
+class MergeHoldTest(unittest.TestCase):
+    """R9806: a card held 2h+ by an awaiting-merge card (console red line, naming it)."""
+
+    def test_after_and_child_holds(self):
+        from brickyard.board import merge_holds
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        clock = Clock()
+        b = Board(os.path.join(tmp.name, '_board'), clock=clock)
+        dep = b.post('request', 'w', 'user', 'first', modify=True)['id']
+        b.claim(dep, 'w', 'i1')
+        b.done(dep, 'i1', 'did', extra={'merge': dict(MERGE)})
+        nxt = b.post('request', 'w', 'user', 'second', after=[dep])['id']
+        items = b.fold()
+        t = items[dep]['closed_t']
+        self.assertEqual(merge_holds(items, items[nxt], t + 3600), [])
+        self.assertEqual([h['id'] for h in merge_holds(items, items[nxt], t + 7300)], [dep])
+        b.mark_merge(dep, 'merged')
+        items = b.fold()
+        self.assertEqual(merge_holds(items, items[nxt], t + 9000), [])
 
 
 

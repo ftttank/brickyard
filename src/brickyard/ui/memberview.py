@@ -1,0 +1,72 @@
+"""R9539 (R9045-4b): what a member token may read of the console's GET replies (MEMBER_GET).
+
+Rule (R9045, knowledge shared-board-options): a member reaches only the board through the host -- cards, their
+conversation, claims. Nothing read from or worked out of the plan folder goes out: task_plan.md (the spec's
+notes / owns), policy, knowledge, skills (the Playbook menu), the daemon's _runtime text (sessions, instance status
+notes, proposals and their reasons, queue reasons built from policy caps), local paths. So each reply is cut to a
+whitelist of board fields here; whatever is not listed is dropped (a new field in the owner's reply stays the
+owner's until it is added here on purpose). The page (app.js) treats the dropped parts as absent (st.member).
+"""
+
+# /api/state: the keys a member gets; the rest (sessions, workloads, attach, reflect, manual, gateway, mcp,
+# cooperate, joining) is the owner's
+STATE_KEYS = ('family', 'now', 'tasks', 'waiting', 'power', 'families', 'console')
+# a task card's claim: the board's claim fields only (status_note is the instance's own _runtime status text,
+# activity the daemon registry's)
+CLAIM_KEYS = ('by', 'instance', 'instance_name', 'since', 'lease_until', 'eta')
+# /api/workloads: the names a member may address a card to (routing), not the spec's notes / owns
+TARGET_KEYS = ('name', 'kind', 'executor')
+
+
+def task(card):
+    """One task card of views.tasks: queue (the daemon's why-not-started lines, from policy caps and _runtime)
+    and the claim's runtime fields out."""
+    c = dict(card, queue=None)
+    if c.get('claim'):
+        c['claim'] = {k: c['claim'].get(k) for k in CLAIM_KEYS}
+    return c
+
+
+def tasks(reply):
+    """GET /api/tasks and /api/state's `tasks`."""
+    if not isinstance(reply, dict):
+        return reply
+    return dict(reply, tasks=[task(c) for c in reply.get('tasks') or []])
+
+
+def waiting(reply):
+    """GET /api/waiting and /api/state's `waiting`: only what is a card of the board -- questions no task hosts and
+    notices to the user (orphan_notices, they carry `card`). Proposals, held starts, daemon / eta / rewind alerts
+    are the daemon's _runtime text."""
+    items = [x for x in (reply or {}).get('items') or []
+             if x.get('type') == 'question' or (x.get('type') == 'alert' and x.get('card'))]
+    return {'count': sum(1 for x in items if x.get('type') == 'question'), 'items': items}
+
+
+def workloads(reply):
+    """GET /api/workloads: target names for the New task picker."""
+    reply = reply or {}
+    return {'targets': [{k: t.get(k) for k in TARGET_KEYS} for t in reply.get('targets') or []],
+            'known': list(reply.get('known') or []), 'spec_found': bool(reply.get('spec_found'))}
+
+
+def state(st, member):
+    """/api/state (without `now` too): the family the token is for only (no dir), STATE_KEYS, the member's name."""
+    out = {k: st[k] for k in STATE_KEYS if k in st}
+    out['families'] = [dict(f, dir=None, home=False) for f in st.get('families') or [] if f.get('current')]
+    if 'tasks' in out:
+        out['tasks'] = tasks(out['tasks'])
+    if 'waiting' in out:
+        out['waiting'] = waiting(out['waiting'])
+    out.update(family_dir=None, member=member)
+    return out
+
+
+# GET path -> cut of its reply; a MEMBER_GET path not here goes out as is (it holds board fields only: /api/card,
+# /api/titles, /api/route -- workload names and the routing reason, no spec text)
+REPLY = {'/api/tasks': tasks, '/api/waiting': waiting, '/api/workloads': workloads}
+
+
+def reply(path, body):
+    fn = REPLY.get(path)
+    return fn(body) if fn else body

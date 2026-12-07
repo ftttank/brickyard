@@ -81,19 +81,43 @@ def knowledge_entry(full, plans, env):
     if not full.lower().endswith('.md'):
         return None
     for d in plans:
-        kd = os.path.join(d, 'knowledge')
+        kd = os.path.join(_home(d), 'knowledge')    # R9083-2: plan folder or <Code repo>/.brickyard
         if os.path.isdir(kd) and _under(full, kd):
             return d
     return None
 
 
+def worktree_knowledge(full, plans, env):
+    """R9809: is `full` a .md under `.brickyard/knowledge/` of another checkout (the instance's worktree) while a
+    plan's knowledge home is `<main checkout>/.brickyard`? -> that plan dir. Such an edit rides the branch and
+    conflicts at merge; the entry belongs in the home's copy (committed on master by `ab plan knowledge commit`)."""
+    seg = os.sep + os.path.join('.brickyard', 'knowledge') + os.sep
+    if not full.lower().endswith('.md') or os.path.normcase(seg) not in full:
+        return None
+    for d in plans:
+        h = _home(d)
+        if os.path.basename(os.path.normpath(h)) == '.brickyard' and not _under(full, h):
+            return d
+    return None
+
+
+def _home(d):
+    """R9083-2: where the plan's knowledge/ and skills/ are (brickyard.knowledge.home); the plan dir on any error."""
+    try:
+        from brickyard import knowledge as kn
+        return kn.home(d)
+    except Exception:
+        return d
+
+
 def outside_plan(full, plans, env):
-    """Is `full` outside every plan dir (code; knowledge/, _scratch, … are not)?"""
-    return not any(_under(full, d) for d in plans)
+    """Is `full` outside every plan dir (code; knowledge/, _scratch, … are not) and its knowledge home?"""
+    return not any(_under(full, d) or _under(full, _home(d)) for d in plans)
 
 
 # the path classes a `trigger:` line may name: (full path, plan dirs, env) -> truthy (a str = the plan dir it is in)
-PATH_CLASSES = {'plan-file': plan_file, 'knowledge-entry': knowledge_entry, 'outside-plan': outside_plan,
+PATH_CLASSES = {'plan-file': plan_file, 'knowledge-entry': knowledge_entry, 'worktree-knowledge': worktree_knowledge,
+                'outside-plan': outside_plan,
                 'home-config': lambda full, plans, env: home_config(full, env)}
 
 
@@ -104,7 +128,7 @@ def _dir_outside_plan(m, cwd, plans):
     if 'dir' not in m.re.groupindex:
         return True
     full = _full((m.group('dir') or '').strip('"\'') or cwd or os.getcwd(), cwd)
-    return outside_plan(full, plans, None) and full not in {_norm(p) for p in plans}
+    return outside_plan(full, plans, None) and full not in {_norm(x) for p in plans for x in (p, _home(p))}
 
 
 def topics_of(data, env):

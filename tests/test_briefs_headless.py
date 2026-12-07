@@ -165,7 +165,7 @@ class HeadlessMustTests(unittest.TestCase):
                                   preclaim=dict({'id': 'R1', 'lines': list(lines), 'hints': []}, **pre))
 
     def test_checklist_field_only_in_a_plan_cards_brief(self):   # R8584: other briefs stay as short as before
-        self.assertIn('`--checklist', self.item_brief('modify: discuss (talk it through)'))
+        self.assertIn('`"checklist"', self.item_brief('modify: discuss (talk it through)'))
         self.assertNotIn('--checklist', self.item_brief('modify: yes (the user authorized it)'))
 
     def test_rules_part_names_no_item_and_joins_to_the_brief(self):   # R4334
@@ -188,7 +188,7 @@ class HeadlessMustTests(unittest.TestCase):
     SELF_SORT = 'Before you act, sort the item (R843)'
     LIVE = '`done` means live'
     HOW_WAIT = '(`ab post` prints how to wait)'    # R6275 (#14): jit/ask says how, not `--on user` here
-    WAIT_ON = '`ab wait <id> --on <condition> --result "<final result>"`, the condition as the skill of that moment'
+    WAIT_ON = '`ab wait <id> --on <condition> --fields-file <path>`, the condition as the skill of that moment'
     NEEDS = 'is irreversible (merging to a shared main branch, and what your system prompt calls hard to reverse)'
 
     def test_item_without_modify_counts_as_authorized(self):
@@ -208,7 +208,7 @@ class HeadlessMustTests(unittest.TestCase):
         # R3556 / R3578: `modify: no` = no worktree: answer or propose, never change
         b = self.item_brief('id: R1', 'modify: no (not authorized …)', answers=False)
         for want in (self.UNAUTH, 'change no code, process files, family skills', 'done <id> --qa',
-                     'write what you would change and how in --result', 'ticking Allow changes with the answer',
+                     'write what you would change and how in `explain`', 'ticking Allow changes with the answer',
                      self.NEEDS):
             self.assertIn(want, b)
         for gone in (self.SELF_SORT, self.LIVE, 'intent', 'restart:daemon'):

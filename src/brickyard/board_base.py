@@ -122,7 +122,7 @@ def _get(items, item_id):
 
 # Board ops that advance the poke token (R2424 post; R2856 the claim-ending / re-queueing ones). Not
 # note/eta/read/claim: they free nothing, and waking the daemon on them would only add idle ticks.
-POKE_OPS = frozenset({'post', 'done', 'wait', 'release', 'cancel', 'resolve', 'grant', 'reopen'})
+POKE_OPS = frozenset({'post', 'done', 'wait', 'release', 'cancel', 'resolve', 'grant', 'reopen', 'assign'})
 
 
 def poke_path(root):

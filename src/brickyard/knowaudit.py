@@ -167,7 +167,8 @@ def consulted(rec):
 
 def parse(path, plan_dir):
     """One transcript -> per-instance record, or None when it is not a daemon instance of this plan."""
-    kdir = os.path.join(os.path.abspath(plan_dir), 'knowledge').replace('\\', '/')
+    from . import knowledge as kn     # R9083-2: the entries' folder now (plan folder or <repo>/.brickyard)
+    kdir = os.path.join(os.path.abspath(kn.home(plan_dir)), 'knowledge').replace('\\', '/')
     plan = os.path.abspath(plan_dir).replace('\\', '/').rstrip('/') + '/'
     scratch = plan + '_scratch/'
     rec = None
@@ -371,7 +372,8 @@ def _ratio(a, b):
 def anchors(plan_dir):
     """-> {entry name: its anchor as written} of the plan's knowledge entries (today's, not the instance's)."""
     from .frontmatter import front_matter
-    kdir = os.path.join(plan_dir, 'knowledge')
+    from . import knowledge as kn
+    kdir = os.path.join(kn.home(plan_dir), 'knowledge')
     out = {}
     for n in os.listdir(kdir) if os.path.isdir(kdir) else ():
         if n.endswith('.md'):
@@ -560,7 +562,7 @@ def links(plan_dir):
     """-> {entry name: (normalized anchor or '', [normalized watch paths])} of today's entries."""
     from . import knowledge as kn
     from .frontmatter import front_matter
-    kdir = os.path.join(plan_dir, 'knowledge')
+    kdir = os.path.join(kn.home(plan_dir), 'knowledge')
     out = {}
     for n in os.listdir(kdir) if os.path.isdir(kdir) else ():
         if not n.endswith('.md') or n[0] in '_.':

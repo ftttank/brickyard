@@ -161,9 +161,11 @@ def all_code_repos(family_dir):
 def maintained_paths(family_dir, plan_dir=None):
     """R3994: what a family maintains outside its code repos, closed like code: each family folder's (and the plan
     folder's) `skills/`, plus the policy file."""
+    from . import knowledge as kn
     from .daemon.policy import global_policy_path
     dirs = list(dict.fromkeys(x for x in [plan_dir] + family_dirs(family_dir) if x))
-    out = [os.path.join(d, m) for d in dirs for m in MAINTAINED]
+    homes = list(dict.fromkeys(dirs + [kn.home(d) for d in dirs]))     # R9083-2: <repo>/.brickyard/skills too
+    out = [os.path.join(d, m) for d in homes for m in MAINTAINED]
     g = global_policy_path()
     return out + ([g] if g else [])
 
@@ -205,10 +207,14 @@ def _worktree_checkout_of(full, family_dir):
 
 def open_roots(board_dir=None, family_dir=None, plan_dir=None):
     """-> the folders an unauthorized instance may write under even inside a code repo."""
+    from . import knowledge as kn
     out = []
     for d in (plan_dir, family_dir):
         if d:
             out += [os.path.join(d, s) for s in OPEN_SUBDIRS]
+            ch = kn.code_home(d)    # R9083-2: knowledge/ moved into <Code repo>/.brickyard stays open
+            if ch:
+                out.append(os.path.join(ch, kn.KNOWLEDGE_DIR))
     if board_dir:
         out.append(board_dir)
     return out
@@ -239,7 +245,7 @@ def refusal(path, board_dir, instance, family_dir=None, plan_dir=None, cwd=None)
     return (f'[brickyard modify guard] {", ".join(ids)} is not authorized to modify what this family maintains '
             f'(its code, runbooks, skills, policy), so this write to {path} is refused: {where}. Outside the '
             f'families\' code repos, skills and policy files you may write. Do not get around it with '
-            f'a shell command or a script. Put the change you would make (file, what, why) in your --result or in a '
+            f'a shell command or a script. Put the change you would make (file, what, why) in your explain or in a '
             f'question to the user; the user authorizes it by ticking Allow changes with the answer (or on a '
             f'Quote), and an authorized worker then makes it.')
 
@@ -264,12 +270,14 @@ def same_repo_warnings(family_dir, plan_dir=None):
             for q in (p if isinstance(p, list) else [p]):
                 if isinstance(q, str):
                     places.append((f'{k}.{wl}', q))
+    from . import knowledge as kn
     out = []
     for what, p in places:
         if not os.path.isabs(p):
             continue
         for r in code_repos(family_dir):
-            if inside(_norm(p), _norm(r)):
+            # R9083-2: <repo>/.brickyard (knowledge, skills) is maintainer material pushed with the code, not output
+            if inside(_norm(p), _norm(r)) and not inside(_norm(p), _norm(os.path.join(r, kn.HOME_DIR))):
                 out.append({'path': p.replace('\\', '/'), 'repo': r.replace('\\', '/'), 'what': what})
                 break
     return out

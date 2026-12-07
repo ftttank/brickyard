@@ -74,7 +74,7 @@ def item_lines(it, items=None):
         # R6606/R6617: what earlier rounds of this card already gave the user, shown once (the daemon's resume note
         # no longer copies it); the next done / wait result adds to it instead of writing it again
         out.append(f'given ({len(given)} earlier result(s) of this card the user has already read, oldest first; '
-                   'your `ab done` / `ab wait` --result writes only what is new or changed since: the board puts '
+                   'your `ab done` / `ab wait` explain writes only what is new or changed since: the board puts '
                    'this in front of it, everywhere the result is read. The conclusion itself changed: pass '
                    '--rewrite and write the whole result):')
         out += [f'given {i}: {g["text"]}' for i, g in enumerate(given, 1)]
@@ -94,7 +94,7 @@ def item_lines(it, items=None):
     if late:
         out.append(f'!! {len(late)} user note(s) added after this item was claimed, not answered yet: '
                    f'{", ".join(f"note {s}" for s in sorted(late))}. Handle them; `ab done` / `ab wait` '
-                   'need a line "note <n>: <what you did>" in --result for each.')
+                   'need a line "note <n>: <what you did>" in explain for each.')
     for r in it.get('notes') or []:
         mark = '!! ' if r.get('seq') in late else ''
         num = f' {r["seq"]}' if r.get('seq') else ''

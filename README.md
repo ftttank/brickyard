@@ -104,30 +104,31 @@ Running real agents (Claude Code) takes the manual setup in "Trying VE" below.
 python -m brickyard [--board DIR] [--as WORKLOAD] [--instance ID] <cmd>
   init | whoami | post --to W [--kind request|decision|change|report|notice|incident] --title T [--body B] [--after R1,R2]
   list [--mine] [--state live|open|claimed|done|cancelled|all] | show ID
-  claim ID [--lease 4h] | renew ID | release ID | done ID --result R (or --result-file F) | cancel ID [--reason] | read ID
+  claim ID [--lease 4h] | renew ID | release ID | done ID --fields-file F (the result as JSON, src/brickyard/result_schema.json) | cancel ID [--reason] | read ID
   inbox [--peek] [--all]
 ```
 Exit codes: 0 ok, 2 usage/identity, 3 conflict (lost CAS), 4 not found/not allowed.
 The installed commands `ab` (short name) and `brickyard` are the same CLI.
 
 ## Developing brickyard while it runs your boards
-The maintainer works in a private development repo and publishes this repo from it (family names and the
-license replaced on the way). The machine does not run the development checkout: it runs a separate *run copy*,
-a plain clone of this repo with its own venv (`pip install -e`), named in `~/.config/brickyard/config.toml`:
+The maintainer works in a development repo and publishes this repo from it by hand (`ab publish`, family names
+and the license replaced on the way). The machine does not run the development checkout: it runs a separate
+*run copy*, a local clone of the development repo with its own venv (`pip install -e`), named in
+`~/.config/brickyard/config.toml`:
 ```
 [release]
 path = "<dir>/brickyard-stable"
 python = "<dir>/brickyard-stable/.venv/Scripts/python.exe"
-remote = "https://github.com/ftttank/brickyard.git"
-branch = "main"
 ```
-With that section, every process brickyard starts itself (daemon restart, watchdog, console) uses the run copy,
-and a daemon started from another checkout hands over to it after its first tick. A merge into the development
-repo therefore changes nothing that is running. `ab ship --item <id>` publishes, fast-forwards the run copy and
+The run copy's checked-out branch tracks the development repo's `master` through a remote whose url is that
+repo's local path (`git clone <dev checkout> brickyard-stable`). With that section, every process brickyard
+starts itself (daemon restart, watchdog, console) uses the run copy, and a daemon started from another checkout
+hands over to it after its first tick. Each time the merge queue lands branches on the development `master`, the
+daemon fast-forwards the run copy to it in the same train (no network: it fetches from the local path) and
 reinstalls only when `pyproject.toml` changed; the daemon and console notice their loaded files changed and
-restart themselves. **Merged is not live; shipped is.** An urgent fix goes the same way: merge, then
-`ab ship`. If the run copy cannot start, the running daemon stays up and says so; without `[release]` everything
-runs from the checkout that started it.
+restart themselves. **Merged is live.** A run copy with local changes or commits of its own is not moved: the
+daemon posts a notice instead. If the run copy cannot start, the running daemon stays up and says so; without
+`[release]` everything runs from the checkout that started it.
 
 ## Board format
 `<project>/.planning/<family>/_board/board.jsonl`, append-only, one event per line:

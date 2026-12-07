@@ -14,7 +14,7 @@ bases are how the thread got here. No round is folded to one line; over BUDGET_T
 pick in R4282) only long asks are cut."""
 import re
 
-from .board_text import CHECKLIST_ID, compose_result, parse_checklist, result_rounds
+from .board_text import CHECKLIST_ID, checklist_text, item_rounds, parse_checklist
 
 BUDGET_TOKENS = 40000    # R4282: the user's pick
 MAX_CARDS = 60           # walk bound; beyond it older rounds are not even named
@@ -67,14 +67,69 @@ def old_quote(it, rid):
     return f'Quoting {rid} (' in body and LINK_NOTE not in body
 
 
+# R9109-3 (the user, R9197 / R9209, authorized R9214): what a later card is shown of a round, read from its fields
+# (board_text.item_rounds), never cut out of the text. The quoted round: conclusion, explain, every basis fact with
+# all its sources, changes; no recheck or knowledge (records for that card's own follow-up). Every other round:
+# its conclusion and basis facts, a fact's sources cut down to the card ids in them (a file:line is no use two
+# rounds later). The checklist and dropped items: only the latest one along the chain, in a block of their own.
+_CARD_REF = re.compile(r'\b[RDCPNI]\d+(?:-\d+)?\b')
+
+
+def _card_refs(src):
+    out = []
+    for x in _CARD_REF.findall(src or ''):
+        if x not in out:
+            out.append(x)
+    return out
+
+
+def _fact(b):
+    return (b.get('fact') or '').strip() + (f'（推翻 {b["overturns"]}）' if b.get('overturns') else '')
+
+
+def round_full(f):
+    """The quoted round's fields `f` as text: conclusion, explain, basis (each fact with its sources), changes."""
+    parts = [f['conclusion'].strip(), f['explain'].strip()]
+    rows = []
+    for b in f['basis']:
+        fact, src = _fact(b), (b.get('from') or '').strip()
+        if fact:
+            rows.append('- ' + fact)
+        if src:
+            rows.append(('  出处：' if fact else '- 出处：') + src.replace('\n', '\n    '))
+    if rows:
+        parts.append('依据：\n' + '\n'.join(rows))
+    if f['changes'].strip():
+        parts.append('改动：\n' + f['changes'].strip())
+    return '\n\n'.join(p for p in parts if p)
+
+
+def round_short(f):
+    """Another round's fields `f` as text: the conclusion, under it the basis facts, each with only the card ids
+    of its sources ('' when it has no conclusion)."""
+    c = f['conclusion'].strip()
+    if not c:
+        return ''
+    lines, first = [c], True
+    for b in f['basis']:
+        rows = [ln for ln in _fact(b).splitlines() if ln.strip()]
+        refs = _card_refs(b.get('from'))
+        if refs:
+            tail = '（出处：' + ', '.join(refs) + '）'
+            rows = rows[:-1] + [rows[-1] + tail] if rows else ['出处：' + tail[4:-1]]
+        for ln in rows:
+            lines.append(('依据：' if first else '  ') + ln)
+            first = False
+    return '\n'.join(lines)
+
+
 def result_text(it):
-    """What came back: the result, or for a card parked with `ab wait` the result it will finish with."""
-    w = it.get('waiting') if it.get('state') == 'claimed' else None
-    if w and w.get('note'):        # R6617: a wait after a resume holds what it adds; the given text goes first
-        return compose_result(it.get('given'), w['note']).strip()
-    if it.get('state') in ('open', 'claimed') and it.get('given'):   # back in the queue: what it gave so far
-        return compose_result(it['given'], '').strip()
-    return (it.get('result') or '').strip()
+    """What came back, in full (the quoted round): each round's round_full, oldest first (for a card parked with
+    `ab wait`, the result it will finish with); a card with no round (cancelled) its stored text."""
+    rs = item_rounds(it)
+    if not rs:
+        return (it.get('result') or '').strip() if it.get('state') not in ('open', 'claimed') else ''
+    return '\n\n'.join(x for x in (round_full(f) for f in rs) if x)
 
 
 _QUOTING = re.compile(r'Quoting (\S+) \(')
@@ -116,15 +171,12 @@ def _quote(s):
 
 def short_with_basis(o):
     """R7936 (R7891): what a round other than the quoted one shows of its result: each round's conclusion and,
-    under it, its basis; then where the rest is. None when the result has no conclusion (older results)."""
-    rs = result_rounds(o)
+    under it, its basis facts (round_short, R9109-3); then where the rest is. None when the result has no
+    conclusion (older results)."""
+    rs = [x for x in (round_short(f) for f in item_rounds(o)) if x]
     if not rs:
         return None
-    lines = []
-    for c, b in rs:
-        lines.append(c)
-        lines += [('依据：' if i == 0 else '  ') + ln for i, ln in enumerate(b.splitlines()) if ln.strip()]
-    return '\n'.join(lines) + f'\n(要点和记录：`ab show {o["id"]}`)'
+    return '\n'.join(rs) + f'\n(要点和记录：`ab show {o["id"]}`)'
 
 
 def cut_tokens(s, limit, rid):
@@ -149,33 +201,38 @@ ASK_CAPS = (4000, 2000, 1000, 500, 200)    # R7936: over budget, long texts are 
 # handed in a few rounds back (R8524's, behind R8531's side question) never reached the authorized card (R8565).
 # The Thread now always carries the latest checklist along the Quote chain, whole and never cut, and the split
 # note reads it instead of the numbered items at the end of the quoted result.
+def list_round(o):
+    """-> the fields of the latest round of `o` that handed in a checklist with items (item_rounds, newest first:
+    its current round, then its given ones), or None. A `none (<why>)` list holds no item: skipped."""
+    for f in reversed(item_rounds(o)):
+        if f['checklist']:
+            return f
+    return None
+
+
 def checklist_of(o):
-    """-> the latest checklist `o` handed in ('' if none): its current round (the wait it is parked with, else
-    the done result), else its given rounds, newest first. A `none (<why>)` list holds no item: skipped."""
-    w = o.get('waiting') if o.get('state') == 'claimed' else None
-    cands = [w.get('checklist')] if w else [o.get('checklist')] if o.get('state') == 'done' else []
-    cands += [g.get('checklist') for g in reversed(o.get('given') or ())]
-    for c in cands:
-        c = (c or '').strip()
-        if _CHECK_ITEM.search(c):
-            return c
-    return ''
+    """-> the latest checklist `o` handed in, with its dropped items, in the `|` line form ('' if none)."""
+    f = list_round(o)
+    return checklist_text(f) if f else ''
 
 
-# an item line of a checklist (board_text.parse_checklist, R8584): `<R<card>-<n>> | …`, a list marker allowed
-_CHECK_ITEM = re.compile(r'^\s*(?:[-*]\s+|\d+[.)、]\s*)?R\d+-\d+\s*\|', re.M)
-
-
-def latest_checklist(rs):
-    """-> (card, text) of the latest checklist along the Quote chain in `rs` (rounds(), nearest first), or
-    (None, '') when no round on it has one (older cards: the split note falls back to the result's end)."""
+def _latest_list(rs):
+    """-> (card, fields) of the latest checklist along the Quote chain in `rs` (rounds(), nearest first), or
+    (None, None) when no round on it has one."""
     for o, how in rs:
         if how != 'ref':
             continue
-        c = checklist_of(o)
-        if c:
-            return o, c
-    return None, ''
+        f = list_round(o)
+        if f:
+            return o, f
+    return None, None
+
+
+def latest_checklist(rs):
+    """-> (card, text) of the latest checklist along the Quote chain in `rs`, or (None, '') when no round on it
+    has one (older cards: the split note falls back to the result's end)."""
+    o, f = _latest_list(rs)
+    return (o, checklist_text(f)) if f else (None, '')
 
 
 def thread_lines(it, items, budget=BUDGET_TOKENS):
@@ -199,6 +256,9 @@ def thread_lines(it, items, budget=BUDGET_TOKENS):
             res = short_with_basis(o)
         if res is None:
             res, cuttable = result_text(o), True
+            kids = [(r.get('text') or '').strip() for r in o.get('child_results') or ()]
+            if quoted and any(kids):    # R9109-3: a settled card's text held them; its fields do not
+                res = '\n\n'.join(x for x in (res, 'child results:\n' + '\n'.join(k for k in kids if k)) if x)
         if res and old_quote(it, o['id']):   # a card quoted before R4233 has the result in its body: not twice
             res, cuttable = '(quoted in full in this card\'s body above)', False
         head = (f'--- {how} {o["id"]} ({o["state"]}, {o.get("from") or "?"} -> {o.get("to") or "?"}'
@@ -268,26 +328,37 @@ def nearest_checklist(it, items):
     """R8586 (the user, R8573-2): -> (card id, checklist text) of the nearest to-do list `it` builds on, else
     (None, ''): its own earlier rounds (a card back from a wait: its `given`), then the one the Thread carries
     (latest_checklist, R8587: back along the Quote chain, cards with no list passed)."""
-    own = checklist_of({'given': it.get('given')})     # only the given rounds: the one being handed in is new
+    src, f = _nearest_list(it, items)
+    return (src, checklist_text(f)) if f else (None, '')
+
+
+def _nearest_list(it, items):
+    own = list_round({'given': it.get('given')})     # only the given rounds: the one being handed in is new
     if own:
         return it['id'], own
-    src, c = latest_checklist(rounds(it, items))
-    return (src['id'], c) if src else (None, '')
+    o, f = _latest_list(rounds(it, items))
+    return (o['id'], f) if f else (None, None)
 
 
 def checklist_missing(it, items, text):
     """R8586 (the user, R8573-2): '' or why `text`, the checklist `it` hands in, leaves out items of the nearest
     list it builds on (nearest_checklist): each of that list's item ids must be an item of `text` or named on its
     `dropped:` line (a `none (<why>)` list: named in the why). R8531 left out R8524's items this way (R8565)."""
-    src, prev = nearest_checklist(it, items)
+    src, prev = _nearest_list(it, items)
     if not src:
         return ''
-    old = [x['id'] for x in parse_checklist(prev)[0]]
-    t = (text or '').strip()
-    if not old or not t:
-        return ''
-    new, dropped = parse_checklist(t)
-    named = {x['id'] for x in new} | set(CHECKLIST_ID.findall(dropped if new or dropped else t))
+    old = [x['id'] for x in prev['checklist'] if x.get('id')]
+    if isinstance(text, dict):      # R9109-2: the fields of a --fields-file (checklist / dropped objects)
+        if not old or not (text.get('checklist') or text.get('dropped')):
+            return ''
+        named = {x['id'] for x in text.get('checklist') or ()} | {d['id'] for d in text.get('dropped') or ()}
+        named |= {x for d in text.get('dropped') or () for x in CHECKLIST_ID.findall(d.get('why') or '')}
+    else:
+        t = (text or '').strip()
+        if not old or not t:
+            return ''
+        new, dropped = parse_checklist(t)
+        named = {x['id'] for x in new} | set(CHECKLIST_ID.findall(dropped if new or dropped else t))
     lost = [x for x in old if x not in named]
     if not lost:
         return ''

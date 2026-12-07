@@ -37,10 +37,12 @@ def state_dir(env):
 
 
 def knowledge_plan(env):
-    """The first of $AB_PLAN_DIR / $AB_FAMILY_DIR that has a knowledge/ dir, or None."""
+    """The first of $AB_PLAN_DIR / $AB_FAMILY_DIR that has a knowledge/ dir (R9083-2: in the plan folder or in
+    <Code repo>/.brickyard, brickyard.knowledge.knowledge_dir), or None."""
+    from brickyard import knowledge as kn
     for k in ('AB_PLAN_DIR', 'AB_FAMILY_DIR'):
         d = env.get(k)
-        if d and os.path.isdir(os.path.join(d, 'knowledge')):
+        if d and kn.knowledge_dir(d):
             return d
     return None
 
@@ -78,7 +80,8 @@ def _build(plan_dir, kdir, sig):
 
 def index(plan_dir, sd):
     """-> the cached index of the plan's entries, rebuilt when knowledge/ changed or the cache is old."""
-    kdir = os.path.join(plan_dir, 'knowledge')
+    from brickyard import knowledge as kn
+    kdir = kn.knowledge_dir(plan_dir)
     sig = _signature(kdir)
     path = os.path.join(sd, 'index.json')
     key = os.path.normcase(os.path.abspath(plan_dir))
@@ -143,26 +146,74 @@ def _mark(sd, inst, names):
         pass
 
 
+def _rechecks(sd, inst):
+    """R9911: the instance's map of pending rechecks by file (brickyard.recheckfiles.save, written by the daemon
+    at its start), or None."""
+    try:
+        with open(os.path.join(sd, f'{inst}.rechecks.json'), encoding='utf-8') as fh:
+            d = json.load(fh)
+        return d if isinstance(d, dict) and isinstance(d.get('files'), dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def recheck_lines(rm, target, seen):
+    """R9911 (R9902 step 2): -> ([lines], [seen keys]) naming the pending rechecks whose card's commits touched
+    `target`, each once per instance (key `recheck:<id>`)."""
+    rows = [r for r in (rm.get('files') or {}).get(target) or () if f'recheck:{r.get("id")}' not in seen]
+    if not rows:
+        return [], []
+    lines = [f'[brickyard] Pending recheck on {target}: the card below changed this file and closed; the daemon '
+             f'will post a recheck card that judges that change by its old result. If your change makes what it '
+             f'counts meaningless, withdraw it (`ab recheck cancel <id> --reason "<why>"`); if it still means '
+             f'something but you change its premise, say so in your result (name the card):']
+    for r in rows:
+        on = f' [{", ".join(r.get("on") or [])}]' if r.get('on') else ''
+        lines.append(f'- {r.get("id")} ({r.get("title") or ""}){on}: counts "{r.get("recheck") or ""}"')
+    return lines, [f'recheck:{r.get("id")}' for r in rows]
+
+
 def context(data, env, sd=None):
-    """Hook input -> the additionalContext text naming the entries on the file just read/edited, or None."""
+    """Hook input -> the additionalContext text naming the entries (and, R9911, the pending rechecks) on the file
+    just read/edited, or None."""
     if data.get('hook_event_name') != 'PostToolUse' or data.get('tool_name') not in TOOLS:
         return None
     path = (data.get('tool_input') or {}).get('file_path') or ''
-    plan = knowledge_plan(env)
-    if not path or not plan:
+    if not path:
         return None
     if not os.path.isabs(path):
         path = os.path.join(data.get('cwd') or os.getcwd(), path)
     sd = sd or state_dir(env)
+    inst = ''.join(c if c.isalnum() or c in '-_.' else '_' for c in
+                   (env.get('AB_INSTANCE') or data.get('session_id') or 'anon'))[:100]
+    from brickyard import knowledge as kn
+    rm = _rechecks(sd, inst)
+    seen = None
+    rlines = []
+    if rm:
+        t = kn.path_to_anchor(path, rm.get('repos') or {})
+        if t:
+            seen = _seen(sd, inst)
+            rlines, keys = recheck_lines(rm, t, seen)
+            if keys:
+                _mark(sd, inst, keys)
+    kt = _knowledge(path, env, sd, inst, seen)
+    parts = [x for x in (kt, '\n'.join(rlines)) if x]
+    return '\n'.join(parts) if parts else None
+
+
+def _knowledge(path, env, sd, inst, seen=None):
+    """-> the lines naming the knowledge entries on `path` (absolute) as one text, or None."""
+    plan = knowledge_plan(env)
+    if not plan:
+        return None
     ix = index(plan, sd)
     from brickyard import knowledge as kn
     target = kn.path_to_anchor(path, ix.get('repos') or {})
     if not target:
         return None
     whole, symbol, watching = matches(ix, target)
-    inst = ''.join(c if c.isalnum() or c in '-_.' else '_' for c in
-                   (env.get('AB_INSTANCE') or data.get('session_id') or 'anon'))[:100]
-    seen = _seen(sd, inst)
+    seen = _seen(sd, inst) if seen is None else seen
     sc = _scores(sd, inst)
     fits = lambda e: sc is not None and sc.get(e[0], 0) >= HOOK_MIN    # noqa: E731
     a_new = [e for e in whole if e[0] not in seen]
@@ -176,7 +227,8 @@ def context(data, env, sd=None):
         return None
     _mark(sd, inst, sorted(shown) + ([count_key] if more else []))
     p = plan.replace('\\', '/').rstrip('/')
-    lines = [f'[brickyard] Knowledge entries on {target} (files under {p}/knowledge/; each named once per '
+    kd = kn.knowledge_dir(plan).replace('\\', '/').rstrip('/')     # R9083-2: plan folder or <repo>/.brickyard
+    lines = [f'[brickyard] Knowledge entries on {target} (files under {kd}/; each named once per '
              f'instance; read the ones that fit):']
     lines += [f'- {n} — {t}' for n, t in a_new + s_new]
     lines += [f'- {n} (watches it) — {t}' for n, t in w_new]

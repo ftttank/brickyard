@@ -88,10 +88,10 @@ def prefs_step():
 PLN_HOME = os.path.join(os.path.expanduser('~'), '.claude')
 # R1519: the plan lint (R1351) and archiver (R727) are core commands now (`ab plan lint|archive`, brickyard/plan.py),
 # reached through the abx shim; nothing under ~/.claude is called for them.
-HOOK = os.path.join(HERE, 'handoff_hook.py')
-WRITE_GUARD = os.path.join(HERE, 'plan_write_guard.py')   # R1168
-ACTION_RULES = os.path.join(HERE, 'action_rules_hook.py')   # R574
-MODIFY_GUARD = os.path.join(HERE, 'modify_guard.py')   # R3580
+# R9589: every hook of an instance goes through this one entry (plan_write_guard R1168, modify_guard R3580,
+# action_rules_hook R574 + file_knowledge R3406, handoff_hook's checkpoint R4440); see instance_settings
+HOOK_ENTRY = os.path.join(HERE, 'hook_entry.py')
+from hook_entry import GUARD_TOOLS  # noqa: E402
 # Inherited from a parent session if the daemon itself was launched from one; the child sets its own.
 def quiet_git_bash(current=None):
     """Windows: the Git Bash to give Claude Code so its Bash tool never flashes a console window (board R96).
@@ -163,6 +163,21 @@ PLAN_GIT = ('status*', 'diff*', 'log*', 'add *', 'commit *')
 REPO_GIT = ('status*', 'diff*', 'log*', 'show*', 'add *', 'commit *', 'branch --show-current', 'switch -c *')
 
 
+def _code_homes(env):
+    """R9083-2: the knowledge homes in a Code repo (`<repo>/.brickyard`, brickyard.knowledge.code_home) of the
+    instance's plan and family folders, no duplicates."""
+    try:
+        from brickyard import knowledge as kn
+    except Exception:
+        return []
+    out = []
+    for d in (env.get('AB_PLAN_DIR'), env.get('AB_FAMILY_DIR')):
+        h = kn.code_home(d) if d else ''
+        if h and h not in out:
+            out.append(h)
+    return out
+
+
 def builtin_rules(env):
     """R730: the rules every board instance needs, from its env instead of each family's policy.json.
     -> (allowed, disallowed).
@@ -189,6 +204,9 @@ def builtin_rules(env):
         allow.append(f'Edit({_rule_abs(fam)}/knowledge/**)')
         allow += [f'Bash(python -m brickyard.daemon --family-dir {f} status)',
                   f'Bash(python -m brickyard.daemon --family-dir {f} status --json)']
+    for kh in _code_homes(env):     # R9083-2: knowledge/ moved into <Code repo>/.brickyard: its git and Edit
+        allow += [f'Bash(git -C {_posix(kh)} {t})' for t in PLAN_GIT + ('mv *', 'rm *')]
+        allow.append(f'Edit({_rule_abs(kh)}/knowledge/**)')
     repo = env.get('AB_WORKTREE_REPO')
     if repo:
         r = _posix(repo)
@@ -226,7 +244,7 @@ def unauthorized_rules(allowed, env, repos=()):
     A prefix rule only sees the spelling it names: under permission mode `auto` another spelling of the same
     command (`cd <repo> && git commit`, a script, a redirect) is the classifier's call, not ours."""
     fam = env.get('AB_FAMILY_DIR')
-    own = [d for d in (env.get('AB_PLAN_DIR'), fam) if d]
+    own = [d for d in (env.get('AB_PLAN_DIR'), fam) if d] + _code_homes(env)   # R9083-2: knowledge stays open
     known = [r for r in list(repos) + [env.get('AB_WORKTREE'), env.get('AB_WORKTREE_REPO')] if r]
 
     def is_code(p):
@@ -720,7 +738,10 @@ class ClaudeRuntime(Runtime):
             # R4334: the brief's rules after Claude Code's own system prompt: in the 1-hour cache prefix that
             # instances share (measured: two runs with other --add-dir dirs read it all from cache)
             a += ['--append-system-prompt-file', sys_file]
-        a += ['--settings', json.dumps(self.instance_settings(env), separators=(',', ':'))]
+        # R9589: resident: the hooks are served by the instance's supervisor; it puts its port in for PORT_TOKEN
+        # when it starts the child (brickyard.resident)
+        url = f'http://127.0.0.1:{PORT_TOKEN}/hook' if resident else None
+        a += ['--settings', json.dumps(self.instance_settings(env, url), separators=(',', ':'))]
         a += self.extra_args
         return a
 
@@ -800,52 +821,54 @@ class ClaudeRuntime(Runtime):
                 'model': used or model or self.ask_model,
                 'error': None if ok else (str(res.get('result') or res.get('subtype') or 'error'))[:300]}
 
-    def checkpoint_settings(self):
-        """Settings layered on for this process only (not the user's files): a PostToolUse hook that gives the
-        agent the checkpoint once its context passes AB_ROTATE_TOKENS (handoff_hook.py --checkpoint, R4440)."""
-        cmd = f'{self.python} {_q(_posix(HOOK))} --checkpoint'
-        return {'hooks': {'PostToolUse': [{'hooks': [{'type': 'command', 'command': cmd}]}]}}
+    def instance_settings(self, env, hook_url=None):
+        """Settings layered on for every instance the daemon starts (not the user's files). R1853: auto memory
+        is off for instances (the plan's knowledge/ replaces it; the user's own preferences come from config.toml
+        [user]); the user's interactive sessions keep it, since this is a per-process setting, not their
+        settings file.
 
-    def instance_settings(self, env):
-        """Settings layered on for every instance the daemon starts (not the user's files): the plan write guard
-        (R1168: a Write over an existing task_plan/findings/progress.md or knowledge/* file is refused, Edit
-        instead), plus the checkpoint when the daemon sets AB_ROTATE_TOKENS (R299, R4440). R1853:
-        auto memory is off for instances (the plan's knowledge/ replaces it; the user's own preferences come from
-        config.toml [user]); the user's interactive sessions keep it, since this is a per-process setting, not
-        their settings file."""
-        s = self.checkpoint_settings() if env.get('AB_ROTATE_TOKENS') else {'hooks': {}}
-        s['autoMemoryEnabled'] = False
+        R9589: one hook per event, both going to hook_entry.py (it dispatches by event and tool and merges the
+        answers): `hook_url` set (resident mode: the instance's supervisor, `POST /hook`) -> an HTTP hook, no
+        process per call; else one command hook `python hook_entry.py`. What it runs:
+        - PreToolUse Write: the plan write guard (R1168: a Write over an existing task_plan/findings/progress.md
+          or knowledge/* file is refused, Edit instead).
+        - PreToolUse Write|Edit|MultiEdit|NotebookEdit, when the instance has a board: the modify guard (R3580:
+          file writes of an instance whose item is not authorized to modify are refused outside the family's
+          data folders, knowledge/, _scratch/ and the board). Its board and instance come from the command line
+          or the supervisor's environment, never from the hook process's: a project settings file's `env`
+          reaches hook processes. `disableAllHooks` is stated so that such a file cannot switch the hooks off
+          (a key left out of --settings keeps the value of the files under it).
+        - Pre/PostToolUse: the action rules (R574: rules needed only while doing one thing reach the instance at
+          that moment, once each; R531/R1252 the knowledge writing rules; R3406 Read too, for the knowledge
+          entries on a code file, file_knowledge.py). R7212: no Agent|Task (the `subagent` topic is gone).
+        - PostToolUse, every tool, when the daemon sets AB_ROTATE_TOKENS: the checkpoint (R299, R4440)."""
+        s = {'hooks': {}, 'autoMemoryEnabled': False}
         # R6160: no Co-Authored-By attribution: drops Claude Code's commit/PR attribution reminder (~210 tokens
         # per call); instance commits carry no such line
         s['attribution'] = {'commit': '', 'pr': ''}
-        cmd = f'{self.python} {_q(_posix(WRITE_GUARD))}'
-        s['hooks']['PreToolUse'] = [{'matcher': 'Write', 'hooks': [{'type': 'command', 'command': cmd}]}]
-        # R3580: file writes of an instance whose item is not authorized to modify (board `modify` False) are
-        # refused outside the family's data folders, knowledge/, _scratch/ and the board. Board and instance go
-        # on the command line: a project settings file's `env` reaches hook processes, this string does not
-        # change. `disableAllHooks` is stated so that such a file cannot switch these hooks off (a key left out
-        # of --settings keeps the value of the files under it).
-        if env.get('AB_BOARD') and env.get('AB_INSTANCE'):
-            from modify_guard import MATCHER
-            cmd = f'{self.python} {_q(_posix(MODIFY_GUARD))} --board {_q(_posix(env["AB_BOARD"]))} ' \
-                  f'--instance {_q(env["AB_INSTANCE"])}'
-            for flag, k in (('--family-dir', 'AB_FAMILY_DIR'), ('--plan-dir', 'AB_PLAN_DIR')):
-                if env.get(k):
-                    cmd += f' {flag} {_q(_posix(env[k]))}'
-            s['hooks']['PreToolUse'].append({'matcher': MATCHER, 'hooks': [{'type': 'command', 'command': cmd}]})
+        guard = bool(env.get('AB_BOARD') and env.get('AB_INSTANCE'))
+        if hook_url:
+            hook = {'type': 'http', 'url': hook_url, 'headers': {'X-AB-Resident': '1'}, 'timeout': 60}
+        else:
+            cmd = f'{self.python} {_q(_posix(HOOK_ENTRY))}'
+            if guard:
+                cmd += f' --board {_q(_posix(env["AB_BOARD"]))} --instance {_q(env["AB_INSTANCE"])}'
+                for flag, k in (('--family-dir', 'AB_FAMILY_DIR'), ('--plan-dir', 'AB_PLAN_DIR')):
+                    if env.get(k):
+                        cmd += f' {flag} {_q(_posix(env[k]))}'
+            hook = {'type': 'command', 'command': cmd}
+        pre = []
+        for t in (['Write'] + (list(GUARD_TOOLS) if guard else [])
+                  + _action_matcher('Bash|PowerShell|Edit|Write|MultiEdit', 'PreToolUse', env).split('|')):
+            if t not in pre:
+                pre.append(t)
+        s['hooks']['PreToolUse'] = [{'matcher': '|'.join(pre), 'hooks': [hook]}]
+        post = {'hooks': [hook]}    # no matcher: every tool (the checkpoint reads the context after any call)
+        if not env.get('AB_ROTATE_TOKENS'):
+            post['matcher'] = _action_matcher('Read|Edit|Write|MultiEdit|Bash|PowerShell', 'PostToolUse', env)
+        s['hooks']['PostToolUse'] = [post]
+        if guard:
             s['disableAllHooks'] = False
-        # R574: rules needed only while doing one thing (plan edit, background process, first code change or
-        # commit; before a call that is refused for good) reach the instance at that moment, once each. R531 /
-        # R1252: the rules for writing a knowledge entry are one of these topics (first edit under knowledge/).
-        # R3406: Read too: the same hook names the knowledge entries on a code file read/edited (file_knowledge.py)
-        cmd = f'{self.python} {_q(_posix(ACTION_RULES))}'
-        s['hooks'].setdefault('PostToolUse', []).append(
-            {'matcher': _action_matcher('Read|Edit|Write|MultiEdit|Bash|PowerShell', 'PostToolUse', env),
-             'hooks': [{'type': 'command', 'command': cmd}]})
-        # R7212: no Agent|Task here any more (the `subagent` topic that held the first sub-agent call is gone)
-        s['hooks']['PreToolUse'].append(
-            {'matcher': _action_matcher('Bash|PowerShell|Edit|Write|MultiEdit', 'PreToolUse', env),
-             'hooks': [{'type': 'command', 'command': cmd}]})
         return s
 
     def account(self):
@@ -1008,7 +1031,7 @@ class ClaudeRuntime(Runtime):
 
 
 # ---------------------------------------------------------------- resident mode
-from brickyard.resident import ResidentRuntime  # noqa: E402
+from brickyard.resident import PORT_TOKEN, ResidentRuntime  # noqa: E402
 
 RESIDENT_KEYS = ('ports', 'supervisor_python', 'start_timeout', 'stop_grace', 'stop_wait', 'http_timeout', 'linger_s')
 
@@ -1137,6 +1160,13 @@ class ClaudeProtocol:
 
     def telemetry(self, events, state):
         return telemetry_from_events(events, state)
+
+    def hook(self, data):
+        """R9589: one Claude Code hook call (its JSON input), served in the supervisor -> the hook's JSON answer
+        ({} = nothing to say). The guard's board and instance come from the supervisor's environment, which the
+        daemon set and the instance cannot change (hook_entry.guard_from_env)."""
+        import hook_entry
+        return hook_entry.dispatch(data, os.environ, hook_entry.guard_from_env(os.environ)) or {}
 
     def replies(self, event):
         """Nobody can answer a host request (a permission prompt under --permission-prompts host, an MCP

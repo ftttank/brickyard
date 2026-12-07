@@ -214,6 +214,9 @@ details.msg.ntc[open] > summary { margin-bottom: 2px; }
 .alerts-block { margin-bottom: 14px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
 .w-alert { border-left: 4px solid var(--warn); }
 .setgrp .warn { background: var(--warn-bg); color: var(--warn); border-radius: 6px; padding: 4px 7px; margin-top: 6px; }
+/* R9095-1: a Code row's remote (read from git), red when it has none */
+.setgrp .wt-remote { margin: 0 0 6px 9.6em; overflow-wrap: anywhere; }
+.setgrp .wt-remote.bad { background: var(--err-bg); color: var(--err); border-radius: 6px; padding: 4px 7px; margin-left: 0; }
 .w-alert.error { border-left-color: var(--err); }
 .w-alert.info { border-left-color: var(--info); }
 .w-alert.w-checked { border-left-color: var(--line); padding-top: 4px; padding-bottom: 4px; }

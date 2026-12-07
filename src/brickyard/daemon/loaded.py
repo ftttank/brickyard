@@ -65,22 +65,9 @@ def current_head(start=PKG_DIR, run=None):
     return out if rc == 0 and re.fullmatch(r'[0-9a-f]{40}', out) else None
 
 
-UPSTREAM_RE = re.compile(r'^Sync with upstream ([0-9a-f]{7,40})\s*$')   # publish_mirrors.json "message"
-
-
-def upstream_of(head, start=PKG_DIR, run=None):
-    """R8728: the dev-repo sha a run-copy commit was built from ('Sync with upstream <sha>', the mirror's commit
-    message, mirror.py), else None: a process running from the run copy (ship.py) has the dev commits up to it."""
-    if not head:
-        return None
-    rc, out = (run or _git)(['-C', start, 'log', '-1', '--format=%s', head])
-    m = UPSTREAM_RE.search(out) if rc == 0 else None
-    return m.group(1) if m else None
-
-
 def dev_repos(family_dir):
-    """R8728: the family's Code repos (policy worktrees), where a dev sha named in a restart wait is looked up
-    when the process runs a run copy that does not have it."""
+    """The family's Code repos (policy worktrees), where a dev sha named in a restart wait is looked up when the
+    process runs a run copy (release.py) that does not have it yet."""
     try:
         from ..publish import change_repos
         return [r for r, _b in change_repos(family_dir).values()]
@@ -89,8 +76,8 @@ def dev_repos(family_dir):
 
 
 def with_dev(rec, family_dir):
-    """-> rec plus `dev_repos` for commit_loaded, when the process runs a run copy (`upstream` recorded)."""
-    return dict(rec, dev_repos=dev_repos(family_dir)) if rec and rec.get('upstream') else rec
+    """-> rec plus `dev_repos` for commit_loaded."""
+    return dict(rec, dev_repos=dev_repos(family_dir)) if rec else rec
 
 
 def head_at(t, repo, run=None, limit=500):
@@ -240,29 +227,20 @@ def commit_loaded(commit, rec, repo=None, run=None, pkg=PKG_DIR):
             if not _untouched_since(sha, head, rec, repo, run, pkg):
                 verdict = False
         elif rc != 0:
-            v = _in_upstream(sha, rec, repo, run, pkg)     # R8728: a dev sha, the process runs the run copy
-            if v is None:
+            if _not_fetched(sha, head, rec, run) is None:
                 return None                                # unknown sha: can't tell
-            verdict = verdict and v
+            verdict = False
     return verdict
 
 
-def _in_upstream(sha, rec, repo, run, pkg):
-    """R8728: the process runs a run copy built from dev sha rec['upstream']: `sha` (unknown to the run copy) is
-    loaded when it is an ancestor of that dev sha in one of rec['dev_repos'], or merged after it without touching a
-    file the process loaded. None when no dev repo has both shas."""
-    up = rec.get('upstream')
-    if not up:
-        return None
-    sub = os.path.relpath(os.path.abspath(pkg), os.path.abspath(repo))
+def _not_fetched(sha, head, rec, run):
+    """R9157: `sha` is unknown to the repo the process runs from. When that is a run copy that follows a Code repo
+    of the family (one of rec['dev_repos'] has both `sha` and the process's `head`), the sha is merged there but the
+    run copy has not been moved to it yet: not loaded -> False. None when no such repo knows both (a sha of another
+    project: can't tell)."""
     for dev in rec.get('dev_repos') or ():
-        if run(['-C', dev, 'cat-file', '-e', f'{up}^{{commit}}'])[0] != 0:
-            continue
-        rc, _ = run(['-C', dev, 'merge-base', '--is-ancestor', sha, up])
-        if rc == 0:
-            return True
-        if rc == 1:
-            return _untouched_since(sha, up, rec, dev, run, os.path.join(dev, sub))
+        if all(run(['-C', dev, 'cat-file', '-e', f'{s}^{{commit}}'])[0] == 0 for s in (sha, head)):
+            return False
     return None
 
 
@@ -313,3 +291,27 @@ def check_now(family_dir, board=None, run=None, alive=running, repo=None):
             if n:
                 out[proc] = n
     return out
+
+
+_SYNC_RE = re.compile(r'^Sync with upstream ([0-9a-f]{7,40})\s*$')   # a run copy built as a mirror commit
+
+
+def wait_repo(family_dir, start=PKG_DIR, run=None):
+    """R9163: the repo where the shas named in `restart:*` waits are checked for 'on base / lost' (Tick.wait_commits):
+    the family Code repo the running code comes from, i.e. the one that has its HEAD (a run copy cloned from it) or,
+    for a mirror-built run copy, the dev sha in its 'Sync with upstream <sha>' message. Before, the daemon on the
+    mirror-built run copy looked dev shas up in the run copy, never found them, and released every such waiting card
+    back to open as 'commit lost'. Not a run copy and no Code repo has it: the repo it runs from. A mirror-built run
+    copy whose dev repo is not found -> None (can't tell: check nothing, release nothing)."""
+    run = run or _git
+    repo = repo_root(start, run)
+    head = repo and current_head(start, run)
+    if not head:
+        return repo
+    rc, subj = run(['-C', start, 'log', '-1', '--format=%s', head])
+    m = _SYNC_RE.search(subj.strip()) if rc == 0 else None
+    want = m.group(1) if m else head
+    for d in dev_repos(family_dir):
+        if run(['-C', d, 'cat-file', '-e', f'{want}^{{commit}}'])[0] == 0:
+            return d
+    return None if m else repo

@@ -162,5 +162,84 @@ class FileKnowledge(unittest.TestCase):
                                         'hook_event_name': 'PostToolUse'}, self.env, self.state))
 
 
+def done_card(iid, commits, recheck='merges:5 之后 hook_slow 次数降到 0', fired=None, seq=1):
+    return {'id': iid, 'seq': seq, 'state': 'done', 'title': f'title {iid}', 'commits': commits,
+            'recheck': {'on': ['merges:5'], 't': 0, 'fired': fired},
+            'fields': {'conclusion': 'c', 'recheck': recheck}}
+
+
+class PendingRechecks(unittest.TestCase):
+    """R9911 (R9902 step 2): a file a pending recheck's commits touched names that recheck in the file hook."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        t = self.tmp.name
+        self.repo = os.path.join(t, 'code', 'proj')
+        self.wt = os.path.join(t, 'code', 'proj-wt-abc')
+        self.rt = os.path.join(t, 'rt')
+        self.state = os.path.join(self.rt, 'knowledge-hook')
+        self.env = {'AB_INSTANCE': 'i1'}       # no plan: the recheck part does not need knowledge/
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def save(self, items, item_id='R9', show=None):
+        from brickyard import recheckfiles as rf
+        show = show or (lambda root, sha: {'s1': ['src/x.py', 'README.md'], 's2': ['src/y.py']}.get(sha))
+        with mock.patch('brickyard.knowledge.repos', return_value={'proj': self.repo}), \
+                mock.patch.object(rf, '_show', side_effect=show) as m:
+            rf.save(self.rt, 'i1', 'plan', items, item_id)
+        return m
+
+    def ctx(self, path):
+        return fk.context({'tool_name': 'Edit', 'tool_input': {'file_path': path}, 'hook_event_name': 'PostToolUse'},
+                          self.env, self.state)
+
+    def test_named_once_with_what_it_counts(self):
+        items = {'R1': done_card('R1', {self.wt: [['s1', 'R1: x']]}),
+                 'R2': done_card('R2', {self.repo: [['s2', 'R2: y']]}, fired={'why': 'met'}),     # fired: gone
+                 'R3': done_card('R3', {self.repo: [['s1', 'R3']]}, recheck='none (no later effect)'),
+                 'R9': {'id': 'R9', 'state': 'claimed'}}
+        self.save(items)
+        out = self.ctx(os.path.join(self.wt, 'src', 'x.py'))
+        self.assertIn('Pending recheck on proj:src/x.py', out)
+        self.assertIn('R1 (title R1) [merges:5]: counts "merges:5 之后 hook_slow 次数降到 0"', out)
+        self.assertIn('ab recheck cancel', out)
+        self.assertNotIn('R3', out)
+        self.assertIsNone(self.ctx(os.path.join(self.repo, 'src', 'x.py')))          # once per instance
+        self.assertIsNone(self.ctx(os.path.join(self.repo, 'src', 'y.py')))          # R2's recheck has fired
+        self.assertIsNone(self.ctx(os.path.join(self.tmp.name, 'elsewhere.py')))
+
+    def test_no_pending_no_file_and_sha_cache(self):
+        from brickyard import recheckfiles as rf
+        m = self.save({'R1': done_card('R1', {self.repo: [['s1', 'R1']]}), 'R4': done_card('R4', {self.repo: [['s1', 'R4']]}, seq=2)})
+        self.assertEqual(m.call_count, 1)                    # one git call per sha
+        self.assertTrue(os.path.exists(rf.path(self.rt, 'i1')))
+        m = self.save({'R1': done_card('R1', {self.repo: [['s1', 'R1']]})})
+        self.assertEqual(m.call_count, 0)                    # cached across starts
+        self.save({'R1': done_card('R1', {self.repo: [['s1', 'R1']]}, fired={'why': 'cancelled'})})
+        self.assertFalse(os.path.exists(rf.path(self.rt, 'i1')))                     # stale map removed
+        self.assertIsNone(self.ctx(os.path.join(self.repo, 'src', 'x.py')))
+
+    def test_own_card_and_unknown_sha_left_out(self):
+        self.save({'R9': done_card('R9', {self.repo: [['s1', 'R9']]}),
+                   'R5': done_card('R5', {self.repo: [['zz', 'R5']]})})
+        self.assertIsNone(self.ctx(os.path.join(self.repo, 'src', 'x.py')))
+
+    def test_real_git_show(self):
+        import subprocess
+        from brickyard import recheckfiles as rf
+        os.makedirs(os.path.join(self.repo, 'src'))
+        run = lambda *a: subprocess.run(['git', '-C', self.repo, *a], check=True, capture_output=True)  # noqa: E731
+        run('init', '-q')
+        with open(os.path.join(self.repo, 'src', 'x.py'), 'w') as fh:
+            fh.write('x\n')
+        run('add', '.')
+        run('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'R1: x')
+        sha = subprocess.run(['git', '-C', self.repo, 'rev-parse', 'HEAD'], capture_output=True, text=True).stdout.strip()
+        self.assertEqual(rf._show(self.repo, sha), ['src/x.py'])
+        self.assertIsNone(rf._show(self.repo, '0' * 40))
+
+
 if __name__ == '__main__':
     unittest.main()

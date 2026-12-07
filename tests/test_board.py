@@ -2,6 +2,7 @@
 
 Run: python -m unittest discover -s tests -v   (from the repo root)
 """
+import itertools
 import json
 import os
 import subprocess
@@ -29,6 +30,26 @@ def ab(board, wl, inst, *args, now=None):
     r = subprocess.run([sys.executable, '-m', 'brickyard', '--board', board, '--as', wl, '--instance', inst] + list(args),
                        capture_output=True, text=True, encoding='utf-8', env=env, stdin=subprocess.DEVNULL)
     return r.returncode, (r.stdout + r.stderr).strip()
+
+
+_FIELDS_N = itertools.count()
+
+
+def fields(board, explain='ok', conclusion='结论', basis=None, knowledge='none', **more):
+    """R9789: `ab done` / `ab wait` take the result only as one JSON fields file (result_schema.json). Writes one
+    next to `board` and returns the arguments that pass it. `basis` defaults to one "none" item; `more`: the other
+    keys (checklist, dropped, changes, recheck); a key given as None is left out of the file."""
+    d = {'conclusion': conclusion, 'explain': explain,
+         'basis': [{'fact': 'none (a test)', 'from': 'none'}] if basis is None else basis}
+    d.update(more)
+    d['knowledge'] = knowledge
+    d = {k: v for k, v in d.items() if v is not None}
+    parent = os.path.dirname(os.path.abspath(board))
+    os.makedirs(parent, exist_ok=True)
+    path = os.path.join(parent, f'fields-{os.getpid()}-{next(_FIELDS_N)}.json')
+    with open(path, 'w', encoding='utf-8') as fh:
+        json.dump(d, fh, ensure_ascii=False)
+    return ['--fields-file', path]
 
 
 def fake(board, wl, inst, steps, now=None):
@@ -192,78 +213,82 @@ class BoardTests(unittest.TestCase):
         _, inbox = ab(self.dir, 'scripts', 's1', 'inbox')
         self.assertIn('!! user note 4 on ' + rid, inbox)
         ok = '\n怎么验证: run the tool'
-        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, '--result', 'fixed' + ok)
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, *fields(self.dir, 'fixed' + ok))
         self.assertNotEqual(rc, 0)
         self.assertIn('note 4: and also the docs', out)
-        rc, out = ab(self.dir, 'scripts', 's1', 'wait', rid, '--on', 'user', '--result', 'asked' + ok)
+        rc, out = ab(self.dir, 'scripts', 's1', 'wait', rid, '--on', 'user', *fields(self.dir, 'asked' + ok))
         self.assertNotEqual(rc, 0)
-        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, '--result', 'fixed\nnote 4: docs updated too' + ok)
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, *fields(self.dir, 'fixed\nnote 4: docs updated too' + ok))
         self.assertEqual(rc, 0, out)
         _, inbox = ab(self.dir, 'scripts', 's1', 'inbox')
         self.assertNotIn('!!', inbox)
 
     def test_knowledge_line_required_next_to_findings(self):
-        """R1025: a family board next to findings.md refuses done/wait (also --qa) without a 'knowledge:' line."""
+        """R1025: a family board next to findings.md refuses done/wait (also --qa) without a 'knowledge:' line.
+        R9789: the fields file needs a non-empty `knowledge` on every board (result_schema.json); findings.md alone
+        takes any value, so only the empty and the missing one are refused."""
         _, rid = ab(self.dir, 'user', 'console', 'post', '--to', 'scripts', '--title', 'fix it')
         ab(self.dir, 'scripts', 's1', 'claim', rid)
-        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, '--result', 'fixed', '--qa')
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, *fields(self.dir, 'fixed', knowledge='whatever'), '--qa')
         self.assertEqual(rc, 0, out)                       # no findings.md: nowhere to put knowledge, no check
         with open(os.path.join(self.tmp.name, 'findings.md'), 'w', encoding='utf-8') as fh:
             fh.write('# Findings\n')
         _, rid = ab(self.dir, 'user', 'console', 'post', '--to', 'scripts', '--title', 'fix more')
         ab(self.dir, 'scripts', 's1', 'claim', rid)
-        for args in (('done', rid, '--result', 'fixed', '--qa'), ('wait', rid, '--on', 'user', '--result', 'asked')):
+        for args in (('done', rid, *fields(self.dir, 'fixed', knowledge=''), '--qa'),
+                     ('wait', rid, '--on', 'user', *fields(self.dir, 'asked', knowledge=''))):
             rc, out = ab(self.dir, 'scripts', 's1', *args)
             self.assertNotEqual(rc, 0)
-            self.assertIn('--knowledge is empty', out)
-            self.assertIn('This field: - `--knowledge', out)     # R6802: that field's line of the brief, no other
-            self.assertNotIn('`--sources', out)
-        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, '--result', 'fixed\n知识：无')
-        self.assertEqual(rc, 0, out)                       # not a plan family: a line in --result still counts
+            self.assertIn('knowledge is empty', out)
+            self.assertIn('This field: - `"knowledge"', out)     # R6802: that field's line of the brief, no other
+            self.assertNotIn('`"basis"', out)
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, *fields(self.dir, 'fixed\n知识：无', knowledge=None))
+        self.assertNotEqual(rc, 0)                         # R9109-3: a line in explain is not the field
+        self.assertIn('knowledge is missing', out)
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, *fields(self.dir, 'fixed', knowledge='无'))
+        self.assertEqual(rc, 0, out)
         _, rid = ab(self.dir, 'user', 'console', 'post', '--to', 'scripts', '--title', 'once more')
         ab(self.dir, 'scripts', 's1', 'claim', rid)
-        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, '--result', 'fixed', '--knowledge', 'none')
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, *fields(self.dir, 'fixed', knowledge='none'))
         self.assertEqual(rc, 0, out)
-        self.assertEqual(Board(self.dir).fold()[rid]['result'], 'fixed\n\n[details]\nknowledge: none\n[/details]')
+        self.assertEqual(Board(self.dir).fold()[rid]['fields']['knowledge'], 'none')
         _, rid = ab(self.dir, 'user', 'console', 'post', '--to', 'scripts', '--title', 'again')
         ab(self.dir, 'scripts', 's1', 'claim', rid)
-        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, '--result', 'fixed\nknowledge: ### Board compaction')
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, *fields(self.dir, 'fixed', knowledge='### Board compaction'))
         self.assertEqual(rc, 0, out)
         from brickyard.board import knowledge_missing
         self.assertEqual(knowledge_missing(self.tmp.name, 'x'), '')    # not a _board directory
 
-    def test_qa_needs_sources_line_on_plan_family_board(self):
-        """R1876: next to task_plan.md, `done --qa` refuses a --result without a '来源:'/'sources:' line."""
-        from brickyard.board import sources_missing
-        self.assertFalse(sources_missing(self.dir, 'x'))                  # no task_plan.md: not a plan family
-        with open(os.path.join(self.tmp.name, 'task_plan.md'), 'w', encoding='utf-8') as fh:
-            fh.write('# Plan\n')
-        self.assertTrue(sources_missing(self.dir, 'x\n参考来源很多'))
-        for ok in ('来源: https://a.example', '来源：不需外查（纯现状）', 'sources: cli.py:404', '- Source: x'):
-            self.assertFalse(sources_missing(self.dir, 'answer\n' + ok), ok)
-        _, rid = ab(self.dir, 'user', 'console', 'post', '--to', 'scripts', '--title', 'how do others do X?')
-        ab(self.dir, 'scripts', 's1', 'claim', rid)
-        C = ('--conclusion', 'so', '--basis', 'none (a lookup)')   # R6927 / R7936: needed on a family's board
-        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, '--result', 'like this', '--qa', *C)
-        self.assertNotEqual(rc, 0)
-        self.assertIn('needs --sources', out)
-        self.assertIn('This field: - `--sources', out)       # R6802: only that field's line
-        self.assertIn('none needed (<why>)', out)
-        self.assertNotIn('`--changes', out)
-        # R6802: on a plan family's board the sources go in their field; a labelled line in --result is refused
-        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, '--result', 'like this\n来源: https://a.example', '--qa', *C)
-        self.assertNotEqual(rc, 0)
-        self.assertIn('--result has a line labelled sources', out)
-        self.assertIn('This field: - `--result', out)
-        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, '--result', 'like this', '--sources',
-                     'https://a.example', '--qa', *C)
-        self.assertEqual(rc, 0, out)
-        self.assertEqual(Board(self.dir).fold()[rid]['result'],
-                         'so\n\nlike this\n\n[details]\nbasis: none (a lookup)\nsources: https://a.example\n[/details]')
+    def test_old_per_field_options_are_gone(self):
+        """R9789 (R9299): `ab done/wait` take the result only as a fields file; --result is an unknown option."""
         _, rid = ab(self.dir, 'user', 'console', 'post', '--to', 'scripts', '--title', 'fix it')
         ab(self.dir, 'scripts', 's1', 'claim', rid)
-        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, '--result', 'fixed', *C)   # not --qa: no check
+        for args in (('done', rid, '--result', 'x'), ('wait', rid, '--on', 'user', '--result', 'x'),
+                     ('done', rid, *fields(self.dir), '--conclusion', 'c')):
+            rc, out = ab(self.dir, 'scripts', 's1', *args)
+            self.assertNotEqual(rc, 0)
+            self.assertIn('unrecognized arguments', out)
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid)
+        self.assertNotEqual(rc, 0)
+        self.assertIn('--fields-file <path> is required', out)
+        self.assertEqual(Board(self.dir).fold()[rid]['state'], 'claimed')
+
+    def test_sources_line_in_explain_is_refused_on_plan_family_board(self):
+        """R6802: on a plan family's board the sources go in basis[].from; a labelled line in explain is refused."""
+        with open(os.path.join(self.tmp.name, 'task_plan.md'), 'w', encoding='utf-8') as fh:
+            fh.write('# Plan\n')
+        _, rid = ab(self.dir, 'user', 'console', 'post', '--to', 'scripts', '--title', 'how do others do X?')
+        ab(self.dir, 'scripts', 's1', 'claim', rid)
+        B = [{'fact': 'none (a lookup)', 'from': 'https://a.example'}]
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid,
+                     *fields(self.dir, 'like this\n来源: https://a.example', 'so', B), '--qa')
+        self.assertNotEqual(rc, 0)
+        self.assertIn('explain has a line labelled sources', out)
+        self.assertIn('basis[].from', out)
+        self.assertIn('This field: - `"explain"', out)
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, *fields(self.dir, 'like this', 'so', B), '--qa')
         self.assertEqual(rc, 0, out)
+        self.assertEqual(Board(self.dir).fold()[rid]['fields']['basis'], B)
 
     def test_result_holds_no_records_on_plan_family_board(self):
         """R6802: `--result` is what the user reads. On a plan family's board a file name, a function name or a
@@ -293,17 +318,20 @@ class BoardTests(unittest.TestCase):
             fh.write('# Plan\n')
         _, rid = ab(self.dir, 'user', 'console', 'post', '--to', 'scripts', '--title', '为什么结果难懂')
         ab(self.dir, 'scripts', 's1', 'claim', rid)
-        C = ('--conclusion', '改好了', '--basis', '无（照用户的话改）')
-        rc, out = ab(self.dir, 'scripts', 's1', 'wait', rid, '--on', 'user', '--result', '改了 cli.py 的 main()', *C)
+        B = [{'fact': '无（照用户的话改）', 'from': 'none'}]
+        rc, out = ab(self.dir, 'scripts', 's1', 'wait', rid, '--on', 'user',
+                     *fields(self.dir, '改了 cli.py 的 main()', '改好了', B))
         self.assertNotEqual(rc, 0)
-        self.assertIn('--result names 2 thing(s)', out)
+        self.assertIn('explain names 2 thing(s)', out)
         self.assertIn('cli.py, main()', out)
-        self.assertIn('This field: - `--result', out)
-        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, '--result', '提交结果的命令现在分开收回答和记录',
-                     '--changes', 'cli.py main(); tests/test_board.py 1 passed', *C)
+        self.assertIn('This field: - `"explain"', out)
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, *fields(
+            self.dir, '提交结果的命令现在分开收回答和记录', '改好了', B,
+            changes='cli.py main(); tests/test_board.py 1 passed'))
         self.assertEqual(rc, 0, out)
-        self.assertEqual(Board(self.dir).fold()[rid]['result'], '改好了\n\n提交结果的命令现在分开收回答和记录\n\n[details]\n'
-                         'basis: 无（照用户的话改）\nchanges: cli.py main(); tests/test_board.py 1 passed\n[/details]')
+        f = Board(self.dir).fold()[rid]['fields']
+        self.assertEqual((f['conclusion'], f['explain'], f['basis'], f['changes']),
+                         ('改好了', '提交结果的命令现在分开收回答和记录', B, 'cli.py main(); tests/test_board.py 1 passed'))
 
     def test_result_that_retells_the_conclusion_or_checklist_is_refused(self):
         """R8590 (R8577 item 7): an answer opening with the conclusion again (most words shared, or its verdict
@@ -332,40 +360,31 @@ class BoardTests(unittest.TestCase):
                                                                     '7. （R8577-7）交卷检查', cl))
         self.assertIn('to-do items again', body_repeats_problem('', '- 改交卷说明里正文那一条\n- 交卷检查正文复述', cl))
         self.assertEqual(body_repeats_problem('', 'R8577-7 那一项要等 R8584 合并后才能做。', cl), '')
-        # through `ab done` on a plan family's board: refused naming --result, then the fixed answer goes in
+        # through `ab done` on a plan family's board: refused naming explain, then the fixed answer goes in
         with open(os.path.join(self.tmp.name, 'task_plan.md'), 'w', encoding='utf-8') as fh:
             fh.write('# Plan\n')
         _, rid = ab(self.dir, 'user', 'console', 'post', '--to', 'scripts', '--title', '清单没继承？')
         ab(self.dir, 'scripts', 's1', 'claim', rid)
-        C = ('--conclusion', c8565, '--basis', '无（试验）')
-        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, '--result', a8565, *C)
+        B = [{'fact': '无（试验）', 'from': 'none'}]
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, *fields(self.dir, a8565, c8565, B))
         self.assertNotEqual(rc, 0)
-        self.assertIn('--result opens with the conclusion\'s verdict again', out)
-        self.assertIn('This field: - `--result', out)
-        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, '--result', a8565.split('\n\n', 1)[1], *C)
+        self.assertIn('explain opens with the conclusion\'s verdict again', out)
+        self.assertIn('This field: - `"explain"', out)
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, *fields(self.dir, a8565.split('\n\n', 1)[1], c8565, B))
         self.assertEqual(rc, 0, out)
 
-    def test_result_file_keeps_code_blocks(self):
-        """R7512: --result-file hands the result in from a file, so backticks and $ reach the board untouched (a
-        shell in double quotes ran the code block of pc-family R76 as a command and stored it empty)."""
+    def test_fields_file_keeps_code_blocks(self):
+        """R7512: the result comes in from a file (R9789: the fields file), so backticks and $ reach the board
+        untouched (a shell in double quotes ran the code block of pc-family R76 as a command and stored it empty)."""
         _, rid = ab(self.dir, 'user', 'console', 'post', '--to', 'scripts', '--title', 'q')
         ab(self.dir, 'scripts', 's1', 'claim', rid)
         text = '查看命令：\n\n```\nGet-CimInstance Win32_PageFileUsage | Select $x\n```'
-        fp = os.path.join(self.tmp.name, 'res.md')
-        with open(fp, 'w', encoding='utf-8') as fh:
-            fh.write(text + '\n')
-        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, '--result', 'x', '--result-file', fp)
-        self.assertNotEqual(rc, 0)
-        self.assertIn('not both', out)
-        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid)
-        self.assertNotEqual(rc, 0)
-        self.assertIn('is required', out)
-        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, '--result-file', fp + '.missing')
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, '--fields-file', os.path.join(self.tmp.name, 'missing.json'))
         self.assertNotEqual(rc, 0)
         self.assertIn('cannot read', out)
-        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, '--result-file', fp)
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, *fields(self.dir, text))
         self.assertEqual(rc, 0, out)
-        self.assertEqual(Board(self.dir).fold()[rid]['result'], text)
+        self.assertEqual(Board(self.dir).fold()[rid]['fields']['explain'], text)
 
     def test_conclusion_field_is_what_other_cards_show(self):
         """R6927 (the user, R6957 A): on a plan family's board done / wait need a one-line --conclusion; it heads
@@ -382,34 +401,33 @@ class BoardTests(unittest.TestCase):
         ab(self.dir, 'scripts', 's1', 'claim', pid)
         cid = ab(self.dir, 'scripts', 's1', 'post', '--to', 'scripts', '--title', 'child', '--parent', pid)[1].split()[0]
         ab(self.dir, 'scripts', 's2', 'claim', cid)
-        for c, why in (('', 'is empty'), ('a\nb', 'more than one line')):
-            rc, out = ab(self.dir, 'scripts', 's2', 'done', cid, '--result', '要点', '--conclusion', c)
+        for c, why in (('', 'conclusion is empty'), ('a\nb', 'does not match')):
+            rc, out = ab(self.dir, 'scripts', 's2', 'done', cid, *fields(self.dir, '要点', c))
             self.assertNotEqual(rc, 0)
             self.assertIn(why, out)
-            self.assertIn('This field: - `--conclusion', out)
-        # R7936: and a --basis (the premises), at most BASIS_MAX chars
-        for bs, why in (('', 'is empty'), ('x' * 601, 'at most 600')):
-            rc, out = ab(self.dir, 'scripts', 's2', 'done', cid, '--result', '要点', '--conclusion', '一句',
-                         '--basis', bs)
+            self.assertIn('This field: - `"conclusion"', out)
+        # R7936: and a basis (the premises): at least one item, each fact at most 250 chars (result_schema.json)
+        for bs, why in (([], 'has 0 item(s)'), ([{'fact': 'x' * 251, 'from': 'R1'}], 'at most 250')):
+            rc, out = ab(self.dir, 'scripts', 's2', 'done', cid, *fields(self.dir, '要点', '一句', bs))
             self.assertNotEqual(rc, 0)
             self.assertIn(why, out)
-            self.assertIn('This field: - `--basis', out)
-        rc, out = ab(self.dir, 'scripts', 's2', 'wait', cid, '--on', 'user', '--result', '第一轮要点',
-                     '--conclusion', '第一轮结论', '--basis', '出图约 1.5~7 小时（R163）')
+            self.assertIn('This field: - `"basis"', out)
+        B1 = [{'fact': '出图约 1.5~7 小时', 'from': 'R163'}]
+        rc, out = ab(self.dir, 'scripts', 's2', 'wait', cid, '--on', 'user', *fields(self.dir, '第一轮要点', '第一轮结论', B1))
         self.assertEqual(rc, 0, out)
         it = Board(self.dir).fold()[cid]
-        self.assertEqual(it['waiting']['conclusion'], '第一轮结论')
-        self.assertEqual(it['waiting']['basis'], '出图约 1.5~7 小时（R163）')
+        self.assertEqual(it['waiting']['fields']['conclusion'], '第一轮结论')
+        self.assertEqual(it['waiting']['fields']['basis'], B1)
         self.assertEqual(conclusions(it), ['第一轮结论'])
         cid = ab(self.dir, 'scripts', 's1', 'post', '--to', 'scripts', '--title', 'child2', '--parent', pid)[1].split()[0]
         ab(self.dir, 'scripts', 's2', 'claim', cid)
-        rc, out = ab(self.dir, 'scripts', 's2', 'done', cid, '--result', '长长的要点\n- 一\n- 二',
-                     '--conclusion', '能做，已改好', '--basis', '推翻 R163 的“出图要几小时”：实测 30 分钟',
-                     '--knowledge', 'none')
+        rc, out = ab(self.dir, 'scripts', 's2', 'done', cid, *fields(
+            self.dir, '长长的要点\n- 一\n- 二', '能做，已改好',
+            [{'fact': '推翻 R163 的“出图要几小时”：实测 30 分钟', 'from': 'R163'}]))
         self.assertEqual(rc, 0, out)
         items = Board(self.dir).fold()
         self.assertTrue(items[cid]['result'].startswith('能做，已改好\n\n长长的要点'))
-        self.assertEqual(items[cid]['basis'], '推翻 R163 的“出图要几小时”：实测 30 分钟')
+        self.assertEqual(items[cid]['fields']['basis'][0]['fact'], '推翻 R163 的“出图要几小时”：实测 30 分钟')
         note = [n['text'] for n in items[pid]['child_results'] if n.get('child') == cid][-1]
         self.assertIn('能做，已改好', note)
         self.assertNotIn('长长的要点', note)                       # the parent gets the line, not the whole
@@ -427,47 +445,44 @@ class BoardTests(unittest.TestCase):
 
     def test_checklist_field_required_on_a_plan_card(self):
         """R8584 (the user, R8573-1, authorized R8581): a Plan card hands its things to do in --checklist: one
-        item per line `<id> | what | where | why | when done [| after <ids>]` and a `dropped:` line; done / wait
-        refuse it empty or malformed, naming the item; other cards may leave it out. Stored on the round."""
-        from brickyard.board_text import checklist_problem, parse_checklist
-        ok = ('R8524-3 | 加 join 按钮 | 左上角 | 成员要申请 | 点了出申请\n'
-              '- R9-1 | 改规则 | start-sort-discuss | 清单丢了 | 开工说明有新句 | after R8524-3\n'
+        item per line `<id> | what it is to achieve [| after <ids>]` (R9665: no where / why / done parts) and a
+        `dropped:` line; done / wait refuse it empty or malformed, naming the item; other cards may leave it out.
+        Stored on the round. An old five-part line still parses to its id, what and after. R9789: handed in as
+        the fields file's `checklist` key (the text form is only read, from old rounds and a card's own words)."""
+        from brickyard.board_text import parse_checklist
+        ok = ('R8524-3 | 在左上角加 join 按钮，点了出申请\n'
+              '- R9-1 | 改 start-sort-discuss 规则 | after R8524-3\n'
               'dropped: R8524-1 已做完（R8540）')
-        self.assertEqual(checklist_problem(ok, True), '')
         items, dropped = parse_checklist(ok)
         self.assertEqual([i['id'] for i in items], ['R8524-3', 'R9-1'])
+        self.assertEqual(items[0], {'id': 'R8524-3', 'what': '在左上角加 join 按钮，点了出申请', 'after': []})
         self.assertEqual(items[1]['after'], ['R8524-3'])
         self.assertEqual(dropped, 'R8524-1 已做完（R8540）')
-        self.assertEqual(checklist_problem('', False), '')                 # not a Plan card: may be left out
-        self.assertEqual(checklist_problem('none (只是解释，不改什么)', True), '')
-        for bad, why in (('', 'is empty'), ('none', 'without why'),
-                         ('1. 改规则 | x | y | z\ndropped: none', 'does not start with an item id'),
-                         ('R9-1 | 改规则 | x | y\ndropped: none', 'needs 5'),
-                         ('R9-1 | 改规则 | x |  | 做完\ndropped: none', 'R9-1: why is empty'),
-                         ('R9-1 | a | b | c | d\nR9-1 | a | b | c | d\ndropped: none', 'listed twice'),
-                         ('R9-1 | a | b | c | d | 先做别的\ndropped: none', 'sixth part'),
-                         ('R9-1 | a | b | c | d | after R9-7\ndropped: none', 'R9-7, which is not'),
-                         ('R9-1 | a | b | c | d', 'no `dropped:` line'),
-                         ('R9-1 | a | b | c | d\ndropped:', 'dropped line is empty')):
-            self.assertIn(why, checklist_problem(bad, True), bad)
+        old = parse_checklist('R9-1 | 改规则 | start-sort-discuss | 清单丢了 | 有新句 | after R9-2')[0]
+        self.assertEqual(old, [{'id': 'R9-1', 'what': '改规则', 'after': ['R9-2']}])
         with open(os.path.join(self.tmp.name, 'task_plan.md'), 'w', encoding='utf-8') as fh:
             fh.write('# Plan\n')
         b = Board(self.dir)
         pid = b.post('request', 'scripts', 'user', 'plan it', instance='ui', discuss=True)['id']
         ab(self.dir, 'scripts', 's1', 'claim', pid)
-        C = ('--result', '要点', '--conclusion', '计划', '--basis', 'none (first round)', '--knowledge', 'none')
-        rc, out = ab(self.dir, 'scripts', 's1', 'done', pid, *C)
+        C = dict(explain='要点', conclusion='计划', basis=[{'fact': 'none (first round)', 'from': 'none'}])
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', pid, *fields(self.dir, **C))
         self.assertNotEqual(rc, 0)
-        self.assertIn('--checklist is empty', out)
-        self.assertIn('This field: - `--checklist', out)
-        rc, out = ab(self.dir, 'scripts', 's1', 'done', pid, *C, '--checklist', 'R9-1 | a | b | c | d\ndropped: none')
+        self.assertIn('checklist is missing', out)
+        self.assertIn('This field: - `"checklist"', out)
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', pid, *fields(
+            self.dir, **C, checklist=[{'id': 'R9-1', 'what': 'a'}, {'id': 'R9-1', 'what': 'b'}], dropped=[]))
+        self.assertNotEqual(rc, 0)
+        self.assertIn('checklist[1].id R9-1 is listed twice', out)
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', pid, *fields(
+            self.dir, **C, checklist=[{'id': 'R9-1', 'what': 'a'}], dropped=[]))
         self.assertEqual(rc, 0, out)
         it = Board(self.dir).fold()[pid]
-        self.assertEqual(it['checklist'], 'R9-1 | a | b | c | d\ndropped: none')
-        self.assertIn('checklist: R9-1 | a | b | c | d', it['result'])
+        self.assertEqual([c['id'] for c in it['fields']['checklist']], ['R9-1'])
+        self.assertIn('R9-1 | a', it['result'])
         _, did = ab(self.dir, 'user', 'console', 'post', '--to', 'scripts', '--title', 'plain')   # not a Plan card
         ab(self.dir, 'scripts', 's1', 'claim', did)
-        rc, out = ab(self.dir, 'scripts', 's1', 'done', did, *C)
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', did, *fields(self.dir, **C))
         self.assertEqual(rc, 0, out)
 
     def test_knowledge_dir_line_must_name_an_entry(self):
@@ -483,25 +498,23 @@ class BoardTests(unittest.TestCase):
         with open(os.path.join(self.tmp.name, 'findings.md'), 'w', encoding='utf-8') as fh:
             fh.write('# Findings\n\n### Old heading kept\n')
         root = self.dir
-        self.assertEqual(knowledge_missing(root, 'x'), kd)
-        self.assertEqual(knowledge_missing(root, 'x\nknowledge: made up title'), kd)
-        for ok in ('knowledge: board-compaction', 'knowledge: board-compaction.md',
-                   'knowledge: Board compaction (R700, 2026-11-01)', 'knowledge: ### Board compaction',
-                   'knowledge: Old heading kept', 'knowledge: none', 'knowledge: The "ab" CLI → board', '知识：无', 'knowledge: none (pure fix)',
-                   'knowledge: made up\nknowledge: board-compaction'):
-            self.assertEqual(knowledge_missing(root, 'done\n' + ok), '', ok)
+        self.assertEqual(knowledge_missing(root, ''), kd)
+        self.assertEqual(knowledge_missing(root, 'made up title'), kd)
+        for ok in ('board-compaction', 'board-compaction.md', 'Board compaction (R700, 2026-11-01)',
+                   '### Board compaction', 'Old heading kept', 'none', 'The "ab" CLI → board', '无',
+                   'none (pure fix)'):
+            self.assertEqual(knowledge_missing(root, ok), '', ok)      # R9109-3: the field's value itself
         os.remove(os.path.join(self.tmp.name, 'findings.md'))
         self.assertEqual(knowledge_missing(root, 'x'), kd)                 # knowledge/ alone turns it on
         _, rid = ab(self.dir, 'user', 'console', 'post', '--to', 'scripts', '--title', 'k')
         ab(self.dir, 'scripts', 's1', 'claim', rid)
-        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, '--result', 'fixed\nknowledge: nope nope')
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, *fields(self.dir, 'fixed', knowledge='nope nope'))
         self.assertNotEqual(rc, 0)
+        self.assertIn('knowledge names no entry under', out)
         self.assertIn('knowledge/', out)
         self.assertIn('plan knowledge near', out)       # R6802: the knowledge field's line of the brief
         self.assertIn('Choose one: merge into an entry above', out)     # R6636: merge / new / none
-        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, '--result', 'fixed', '--knowledge', 'nope nope')
-        self.assertNotEqual(rc, 0)
-        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, '--result', 'fixed', '--knowledge', 'board-compaction')
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, *fields(self.dir, 'fixed', knowledge='board-compaction'))
         self.assertEqual(rc, 0, out)
 
     def test_late_user_notes_helper(self):
@@ -531,13 +544,14 @@ class BoardTests(unittest.TestCase):
         _, rid = ab(self.dir, 'user', 'console', 'post', '--to', 'scripts', '--title', 'q')
         ab(self.dir, 'scripts', 's1', 'claim', rid)
         ab(self.dir, 'scripts', 's1', 'note', rid, '--text', long)
-        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, '--result', '设计思路已在 note 里回答\nknowledge: none')
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, *fields(self.dir, '设计思路已在 note 里回答'))
         self.assertNotEqual(rc, 0)
         self.assertIn('R2630', out)
-        rc, out = ab(self.dir, 'scripts', 's1', 'wait', rid, '--on', 'user', '--result', 'see the note')
+        self.assertIn('explain points to a note', out)
+        rc, out = ab(self.dir, 'scripts', 's1', 'wait', rid, '--on', 'user', *fields(self.dir, 'see the note'))
         self.assertNotEqual(rc, 0)
         self.assertIn('not wait', out)
-        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, '--result', '设计思路：' + long + '\nknowledge: none')
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, *fields(self.dir, '设计思路：' + long))
         self.assertEqual(rc, 0, out)
 
     def test_delete_words_are_the_users_own(self):
@@ -567,7 +581,7 @@ class BoardTests(unittest.TestCase):
         fam = os.path.join(self.tmp.name, 'brickyard', '_board')     # the family the gate applies to
         rid = Board(fam).post('request', 'brickyard', 'user', title, body, type=REFLECT_TYPE)['id']
         ab(fam, 'brickyard', 's1', 'claim', rid)
-        rc, out = ab(fam, 'brickyard', 's1', 'done', rid, '--result', '无可提议\nknowledge: none')
+        rc, out = ab(fam, 'brickyard', 's1', 'done', rid, *fields(fam, '无可提议'))
         self.assertEqual(rc, 0, out)
         self.assertEqual(Board(fam).fold()[rid]['state'], 'done')
 
@@ -581,29 +595,29 @@ class BoardTests(unittest.TestCase):
         with open(os.path.join(skill, 'RULE.md'), 'w', encoding='utf-8') as fh:
             fh.write('---\norder: 65\nbrief: you close a card that removes\nwhen: w\ntrigger:\n  - ab-done delete\n'
                      '---\nnot closed yet, once (R3054): {item-id} asks to remove:\n{user-words}\nSay what went.\n')
-        res = '已删\nknowledge: none'
+        res = fields(fam, '已删')
         _, rid = ab(fam, 'user', 'console', 'post', '--to', 'brickyard', '--title', 'x',
                     '--body', 'principles 过时了，删掉')
         ab(fam, 'brickyard', 's1', 'claim', rid)
-        rc, out = ab(fam, 'brickyard', 's1', 'wait', rid, '--on', 'user', '--result', res)
+        rc, out = ab(fam, 'brickyard', 's1', 'wait', rid, '--on', 'user', *res)
         self.assertEqual(rc, 0, out)                     # a wait on the user delivers nothing: not held
         ab(fam, 'brickyard', 's1', 'claim', rid)
-        rc, out = ab(fam, 'brickyard', 's1', 'done', rid, '--result', res)
+        rc, out = ab(fam, 'brickyard', 's1', 'done', rid, *res)
         self.assertNotEqual(rc, 0)
         self.assertIn('R3054', out)
         self.assertIn('principles 过时了，删掉', out)
-        rc, out = ab(fam, 'brickyard', 's1', 'done', rid, '--result', res)
+        rc, out = ab(fam, 'brickyard', 's1', 'done', rid, *res)
         self.assertEqual(rc, 0, out)
         _, rid = ab(fam, 'user', 'console', 'post', '--to', 'brickyard', '--title', 'y', '--body', 'remove page Z')
         ab(fam, 'brickyard', 's2', 'claim', rid)
-        rc, out = ab(fam, 'brickyard', 's2', 'wait', rid, '--on', 'merges:1', '--result', res)
+        rc, out = ab(fam, 'brickyard', 's2', 'wait', rid, '--on', 'merges:1', *res)
         self.assertNotEqual(rc, 0)
         self.assertIn('> remove page Z', out)
         for poster, body, board in (('brickyard', '删掉 X', fam), ('user', '加一个 X', fam),
                                     ('user', '删掉 X', os.path.join(self.tmp.name, 'other', '_board'))):
             _, rid = ab(board, poster, 'p', 'post', '--to', 'brickyard', '--title', 'z', '--body', body)
             ab(board, 'brickyard', 's3', 'claim', rid)
-            rc, out = ab(board, 'brickyard', 's3', 'done', rid, '--result', res)
+            rc, out = ab(board, 'brickyard', 's3', 'done', rid, *res)
             self.assertEqual(rc, 0, (poster, body, board, out))
 
     def test_concurrent_posts_gapless(self):
@@ -636,7 +650,7 @@ class BoardTests(unittest.TestCase):
         self.assertEqual(log[0]['rc'], 0)
         self.assertEqual(ab(self.dir, 'scripts', 's2', 'claim', rid, now=t0 + 30)[0], 3)   # lease still valid
         self.assertEqual(ab(self.dir, 'scripts', 's2', 'claim', rid, now=t0 + 61)[0], 0)   # expired -> open
-        self.assertEqual(ab(self.dir, 'scripts', 'crashy', 'done', rid, '--result', 'x', now=t0 + 62)[0], 3)
+        self.assertEqual(ab(self.dir, 'scripts', 'crashy', 'done', rid, *fields(self.dir, 'x'), now=t0 + 62)[0], 3)
 
     def test_activity_renews_lease(self):
         c = Clock()
@@ -666,7 +680,8 @@ class BoardTests(unittest.TestCase):
         rid = log[0]['out']
         fake(self.dir, 'scripts', 's1', [{'claim': 'first_open'}, {'done': 'held', 'result': '脚本/bot.py fixed'}])
         _, out = ab(self.dir, 'female', 'f1', 'inbox')
-        self.assertIn(f'{rid} done: 脚本/bot.py fixed', out)
+        self.assertIn(f'{rid} done: ', out)            # R9789: the conclusion line, then the explain
+        self.assertIn('脚本/bot.py fixed', out)
 
     def test_dependencies_hide_unready_items(self):
         _, r1 = ab(self.dir, 'main', 'm', 'post', '--to', 'scripts', '--title', 'calibrate')
@@ -675,7 +690,7 @@ class BoardTests(unittest.TestCase):
         self.assertIn(f'1 open for scripts: {r1}', out)
         self.assertIn(f'waits on {r1}', out)
         ab(self.dir, 'scripts', 's1', 'claim', r1)
-        ab(self.dir, 'scripts', 's1', 'done', r1, '--result', 'ok')
+        ab(self.dir, 'scripts', 's1', 'done', r1, *fields(self.dir))
         _, out = ab(self.dir, 'scripts', 's1', 'inbox')
         self.assertIn(f'1 open for scripts: {r2}', out)
 

@@ -43,19 +43,28 @@ from .board_base import (  # noqa: F401
 # R8894: posters that are programs, not workers (no instance): the `modify` they pass is kept as stated
 SYSTEM_POSTERS = ('daemon', 'reconcile')
 from .board_text import (  # noqa: F401
-    CHAIN_WHY, DELETE_RE, KNOWLEDGE_RE, NOTE_POINTER_MIN, NOTE_POINTER_RE, NOTE_REF_RE, QUOTE_MARK, SOURCES_RE, _merge_commits,
+    CHAIN_WHY, DELETE_RE, NOTE_POINTER_MIN, NOTE_POINTER_RE, NOTE_REF_RE, QUOTE_MARK, _merge_commits,
     DETAIL_CLOSE, DETAIL_OPEN, FIELDS, compose_fields, family_board, records_in_answer, split_details,
     CONCLUSION_MAX, conclusion_problem, conclusions, short_result, BASIS_MAX, basis_problem, result_rounds,
-    checklist_problem, parse_checklist,
+    parse_checklist,
+    RESULT_FIELDS, basis_text, checklist_text, event_fields, event_text, fields_text, legacy_fields, make_fields,
+    item_rounds, recheck_set,
     answer_left_in_note, answer_taken, compose_result, delete_words, full_answer, direct_why, followups, has_recheck_line, host_tasks,
-    is_question, is_user_task, knowledge_missing, late_user_notes, links, note_refs, question_owner, walk_links, round_questions, round_unanswered, sources_missing, subtree)
+    is_question, is_user_task, knowledge_missing, late_user_notes, links, note_refs, question_owner, walk_links, round_questions, round_unanswered, subtree)
 from .board_waits import (  # noqa: F401
     WaitFacts, _Already, _children_only, awaiting_merge, _holds_card, _mark_delivered, _still_waiting, answers_not_acted_on,
     card_waits, check_undelivered, child_blocks, children_all_read, count_pattern_error, count_record_text,
-    count_since, delivered_to, dep_met, deps_done, merges_after, pending_waits, unmet_deps, waiting_on,
+    count_since, delivered_to, dep_met, dep_word, deps_done, merge_holds, merges_after, pending_waits, unmet_deps, waiting_on,
     settled_result, shown_items, unread_answer, user_has_read, wait_deadline_at, wait_deadline_s, wait_gate,
     waits_for, woken_by_answers)
 from .board_options import bundled_options, option_answer, parse_option, picked_option  # noqa: F401
+
+
+def _round(e, key):
+    """R9109-1 -> what fold keeps of the round a done (`key` 'result') / wait ('note') event hands in: its
+    `fields` (event_fields: an old event converted on read). R9109-3: no text copies of its parts any more;
+    readers take them from the fields (board_text.item_rounds)."""
+    return {'fields': event_fields(e, key)}
 
 
 def _new_words(it):
@@ -238,6 +247,7 @@ class Board:
                     'route': e.get('route'), 'poster': inst, 'origin': e.get('origin'),
                     'model': e.get('model'), 'effort': e.get('effort'), 'trigger': e.get('trigger'), 'delivered_to': None,
                     'modify': e.get('modify'),      # R3556: see board_base.may_modify
+                    'assignee': e.get('assignee'),  # R9163: the member whose runner works it (Board.assign)
                 }
                 if e.get('discuss'):                # R7652: Discuss only (board_base.is_discuss)
                     items[e['id']]['discuss'] = True
@@ -254,15 +264,17 @@ class Board:
                           last_claim_t=e['t'])
                 if 'git_base' in e:         # gittrack: repo HEADs when this claim was taken
                     it['git_base'] = e['git_base']
+                it['member'] = e.get('member')   # R9163: claimed by a member's runner over the API (memberwork)
+            elif op == 'assign':             # R9163: the owner (or a member's own post) names whose card it is
+                it['assignee'] = e.get('member') or None
             elif op == 'release':
                 it.update(state='open', by=None, instance=None, claim_t=None, queued_t=e['t'])
                 if e.get('drop_wait'):        # R2536: a stuck `user` wait dropped so the item re-queues
                     note = ((it.get('waiting') or {}).get('note') or '').strip()
                     if note:                  # R6617: the user has read this result; the next instance adds to it
-                        it['given'] = list(it.get('given') or []) + [{'t': it['waiting']['t'], 'text': note,
-                                                                      'conclusion': it['waiting'].get('conclusion'),
-                                                                      'basis': it['waiting'].get('basis'),
-                                                                      'checklist': it['waiting'].get('checklist')}]
+                        w = it['waiting']
+                        it['given'] = list(it.get('given') or []) + [{'t': w['t'], 'text': note,
+                                                                      'fields': w.get('fields')}]   # R9109-1
                     it['waiting'] = None
                 if e.get('answers'):          # R2988: the answered questions that woke it (see ack_answers)
                     it['resumed_answers'] = list(e['answers'])
@@ -288,14 +300,12 @@ class Board:
             elif op == 'done':
                 if e.get('rewrite'):        # R6617: `--rewrite`: the conclusion changed, this result replaces all
                     it['given'] = None
-                res = e.get('result')
+                res = event_text(e)         # R9109-1: put together from the event's fields when it has no text
                 if it.get('given'):         # R6617: the event holds what this instance added; result = the whole
                     it['result_added'] = res
                     res = compose_result(it['given'], res)
-                # R6927: this round's one-line conclusion (board_text.conclusions); a settled wait carries its own
-                it.update(state='done', result=res, closed_t=e['t'], done_instance=inst,
-                          conclusion=e.get('conclusion'), basis=e.get('basis'),     # R7936: + its basis
-                          checklist=e.get('checklist'))                              # R8584
+                # R9109-1: this round's fields (conclusion, basis, checklist, …); a settled wait carries its own
+                it.update(state='done', result=res, closed_t=e['t'], done_instance=inst, **_round(e, 'result'))
                 if it['waiting']:
                     it['waited'], it['waiting'] = it['waiting'], None
                 if 'commits' in e:          # gittrack: the task's own commits, per repo
@@ -312,6 +322,8 @@ class Board:
                     it['merge'] = dict(e['merge'], state='pending', t=e['t'])
                 if e.get('after_merge'):    # R8198: the step the board hands on once that branch lands
                     it['after_merge'] = e['after_merge']
+                if e.get('delivery'):       # R9163: a member's branch + commit on GitHub (memberwork.done)
+                    it['delivery'] = dict(e['delivery'])
             elif op == 'merge':              # R8198: where the delivered branch stands (Board.mark_merge)
                 it['merge'] = dict(it.get('merge') or {}, state=e['state'], t=e['t'],
                                    fix=e.get('fix') or ((it.get('merge') or {}).get('fix') if e['state'] == 'dropped' else None),
@@ -328,12 +340,11 @@ class Board:
             elif op == 'wait':
                 if e.get('rewrite'):         # R6617: see done
                     it['given'] = None
-                it['waiting'] = {'on': list(e['on']), 'note': e.get('note') or '', 'commit': e.get('commit'),
+                it['waiting'] = {'on': list(e['on']), 'note': event_text(e, 'note') or '', 'commit': e.get('commit'),
                                  't': e['t'], 'instance': inst, 'resolved': {},
                                  'deadline_s': e.get('deadline_s'), 'resume': bool(e.get('resume')),
                                  'count_pattern': e.get('count_pattern'),
-                                 'conclusion': e.get('conclusion'), 'basis': e.get('basis'),     # R6927, R7936
-                                 'checklist': e.get('checklist')}                                 # R8584
+                                 **_round(e, 'note')}         # R6927, R7936, R8584, R9109-1
                 it['instance'] = None    # held by the workload now: no instance has to stay alive (or hand it off)
                 if 'commits' in e:       # R2708: a task delivered by `ab wait` (merges:/restart:) records them here
                     it['commits'] = _merge_commits(it.get('commits'), e['commits'])
@@ -419,7 +430,8 @@ class Board:
 
     def post(self, kind, to, frm, title, body='', after=(), refs=(), instance=None, urgent=False, type=None, wait=False,
              options=(), recommend=None, parent=None, route=None, model=None, trigger=None,
-             hands_over=None, origin=None, modify=None, cross_family=False, effort=None, discuss=False):
+             hands_over=None, origin=None, modify=None, cross_family=False, effort=None, discuss=False,
+             assignee=None):
         """`modify` (R3556, board_base.may_modify): True / False = the user's own choice for this item, kept only
         when a person posts it (`frm` in HUMAN: the console); None = not stated. Whatever a non-person passes is
         dropped, and the item inherits instead (_inherit_modify): a worker cannot authorize its own cards.
@@ -466,6 +478,8 @@ class Board:
             ev['route'] = {k: str(route[k]) for k in ('how', 'reason') if route.get(k)}
         if trigger:
             ev['trigger'] = dict(trigger)
+        if assignee and kind in CLAIMABLE and to not in HUMAN:   # R9163: a member's card, run on their runner
+            ev['assignee'] = str(assignee)
         if parent:
             if parent not in self.fold():
                 raise BoardError(f'no parent item {parent}')
@@ -542,6 +556,24 @@ class Board:
         except _Already:
             return None
 
+    def assign(self, item_id, member, instance):
+        """R9163: name the member whose runner works this live card (None: back to the owner's daemon). A card
+        with an assignee is never dispatched by the owner's daemon (daemon.core ready); only that member's
+        runner claims it (memberwork.claim). -> the event."""
+        def check(items):
+            it = _get(items, item_id)
+            if it['kind'] not in CLAIMABLE or it['to'] in HUMAN:
+                raise BoardError(f'{item_id} is not a card a worker takes; only those are assigned')
+            if it['state'] not in LIVE:
+                raise Conflict(f'{item_id} is {it["state"]}; only a live card is assigned')
+            own = (it.get('trigger') or {}).get('member')
+            if own and own == it.get('assignee') and (member or None) != own:
+                # R9168 (the user, R9104): no taking over a member's own card; the owner posts a card of their own
+                raise Conflict(f'{item_id} is {own}\'s own card: it stays theirs (post your own card to do it here)')
+            if it['state'] == 'claimed' and not it.get('waiting') and it.get('member') != (member or None):
+                raise Conflict(f'{item_id} is being worked by {it["instance"]}; assign it once that claim ends')
+        return self.append({'op': 'assign', 'id': item_id, 'member': member or None, 'instance': instance}, check)
+
     def claim(self, item_id, by, instance, lease_s=DEFAULT_LEASE_S, expect='open', extra=None):
         """`extra`: more fields for the claim event (gittrack.at_claim: git_base). R4440: no estimate any more
         (`eta_s` / the `eta` op of older events are read past): every claim counts as eta.DEFAULT_ETA_S."""
@@ -556,6 +588,9 @@ class Board:
                 raise Conflict(f'{item_id} is {it["state"]}{holder}, expected {expect}')
             if expect == 'claimed' and it['instance'] == instance:
                 raise Conflict(f'{item_id} already claimed by you')
+            if it.get('assignee') and (extra or {}).get('member') != it['assignee']:
+                # R9168: each member runs their own cards on their own quota; nothing on this machine takes one
+                raise Conflict(f'{item_id} is {it["assignee"]}\'s card: only their runner claims it')
             _refuse_handed_off(items, instance, item_id)
         ev = dict(extra or {})
         ev.update({'op': 'claim', 'id': item_id, 'by': by, 'instance': instance, 'lease_s': lease_s})
@@ -574,12 +609,12 @@ class Board:
                 live = [c for c in it['children'] if items[c]['state'] in ('open', 'claimed')]
                 if live:
                     raise Conflict(f'{item_id} has live child items ({", ".join(live)}); `ab wait {item_id} '
-                                   f'--on children --result "<what is left>"` keeps it in Active until they are '
+                                   f'--on children --fields-file <path>` (what is left in explain) keeps it in Active until they are '
                                    f'done; it then comes back to a fresh instance for the final answer (R601)')
                 fu = [o['id'] for o in followups(items, it) if o['state'] in LIVE and not o.get('parent')]
                 if fu:   # R1987: the task is done only once what it set off is done too
                     raise Conflict(f'{item_id} has live follow-ups you posted for it ({", ".join(fu)}); `ab wait '
-                                   f'{item_id} ' + ' '.join(f'--on after:{x}' for x in fu) + ' --result "…"` keeps '
+                                   f'{item_id} ' + ' '.join(f'--on after:{x}' for x in fu) + ' --fields-file <path>` keeps '
                                    f'it in Active until they are done (next time post them with --parent {item_id})')
             if op == 'wait' and it['state'] != 'claimed':
                 raise Conflict(f'{item_id} is {it["state"]}; claim it before `ab wait`')
@@ -668,7 +703,8 @@ class Board:
         """`extra`: more fields for the done event (gittrack.at_done: commits). Its result reaches the parent /
         origin / user's task in _owner_op (_deliver_result)."""
         ev = dict(extra or {})
-        ev['result'] = result
+        if result is not None or not isinstance(ev.get('fields'), dict):   # R9109-1: fields alone, no text
+            ev['result'] = result
         out = self._owner_op('done', item_id, instance, ev, force)
         self.hand_after_items(item_id)     # R3056: before settle() resumes a waiting item on the same answer
         self.ack_answers(item_id, instance)
@@ -730,7 +766,9 @@ class Board:
                              'load), else any unrelated restart would wake it (R212)')
         self._refuse_met_resume(item_id, instance, on, resume)
         ev = dict(extra or {})
-        ev.update(note=note, on=on)
+        ev['on'] = on
+        if note is not None or not isinstance(ev.get('fields'), dict):     # R9109-1: fields alone, no text
+            ev['note'] = note
         if commit:
             ev['commit'] = commit
         if deadline_s is not None:
@@ -954,9 +992,7 @@ class Board:
                 res = settled_result(it, items)
                 try:
                     self._owner_op('done', it['id'], AUTO, {'result': res, 'settled': True,
-                                                            'conclusion': w.get('conclusion'),
-                                                            'basis': w.get('basis'),
-                                                            'checklist': w.get('checklist')}, True)
+                                                            'fields': w.get('fields')}, True)     # R9109-1
                 except Conflict:
                     continue                      # someone else finished it first
                 # R412: a wait on children only, every child result already read: nothing new for the user
@@ -978,15 +1014,14 @@ class Board:
         rec = {'on': gates, 't': w['t'], 'deadline_s': w.get('deadline_s'), 'count_pattern': w.get('count_pattern'),
                'instance': w.get('instance')}      # R2577: merges: counts from that instance's own merge
         dl = f'或 {_dur_text(w["deadline_s"])} 到期' if w.get('deadline_s') else ''
-        if has_recheck_line(w.get('note')):
+        if recheck_set(item_rounds(it)[-1]):      # R9109-3: the wait's recheck field
             tail = f'（卡已关闭。复查 {", ".join(gates)} 由 daemon 接着数，控制台 Monitors 可见；够数{dl}时自动开一张新卡给新 worker 下结论。）'
         else:                                      # R2735: a plain delivery wait, no recheck line: no recheck card
             rec, tail = None, '（卡已关闭：已交付，结果里没有“复查:”行，不设复查。）'
         res = '\n'.join(x for x in (w.get('note'), tail) if x)
         try:
             self._owner_op('done', it['id'], AUTO, {'result': res, 'settled': True, 'recheck': rec,
-                                                    'conclusion': w.get('conclusion'), 'basis': w.get('basis'),
-                                                    'checklist': w.get('checklist')})
+                                                    'fields': w.get('fields')})     # R9109-1
         except Conflict:
             return False
         return True
@@ -1062,7 +1097,7 @@ class Board:
             if unmet and (dl is None or now < r['t'] + dl):
                 continue
             why = 'expired' if unmet else 'met'
-            if not has_recheck_line(it.get('result')):   # R2735: closed before this rule, no recheck line: no card
+            if not any(recheck_set(f) for f in item_rounds(it)):   # R2735: no recheck field (R9109-3): no card
                 self.append({'op': 'recheck_fired', 'id': it['id'], 'instance': AUTO, 'why': 'no_line', 'card': None})
                 continue
             state =(f'到期（{_dur_text(dl)}）仍未够数：{", ".join(unmet)}，按已有的数下结论' if unmet

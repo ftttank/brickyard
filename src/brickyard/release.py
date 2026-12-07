@@ -13,8 +13,17 @@ process happens to be loaded from (the private dev repo, where changes are made 
 section, or when its python is missing, everything stays as it was: the current interpreter and source.
 
 The global file is read directly, not $AB_CONFIG: that one is an adapter's identity config for agent sessions.
+
+R9157: merged = live. The run copy is a clone of the local development repo (no GitHub in between): its checked-out
+branch tracks a remote whose url is that repo's local path (e.g. `main` tracks `origin/master`, origin = the dev
+checkout). After a merge train lands that repo's branch, the daemon calls follow() inside the train: fetch from the
+local path, fast-forward the run copy (refused, and reported, when it has local changes or its own commits), and
+`pip install -e` only when pyproject.toml changed. The processes that loaded a changed file then go stale and restart
+themselves (auto_restart). The old `remote` / `branch` keys of [release] are ignored. The public GitHub copy is a
+separate, manual `ab publish brickyard-public`, unrelated to what runs here.
 """
 import os
+import subprocess
 import sys
 
 from . import legacy
@@ -93,4 +102,101 @@ def retarget(rec, path=None, isfile=os.path.isfile):
     cwd = rec.get('cwd')
     if cwd and isfile(os.path.join(cwd, 'brickyard', '__init__.py')):
         out['cwd'] = t['src']
+    return out
+
+
+# ---------------------------------------------------------------- merged = live (R9157)
+PIP_TIMEOUT = 600
+FOLLOW_TIMEOUT = 120
+PROBLEMS = ('dirty', 'diverged', 'detached', 'fetch_failed', 'error')   # the run copy was not moved: tell the user
+
+
+def _git(args, cwd=None, timeout=60):
+    from .daemon.worktrees import git
+    return git(args, cwd=cwd, timeout=timeout)
+
+
+def _same_dir(a, b):
+    return os.path.normcase(os.path.normpath(os.path.abspath(a))) == os.path.normcase(os.path.normpath(os.path.abspath(b)))
+
+
+def source(path, run=_git):
+    """-> {'local', 'remote', 'branch', 'repo'}: the branch the run copy at `path` has checked out (`local`) tracks
+    `branch` on `remote`, whose url is the local directory `repo`. None when it tracks nothing, or a remote that is
+    not a local directory (a GitHub clone: nothing follows it automatically)."""
+    rc, cur = run(['-C', path, 'symbolic-ref', '--short', '-q', 'HEAD'])
+    cur = cur.strip()
+    if rc != 0 or not cur:
+        return None
+    rc, remote = run(['-C', path, 'config', '--get', f'branch.{cur}.remote'])
+    rc2, ref = run(['-C', path, 'config', '--get', f'branch.{cur}.merge'])
+    remote, ref = remote.strip(), ref.strip()
+    if rc or rc2 or not remote or not ref or remote == '.':
+        return None
+    rc, url = run(['-C', path, 'remote', 'get-url', remote])
+    url = url.strip()
+    if rc != 0 or not url or not os.path.isdir(url):
+        return None
+    branch = ref[len('refs/heads/'):] if ref.startswith('refs/heads/') else ref
+    return {'local': cur, 'remote': remote, 'branch': branch, 'repo': os.path.normpath(url)}
+
+
+def pip_install(python, path):
+    """-> (ok, last lines of output). With the `test` extras (R8802): the merge queue runs the full suite with the
+    daemon's Python, so the run copy's venv needs pytest (and xdist)."""
+    try:
+        from .winproc import quiet_kw
+        p = subprocess.run([python, '-m', 'pip', 'install', '-q', '-e', path + '[test]'], capture_output=True, text=True,
+                           encoding='utf-8', errors='replace', timeout=PIP_TIMEOUT, stdin=subprocess.DEVNULL,
+                           **quiet_kw())
+    except (OSError, subprocess.SubprocessError) as e:
+        return False, repr(e)
+    return p.returncode == 0, (p.stdout + p.stderr).strip()[-600:]
+
+
+def follow(repo, base, run=_git, pip=pip_install, cfg_path=None, isfile=os.path.isfile):
+    """A merge train just landed `base` of `repo`: move the run copy there when it follows that repo and branch.
+    -> None when there is no run copy or it follows something else; else {'status', 'path', 'old', 'new', 'files',
+    'pip', 'output'}: status same | moved | one of PROBLEMS (nothing moved). Only local git: the fetch reads the
+    repo's directory."""
+    t = target(cfg_path, isfile)
+    if not t or not os.path.exists(os.path.join(t['path'], '.git')):
+        return None
+    path = t['path']
+    src = source(path, run)
+    if not src or not _same_dir(src['repo'], repo) or src['branch'] != base:
+        return None
+    out = {'path': path, 'branch': base, 'files': 0, 'pip': None}
+    rc, old = run(['-C', path, 'rev-parse', 'HEAD'])
+    old = old.strip()
+    if rc != 0 or not old:
+        return dict(out, status='error', output=f'no HEAD: {old[-300:]}')
+    out['old'] = old
+    track = f'refs/remotes/{src["remote"]}/{base}'
+    rc, msg = run(['-C', path, 'fetch', '-q', src['remote'], f'+refs/heads/{base}:{track}'], timeout=FOLLOW_TIMEOUT)
+    if rc != 0:
+        return dict(out, status='fetch_failed', output=msg[-400:])
+    rc, tip = run(['-C', path, 'rev-parse', track])
+    tip = tip.strip()
+    if rc != 0 or not tip:
+        return dict(out, status='error', output=f'cannot read {track} after the fetch')
+    out['new'] = tip
+    if tip == old:
+        return dict(out, status='same')
+    rc, dirty = run(['-C', path, 'status', '--porcelain', '--untracked-files=no'])
+    if rc != 0 or dirty.strip():
+        return dict(out, status='dirty', output='\n'.join(dirty.strip().splitlines()[:10]))
+    if run(['-C', path, 'merge-base', '--is-ancestor', old, tip])[0] != 0:
+        rc, own = run(['-C', path, 'log', '--oneline', '-n5', f'{tip}..{old}'])
+        return dict(out, status='diverged', output=own.strip()[-400:])
+    rc, names = run(['-C', path, 'diff', '--name-only', old, tip])
+    files = [f.strip() for f in names.splitlines() if f.strip()] if rc == 0 else []
+    rc, msg = run(['-C', path, 'merge', '--ff-only', '-q', tip], timeout=FOLLOW_TIMEOUT)
+    new = run(['-C', path, 'rev-parse', 'HEAD'])[1].strip()
+    if rc != 0 or new != tip:
+        return dict(out, status='error', new=new, output=f'fast-forward to {tip[:7]} failed: {msg[-300:]}')
+    out.update(status='moved', files=len(files))
+    if 'pyproject.toml' in files:
+        ok, log = pip(t['python'], path)
+        out.update(pip='ok' if ok else 'failed', output=None if ok else log)
     return out

@@ -15,3 +15,16 @@ class StdinHandleTests(unittest.TestCase):
     def test_subprocess_without_stdin_argument(self):
         r = subprocess.run([sys.executable, '-c', 'print(1)'], capture_output=True, text=True)
         self.assertEqual(r.stdout.strip(), '1')
+
+    def test_xdist_starts_when_stdout_and_stderr_are_one_handle(self):
+        """R9590: `pytest -n 2 ... 2>&1` (one OS handle for both) failed to bring up the xdist nodes on Windows."""
+        import importlib.util
+        if importlib.util.find_spec('xdist') is None:
+            self.skipTest('pytest-xdist not installed')
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        r = subprocess.run([sys.executable, '-m', 'pytest', '-n', '2', '-q', '-p', 'no:cacheprovider',
+                            'tests/test_harness.py::StdinHandleTests::test_subprocess_without_stdin_argument'],
+                           cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           text=True, encoding='utf-8', errors='replace', timeout=300)
+        self.assertEqual(r.returncode, 0, r.stdout[-3000:])
+        self.assertIn('1 passed', r.stdout)

@@ -8,6 +8,8 @@ It runs, in one pytest call:
   2. the test files for what changed against the base (merge-base of HEAD and --base, plus uncommitted and
      untracked files): tests/test_<stem>.py, and every test file that imports the module or names the file;
      an actionrules/**/RULE.md also brings the start-brief tests (BRIEF_TESTS, tests/test_briefs_*);
+  3. R9754-3: the files of the tests the merge queue last saw fail on this branch (merge_failed());
+The merge queue runs the same selection on the whole train before its full suite (mergequeue.quick).
 and before that `node --check` on each changed .js file (skipped with a note when node is not installed).
 Exit 1 when anything fails, 2 when the repo or base cannot be read, else 0 (also when the tests did not finish within
 the time limit and showed no failure so far, R8424: not recorded as a pass; the merge queue's full suite decides)."""
@@ -130,7 +132,9 @@ def node_check(repo, js_files):
 
 
 def plan(repo, base):
-    """-> dict(files, js, tests, guards) or None when the base cannot be resolved."""
+    """-> dict(files, js, tests, guards, failed, test_files: all of them) or None when the base cannot be resolved. `failed` (R9754-3): the
+    test files of the tests the merge queue last saw fail on this worktree's branch (merge_failed()), so the
+    instance fixing a `[merge] … 全量测试没过` card is checked on exactly those, not the full suite."""
     files = changed_files(repo, base)
     if files is None:
         return None
@@ -138,9 +142,49 @@ def plan(repo, base):
     picked = set()
     for f in files:
         picked |= tests_for(f, tests)
+    failed = sorted({n.split('::', 1)[0] for n in merge_failed(repo)} & set(tests) - picked)
+    picked |= set(failed)
     guards = [g for g in GUARDS if g.split('::', 1)[0] in tests and g.split('::', 1)[0] not in picked]
     return {'files': files, 'js': [f for f in files if f.endswith('.js')], 'tests': sorted(picked),
-            'guards': guards}
+            'guards': guards, 'failed': failed, 'test_files': sorted(tests)}
+
+
+MERGE_FAILED_FILE = 'ab-merge-failed.json'
+
+
+def _merge_failed_file(repo):
+    f = _ok_file(repo)
+    return os.path.join(os.path.dirname(f), MERGE_FAILED_FILE) if f else None
+
+
+def merge_failed(repo):
+    """R9754-3 -> the test ids (pytest node ids) the merge queue last saw fail on this worktree's branch, [] when
+    none. Kept in the worktree's own git dir (record_merge_failed), so the instance that takes the `[merge]` card
+    over in the same worktree, and the next train, see them."""
+    import json
+    f = _merge_failed_file(repo)
+    try:
+        with open(f, encoding='utf-8') as fh:
+            rec = json.load(fh)
+    except (OSError, TypeError, ValueError):
+        return []
+    names = rec.get('names') if isinstance(rec, dict) else None
+    return [n for n in names if isinstance(n, str)] if isinstance(names, list) else []
+
+
+def record_merge_failed(repo, names):
+    """R9754-3: the merge queue handed the branch back for these failed tests (node ids). Replaces the last record."""
+    import json
+    f = _merge_failed_file(repo)
+    if not f or not names:
+        return False
+    try:
+        with open(f + '.tmp', 'w', encoding='utf-8') as fh:
+            json.dump({'names': sorted(set(names))}, fh)
+        os.replace(f + '.tmp', f)
+    except OSError:
+        return False
+    return True
 
 
 def run_pytest(repo, targets, timeout=600):
@@ -186,6 +230,60 @@ def _record_ok(repo):
             pass
 
 
+RUNS_FILE = 'ab-pytest-ok.json'
+
+
+def _runs_file(repo):
+    f = _ok_file(repo)
+    return os.path.join(os.path.dirname(f), RUNS_FILE) if f else None
+
+
+def _read_runs(repo):
+    import json
+    f = _runs_file(repo)
+    try:
+        with open(f, encoding='utf-8') as fh:
+            rec = json.load(fh)
+        return rec if isinstance(rec, dict) else {}
+    except (OSError, TypeError, ValueError):
+        return {}
+
+
+def record_run(repo, fp_start, files, nodes):
+    """R9588: tests/conftest.py calls this at the end of a pytest session in this worktree that passed with
+    nothing filtered out (-k/-m/--lf/--deselect): `files` are the test files that ran whole, `nodes` the test ids
+    that ran (both repo-relative, '/'). Kept only when the state did not change during the run (`fp_start` is the
+    fingerprint at the start); runs on the same state add up, a new state starts over."""
+    import json
+    fp, f = fingerprint(repo), _runs_file(repo)
+    if not fp or fp != fp_start or not f:
+        return False
+    rec = _read_runs(repo)
+    if rec.get('fingerprint') != fp:
+        rec = {'fingerprint': fp, 'files': [], 'nodes': []}
+    rec['files'] = sorted(set(rec.get('files') or []) | set(files))
+    rec['nodes'] = sorted(set(rec.get('nodes') or []) | set(nodes))
+    try:
+        with open(f + '.tmp', 'w', encoding='utf-8') as fh:
+            json.dump(rec, fh)
+        os.replace(f + '.tmp', f)
+    except OSError:
+        return False
+    return True
+
+
+def covered_already(repo, targets):
+    """R9588: True when every pytest target (a test file, or a test id like the GUARDS) already passed in a pytest
+    run on exactly this state (fingerprint) of the worktree, so `ab done` need not run it again."""
+    rec = _read_runs(repo)
+    if not targets or not rec.get('fingerprint') or rec['fingerprint'] != fingerprint(repo):
+        return False
+    files, nodes = set(rec.get('files') or []), set(rec.get('nodes') or [])
+    # a helper the plan lists as a target (tests/conftest.py, tests/polfile.py) holds no tests: nothing to cover
+    return all(t.split('::', 1)[0] in files or t in nodes or not t.rsplit('/', 1)[-1].startswith('test_')
+               for t in targets)
+
+
 def check(repo, base, list_only=False):
     """-> (exit code, output lines). 2 when the base cannot be resolved; records a pass (see fingerprint)."""
     pl = plan(repo, base)
@@ -195,6 +293,7 @@ def check(repo, base, list_only=False):
     out = [f'precheck {repo} against {base}: {len(pl["files"])} changed file(s)',
            '  guards: ' + (', '.join(g.rsplit('::', 1)[-1] for g in pl['guards']) or '-'),
            '  tests:  ' + (' '.join(pl['tests']) or '-'),
+           '  failed in the merge queue last time: ' + (' '.join(pl['failed']) or '-'),
            '  node --check: ' + (' '.join(pl['js']) or '-')]
     if list_only:
         return 0, out
@@ -206,7 +305,12 @@ def check(repo, base, list_only=False):
         failed = True
         out.append(f'node --check FAILED {f}\n{o}')
     unfinished = False
-    if targets:
+    if targets and covered_already(repo, targets):
+        # R9588: the instance just ran these tests on this exact HEAD + uncommitted state and they passed
+        # (tests/conftest.py recorded it); running them again only made `ab done` take minutes.
+        out.append('tests: already passed on this exact state of the worktree (recorded by tests/conftest.py); '
+                   'not run again')
+    elif targets:
         rc, o = run_pytest(repo, targets)
         lines = o.rstrip().splitlines()
         named = [x for x in lines if x.startswith(('FAILED', 'ERROR'))]
