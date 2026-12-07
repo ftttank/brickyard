@@ -148,11 +148,17 @@ function resBasis(r, kp) {
 // R8588: a Plan card's things to do, each beside the card it comes from (the `R<card>` of `R<card>-<n>`).
 // R9665: an item is id + what (+ after); the where / why / done columns show only for a list stored before
 // that still holds them.
-function resItems(items, self) {
+// R10083: the choices settled for an item (`decided`) stay folded under its what, one line each.
+function resDecided(c, kp) {
+  const ds = (c.decided || []).filter(Boolean);
+  return ds.length ? `<details class="resdecided"${resK(kp, 'decided-' + c.id)}><summary class="muted small">decided (${ds.length})</summary><ul>${
+    ds.map(d => `<li>${md(d)}</li>`).join('')}</ul></details>` : '';
+}
+function resItems(items, self, kp) {
   const old = ['where', 'why', 'done'].filter(k => items.some(c => c[k]));
   const head = ['item', 'from', 'what'].concat(old.map(k => k === 'done' ? 'done when' : k), ['after']);
   return refTitles(resTable(head, items.map(c => [
-    `<code>${esc(c.id)}</code>`, md(String(c.id || '').replace(/-\d+$/, '')), md(c.what || '')].concat(
+    `<code>${esc(c.id)}</code>`, md(String(c.id || '').replace(/-\d+$/, '')), md(c.what || '') + resDecided(c, kp)].concat(
     old.map(k => md(c[k] || '')), [(c.after || []).map(a => `<code>${esc(a)}</code>`).join(', ')]))), self);
 }
 function resChecklist(r, self, kp) {
@@ -160,12 +166,12 @@ function resChecklist(r, self, kp) {
   if (!items.length && !drops.length) return '';
   const d = drops.length ? `<div>dropped: ${md(drops.map(x => (x.id ? x.id + ': ' : '') + (x.why || '')).join('; '))}</div>` : '';
   return resBox('reschecklist', kp, 'list', `checklist${items.length ? ` (${items.length})` : ''}`,
-                (items.length ? resItems(items, self) : '') + d);
+                (items.length ? resItems(items, self, kp) : '') + d);
 }
 // R9109-4: a code card shows the checklist item it was posted for right above what it changed
 function resChanges(r, self, kp) {
   if (!r.changes) return '';
-  const it = r.item ? `<div class="resitem">for checklist item</div>${resItems([r.item], self)}` : '';
+  const it = r.item ? `<div class="resitem">for checklist item</div>${resItems([r.item], self, kp)}` : '';
   return resBox('reschanges', kp, 'changes', 'changes', it + md(r.changes));
 }
 // R6927: short (a conclusion stands on its own line): the explain opens on a click (`more`); else it is shown

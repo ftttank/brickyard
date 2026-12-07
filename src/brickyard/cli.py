@@ -117,8 +117,9 @@ def _read_fields_file(b, a):
     f['recheck'], f['knowledge'] = ' '.join(f['recheck'].split()), ' '.join(f['knowledge'].split())
     f['basis'] = [dict({'fact': x['fact'].strip(), 'from': x['from'].strip()},
                        **({'overturns': x['overturns'].strip()} if x.get('overturns') else {})) for x in f['basis']]
-    f['checklist'] = [dict({k: c[k].strip() for k in ('id', 'what')},
-                           after=list(c.get('after') or [])) for c in f['checklist']]
+    f['checklist'] = [dict({k: c[k].strip() for k in ('id', 'what')}, after=list(c.get('after') or []),
+                           **({'decided': [x.strip() for x in c['decided']]} if c.get('decided') else {}))
+                      for c in f['checklist']]
     f['dropped'] = [{'id': d['id'].strip(), 'why': d['why'].strip()} for d in f['dropped']]
     a.fields, a.conclusion, a.has_checklist = f, f['conclusion'], 'checklist' in data
     return f['explain']

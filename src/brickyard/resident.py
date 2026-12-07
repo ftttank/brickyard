@@ -54,6 +54,7 @@ import random
 import re
 import shlex
 import socket
+import socketserver
 import subprocess
 import sys
 import threading
@@ -636,7 +637,10 @@ class _Server(ThreadingHTTPServer):
     def server_bind(self):
         if os.name == 'nt' and hasattr(socket, 'SO_EXCLUSIVEADDRUSE'):
             self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-        super().server_bind()
+        # HTTPServer.server_bind would also call socket.getfqdn(host): a reverse lookup that
+        # can hang on DNS (R10058) and the name is never used here, so bind without it.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
 
 
 def _make_handler(sup):

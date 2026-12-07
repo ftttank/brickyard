@@ -42,12 +42,14 @@
         "required": ["id", "what"],
         "properties": {
           "id": {"type": "string", "pattern": "^R\\d+-\\d+$"},
-          "what": {"type": "string", "minLength": 1},
+          "what": {"type": "string", "minLength": 1, "maxLength": 100, "pattern": "^[^\\n]*$"},
+          "decided": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[^\\n]*$"}},
           "after": {"type": "array", "items": {"type": "string", "pattern": "^R\\d+-\\d+$"}}
         }
       },
       "x-when": "a Plan card: always", "x-show": "checklist",
-      "x-brief": "the things to do, each `{\"id\", \"what\"}` (R10009: `what` is one sentence saying what it is to achieve, plus the choices this or an earlier round settled for it (the user's pick, a limit, a number to reach); not the steps, files or functions: the card that does it decides those), plus `\"after\": [<ids>]` only for one that cannot start without those items' output (one where only the check or one part waits: two items, R8929); the id is `R<this card>-<n>` for a new item, the earlier id for one that carries an earlier item on (its `what` as the latest round decided). Nothing to do: `[]`, and why in `explain`."
+      "x-brief": "the things to do, each `{\"id\", \"what\", \"decided\"}` (R10083): `what` is one sentence (at most 100 chars) saying what it is to achieve, nothing else; `decided` lists the choices this or an earlier round settled for it (the user's pick, a limit, a number to reach), one choice per entry (at most 80 chars), ending with the round that settled it in brackets, e.g. `(R413)`; a later round that changes a choice replaces that entry, never appends to `what` or to another entry; a choice no round settled and steps, files or functions go in neither (the card that does it decides those); `[]` or left out when none. Plus `\"after\": [<ids>]` only for one that cannot start without those items' output (one where only the check or one part waits: two items, R8929). The id is `R<this card>-<n>` for a new item, the earlier id for one that carries an earlier item on (its `what` and `decided` as the latest round has them). Nothing to do: `[]`, and why in `explain`.",
+      "x-refused": "A `what` over 100 chars holds choices or steps: move each settled choice to its own `decided` entry and delete the steps; a `decided` entry over 80 chars holds more than one choice: split it."
     },
     "dropped": {
       "type": "array",

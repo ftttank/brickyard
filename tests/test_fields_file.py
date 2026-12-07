@@ -67,6 +67,30 @@ class FieldsFileTests(unittest.TestCase):
         self.assertEqual(f['checklist'][0]['after'], [])
         self.assertEqual(f['basis'][1], {'fact': '两处读同一份', 'from': 'R13'})
 
+    def test_decided_choices_are_kept_and_read_back(self):
+        """R10083: the settled choices go one per `decided` entry, shown as indented lines under the item that
+        the text form reads back; a long what or entry is refused with where to move it."""
+        from brickyard.board_text import checklist_text, parse_checklist
+        rid = self.card()
+        d = good()
+        d['checklist'][0]['decided'] = ['帧距默认 0.1 秒（R439）', '总量不超过 20GB（R413）']
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, '--fields-file', self.file(d))
+        self.assertEqual(rc, 0, out)
+        f = Board(self.dir).fold()[rid]['fields']
+        self.assertEqual(f['checklist'][0]['decided'], ['帧距默认 0.1 秒（R439）', '总量不超过 20GB（R413）'])
+        self.assertNotIn('decided', f['checklist'][1])
+        text = checklist_text(f)
+        self.assertIn('R9-1 | 把 a|b 两栏合并\n  - 帧距默认 0.1 秒（R439）\n  - 总量不超过 20GB（R413）\nR9-2', text)
+        items, _ = parse_checklist(text)
+        self.assertEqual(items[0]['decided'], f['checklist'][0]['decided'])
+        self.assertEqual(items[1]['id'], 'R9-2')
+        rid2 = self.card()
+        d['checklist'][1]['what'] = '长' * 101
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid2, '--fields-file', self.file(d))
+        self.assertNotEqual(rc, 0)
+        self.assertIn('checklist[1].what', out)
+        self.assertIn('decided', out)
+
     def test_wait_with_a_fields_file(self):
         rid = self.card()
         rc, out = ab(self.dir, 'scripts', 's1', 'wait', rid, '--on', 'user', '--fields-file', self.file(good()))

@@ -548,6 +548,9 @@ def basis_problem(text):
 # item instead of digging it out of the text. One item per line, parts split by `|`:
 #   <id> | what it is to achieve, with the choices settled for it [| after <id>, <id>]
 # R10009 (the user, R10006): not the steps, files or functions; the card that does it decides those.
+# R10083 (the user, R10080): the settled choices are no longer strung onto the what (it grew to ~390 chars over
+# nine rounds, R447): each is an indented `  - <choice> (R<round>)` line under its item (`decided`), one replaced
+# when a later round changes it.
 # R9665 (the user, R9648): only these two parts; the where / why / when-done parts (R8584) repeated the what or
 # the explain, so they went. A line of the old five-part form (`<id> | what | where | why | done [| after]`) is
 # still read: its id, what and after, the rest left out.
@@ -559,6 +562,7 @@ CHECKLIST_ID = re.compile(r'R\d+-\d+')
 _DROPPED = re.compile(r'^(?:dropped|去掉了)\s*[:：]\s*(.*)$', re.I)
 _AFTER = re.compile(r'^(?:after|在)\s*[:：]?\s*(.*?)(?:\s*之后)?$', re.I)
 _ITEM_MARK = re.compile(r'^\s*(?:[-*]\s+|\d+[.)、]\s*)?')      # a list marker in front of a line: ignored
+_DECIDED_LINE = re.compile(r'^\s+[-*]\s+')                   # R10083: an indented list line: a decided choice
 
 
 def _after_part(parts):
@@ -574,7 +578,8 @@ def parse_checklist(text):
     """R8584 / R9665 -> (items, dropped): [{'id', 'what', 'after': [ids]}] and the dropped line's text ('' when
     there is no such line). Lines that are neither an item nor the dropped line are left out (R9789: the text
     form is only read now, from old rounds and a card's own words; nothing hands it in). Blank lines and a leading list marker (`- `, `1. `) are ignored. An old five-part line gives its
-    id, what and after alone."""
+    id, what and after alone. R10083: an indented `- <choice>` line under an item is one of its `decided`
+    entries (the key only on an item that has some)."""
     items, dropped = [], ''
     for ln in (text or '').splitlines():
         s = _ITEM_MARK.sub('', ln, count=1).strip()
@@ -585,6 +590,8 @@ def parse_checklist(text):
         parts = [p.strip() for p in s.split('|')]
         if len(parts) >= 2 and CHECKLIST_ID.fullmatch(parts[0]) and parts[1]:
             items.append({'id': parts[0], 'what': parts[1], 'after': _after_part(parts) or []})
+        elif items and s and _DECIDED_LINE.match(ln):
+            items[-1].setdefault('decided', []).append(s)
     return items, dropped
 
 
@@ -644,7 +651,7 @@ def split_details(text):
 # the conclusion. A round stored before (text + [details] block, conclusion / basis / checklist on the event) is
 # turned into the same shape when read (legacy_fields: the one place the old text is split), the log unchanged.
 #   conclusion str | explain str (shown as 阐述) | basis [{fact, from, overturns?}] |
-#   checklist [{id, what, after: [ids]}] (R9665; older rounds may hold where / why / done too) | dropped [{id, why}] | changes | recheck | knowledge str
+#   checklist [{id, what, after: [ids], decided?: [str]}] (R9665, R10083; older rounds may hold where / why / done too) | dropped [{id, why}] | changes | recheck | knowledge str
 # R9109-2: result_schema.json defines them (keys, order, checks); a test keeps this tuple equal to its keys.
 RESULT_FIELDS = ('conclusion', 'explain', 'basis', 'checklist', 'dropped', 'changes', 'recheck', 'knowledge')
 _LIST_FIELDS = ('basis', 'checklist', 'dropped')
@@ -787,11 +794,14 @@ def basis_text(f):
 
 def checklist_text(f):
     """The checklist and dropped items of fields `f` in the `|` line form ('' when there are neither). An item
-    stored before R9665 with where / why / done shows them after its what, in brackets."""
+    stored before R9665 with where / why / done shows them after its what, in brackets; R10083: its decided
+    choices follow it, one indented `  - ` line each (parse_checklist reads them back)."""
     old = lambda c: '; '.join(f'{k}: {c[k]}' for k in ('where', 'why', 'done') if c.get(k))   # noqa: E731
-    lines = [' | '.join([c.get('id', ''), c.get('what', '') + (f' ({old(c)})' if old(c) else '')]
-                        + (['after ' + ', '.join(c['after'])] if c.get('after') else []))
-             for c in f.get('checklist') or ()]
+    lines = []
+    for c in f.get('checklist') or ():
+        lines.append(' | '.join([c.get('id', ''), c.get('what', '') + (f' ({old(c)})' if old(c) else '')]
+                                + (['after ' + ', '.join(c['after'])] if c.get('after') else [])))
+        lines += ['  - ' + d for d in c.get('decided') or () if (d or '').strip()]
     drops = f.get('dropped') or []
     if lines or drops:
         lines.append('dropped: ' + ('; '.join((d['id'] + ': ' if d.get('id') else '') + (d.get('why') or '')
