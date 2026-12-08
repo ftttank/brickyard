@@ -138,6 +138,20 @@ def test_tick_lands_done_cards_and_posts_one_knowledge_only_card_per_conflict(tm
     assert len(logs) == 2 and len(posts) == 1
 
 
+def test_merge_the_repository_check_refuses_is_undone_and_names_the_problem(tmp_path):
+    from brickyard import knowcheck
+    plan, kr = _plan(tmp_path)
+    knowcheck.install(kr)
+    h = knowtrees.ensure(plan, 'R10')
+    _write(h, 'bad.md', 'no front matter, left uncommitted\n')     # commit_left skips the check: the merge has it
+    res = knowtrees.land(plan, 'R10')
+    assert res['status'] == 'rejected', res
+    assert res['files'] == ['knowledge/bad.md: no front matter (--- title/evidence ... ---)']
+    assert _git('-C', kr, 'status', '--porcelain') == '' and _read(kr, 'bad.md') is None
+    assert knowtrees.branches(kr) == ['R10']
+    assert 'merge card/R10' in knowtrees.rejected_body(kr, 'R10', res['files'])
+
+
 def test_without_knowledge_repository_nothing_is_made(tmp_path):
     plan = str(tmp_path / 'fam')
     os.makedirs(plan)

@@ -19,6 +19,7 @@ waited for the train (or was cancelled), so knowledge described code master did 
 """
 import os
 
+from .. import knowcheck
 from .. import knowledge as kn
 from . import worktrees
 
@@ -87,8 +88,8 @@ def commit_left(path, iid, run=worktrees.git):
     if not out.strip():
         return True, ''
     rc, out = run(['-C', path, 'add', '-A'])
-    if rc == 0:
-        rc, out = run(['-C', path, 'commit', '-q', '-m',
+    if rc == 0:     # R11968-3: unchecked here, the merge into the main checkout (land) checks it and refuses
+        rc, out = run(['-C', path, 'commit', '-q', '--no-verify', '-m',
                        f'{iid}: knowledge left uncommitted at done, committed by the daemon (R11131-1)'])
     return rc == 0, out
 
@@ -105,7 +106,9 @@ def remove(repo, path, iid, run=worktrees.git):
 
 def land(plan_dir, iid, run=worktrees.git):
     """Merge card `iid`'s branch into the knowledge repository's checked-out branch, then remove its worktree and
-    branch. -> {'status': 'landed'|'conflict'|'failed', 'files': [...], 'output': str}."""
+    branch. -> {'status': 'landed'|'conflict'|'rejected'|'failed', 'files': [...], 'output': str}. R11968-3:
+    always a merge commit (`--no-ff`), so the repository's pre-merge-commit hook (knowcheck) checks what the card
+    brings even when the main checkout did not move; 'rejected' = that check refused it (files: its lines)."""
     repo = kn.knowledge_repo(plan_dir)
     path = kn.card_path(plan_dir, iid)
     br = kn.CARD_BRANCH + iid
@@ -114,10 +117,14 @@ def land(plan_dir, iid, run=worktrees.git):
         if not ok:
             return {'status': 'failed', 'files': [], 'output': f'commit in {path}: {out[-300:]}'}
     with kn.commit_lock(repo):
-        rc, out = run(['-C', repo, 'merge', '--no-edit', '-m', f'{iid}: knowledge of the card (R11131-1)', br])
+        rc, out = run(['-C', repo, 'merge', '--no-ff', '--no-edit', '-m', f'{iid}: knowledge of the card (R11131-1)',
+                       br])
         if rc != 0:
             files = _conflicts(repo, run)
             run(['-C', repo, 'merge', '--abort'])
+            refused = [l[len(knowcheck.MARK) + 2:] for l in out.splitlines() if l.startswith(knowcheck.MARK + ': ')]
+            if not files and refused:
+                return {'status': 'rejected', 'files': refused[1:] or refused, 'output': out[-1500:]}
             return {'status': 'conflict' if files else 'failed', 'files': files, 'output': out[-500:]}
     ok, msg = remove(repo, path, iid, run)
     return {'status': 'landed', 'files': [], 'output': '' if ok else msg}
@@ -136,4 +143,15 @@ def conflict_body(repo, iid, files):
             f'{", ".join(files) or "?"}。已撤销这次合并，{iid} 的知识暂时没进主干。\n\n'
             f'在你自己的知识工作目录里（brief 里写的 knowledge/ 所在的文件夹）运行 '
             f'`git -C <那个文件夹> merge {kn.CARD_BRANCH}{iid}`，按两边的意思合好这些条目并提交。'
+            f'你的卡 done 后 daemon 把你的分支合进主干，{kn.CARD_BRANCH}{iid} 随之合入并删除。只改知识，不碰代码。')
+
+
+def rejected_body(repo, iid, problems):
+    """R11968-3: the knowledge-only card a merge the repository's check refused goes to (posted once per card)."""
+    lines = '\n'.join(f'- {p}' for p in problems[:20]) or '- ?'
+    return (f'卡 {iid} 的知识分支 {kn.CARD_BRANCH}{iid} 合进知识仓库 {repo} 时，仓库的提交检查拒收了它'
+            f'（技能文件的文件头读不出来，或知识条目不合规；R11968-3）。已撤销这次合并，{iid} 的知识暂时没进主干。'
+            f'检查报的问题：\n{lines}\n\n'
+            f'在你自己的知识工作目录里（brief 里写的 knowledge/ 所在的文件夹）运行 '
+            f'`git -C <那个文件夹> merge {kn.CARD_BRANCH}{iid}`（同一个检查会再报一遍），改好这些文件再提交。'
             f'你的卡 done 后 daemon 把你的分支合进主干，{kn.CARD_BRANCH}{iid} 随之合入并删除。只改知识，不碰代码。')

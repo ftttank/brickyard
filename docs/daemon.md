@@ -453,7 +453,16 @@ to land, or its merge record `merged` (R11095-4's content rule). What the worktr
 the card first; a cancelled card's branch is thrown away; a card whose code still waits keeps it. The daemon is the
 main checkout's one writer (no lock with the code train; the push thread shares the repository's own base lock). A
 conflicting merge is undone and goes to the family as ONE knowledge-only card (`modify: no`), not retried until the
-repository's head moves. Logged as `knowledge_card` (`landed` / `dropped` / `conflict` / `failed`).
+repository's head moves. Logged as `knowledge_card` (`landed` / `dropped` / `conflict` / `rejected` / `failed`).
+
+Commit check (`src/brickyard/knowcheck.py`, R11968-3): the same step writes the repository's `pre-commit` and
+`pre-merge-commit` hooks (and its local `core.hooksPath`) whenever they differ, logged `knowcheck_installed`, so
+every commit in the repository (a card's worktree, the main checkout, the card merges, the cloud join) refuses a
+`skills/**/RULE.md` the skill loader cannot read and a `knowledge/*.md` with an entry-lint problem; only the files
+the commit adds or changes, read from the index. No train: per file, under a second. The card merge is `--no-ff` so
+the hook always runs; what the daemon commits for a card at done goes in `--no-verify` and is checked by that
+merge. A refused merge is undone and goes to the family as ONE knowledge-only card, like a conflict (`rejected`). A
+fault of the checker itself (or its Python gone) lets the commit through with a note.
 
 ### Daemon restarts (`src/brickyard/daemon/selfrestart.py`, board R195)
 The daemon replaces itself after the user approves, so nobody has to restart it by hand after a code change:

@@ -184,11 +184,13 @@ class MergeSteps:
     def knowledge_cards(self):
         """R11131-1 (daemon/knowtrees.py): a card's knowledge branch goes into the knowledge repository when the card
         takes effect (done; a code card once its merge record is merged, R11095-4), what it left uncommitted
-        committed for it; a cancelled card's branch is thrown away. A conflict goes to the family as ONE
+        committed for it; a cancelled card's branch is thrown away. A conflict, or a merge the repository's commit
+        check refused (R11968-3, knowcheck: the hooks are (re)written here first), goes to the family as ONE
         knowledge-only card per card branch, and is not tried again until the repository's head moves."""
         if self.dry:
             return
         from . import knowtrees
+        from .. import knowcheck
         seen = set()
         for wl in sorted(self.wls) or [None]:
             pd = plan_dir_for(self.family_dir, wl) if wl else self.family_dir
@@ -197,6 +199,8 @@ class MergeSteps:
                 continue
             seen.add(repo)
             try:
+                if knowcheck.install(repo):     # R11968-3: the repository's commit check, written by the daemon
+                    self.log('knowcheck_installed', repo=repo)
                 self._knowledge_cards(knowtrees, pd, repo)
             except Exception as e:      # never fail a tick over this
                 self.log('knowledge_cards_error', error=repr(e)[:200])
@@ -212,7 +216,7 @@ class MergeSteps:
         head = head_now()
         for iid, what in todo:
             prev = state.get(iid) or {}
-            if prev.get('head') == head and (prev.get('status') == 'conflict'
+            if prev.get('head') == head and (prev.get('status') in ('conflict', 'rejected')
                                              or self.now - (prev.get('t') or 0) < self.KNOWLEDGE_RETRY):
                 continue
             res = (knowtrees.land if what == knowtrees.LAND else knowtrees.drop)(pd, iid, run=self.git)
@@ -223,11 +227,13 @@ class MergeSteps:
                 head = head_now()       # a landing moved it: the next card's record is against the new head
                 continue
             cur = {'status': res['status'], 'head': head, 't': self.now, 'item': prev.get('item')}
-            if res['status'] == 'conflict' and not prev.get('item'):
+            if res['status'] in ('conflict', 'rejected') and not prev.get('item'):
                 to = os.path.basename(os.path.normpath(self.family_dir))
-                ev = self.board.post('request', to if to in self.wls else 'user', 'daemon',
-                                     f'[knowledge] 卡 {iid} 的知识合进知识主干时冲突'[:200],
-                                     knowtrees.conflict_body(repo, iid, res['files']), refs=[iid], modify=False)
+                title, body = ((f'[knowledge] 卡 {iid} 的知识合进知识主干时冲突', knowtrees.conflict_body)
+                               if res['status'] == 'conflict' else
+                               (f'[knowledge] 卡 {iid} 的知识没通过知识仓库的提交检查', knowtrees.rejected_body))
+                ev = self.board.post('request', to if to in self.wls else 'user', 'daemon', title[:200],
+                                     body(repo, iid, res['files']), refs=[iid], modify=False)
                 cur['item'] = ev['id']
             state[iid] = cur
 
