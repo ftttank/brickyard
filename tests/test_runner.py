@@ -185,6 +185,28 @@ class RunnerTest(ServerBase):
         r.pull_knowledge()
         self.assertIn('knowledge_repo is not set', r.problems['knowledge'])
 
+    def test_identity_is_shown_not_changed(self):
+        """R12041: no user.email or one that is not GitHub's noreply address -> a problem line (status and
+        console); a noreply one clears it; the runner never writes git config."""
+        r = self.runner(FakeAgent())
+        cid = self.card()
+        self.run_once(r)
+        self.assertEqual(self.items()[cid]['state'], 'done', self.out)
+        clone = os.path.join(self.home, 'repo')
+        git(clone, 'config', 'user.email', 'me@example.com')
+        r.check_identity()
+        self.assertIn('me@example.com', r.problems['identity'])
+        self.assertIn('noreply', r.problems['identity'])
+        with open(os.path.join(self.home, 'status.json'), encoding='utf-8') as fh:
+            self.assertIn('identity', json.load(fh)['problems'])
+        git(clone, 'config', 'user.email', '123+alice@users.noreply.github.com')
+        r.check_identity()
+        self.assertNotIn('identity', r.problems)
+        with mock.patch.object(r.repo, 'email', return_value=''):
+            r.check_identity()
+        self.assertIn('no user.email', r.problems['identity'])
+        self.assertEqual(git(clone, 'config', 'user.email'), '123+alice@users.noreply.github.com')   # untouched
+
     def test_question_card_hands_in_the_answer_alone(self):
         cid = self.card('a question')
         self.run_once(self.runner(FakeAgent()))

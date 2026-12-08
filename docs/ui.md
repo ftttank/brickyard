@@ -372,7 +372,17 @@ Setting up a member's machine (the member does this):
    git clone <private repo url> brickyard
    python -m pip install -e brickyard
    ```
-3. Log in to Claude Code on this machine (the runner starts it with your login and quota).
+3. Log in to Claude Code on this machine (the runner starts it with your login and quota), and set the email your
+   cards' commits carry. GitHub credits a commit to the account that has its email, and the email is public in
+   the repository's history, so use your GitHub noreply address (GitHub > Settings > Emails, shown as
+   `<id>+<login>@users.noreply.github.com`; "Keep my email addresses private" there keeps it that way):
+
+   ```
+   git config --global user.email <id>+<login>@users.noreply.github.com
+   ```
+   The runner never changes it for you; when it is missing or not a noreply address it says so in
+   `runner status` and in your console's runner card. The board itself has no GitHub login: credit comes only
+   from this email.
 4. Write `~/.brickyard/runner.json`. `family_dir` is the family folder on this machine you joined from (it gives
    the address, token and family name); `repo` is the code repository's clone URL, `knowledge_repo` the knowledge
    repository's:

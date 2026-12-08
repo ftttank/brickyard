@@ -31,7 +31,8 @@ protection, which a free private GitHub repository cannot have (R9061).
 
 What the member sees (printed when it changes, and in home/status.json for `status`): the host board cannot
 be reached (retried every poll), the owner switched cooperate off (no new claims; cards in hand finish), the
-merge queue is stopped or blocked (the host's reason), today's spend reached usd_per_day, a card that failed.
+merge queue is stopped or blocked (the host's reason), today's spend reached usd_per_day, a card that failed,
+git's user.email missing or not a GitHub noreply address (R12041: shown, never changed for the member).
 
 Self-update (R10306-1): `run` is a small launcher (supervise) that pulls the clone and starts the runner proper as a
 child process on the clone's brickyard (PYTHONPATH=<clone>/src, when the clone is brickyard's own repository; else
@@ -100,6 +101,7 @@ done
 exit 0
 """
 ID_RE = re.compile(r'[A-Z]\d+')
+NOREPLY_RE = re.compile(r'^(\d+\+)?[^@\s]+@users\.noreply\.github\.com$', re.I)   # GitHub's private commit email
 API_REFUSED_RE = re.compile(r'this host speaks api (\d+)')    # memberwork.check_api's 409 (R10306-3)
 
 
@@ -298,6 +300,14 @@ class Repo:
             raise RunnerError('the adapter\'s runner_agent is not a list of strings: set "agent" in the config')
         return cmd
 
+    def email(self):
+        """R12041: -> the user.email the agents' commits in this clone carry (its own config, else the global
+        one), '' when none is set."""
+        try:
+            return git(['config', 'user.email'], cwd=self.path)
+        except RunnerError:
+            return ''
+
     def head(self):
         return git(['rev-parse', 'HEAD'], cwd=self.path)
 
@@ -482,6 +492,28 @@ class Runner:
                                   'with what it has; are you a collaborator on the knowledge repository?)')
             return
         self.clear('knowledge', 'the knowledge clone is up to date again')
+
+    def check_identity(self):
+        """R12041 (R11506-1): GitHub credits a commit to the account whose email it carries, so the member's cards
+        count as theirs only with an email on their account; the GitHub noreply address keeps a private one out of
+        the public history. Only shown (status and console), never changed for the member (R11506)."""
+        try:
+            email = self.repo.email()
+        except (OSError, subprocess.SubprocessError):
+            return
+        if not email:
+            self.say('identity', f'git has no user.email for the clone {self.repo.path}: your cards\' commits will '
+                                 'not be credited to your GitHub account. Set your GitHub noreply address (GitHub > '
+                                 'Settings > Emails, "<id>+<login>@users.noreply.github.com"): '
+                                 'git config --global user.email <that address>')
+        elif not NOREPLY_RE.match(email):
+            self.say('identity', f'your cards\' commits carry user.email {email}: it becomes public in the '
+                                 'repository\'s history, and GitHub credits them to you only when it is an email '
+                                 'on your account. Recommended: your GitHub noreply address (GitHub > Settings > '
+                                 'Emails, "<id>+<login>@users.noreply.github.com"): '
+                                 'git config --global user.email <that address>')
+        else:
+            self.clear('identity', f'commits are signed {email}')
 
     # ---- what the member sees
     def say(self, key, msg):
@@ -750,6 +782,7 @@ class Runner:
             t0 = time.monotonic()
             self.repo.pull()
             self.pull_knowledge()
+            self.check_identity()
             wt = self.repo.worktree(cid)
             # R10241-4: the segments the remote `ab done` hands in with the card (memberwork.TIMING)
             rcfg = dict(remote_cfg(self.cfg, inst, self.repo.path, wt, self.knowledge_path(), base=self.repo.base),
@@ -945,6 +978,7 @@ def main(argv=None):
         return supervise(cfg, list(sys.argv[1:] if argv is None else argv))
     r = Runner(cfg)
     r.use_clone_knowledge()
+    r.check_identity()
     if a.cmd == 'once':
         r.tick()
         r.wait_all()
