@@ -32,6 +32,15 @@ def ab(board, wl, inst, *args, now=None):
     return r.returncode, (r.stdout + r.stderr).strip()
 
 
+def ab_past_gate(board, wl, inst, *args, now=None):
+    """`ab`, sent once more when `ab done` / `ab wait` held a Plan card's checklist back once (R11635, the skill
+    plan-patches): for tests of other checks on a Plan card's hand-in; that gate is tested on its own here."""
+    rc, out = ab(board, wl, inst, *args, now=now)
+    if rc and '(R11635)' in out:
+        rc, out = ab(board, wl, inst, *args, now=now)
+    return rc, out
+
+
 _FIELDS_N = itertools.count()
 
 
@@ -474,8 +483,14 @@ class BoardTests(unittest.TestCase):
             self.dir, **C, checklist=[{'id': 'R9-1', 'what': 'a'}, {'id': 'R9-1', 'what': 'b'}], dropped=[]))
         self.assertNotEqual(rc, 0)
         self.assertIn('checklist[1].id R9-1 is listed twice', out)
-        rc, out = ab(self.dir, 'scripts', 's1', 'done', pid, *fields(
-            self.dir, **C, checklist=[{'id': 'R9-1', 'what': 'a'}], dropped=[]))
+        ok = fields(self.dir, **C, checklist=[{'id': 'R9-1', 'what': 'a'}], dropped=[])
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', pid, *ok)
+        # R11635: the first hand-in of a Plan card's checklist is refused once with `commit`'s No patches sentence
+        from brickyard.actionrules import NO_PATCHES
+        self.assertNotEqual(rc, 0)
+        self.assertIn('R11635', out)
+        self.assertIn(NO_PATCHES, out)
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', pid, *ok)    # the same call again goes through
         self.assertEqual(rc, 0, out)
         it = Board(self.dir).fold()[pid]
         self.assertEqual([c['id'] for c in it['fields']['checklist']], ['R9-1'])
@@ -483,6 +498,10 @@ class BoardTests(unittest.TestCase):
         _, did = ab(self.dir, 'user', 'console', 'post', '--to', 'scripts', '--title', 'plain')   # not a Plan card
         ab(self.dir, 'scripts', 's1', 'claim', did)
         rc, out = ab(self.dir, 'scripts', 's1', 'done', did, *fields(self.dir, **C))
+        self.assertEqual(rc, 0, out)
+        pid = b.post('request', 'scripts', 'user', 'plan it too', instance='ui', discuss=True)['id']
+        ab(self.dir, 'scripts', 's2', 'claim', pid)     # a Plan card with an empty checklist: nothing to check
+        rc, out = ab(self.dir, 'scripts', 's2', 'done', pid, *fields(self.dir, **C, checklist=[], dropped=[]))
         self.assertEqual(rc, 0, out)
 
     def test_knowledge_dir_line_must_name_an_entry(self):

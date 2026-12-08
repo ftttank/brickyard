@@ -46,7 +46,9 @@ One folder per topic (R1250), `<kind>/<topic>/RULE.md`, holds everything about i
                                                         skill's, one line per case, and the line that fits the
                                                         post is the one printed (R2187)
                            ab-done <what>               printed by `ab done` / `ab wait` itself, refusing that
-                                                        call once (R3054, delete-scope: cli.py)
+                                                        call once (R3054, cli._done_gate): `delete` a user's
+                                                        card asking to remove (delete-scope), `checklist` a
+                                                        Plan card's checklist (plan-patches, R11635)
                            ab-reflect card              part of the body of a Reflect card, put in when the card
                                                         is posted (R3081: plan.manual_body of `reflect` through
                                                         `reflect_text`; the body as written, lines joined)
@@ -235,6 +237,8 @@ VALUES = {
     'elapsed': 'how long the turn has run (`12m`)', 'expect': 'the time one task is expected to take (`10m`)',
     # R3054: what `ab done` / `ab wait` print (delete-scope)
     'user-words': 'the sentences of the user\'s own words on the card that ask to remove something, quoted',
+    # R11635: what `ab done` / `ab wait` print for a Plan card's checklist (plan-patches)
+    'no-patches': 'the "No patches" sentence of the skill `commit` (one text, R11573: not written twice)',
     # R4844: the values of a manual skill's card (plan.post_manual; also `plan`, `family`, `workload`)
     'skills-src': 'the folder of the brickyard package\'s skills (its jit/, principle/, manual/)',
     'family-skills': 'the folder of the family\'s own skills (<family dir>/skills)',
@@ -555,6 +559,9 @@ def hook_triggers(family=None, scoped=False):
 PROC_RULE = RULES['proc']['body']
 UNBLOCK_RULE = RULES['refused']['body']
 _, COMMIT_RULE, TEST_RULE, _ = RULES['commit']['body'].split('\n')   # lines 1/4 (design, merge): nobody checks them
+# R11635: the `No patches` sentence of `commit`'s first line, the value `{no-patches}` (plan-patches): one text
+_DESIGN = RULES['commit']['body'].split('\n')[0]
+NO_PATCHES = _DESIGN[_DESIGN.index('No patches ('):]
 
 
 def fill(body, values):
@@ -567,7 +574,7 @@ def _values(body, plan_dir, lint_cmd):
     """The values a topic's body may name: `{plan}`, and (the knowledge topic does, R1252) `{knowledge-cmd}` the
     `… plan knowledge` command, `{lint-then}` the lint step (empty without a lint command), `{entries-max}` /
     `{entry-kb}` the limits lint enforces. brickyard.knowledge is imported only for a body that names one."""
-    out = {'plan': plan_dir, 'lint-then': ''}
+    out = {'plan': plan_dir, 'lint-then': '', 'no-patches': NO_PATCHES}
     if '{khome}' in body:
         from .. import knowledge as kn
         out['khome'] = kn.home(plan_dir) if os.path.isabs(plan_dir) else plan_dir

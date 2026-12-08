@@ -588,7 +588,7 @@ def main(argv=None):
                                  'failures; the full suite is run by the merge queue, not by you)')
             delivers = a.cmd == 'done' or any(x.startswith(('restart:', 'merges:', 'count:'))
                                               for v in a.on for x in v.split(','))
-            why = delivers and _delete_scope_gate(b, a.id, inst)
+            why = _done_gate(b, a, inst, delivers)
             if why:
                 raise BoardError(why)
             if delivers:
@@ -801,24 +801,38 @@ def dependency_waits(on):
     return [x for x in on if x == 'children' or x.startswith(('child:', 'after:'))]
 
 
-def _delete_scope_gate(b, item_id, inst):
-    """R3054: a skill with `trigger: ab-done delete` (the brickyard family's `delete-scope`) -> its text the first
-    time this instance closes (done, or a wait that delivers) a card the user posted whose own words ask to remove
-    something; '' after that and otherwise. Once per item and instance (a marker under `<family>/_runtime/gates/`),
-    so the same call sent again goes through and nothing stays refused. R3438: the skill is a family's own, in
-    `<family dir>/skills/`; a family without one has no such gate. No family is named here."""
+def _done_gate(b, a, inst, delivers):
+    """The skills with `trigger: ab-done <what>` -> the text of the first one whose case holds, the first time
+    this instance hands in that item; '' after that and otherwise. Once per item, topic and instance (a marker
+    under `<family>/_runtime/gates/`), so the same call sent again goes through and nothing stays refused.
+      delete     (R3054) closing (done, or a wait that delivers) a card the user posted whose own words ask to
+                 remove something: the brickyard family's own `delete-scope` (R3438: a family without one has
+                 no such gate)
+      checklist  (R11635) handing in (done or any wait) a Plan card's result with a non-empty checklist: the
+                 package's `plan-patches`, for every family as `commit`'s "No patches" is"""
     from . import actionrules
     fam = actionrules.family_dir_of(board_root=b.root)
     rs = actionrules.rules_of(fam)
-    topic = next((k for k, r in rs.items() if (actionrules.DONE_EVENT, (), 'delete', '') in r['triggers']
-                  and actionrules.applies(k, fam, rs)), None)
-    if not topic:
-        return ''
-    words = delete_words(b.fold().get(item_id) or {})
-    if not words or not _gate_first_time(b, f'{topic}.{item_id}.{inst or "-"}'):
-        return ''
-    return actionrules.render(topic, {}, {'item-id': item_id,
-                                          'user-words': '\n'.join(f'  > {w}' for w in words)}, fam)[0]
+    it = b.fold().get(a.id) or {}
+    for topic, r in rs.items():
+        what = next((t[2] for t in r['triggers'] if t[0] == actionrules.DONE_EVENT), None)
+        if not what or not actionrules.applies(topic, fam, rs):
+            continue
+        values = {'item-id': a.id}
+        if what == 'delete':
+            words = delivers and delete_words(it)
+            if not words:
+                continue
+            values['user-words'] = '\n'.join(f'  > {w}' for w in words)
+        elif what == 'checklist':
+            if not (is_discuss(it) and a.fields.get('checklist')):
+                continue
+            values['no-patches'] = actionrules.NO_PATCHES
+        else:
+            continue
+        if _gate_first_time(b, f'{topic}.{a.id}.{inst or "-"}'):
+            return actionrules.render(topic, {}, values, fam)[0]
+    return ''
 
 
 def _gate_first_time(b, key):

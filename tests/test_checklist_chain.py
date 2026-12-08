@@ -8,7 +8,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
-from test_board import fields as _fields, ab  # noqa: E402
+from test_board import fields as _fields, ab_past_gate as ab  # noqa: E402  (R11635: the gate is tested there)
 
 from brickyard.board import Board  # noqa: E402
 from brickyard.board_text import parse_checklist  # noqa: E402
