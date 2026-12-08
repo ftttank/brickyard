@@ -21,12 +21,15 @@ import subprocess
 import sys
 import tempfile
 
+from .winproc import quiet_kw
+
 MARK = 'brickyard knowcheck'     # every line the hook prints starts with it (knowtrees.land tells a refusal by it)
 HOOKS = ('pre-commit', 'pre-merge-commit')
 
 
 def _git(args, cwd=None):
-    p = subprocess.run(['git'] + args, cwd=cwd, capture_output=True, text=True, encoding='utf-8', errors='replace')
+    p = subprocess.run(['git'] + args, cwd=cwd, capture_output=True, text=True, encoding='utf-8', errors='replace',
+                       stdin=subprocess.DEVNULL, **quiet_kw())
     return p.returncode, p.stdout
 
 
