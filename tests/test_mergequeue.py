@@ -502,7 +502,7 @@ class MergeTrainTest(unittest.TestCase):
         self.assertEqual(res[0]['status'], 'tests_failed', res)
         self.assertEqual(res[0]['failed_names'], ['tests/test_f.py::test_net'])
         on_branch = [c for c in self.suite.calls if c[1] == self.infos[0]['path']]
-        self.assertEqual(on_branch, [(['pytest', '-q'], self.infos[0]['path'])])     # the full run only
+        self.assertEqual(on_branch, [(['pytest', '-q', '--durations=0'], self.infos[0]['path'])])     # the full run only
         self.assertNotIn('flaky', res[0])
 
     def test_failure_bisected_by_failed_tests_rest_land_at_once(self):
@@ -618,7 +618,7 @@ class MergeTrainTest(unittest.TestCase):
         self.assertTrue(res[0]['quick'])
         cmds = [c[0] for c in self.suite.calls if c[1] == self.infos[0]['path']]
         self.assertEqual(cmds, [['pytest', '-q', 'tests/test_x.py']])     # R11189: not rerun
-        self.assertNotIn(['pytest', '-q'], [c[0] for c in self.suite.calls])              # no full suite anywhere
+        self.assertNotIn(['pytest', '-q', '--durations=0'], [c[0] for c in self.suite.calls])              # no full suite anywhere
         self.assertEqual((res[0]['suite_runs'], res[0]['quick_runs']), (0, 1))
         self.assertEqual(precheck.merge_failed(self.infos[0]['path']), ['tests/test_x.py::test_y'])
         title, body = mergequeue.item_text({'id': 'i1', 'name': 'fam/w#1'}, self.infos[0], res[0])
@@ -631,7 +631,7 @@ class MergeTrainTest(unittest.TestCase):
         commit(self.infos[1]['path'], 'f1.txt', '1\n')
         res = self.train(2)
         self.assertEqual([r['status'] for r in res], ['merged', 'merged'], res)
-        self.assertEqual([c[0] for c in self.suite.calls], [['pytest', '-q', 'tests/test_a.py'], ['pytest', '-q']])
+        self.assertEqual([c[0] for c in self.suite.calls], [['pytest', '-q', 'tests/test_a.py'], ['pytest', '-q', '--durations=0']])
         self.assertEqual((res[0]['suite_runs'], res[0]['quick_runs']), (1, 1))
 
     def test_quick_targets_add_last_failures_and_skip_a_big_selection(self):
@@ -724,6 +724,33 @@ class MergeTrainTest(unittest.TestCase):
         res = self.train(2)
         self.assertEqual([r['status'] for r in res], ['merged', 'requeued'], res)
         self.assertEqual(len(self.suite.calls), 1)
+
+    def test_durations_recorded_for_reflect(self):
+        # R11500: the full suite runs with pytest's --durations=0; a passing run's timings are kept per test file
+        self.assertEqual(mergequeue.with_durations(['py', '-m', 'pytest', '-q']), ['py', '-m', 'pytest', '-q', '--durations=0'])
+        self.assertEqual(mergequeue.with_durations('pytest -q --durations=5'), 'pytest -q --durations=5')
+        self.assertEqual(mergequeue.with_durations('make test'), 'make test')
+        out = ('============ slowest durations ============\n'
+               '3.10s call     tests/test_b.py::test_slow\n'
+               '0.50s setup    tests/test_a.py::T::test_x\n'
+               '1.00s call     tests/test_a.py::T::test_x\n'
+               '0.40s call     tests/test_a.py::test_y\n'
+               '(12 durations < 0.005s hidden.  Use -vv to show these durations.)\n'
+               '5 passed in 4.10s\n')
+        d = mergequeue.durations(out)
+        self.assertEqual(d['files'], [['tests/test_b.py', 3.1, 1], ['tests/test_a.py', 1.9, 2]])
+        self.assertEqual(d['tests'][:2], [['tests/test_b.py::test_slow', 3.1], ['tests/test_a.py::T::test_x', 1.5]])
+        self.assertIsNone(mergequeue.durations('3 passed in 0.10s'))
+        with tempfile.TemporaryDirectory() as td:
+            mergequeue.save_durations(d, 'wt')          # no train in this thread: nothing written
+            mergequeue._STAGE.rec = {'path': os.path.join(td, mergequeue.TRAIN_FILE)}
+            try:
+                mergequeue.save_durations(d, 'wt')
+            finally:
+                mergequeue._STAGE.rec = None
+            import json
+            with open(os.path.join(td, mergequeue.DURATIONS_FILE), encoding='utf-8') as fh:
+                self.assertEqual(json.load(fh)['files'][0], ['tests/test_b.py', 3.1, 1])
 
     def test_rerun_cmd_and_low_priority(self):
         self.assertEqual(mergequeue.rerun_cmd(['py', '-m', 'pytest'], ['a.py::t']), ['py', '-m', 'pytest', 'a.py::t'])

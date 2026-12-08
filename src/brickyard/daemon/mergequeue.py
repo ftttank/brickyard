@@ -52,6 +52,7 @@ base are listed in `_runtime/wait_commits.json` for the console.
 """
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -187,14 +188,59 @@ def with_targets(cmd, names):
     return str(cmd) + ' ' + ' '.join(shlex.quote(n) for n in names)
 
 
+DURATIONS_FILE = 'test_durations.json'
+_DUR = re.compile(r'^\s*(\d+(?:\.\d+)?)s\s+(?:call|setup|teardown)\s+(\S+)\s*$', re.M)
+
+
+def with_durations(cmd):
+    """R11500: a pytest command plus `--durations=0` (pytest's own per-test timing report), else `cmd` unchanged."""
+    s = str(cmd)
+    if 'pytest' not in s or '--durations' in s:
+        return cmd
+    return list(cmd) + ['--durations=0'] if isinstance(cmd, list) else s + ' --durations=0'
+
+
+def durations(out, top=30):
+    """R11500: pytest's `--durations` lines in `out` -> {'files': [[test file, seconds, tests timed]...] slowest
+    first, 'tests': the `top` slowest [node id, seconds]}, or None when there are none."""
+    files, tests = {}, {}
+    for secs, node in _DUR.findall(out or ''):
+        tests[node] = tests.get(node, 0.0) + float(secs)
+    if not tests:
+        return None
+    for node, s in tests.items():
+        f = node.split('::', 1)[0]
+        tot, n = files.get(f, (0.0, 0))
+        files[f] = (tot + s, n + 1)
+    return {'files': [[f, round(t, 2), n] for f, (t, n) in sorted(files.items(), key=lambda kv: -kv[1][0])],
+            'tests': [[k, round(v, 2)] for k, v in sorted(tests.items(), key=lambda kv: -kv[1])[:top]]}
+
+
+def save_durations(d, path):
+    """R11500: the last passing full suite's timings into `_runtime/test_durations.json` beside the running train's
+    record (Reflect reads it to find the slowest test files). No train in this thread or no timings: nothing."""
+    rec = getattr(_STAGE, 'rec', None)
+    if not d or rec is None:
+        return
+    p = os.path.join(os.path.dirname(rec['path']), DURATIONS_FILE)
+    try:
+        with open(p + '.tmp', 'w', encoding='utf-8') as fh:
+            json.dump(dict(d, t=time.strftime('%Y-%m-%dT%H:%M:%S'), worktree=path), fh, indent=0)
+        os.replace(p + '.tmp', p)
+    except OSError:
+        pass
+
+
 def suite(info, path, tests, timeout):
     """One full-suite run in `path`, failures not rerun (R11189). -> dict with ok, and tests / failed_names (the
-    failed tests' node ids; [] when none could be read: collection error, timeout) / returncode / output."""
+    failed tests' node ids; [] when none could be read: collection error, timeout) / returncode / output.
+    R11500: a pytest suite runs with `--durations=0`; a passing run's timings go to save_durations()."""
     cmd = test_cmd(info)
-    trc, tout = tests(cmd, path, timeout)
+    trc, tout = tests(with_durations(cmd), path, timeout)
     pr = pytest_run(str(cmd), tout) or {}
     out = {'tests': {k: pr.get(k) for k in ('passed', 'failed', 'errors', 'skipped')} if pr else None}
     if not (trc != 0 or pr.get('failed') or pr.get('errors')):
+        save_durations(durations(tout), path)
         return dict(out, ok=True)
     return dict(out, ok=False, returncode=trc, failed_names=pr.get('failed_names') or [], output=tout[-OUTPUT_TAIL:])
 
