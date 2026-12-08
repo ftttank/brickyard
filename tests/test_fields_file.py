@@ -21,8 +21,9 @@ from brickyard.board_text import RESULT_FIELDS  # noqa: E402
 def good():
     return {'conclusion': '计划如此', 'explain': '这是阐述',
             'basis': [{'fact': '实测 30 分钟', 'from': 'R12'}, {'fact': '两处读同一份', 'from': 'R13'}],
-            'checklist': [{'id': 'R9-1', 'what': '把 a|b 两栏合并'},
-                          {'id': 'R9-2', 'what': '左上角加按钮，点了出申请', 'after': ['R9-1']}],
+            'checklist': [{'id': 'R9-1', 'what': '把 a|b 两栏合并', 'cause': {'not_a_fix': '用户要的版面'}},
+                          {'id': 'R9-2', 'what': '左上角加按钮，点了出申请', 'after': ['R9-1'],
+                           'cause': {'not_a_fix': '新功能'}}],
             'dropped': [{'id': 'R8-3', 'why': '已做完'}],
             'changes': '', 'recheck': '', 'knowledge': 'none'}
 
@@ -80,7 +81,8 @@ class FieldsFileTests(unittest.TestCase):
         self.assertEqual(f['checklist'][0]['decided'], ['帧距默认 0.1 秒（R439）', '总量不超过 20GB（R413）'])
         self.assertNotIn('decided', f['checklist'][1])
         text = checklist_text(f)
-        self.assertIn('R9-1 | 把 a|b 两栏合并\n  - 帧距默认 0.1 秒（R439）\n  - 总量不超过 20GB（R413）\nR9-2', text)
+        self.assertIn('R9-1 | 把 a|b 两栏合并\n  - 帧距默认 0.1 秒（R439）\n  - 总量不超过 20GB（R413）\n'
+                      '  不是修错：用户要的版面\nR9-2', text)       # R12148-3: its cause, not read back as decided
         items, _ = parse_checklist(text)
         self.assertEqual(items[0]['decided'], f['checklist'][0]['decided'])
         self.assertEqual(items[1]['id'], 'R9-2')

@@ -74,8 +74,20 @@ def item_lines(it, items=None):
             out.append(f'{k}: ' + ' '.join([str(tr.get('how') or '?')]
                                            + [f'{a}={b}' for a, b in tr.items() if a != 'how']))
     if it.get('cause'):                     # R12158 (causegate): its code edits are open; the words are its note
-        out.append(f'cause: recorded in note {it["cause"].get("seq")}'
-                   + (' (not a fix)' if it['cause'].get('not_a_fix') else ''))
+        c = it['cause']
+        out.append(f'cause: recorded in note {c.get("seq")}' + (' (not a fix)' if c.get('not_a_fix') else '')
+                   + (f' (plan item {c.get("plan")}\'s, its repro run first)' if c.get('confirm') else '')
+                   + (f' (plan item {c.get("plan")}\'s did not reproduce)' if c.get('not_reproduced') else ''))
+    elif items is not None and it.get('state') in ('open', 'claimed'):
+        from .causegate import NOT_FIX, cause_text, planned_cause
+        plan, planned = planned_cause(it, items)     # R12148-3: the cause the plan item hands this card
+        if planned and not planned.get(NOT_FIX):
+            out.append(f'planned cause (plan item {plan}; run its repro before any code change: still failing, '
+                       f'`ab cause {it["id"]} --confirm "<output>"`; not failing, do not make the plan\'s change: '
+                       f'find the cause again, `ab cause {it["id"]} --not-reproduced "<output>"` with the five '
+                       f'fields): ' + cause_text(planned).split('\n', 1)[1].replace('\n', ' '))
+        elif planned:
+            out.append(f'planned cause: plan item {plan} is not a fix: {planned[NOT_FIX]}')
     if timing_text(it.get('timing')):       # R10241-4: a member's card, segment by segment
         out.append(f'member timing: {timing_text(it["timing"])}')
     w = it.get('waiting')

@@ -154,11 +154,21 @@ function resDecided(c, kp) {
   return ds.length ? `<details class="resdecided"${resK(kp, 'decided-' + c.id)}><summary class="muted small">decided (${ds.length})</summary><ul>${
     ds.map(d => `<li>${md(d)}</li>`).join('')}</ul></details>` : '';
 }
+// R12148-3: the cause an item carries (the five fields of a fix, or why it is not one), folded like decided
+const CAUSE_LABELS = [['wrong', '错的是哪个判断'], ['first', '正确答案最早在谁手里'], ['lost', '为什么没传到判断那里'],
+                      ['delete', '改完要删掉什么'], ['repro', '现在会失败的复现']];
+function resCause(c, kp) {
+  const k = c.cause || {};
+  if (k.not_a_fix) return `<div class="muted small">不是修错：${md(k.not_a_fix)}</div>`;
+  if (!k.wrong) return '';
+  return `<details class="resdecided"${resK(kp, 'cause-' + c.id)}><summary class="muted small">原因</summary><ul>${
+    CAUSE_LABELS.map(([f, l]) => `<li>${l}：${md(k[f] || '')}</li>`).join('')}</ul></details>`;
+}
 function resItems(items, self, kp) {
   const old = ['where', 'why', 'done'].filter(k => items.some(c => c[k]));
   const head = ['item', 'from', 'what'].concat(old.map(k => k === 'done' ? 'done when' : k), ['after']);
   return refTitles(resTable(head, items.map(c => [
-    `<code>${esc(c.id)}</code>`, md(String(c.id || '').replace(/-\d+$/, '')), md(c.what || '') + resDecided(c, kp)].concat(
+    `<code>${esc(c.id)}</code>`, md(String(c.id || '').replace(/-\d+$/, '')), md(c.what || '') + resDecided(c, kp) + resCause(c, kp)].concat(
     old.map(k => md(c[k] || '')), [(c.after || []).map(a => `<code>${esc(a)}</code>`).join(', ')]))), self);
 }
 function resChecklist(r, self, kp) {

@@ -802,6 +802,12 @@ def checklist_text(f):
         lines.append(' | '.join([c.get('id', ''), c.get('what', '') + (f' ({old(c)})' if old(c) else '')]
                                 + (['after ' + ', '.join(c['after'])] if c.get('after') else [])))
         lines += ['  - ' + d for d in c.get('decided') or () if (d or '').strip()]
+        cause = c.get('cause') if isinstance(c.get('cause'), dict) else {}
+        if cause.get('not_a_fix'):          # R12148-3: no list marker, so parse_checklist does not read it back
+            lines.append('  不是修错：' + cause['not_a_fix'])
+        elif cause:
+            from .causegate import FIX_KEYS
+            lines.append('  原因：' + '；'.join(f'{label}：{cause.get(k, "")}' for k, label in FIX_KEYS))
     drops = f.get('dropped') or []
     if lines or drops:
         lines.append('dropped: ' + ('; '.join((d['id'] + ': ' if d.get('id') else '') + (d.get('why') or '')

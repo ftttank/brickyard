@@ -20,7 +20,8 @@ from brickyard.board_text import (RESULT_FIELDS, compose_fields, event_fields, f
 LIST = ('R9-1 | 改缓存\n'
         'R9-2 | 加按钮 | after R9-1\n'
         'dropped: R8-3: 已做完')
-ITEMS = [{'id': 'R9-1', 'what': '改缓存'}, {'id': 'R9-2', 'what': '加按钮', 'after': ['R9-1']}]
+NF = {'not_a_fix': '新功能'}          # R12148-3: every handed-in item carries a cause
+ITEMS = [{'id': 'R9-1', 'what': '改缓存', 'cause': NF}, {'id': 'R9-2', 'what': '加按钮', 'after': ['R9-1'], 'cause': NF}]
 DROPPED = [{'id': 'R8-3', 'why': '已做完'}]
 
 
@@ -53,8 +54,8 @@ class ResultFieldsTests(unittest.TestCase):
     def expected(self):
         return {'conclusion': '计划如此', 'explain': '这是阐述',
                 'basis': [{'fact': '实测 30 分钟', 'from': 'R12 的日志'}],
-                'checklist': [{'id': 'R9-1', 'what': '改缓存', 'after': []},
-                              {'id': 'R9-2', 'what': '加按钮', 'after': ['R9-1']}],
+                'checklist': [{'id': 'R9-1', 'what': '改缓存', 'after': [], 'cause': NF},
+                              {'id': 'R9-2', 'what': '加按钮', 'after': ['R9-1'], 'cause': NF}],
                 'dropped': [{'id': 'R8-3', 'why': '已做完'}],
                 'changes': '无代码改动', 'recheck': '', 'knowledge': 'none'}
 

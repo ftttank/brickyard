@@ -94,7 +94,7 @@ def _read_fields_file(b, a):
     """R9109-2: --fields-file -> a.fields (in result_schema order), a.conclusion, a.has_checklist and the
     explain text, after result_schema.validate; a refusal names the first wrong JSON path and prints what the
     brief says of that field."""
-    from . import result_schema
+    from . import causegate, result_schema
     from .board_text import norm_fields
     if not a.fields_file:      # checked here, not by argparse: an old --result is then named as unknown first
         raise BoardError(f'not {a.cmd}: --fields-file <path> is required (the result as one JSON file, R9109-2)')
@@ -118,7 +118,8 @@ def _read_fields_file(b, a):
     f['basis'] = [dict({'fact': x['fact'].strip(), 'from': x['from'].strip()},
                        **({'overturns': x['overturns'].strip()} if x.get('overturns') else {})) for x in f['basis']]
     f['checklist'] = [dict({k: c[k].strip() for k in ('id', 'what')}, after=list(c.get('after') or []),
-                           **({'decided': [x.strip() for x in c['decided']]} if c.get('decided') else {}))
+                           **({'decided': [x.strip() for x in c['decided']]} if c.get('decided') else {}),
+                           cause=causegate.clean(c['cause'], names=False))     # R12148-3 (validate checked it)
                       for c in f['checklist']]
     f['dropped'] = [{'id': d['id'].strip(), 'why': d['why'].strip()} for d in f['dropped']]
     a.fields, a.conclusion, a.has_checklist = f, f['conclusion'], 'checklist' in data
@@ -232,6 +233,10 @@ def _parser():
     s.add_argument('--repro', help='a test or command that fails now, and its failing output')
     s.add_argument('--not-a-fix', dest='not_a_fix', metavar='WHY', help='this card fixes nothing wrong (a new '
                    'feature, a change the user asked for): why; instead of the five fields')
+    s.add_argument('--confirm', metavar='OUTPUT', help='R12148-3: the plan item this card was posted for carries '
+                   'a cause and its repro still fails: its failing output now; takes that cause over, alone')
+    s.add_argument('--not-reproduced', dest='not_reproduced', metavar='OUTPUT', help='R12148-3: the plan item\'s '
+                   'repro does not fail now: what it shows; with the five fields of the cause found again')
     s = sub.add_parser('recheck', help='R4612: `ab recheck cancel <id> --reason TEXT`: withdraw a closed card\'s '
                        'pending recheck (what it counts can no longer move); notes why and who on the card, '
                        'wakes no worker, posts no recheck card')
@@ -648,7 +653,8 @@ def main(argv=None):
         if a.cmd == 'note':
             return _out(a, b.note(a.id, a.text, wl, inst, child=a.child), f'noted on {a.id}')
         if a.cmd == 'cause':
-            c = {k: getattr(a, k) for k in ('wrong', 'first', 'lost', 'delete', 'repro', 'not_a_fix')}
+            c = {k: getattr(a, k) for k in ('wrong', 'first', 'lost', 'delete', 'repro', 'not_a_fix', 'confirm',
+                                            'not_reproduced')}
             return _out(a, b.record_cause(a.id, c, wl, inst),
                         f'{a.id}: cause recorded (shown on the card with its time); its code edits are open now')
         if a.cmd == 'recheck':

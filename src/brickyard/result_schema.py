@@ -15,6 +15,8 @@ import json
 import os
 import re
 
+from . import causegate
+
 _PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'result_schema.json')
 _SCHEMA = None
 _TYPES = {'object': dict, 'array': list, 'string': str}
@@ -89,6 +91,10 @@ def validate(data):
         for j, x in enumerate(c.get('after') or ()):
             if x not in ids:
                 out.append((f'checklist[{i}].after[{j}]', f'{x} is not an item of this checklist'))
+        try:                # R12148-3: the five fields of a fix, or not_a_fix alone (causegate's one form)
+            causegate.clean(c.get('cause'), names=False)
+        except ValueError as e:
+            out.append((f'checklist[{i}].cause', str(e)))
     return out
 
 

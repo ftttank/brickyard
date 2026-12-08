@@ -24,6 +24,7 @@ from brickyard.inbox import compute  # noqa: E402
 from brickyard.thread_context import checklist_missing, nearest_checklist  # noqa: E402
 
 FAKE = os.path.join(HERE, 'fake_agent.py')
+NF = {'not_a_fix': 'a test item'}      # R12148-3: the cause every handed-in checklist item carries
 
 
 def ab(board, wl, inst, *args, now=None):
@@ -475,10 +476,11 @@ class BoardTests(unittest.TestCase):
         self.assertIn('checklist is missing', out)
         self.assertIn('This field: - `"checklist"', out)
         rc, out = ab(self.dir, 'scripts', 's1', 'done', pid, *fields(
-            self.dir, **C, checklist=[{'id': 'R9-1', 'what': 'a'}, {'id': 'R9-1', 'what': 'b'}], dropped=[]))
+            self.dir, **C, checklist=[{'id': 'R9-1', 'what': 'a', 'cause': NF}, {'id': 'R9-1', 'what': 'b', 'cause': NF}],
+            dropped=[]))
         self.assertNotEqual(rc, 0)
         self.assertIn('checklist[1].id R9-1 is listed twice', out)
-        ok = fields(self.dir, **C, checklist=[{'id': 'R9-1', 'what': 'a'}], dropped=[])
+        ok = fields(self.dir, **C, checklist=[{'id': 'R9-1', 'what': 'a', 'cause': NF}], dropped=[])
         rc, out = ab(self.dir, 'scripts', 's1', 'done', pid, *ok)    # R12148: no once-refusal of a checklist
         self.assertEqual(rc, 0, out)
         it = Board(self.dir).fold()[pid]
@@ -886,8 +888,8 @@ def checklist_fields(board, checklist=None, dropped=None):
 
 
 def items_of(text):
-    """The item objects of a list written in the `|` text form."""
-    return parse_checklist(text)[0]
+    """The item objects of a list written in the `|` text form, each with a cause (R12148-3)."""
+    return [dict(c, cause=NF) for c in parse_checklist(text)[0]]
 
 
 class ChecklistChainTests(unittest.TestCase):
@@ -916,8 +918,9 @@ class ChecklistChainTests(unittest.TestCase):
         self.assertEqual(ab(self.dir, 'scripts', 's1', 'done', q, *C(self.dir))[0], 0)   # no list of its own: passed
         b = self.plan('R8531: is one daemon too much?', refs=[q])
         items = Board(self.dir).fold()
-        self.assertEqual(nearest_checklist(items[b], items), (a, OLD))
-        own = [{'id': 'R9-1', 'what': '成员状态改走缓存'}]
+        src, text = nearest_checklist(items[b], items)
+        self.assertEqual((src, text.replace('\n  不是修错：a test item', '')), (a, OLD))     # R12148-3: + causes
+        own = [{'id': 'R9-1', 'what': '成员状态改走缓存', 'cause': NF}]
         rc, out = ab(self.dir, 'scripts', 's1', 'done', b, *C(self.dir, own, []))    # what R8531 did
         self.assertNotEqual(rc, 0)
         self.assertIn(f'leaves out R8524-1, R8524-2 of {a}', out)

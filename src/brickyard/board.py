@@ -868,10 +868,14 @@ class Board:
         """R12158 (R12148-2): the cause of the change the card is about to make (causegate.clean: the five fields of
         a fix, or `not_a_fix` with why), written by the instance holding the card before its first code edit. It is
         a note on the card in the recorded words (the console shows it at its time) carrying the fields; fold keeps
-        the last as `cause`, which opens causegate. -> the event."""
-        from .causegate import cause_text, clean
+        the last as `cause`, which opens causegate. R12148-3: a card posted for a plan item that carries a fix cause
+        takes it over only with `confirm` (its repro still fails), else records its own with `not_reproduced`
+        (causegate.settle). -> the event."""
+        from .causegate import cause_text, planned_cause, settle
+        items = self.fold()
+        plan, planned = planned_cause(items[item_id], items) if item_id in items else (None, None)
         try:
-            c = clean(cause)
+            c = settle(cause, plan, planned)
         except ValueError as e:
             raise BoardError(f'not recorded: {e}') from None
 
