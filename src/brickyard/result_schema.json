@@ -72,8 +72,8 @@
     },
     "recheck": {
       "type": "string",
-      "x-when": "a change whose effect shows only in later runs",
-      "x-brief": "as the skill `recheck` says at your first commit, or `none (<why>)`."
+      "x-when": "a recheck you set",
+      "x-brief": "`<what is counted, where> | now <n> | expected <n> | when <merges or days>`, or `none (<why>)`."
     },
     "knowledge": {
       "type": "string", "minLength": 1,

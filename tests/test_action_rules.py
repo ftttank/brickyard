@@ -116,28 +116,21 @@ class ActionRulesHook(unittest.TestCase):
         for want in (ar.COMMIT_RULE, 'never run the full suite', 'precheck', 'rebases the branch',
                      '--on restart:daemon|restart:console --commit <your sha>'):
             self.assertIn(want, t)
-        # R2183: the commit is also the moment of `recheck` (a change whose effect shows only later); the commit
-        # rules were shown at the edit, so only that one comes now, and then nothing more. R4511: a git command
-        # that only has `commit` in a path or option is no commit, so it does not use the topic up early
-        # R6275 (#1): a commit of the plan folder (knowledge/) is no code commit, and a text that only names
-        # `git commit` (an `ab post --body`) is no git command: neither uses the topic up
-        p = self.plan.replace(os.sep, '/')
-        for cmd in ('git -C /wt/commit-notes log', 'git -C /wt log --grep commit', 'git -C /wt show HEAD:commit.py',
-                    f'git -C {p} commit -m "R1: k" -- knowledge/a.md', f'git -C "{p}" -c x=y commit -m k',
-                    'python abx.py ab post --body "then git -C /wt commit it"'):
-            self.assertIsNone(self.call('Bash', command=cmd), cmd)
-        t = self.call('Bash', command='git -C /wt commit -m "R1: x"')
-        self.assertNotIn(ar.COMMIT_RULE, t)
-        for want in ('not by whether you tested it', 'passing tests do not cover it', 'Unsure: treat it as later',
-                     '"不设（<理由>）"', '`"<what is counted', 'not in `explain`',   # R6802
-                     '--on merges:<n> --deadline', 'The card closes (done)', 'posts a new card', 'a fresh worker'):
-            self.assertIn(want, t)
-        self.assertIsNone(self.call('Bash', command='git -C /wt commit -m "R1: y"'))    # each topic: once
+        # R12144: the recheck rule is the brickyard family's own skill (set-recheck), not the product's: the commit
+        # rules were shown at the edit, so a commit gives nothing more
+        self.assertIsNone(self.call('Bash', command='git -C /wt commit -m "R1: x"'))
+        # R4511: a git command that only has `commit` in a path or option is no commit, so it does not use the
+        # topic up early. R6275 (#1): a commit of the plan folder (knowledge/) is no code commit, and a text that
+        # only names `git commit` (an `ab post --body`) is no git command: neither uses the topic up
         env = dict(self.env, AB_INSTANCE='i2')
-        self.assertIsNone(self.call('Bash', env=env, command='git -C /wt status'))
-        t = self.call('Bash', env=env, command='git -C /wt commit -m "R1: x"')          # neither shown yet: both,
-        self.assertLess(t.index(ar.TEST_RULE), t.index('`"<what is counted'))    # in the topics' order
-        self.assertEqual(t.count('(shown once):'), 2)
+        p = self.plan.replace(os.sep, '/')
+        for cmd in ('git -C /wt status', 'git -C /wt/commit-notes log', 'git -C /wt log --grep commit',
+                    'git -C /wt show HEAD:commit.py', f'git -C {p} commit -m "R1: k" -- knowledge/a.md',
+                    f'git -C "{p}" -c x=y commit -m k', 'python abx.py ab post --body "then git -C /wt commit it"'):
+            self.assertIsNone(self.call('Bash', env=env, command=cmd), cmd)
+        t = self.call('Bash', env=env, command='git -C /wt commit -m "R1: x"')          # not shown yet: now
+        self.assertIn(ar.TEST_RULE, t)
+        self.assertEqual(t.count('(shown once):'), 1)
 
     def test_refused_rule_before_a_call_that_is_refused_for_good(self):
         pre = 'PreToolUse'
@@ -227,7 +220,7 @@ class TopicFolders(unittest.TestCase):
         self.assertEqual(manual, ['reflect'])          # R8245: the Wiki playbook went
         self.assertEqual([ar.RULES[k]['default'] for k in manual], [True])
         folders = [n for n in folders if n not in manual]
-        self.assertEqual(list(ar.TOPICS), ['plan', 'proc', 'refused', 'root-cause', 'commit', 'recheck',
+        self.assertEqual(list(ar.TOPICS), ['plan', 'proc', 'refused', 'root-cause', 'commit',
                                            'ask', 'split', 'knowledge', 'knowledge-worktree'])
         # R2049: the other folders are the pieces of the start brief, and only they are named `start-…`
         self.assertEqual(sorted(ar.START), [n for n in folders if n.startswith('start-')])
@@ -278,13 +271,12 @@ class TopicFolders(unittest.TestCase):
                     re.compile(arg)
         self.assertEqual(sorted(ar.HEADS), sorted(k for k in ar.TOPICS if ar.by_hook(k)))
         self.assertEqual(sorted(k for k in ar.TOPICS if ar.by_hook(k)),
-                         ['commit', 'knowledge', 'knowledge-worktree', 'plan', 'proc', 'recheck', 'refused',
+                         ['commit', 'knowledge', 'knowledge-worktree', 'plan', 'proc', 'refused',
                           'root-cause'])
         # the brief names a topic in its one line, or says its words elsewhere (knowledge: the recording step);
-        # R1853: `ab post` prints ask / split on every runtime, so the brief does not name them; R2183: recheck
-        # is for few changes, so it costs no words in every brief (the hook gives it at the commit)
+        # R1853: `ab post` prints ask / split on every runtime, so the brief does not name them
         self.assertEqual([k for k in ar.TOPICS if not ar.RULES[k]['pointer']],
-                         ['recheck', 'ask', 'split', 'knowledge', 'knowledge-worktree'])
+                         ['ask', 'split', 'knowledge', 'knowledge-worktree'])
         self.assertEqual([k for k, r in ar.RULES.items() if r['pointer']],
                          ['plan', 'proc', 'refused', 'root-cause', 'commit'])
         self.assertEqual({k for k, *_ in ar.hook_triggers()}, set(ar.HEADS))
@@ -708,7 +700,7 @@ class RulesCommandAndBrief(unittest.TestCase):
         self.assertIn('git -C /plan commit', self.run_cli('rules', 'plan', '--plan-dir', '/plan')[1])
         rc, _, err = self.run_cli('rules', 'nope')
         self.assertEqual(rc, 2)
-        self.assertIn('topics: plan, proc, refused, root-cause, commit, recheck, ask, split, knowledge', err)
+        self.assertIn('topics: plan, proc, refused, root-cause, commit, ask, split, knowledge', err)
         # R12148: one root-cause rule, given before the first code change; the "No patches" slogans are gone
         self.assertEqual(ar.RULES['root-cause']['triggers'],
                          [('PreToolUse', ('Edit', 'Write', 'MultiEdit'), 'path', 'outside-plan')])
