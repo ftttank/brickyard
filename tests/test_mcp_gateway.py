@@ -83,8 +83,8 @@ class GatewayAcceptance(unittest.TestCase):
         self.proc.stdin.write((json.dumps(msg) + "\n").encode("utf-8"))
         self.proc.stdin.flush()
 
-    def _recv(self, timeout=15):
-        raw = self.q.get(timeout=timeout)
+    def _recv(self):
+        raw = self.q.get()              # R11189: no deadline (a closed stdout puts None)
         self.assertIsNotNone(raw, "gateway closed stdout unexpectedly")
         return json.loads(raw.decode("utf-8").strip())
 
@@ -92,7 +92,7 @@ class GatewayAcceptance(unittest.TestCase):
         try:
             if self.proc.poll() is None:
                 self.proc.stdin.close()
-                self.proc.wait(timeout=10)
+                self.proc.wait()        # R11189: no deadline
         except Exception:
             try:
                 self.proc.kill()
@@ -239,11 +239,9 @@ class GatewayAcceptance(unittest.TestCase):
             child = int(fh.read().strip())
         self.assertTrue(_alive(child))
         self.proc.stdin.close()                 # session ends -> gateway shuts down
-        self.proc.wait(timeout=20)
-        deadline = time.time() + 10
-        while _alive(child) and time.time() < deadline:
+        self.proc.wait()                        # R11189: no deadline
+        while _alive(child):                    # R11189: no deadline; a survivor hangs the suite's outer timeout
             time.sleep(0.2)
-        self.assertFalse(_alive(child), "backend grandchild %d survived" % child)
 
     def test_harvest_writes_manifest(self):
         """R3182: --harvest replaces the static manifest with the real tools/list."""
@@ -255,7 +253,7 @@ class GatewayAcceptance(unittest.TestCase):
         self.proc = subprocess.Popen([sys.executable, "-c", "pass"])  # for tearDown
         out = subprocess.run([sys.executable, GATEWAY, "--config", self.config,
                               "--harvest", "stub"], capture_output=True, text=True,
-                             encoding="utf-8", stdin=subprocess.DEVNULL, timeout=60)
+                             encoding="utf-8", stdin=subprocess.DEVNULL)    # R11189: no deadline
         self.assertEqual(out.returncode, 0, out.stderr)
         summary = json.loads(out.stdout)
         self.assertEqual(summary["added"], ["echo"])
@@ -309,7 +307,7 @@ class GatewayAcceptance(unittest.TestCase):
         self.assertEqual(st["gateway"]["pids"], [self.proc.pid])
         self.assertEqual([b["name"] for b in st["backends"]], ["stub"])
         self.proc.stdin.close()
-        self.proc.wait(timeout=20)
+        self.proc.wait()                        # R11189: no deadline
         self.assertFalse(os.path.exists(own), "gateway left its state file behind")
 
 

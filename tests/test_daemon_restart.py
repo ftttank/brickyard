@@ -1,5 +1,5 @@
 """Daemon self-restarts (board R195): propose when the code is newer than the daemon, act on the user's
-answer once, hand run.lock over to a successor.
+answer once, exit for the launcher to start the new code (R10306-4).
 
 Run: python -m pytest tests/test_daemon_restart.py   (from the repo root)
 """
@@ -17,6 +17,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), 'src'))
 
 from test_ui import make_family  # noqa: E402
 
+from brickyard import launcher  # noqa: E402
 from brickyard.board import Board  # noqa: E402
 from brickyard.daemon import cli as dcli, selfrestart  # noqa: E402
 from brickyard.daemon.registry import plan_usage_current  # noqa: E402
@@ -113,60 +114,43 @@ class PendingTest(unittest.TestCase):
         self.assertEqual(rec['log'], 'x.log')
 
 
-class HandOverTest(unittest.TestCase):
+class ApprovedRestartTest(unittest.TestCase):
+    """R10306-4: an approved restart = exit for the launcher; no hand-over that can half-fail."""
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.fdir = make_family(self.tmp.name, {'max_total': 0})
-        self.rec = selfrestart.write_record(self.fdir, ['run'], log=os.path.join(self.tmp.name, 'out.txt'))
-        self.calls = []
+        self.rec = selfrestart.write_record(self.fdir, ['run'], log=os.path.join(self.tmp.name, 'out.txt'),
+                                            launcher=os.getpid())
+        self.board = Board(os.path.join(self.fdir, '_board'))
 
     def tearDown(self):
         self.tmp.cleanup()
 
-    def release(self):
-        self.calls.append('release')
+    def approve(self, asker):
+        rid = self.board.post('request', 'user', asker, 'restart?', type=selfrestart.TYPE)['id']
+        self.board.claim(rid, 'user', 'ui', lease_s=600)
+        self.board.done(rid, 'ui', 'approve: Restart the daemon')
+        return rid
 
-    def reacquire(self, ok=True):
-        self.calls.append('reacquire')
-        return ok
+    def test_record_names_the_launcher(self):
+        self.assertEqual(self.rec['launcher']['pid'], os.getpid())
+        self.assertTrue(launcher.running(self.rec))
+        self.assertFalse(launcher.running(dict(self.rec, launcher=dict(self.rec['launcher'], ctime=1.0))))
 
-    def test_successor_reports(self):
-        def spawn(rec, fdir):
-            self.calls.append('spawn')
-            selfrestart.write_record(fdir, ['run'], pid=99999)   # what the successor writes once it holds the lock
-            return 99999
-        ok, msg = selfrestart.hand_over(self.fdir, self.rec, self.release, self.reacquire, spawn=spawn,
-                                        alive=lambda pid: True)
-        self.assertTrue(ok, msg)
-        self.assertEqual(self.calls, ['spawn', 'release'])
-        self.assertIn('handed over to pid 99999', msg)
-
-    def test_successor_dies_old_one_keeps_the_lock(self):
-        ok, msg = selfrestart.hand_over(self.fdir, self.rec, self.release, self.reacquire,
-                                        spawn=lambda rec, fdir: 99999, alive=lambda pid: False)
-        self.assertFalse(ok)
-        self.assertEqual(self.calls, ['release', 'reacquire'])
-        self.assertIn('keeps running', msg)
-
-    def test_spawn_fails_nothing_released(self):
-        def spawn(rec, fdir):
-            raise OSError('boom')
-        ok, msg = selfrestart.hand_over(self.fdir, self.rec, self.release, self.reacquire, spawn=spawn)
-        self.assertFalse(ok)
-        self.assertEqual(self.calls, [])
-
-    def test_self_restart_posts_notice_on_failure_only(self):
-        b = Board(os.path.join(self.fdir, '_board'))
-        rid = b.post('request', 'user', 'daemon', 'restart?', type=selfrestart.TYPE)['id']
-        b.claim(rid, 'user', 'ui', lease_s=600)
-        b.done(rid, 'ui', 'approve: Restart the daemon')
+    def test_user_approval_restarts_without_a_notice(self):
+        rid = self.approve('daemon')
         logged = []
-        done = dcli.self_restart(self.fdir, self.rec, self.release, self.reacquire, logged.append,
-                                 hand_over=lambda *a: (False, 'it failed'))
-        self.assertFalse(done)
-        self.assertEqual([e['action'] for e in logged], ['daemon_restart'])
-        notes = [i for i in b.fold().values() if i['kind'] == 'notice' and rid in i['refs']]
-        self.assertEqual([n['to'] for n in notes], ['user'])
+        self.assertTrue(dcli.self_restart(self.fdir, self.rec, logged.append))
+        self.assertEqual([(e['action'], e['id'], e['ok']) for e in logged], [('daemon_restart', rid, True)])
+        self.assertIn(f'its launcher (pid {os.getpid()})', logged[0]['reason'])
+        self.assertFalse([i for i in self.board.fold().values() if i['kind'] == 'notice'])
+
+    def test_an_agent_that_asked_hears_back(self):
+        rid = self.approve('w-1')
+        self.assertTrue(dcli.self_restart(self.fdir, self.rec, lambda e: e))
+        notes = [i for i in self.board.fold().values() if i['kind'] == 'notice' and rid in i['refs']]
+        self.assertEqual([n['to'] for n in notes], ['w-1'])
 
 
 class PlanUsageTest(unittest.TestCase):
@@ -177,8 +161,8 @@ class PlanUsageTest(unittest.TestCase):
         self.assertIsNone(plan_usage_current(None, 300, 5 * 3600))
 
 
-class LiveHandOverTest(unittest.TestCase):
-    """A real `run` loop hands run.lock to a real successor after the user approved."""
+class LiveLauncherTest(unittest.TestCase):
+    """A real `run` is a launcher: after the user approved, its child exits and it starts a new one (R10306-4)."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -203,45 +187,50 @@ class LiveHandOverTest(unittest.TestCase):
         with open(self.log, encoding='utf-8', errors='replace') as fh:
             return fh.read()
 
-    def wait_record(self, not_pid=None, timeout=30):
-        end = time.time() + timeout
-        while time.time() < end:
+    def wait_record(self, not_pid=None):
+        while True:                                         # R11189: no deadline
             rec = selfrestart.read_record(self.fdir)
             if rec and rec['pid'] != not_pid:
                 return rec
             time.sleep(0.2)
-        self.fail('daemon never wrote its record; log: ' + self.read_log()[-2000:])
 
-    def test_hand_over_a_real_daemon(self):
-        env = dict(os.environ, PYTHONPATH=selfrestart.SRC_DIR)
+    def test_restart_a_real_daemon_through_its_launcher(self):
+        env = dict(os.environ, PYTHONPATH=selfrestart.SRC_DIR, AB_RELEASE='off')
         env.pop(selfrestart.TAKEOVER_ENV, None)
+        env.pop(launcher.ENV, None)
         with open(self.log, 'a', encoding='utf-8') as out:
-            # the record's pid is checked against p.pid: a Windows venv python.exe is a launcher whose
+            # the record's launcher pid is checked against p.pid: a Windows venv python.exe is a launcher whose
             # child is the real interpreter (another pid); brickyard needs no venv package, so start the real one
             real_py = getattr(sys, '_base_executable', None) or sys.executable
             p = subprocess.Popen([real_py, '-m', 'brickyard.daemon', '--family-dir', self.fdir,
                                   '--runtime', 'fake', 'run'], env=env, stdin=subprocess.DEVNULL, stdout=out,
                                  stderr=subprocess.STDOUT, cwd=self.tmp.name)
-        self.pids.append(p.pid)
         rec = self.wait_record()
-        self.assertEqual(rec['pid'], p.pid)
+        self.pids += [rec['pid'], p.pid]                             # children first: then the launcher
+        self.assertNotEqual(rec['pid'], p.pid)                       # R10306-4: the daemon proper is its child
+        self.assertEqual(rec['launcher']['pid'], p.pid)
         self.assertEqual(os.path.normcase(os.path.abspath(rec['log'])), os.path.normcase(os.path.abspath(self.log)))
+        with self.assertRaises(LockTimeout):                         # one launcher per family
+            with FileLock(dcli.launcher_lock(self.fdir), timeout=0.5):
+                pass
         b = Board(os.path.join(self.fdir, '_board'))
         rid = b.post('request', 'user', 'daemon', 'restart?', type=selfrestart.TYPE,
                      options=selfrestart.OPTIONS, recommend='approve')['id']
         b.claim(rid, 'user', 'ui', lease_s=600)
         b.done(rid, 'ui', 'approve: Restart the daemon')
-        new = self.wait_record(not_pid=p.pid, timeout=60)
-        self.pids.append(new['pid'])
-        p.wait(timeout=30)                                          # the old one exits
-        self.assertEqual(p.returncode, 0)
+        new = self.wait_record(not_pid=rec['pid'])
+        self.pids.insert(0, new['pid'])
+        self.assertEqual(new['launcher']['pid'], p.pid)              # the same launcher started it
+        self.assertIsNone(p.poll())
+        while pid_alive(rec['pid']):                                 # R11189: no deadline; the old child goes
+            time.sleep(0.2)
         self.assertTrue(pid_alive(new['pid']))
-        with self.assertRaises(LockTimeout):                         # the successor holds run.lock
+        with self.assertRaises(LockTimeout):                         # the new child holds run.lock
             with FileLock(os.path.join(self.fdir, '_runtime', 'run.lock'), timeout=0.5):
                 pass
         log = self.read_log()
         self.assertEqual(log.count('daemon: '), 2, log)              # both headers: appended, not overwritten
-        self.assertIn(f'took over from pid {p.pid}', log)
+        self.assertIn(f'took over from pid {rec["pid"]}', log)       # no cold startup tick after a restart
         acts = [json.loads(x) for x in open(os.path.join(self.fdir, '_runtime', 'actions.jsonl'), encoding='utf-8')]
         self.assertTrue(any(a['action'] == 'daemon_restart' and a.get('ok') for a in acts))
 

@@ -164,15 +164,16 @@ REPO_GIT = ('status*', 'diff*', 'log*', 'show*', 'add *', 'commit *', 'branch --
 
 
 def _code_homes(env):
-    """R9083-2: the knowledge homes in a Code repo (`<repo>/.brickyard`, brickyard.knowledge.code_home) of the
-    instance's plan and family folders, no duplicates."""
+    """R9083-2: the knowledge homes that are git repos of their own, of the instance's plan and family folders, no
+    duplicates: R11095-1 the knowledge repository `<plan folder>/.brickyard` (brickyard.knowledge.knowledge_repo),
+    else a not-yet-moved family's `<Code repo>/.brickyard` (code_home)."""
     try:
         from brickyard import knowledge as kn
     except Exception:
         return []
     out = []
     for d in (env.get('AB_PLAN_DIR'), env.get('AB_FAMILY_DIR')):
-        h = kn.code_home(d) if d else ''
+        h = (kn.knowledge_repo(d) or kn.code_home(d)) if d else ''
         if h and h not in out:
             out.append(h)
     return out
@@ -206,6 +207,11 @@ def builtin_rules(env):
                   f'Bash(python -m brickyard.daemon --family-dir {f} status --json)']
     for kh in _code_homes(env):     # R9083-2: knowledge/ moved into <Code repo>/.brickyard: its git and Edit
         allow += [f'Bash(git -C {_posix(kh)} {t})' for t in PLAN_GIT + ('mv *', 'rm *')]
+        allow.append(f'Edit({_rule_abs(kh)}/knowledge/**)')
+    kh = env.get('AB_KNOWLEDGE_HOME')
+    if kh:      # R11131-1: its card's knowledge worktree; `merge card/*` settles a knowledge conflict card
+        allow += [f'Bash(git -C {_posix(kh)} {t})' for t in PLAN_GIT + ('show*', 'mv *', 'rm *', 'merge card/*',
+                                                                        'merge --abort')]
         allow.append(f'Edit({_rule_abs(kh)}/knowledge/**)')
     repo = env.get('AB_WORKTREE_REPO')
     if repo:

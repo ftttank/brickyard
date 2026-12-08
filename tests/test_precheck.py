@@ -177,7 +177,9 @@ class PrecheckTests(unittest.TestCase):
         # R9588: tests/conftest.py records a passing run against HEAD + uncommitted state; the gate then does not
         # run those tests again, unless the code changed after the run or the run did not cover every target.
         env = {'AB_WORKTREE': self.repo, 'AB_WORKTREE_BASE': 'master'}
-        self.w('src/brickyard/eta.py', 'y = 2\n')
+        # R11071: each edit changes the file's size. git compares mtimes in whole seconds, so a same-size rewrite in
+        # the second of the last index write looked unchanged to the first fingerprint() calls (stale tree), not later
+        self.w('src/brickyard/eta.py', 'y = 22\n')
         targets = precheck.plan(self.repo, 'master')
         targets = targets['guards'] + targets['tests']
         self.assertFalse(precheck.covered_already(self.repo, targets))
@@ -192,17 +194,57 @@ class PrecheckTests(unittest.TestCase):
                 mock.patch.object(precheck, 'node_check', return_value=([], '')):
             self.assertIsNone(precheck.gate(env))
             rp.assert_not_called()
-            self.w('src/brickyard/eta.py', 'y = 3\n')                                    # edited after the run
+            self.w('src/brickyard/eta.py', 'y = 333\n')                                  # edited after the run
             self.assertFalse(precheck.covered_already(self.repo, targets))
             self.assertIsNone(precheck.gate(env))
             self.assertEqual(rp.call_count, 1)
-        self.w('src/brickyard/eta.py', 'y = 4\n')                                        # a state not yet passed
+        self.w('src/brickyard/eta.py', 'y = 4444\n')                                     # a state not yet passed
         fp = precheck.fingerprint(self.repo)
         self.assertTrue(precheck.record_run(self.repo, fp, ['tests/test_eta.py'], [precheck.GUARDS[0]]))
         with mock.patch.object(precheck, 'run_pytest', return_value=(0, '1 passed')) as rp, \
                 mock.patch.object(precheck, 'node_check', return_value=([('a.js', 'SyntaxError')], '')):
             self.assertIn('not done', precheck.gate(env))                                # node --check still runs
             rp.assert_not_called()
+
+    def test_tests_run_before_the_commit_still_count_after_it(self):
+        # R10301: workers test, then `git commit`, then `ab done`; the fingerprint is the content (a tree id), so the
+        # commit alone does not make the precheck run the same tests again; an edit after the commit does.
+        env = {'AB_WORKTREE': self.repo, 'AB_WORKTREE_BASE': 'master'}
+        self.w('src/brickyard/eta.py', 'y = 22\n')        # R11071: a new size each edit (see the test above)
+        self.w('tests/test_new.py', 'def test_x():\n    pass\n')                         # untracked counts
+        pl = precheck.plan(self.repo, 'master')
+        targets = pl['guards'] + pl['tests']
+        fp = precheck.fingerprint(self.repo)
+        _, st_before = precheck._git(self.repo, 'status', '--porcelain')
+        self.assertTrue(precheck.record_run(self.repo, fp, pl['tests'], pl['guards']))
+        self.assertEqual(precheck._git(self.repo, 'status', '--porcelain')[1], st_before)   # real index untouched
+        git(self.repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'add', '-A')
+        git(self.repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'work')
+        self.assertEqual(precheck.fingerprint(self.repo), fp)
+        with mock.patch.object(precheck, 'run_pytest', return_value=(0, '1 passed')) as rp, \
+                mock.patch.object(precheck, 'node_check', return_value=([], '')):
+            self.assertIsNone(precheck.gate(env))
+            rp.assert_not_called()
+            self.assertTrue(precheck.passed_already(self.repo))
+            self.w('src/brickyard/eta.py', 'y = 333\n')                                  # edited after the commit
+            self.assertFalse(precheck.covered_already(self.repo, targets))
+            self.assertIsNone(precheck.gate(env))
+            self.assertEqual(rp.call_count, 1)
+        leftovers = [f for f in os.listdir(os.path.join(self.repo, '.git')) if f.startswith('ab-fp-index')]
+        self.assertEqual(leftovers, [])
+
+    def test_fingerprint_sees_an_edit_made_in_the_same_tick_as_the_index(self):
+        # R11113: a same-size edit with the mtime the index recorded, made in the index's own tick, is "racily clean";
+        # git rehashes it only while the index copy keeps the real index's mtime (copyfile made it look newer)
+        p = os.path.join(self.repo, 'src', 'brickyard', 'eta.py')
+        idx = os.path.join(self.repo, '.git', 'index')
+        st = os.stat(p)
+        self.w('src/brickyard/eta.py', 'y = 2\n')                                       # same size as 'y = 1'
+        os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns))
+        os.utime(idx, ns=(st.st_atime_ns, st.st_mtime_ns))
+        _, blob = precheck._git(self.repo, 'hash-object', 'src/brickyard/eta.py')
+        _, ls = precheck._git(self.repo, 'ls-tree', '-r', precheck.fingerprint(self.repo), 'src/brickyard/eta.py')
+        self.assertIn(blob.strip(), ls)
 
     def test_done_refuses_when_the_gate_fails_and_claim_prints_the_item(self):
         import contextlib

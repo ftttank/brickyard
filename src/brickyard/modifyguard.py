@@ -164,7 +164,9 @@ def maintained_paths(family_dir, plan_dir=None):
     from . import knowledge as kn
     from .daemon.policy import global_policy_path
     dirs = list(dict.fromkeys(x for x in [plan_dir] + family_dirs(family_dir) if x))
-    homes = list(dict.fromkeys(dirs + [kn.home(d) for d in dirs]))     # R9083-2: <repo>/.brickyard/skills too
+    # R9083-2: <repo>/.brickyard/skills too; R11131-1: the knowledge repository's main checkout as well as the
+    # card's knowledge worktree (home() under AB_KNOWLEDGE_HOME)
+    homes = list(dict.fromkeys(dirs + [h for d in dirs for h in (kn.home(d), kn.knowledge_repo(d)) if h]))
     out = [os.path.join(d, m) for d in homes for m in MAINTAINED]
     g = global_policy_path()
     return out + ([g] if g else [])

@@ -28,7 +28,7 @@ PLAN = """# fam
 
 def _git(repo, *args):
     subprocess.run(['git', '-C', repo, *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                   stderr=subprocess.PIPE, timeout=60, check=True)
+                   stderr=subprocess.PIPE, check=True)   # R11189: no deadline
 
 
 class Base(unittest.TestCase):

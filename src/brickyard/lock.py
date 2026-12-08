@@ -95,6 +95,7 @@ def base_lock_path(repo):
 
 def base_lock(repo, timeout=BASE_LOCK_TIMEOUT):
     """R9083-3: what moves base in a repo's main checkout takes this lock: the merge train while it joins the
-    remote (sync_in) and while it fast-forwards and pushes (ff + sync_out), and a direct knowledge commit
+    remote (join) and while it fast-forwards (ff), the push thread's fast-forward to a newer remote (cloudsync,
+    R10653; its fetch and push do not move base and take no lock), and a direct knowledge commit
     (`ab plan knowledge commit`, knowstale). So a commit made during those steps waits for them, not the reverse."""
     return FileLock(base_lock_path(repo), timeout=timeout)

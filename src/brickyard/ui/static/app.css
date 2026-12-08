@@ -65,7 +65,6 @@ h3 { font-size: 13px; margin: 10px 0 4px; color: var(--muted); font-weight: 600;
 #fam-dlg::backdrop, #join-dlg::backdrop { background: #0006; }
 /* R8635-3: the join request's state next to the family buttons (a badge you can click) */
 .join-chip { border: 0; cursor: pointer; margin-left: 6px; }
-#join-open { margin-left: 6px; font-weight: 600; }
 .famform p { margin: 0; }
 .famform { display: flex; flex-direction: column; gap: 10px; }
 .famform h2 { margin: 0; font-size: 15px; }
@@ -78,6 +77,11 @@ h3 { font-size: 13px; margin: 10px 0 4px; color: var(--muted); font-weight: 600;
 .power { display: inline-flex; gap: 2px; justify-content: flex-end; }   /* R2267/R2345: family pause / terminate / start, as compact right-aligned icons */
 /* R2359: in the Daemon card's title row, push the power buttons to the right end */
 .card .head .power { margin-left: auto; align-self: center; }
+/* R11444: the "may I shut down?" sentence in the Daemon card's summary line (was in the title row, R11163),
+   green when safe, warn colour when not */
+.daemon-sum .shutdown { font-weight: 600; }
+.daemon-sum .shutdown.safe { color: var(--ok); }
+.daemon-sum .shutdown.unsafe { color: var(--warn); }
 .power-btn {   /* R2345/R2359: small SVG icon buttons (pause / stop / play) */
   display: inline-flex; align-items: center; justify-content: center;
   width: 22px; height: 22px; padding: 0; line-height: 1;
@@ -87,6 +91,7 @@ h3 { font-size: 13px; margin: 10px 0 4px; color: var(--muted); font-weight: 600;
 .power-btn .pi { width: 13px; height: 13px; fill: currentColor; pointer-events: none; }   /* R2359: icon follows the theme colour; clicks land on the button */
 .power-btn:hover:not(:disabled) { color: var(--text); border-color: var(--text); }
 .power-btn:disabled { opacity: .4; cursor: default; }
+
 
 /* columns */
 .cols { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(420px, 1.6fr) minmax(320px, 1fr); }
@@ -136,6 +141,7 @@ textarea:focus, select:focus, button:focus-visible { outline: 2px solid var(--ac
 @keyframes flash { from { box-shadow: 0 0 0 3px var(--accent); } to { box-shadow: var(--shadow); } }
 .card .head { display: flex; gap: 8px; align-items: baseline; }
 .card .title { font-weight: 600; flex: 1; word-break: break-word; }
+.card .title.nowrap { white-space: nowrap; word-break: normal; flex: 0 0 auto; }   /* R11444: a short fixed title (Daemon) never squeezed to one letter a line */
 .card .id { color: var(--muted); font-size: 12px; white-space: nowrap; }
 .card .text { white-space: pre-wrap; word-break: break-word; margin: 4px 0; color: var(--text); }
 .card details summary { cursor: pointer; color: var(--muted); font-size: 12.5px; }
@@ -219,7 +225,6 @@ details.msg.ntc[open] > summary { margin-bottom: 2px; }
 .setgrp .wt-remote.bad { background: var(--err-bg); color: var(--err); border-radius: 6px; padding: 4px 7px; margin-left: 0; }
 .w-alert.error { border-left-color: var(--err); }
 .w-alert.info { border-left-color: var(--info); }
-.w-alert.w-checked { border-left-color: var(--line); padding-top: 4px; padding-bottom: 4px; }
 .w-reason { color: var(--muted); font-size: 12.5px; margin-top: 3px; word-break: break-word; }
 .w-held { background: var(--warn-bg); color: var(--warn); border-radius: 6px; padding: 2px 6px; font-size: 12.5px; margin-top: 4px; }
 .choices { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
@@ -233,6 +238,7 @@ details.msg.ntc[open] > summary { margin-bottom: 2px; }
 .kv b { color: var(--text); font-weight: 600; }
 .inst { border-top: 1px solid var(--line); margin-top: 7px; padding-top: 6px; font-size: 12.5px; }
 .inst .iname { font-weight: 600; }
+.inst .istep { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px; }   /* R11164: the pending command, one line */
 .bar { height: 5px; border-radius: 3px; background: var(--panel2); overflow: hidden; margin-top: 3px; max-width: 160px; }
 .bar > i { display: block; height: 100%; background: var(--accent); }
 .bar.hi > i { background: var(--warn); }

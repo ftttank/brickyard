@@ -94,14 +94,14 @@ class CommandHookTests(unittest.TestCase):
             env = {k: v for k, v in os.environ.items() if not k.startswith('AB_')}
             env['TEMP'] = env['TMP'] = tmp
             r = subprocess.run([sys.executable, os.path.join(ADAPTER, 'hook_entry.py')], input=json.dumps(data),
-                               capture_output=True, text=True, encoding='utf-8', env=env, timeout=60)
+                               capture_output=True, text=True, encoding='utf-8', env=env)   # R11189: no deadline
             self.assertEqual(r.returncode, 0, r.stderr)
             hso = json.loads(r.stdout)['hookSpecificOutput']
             self.assertEqual(hso['permissionDecision'], 'deny')
             self.assertIn('findings.md', hso['permissionDecisionReason'])
             data['tool_input']['file_path'] = os.path.join(plan, 'new.md')
             r = subprocess.run([sys.executable, os.path.join(ADAPTER, 'hook_entry.py')], input=json.dumps(data),
-                               capture_output=True, text=True, encoding='utf-8', env=env, timeout=60)
+                               capture_output=True, text=True, encoding='utf-8', env=env)   # R11189: no deadline
             self.assertNotIn('deny', r.stdout)
 
 

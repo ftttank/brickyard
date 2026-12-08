@@ -1,8 +1,8 @@
 """Rewind = a mechanical `git revert` of a finished task's recorded commits; no agent (board R2051, R2040, R2054).
 
 What the console's Rewind button does (actions.rewind -> start()):
-  1. the commits `ab done` recorded for the task and its sub-items (gittrack `commits`) are mapped to the shas they
-     landed under on base (the merge queue rebases: mergequeue.load_rewrites, else twins by author/time/subject);
+  1. the commits `ab done` recorded for the task and its sub-items (gittrack `commits`) whose content is in base
+     (worktrees.content_in, R11095-4b: the merge queue's rebase gives them new shas, the change stays the same);
   2. each is reverted, newest first, without touching any checkout: `git merge-tree --write-tree
      --merge-base=<C> <cur> <C>^` (git >= 2.38) computes the result; a clean one becomes a commit (commit-tree);
   3. clean: the revert commits go on branch `rewind/<id>` and the daemon's merge queue lands it like any branch
@@ -17,7 +17,7 @@ import json
 import os
 import re
 
-from .daemon import mergequeue, worktrees
+from .daemon import worktrees
 from .daemon.registry import runtime_dir
 from .lock import FileLock
 
@@ -87,14 +87,12 @@ def main_repo(p, cfgs, run=worktrees.git):
     return None
 
 
-def on_base(repo, base, sha, rewrites, run=worktrees.git):
-    """-> the full sha on base that `sha` (recorded in a worktree) became, or None when it never landed."""
-    for cand in (mergequeue.map_sha(sha, rewrites), sha):
-        full = _ok(run, ['-C', repo, 'rev-parse', '--verify', '-q', cand + '^{commit}'])
-        if full and run(['-C', repo, 'merge-base', '--is-ancestor', full, base])[0] == 0:
-            return full
-    tw = mergequeue.twins(repo, base, [sha], run)
-    return next(iter(tw.values()), None)
+def on_base(repo, base, sha, run=worktrees.git):
+    """-> the full sha of `sha` (recorded in a worktree) when its content is in base (R11095-4b,
+    worktrees.content_in: the merge queue's rebase gave it a new sha, the change is the same), else None (it never
+    landed, or git has pruned it). Reverting the recorded commit undoes the same change as its rebased copy."""
+    full = _ok(run, ['-C', repo, 'rev-parse', '--verify', '-q', sha + '^{commit}'])
+    return full if full and worktrees.content_in(repo, base, full, run) is True else None
 
 
 def by_subject(item_id, cfgs, run=worktrees.git):
@@ -114,7 +112,7 @@ def by_subject(item_id, cfgs, run=worktrees.git):
     return out
 
 
-def collect(tree, cfgs, rewrites, run=worktrees.git):
+def collect(tree, cfgs, run=worktrees.git):
     """-> ({main repo: [(sha on base, subject, item id)]}, notes) for the items of `tree` (recorded commits)."""
     by, notes, seen = {}, [], set()
     for x in tree:
@@ -126,9 +124,9 @@ def collect(tree, cfgs, rewrites, run=worktrees.git):
             cfg = cfgs.get(os.path.normcase(repo))
             base = (cfg or {}).get('base') or 'master'
             for sha, subj in cs:
-                full = on_base(repo, base, sha, rewrites, run)
+                full = on_base(repo, base, sha, run)
                 if not full:
-                    notes.append(f'{x["id"]}: {sha[:10]}「{subj}」不在 {base} 上（没合入过），跳过')
+                    notes.append(f'{x["id"]}: {sha[:10]}「{subj}」的改动不在 {base} 上（没合入过，或提交已被 git 清理），跳过')
                 elif full not in seen:
                     seen.add(full)
                     by.setdefault(repo, []).append((full, subj, x['id']))
@@ -136,12 +134,19 @@ def collect(tree, cfgs, rewrites, run=worktrees.git):
 
 
 def newest_first(repo, base, commits, run=worktrees.git):
-    """Order (sha, subject, item) tuples by their place on base, newest first (topological: dates can tie)."""
+    """Order (sha, subject, item) tuples by their place on base, newest first (topological: dates can tie); the
+    ones not on base itself (recorded before the merge queue's rebase, R11095-4b) after them, newest commit first."""
     parents = [p for p in (_ok(run, ['-C', repo, 'rev-parse', '--verify', '-q', c[0] + '^1']) for c in commits) if p]
     mb = _ok(run, ['-C', repo, 'merge-base', '--octopus'] + parents) if parents else None
     out = _ok(run, ['-C', repo, 'rev-list', '--topo-order', base] + ([f'^{mb}'] if mb else []))
     pos = {s: i for i, s in enumerate((out or '').split())}
-    return sorted(commits, key=lambda c: pos.get(c[0], len(pos)))
+
+    def when(sha):
+        t = _ok(run, ['-C', repo, 'show', '-s', '--format=%ct', sha])
+        return int(t) if t and t.isdigit() else 0
+    order = sorted(enumerate(commits), key=lambda ic: (pos[ic[1][0]], 0, 0) if ic[1][0] in pos
+                   else (len(pos), -when(ic[1][0]), -ic[0]))      # a tie: recorded later = newer
+    return [c for _, c in order]
 
 
 def blocks(text):
@@ -250,7 +255,7 @@ def start(fdir, key, tree, pol, run=worktrees.git, now=None):
     import time
     now = now or time.time()
     cfgs = repo_cfgs(pol)
-    by, notes = collect(tree, cfgs, mergequeue.load_rewrites(fdir), run)
+    by, notes = collect(tree, cfgs, run)
     if not by:
         raise ValueError('没有找到 ' + key + ' 记录下、已合入的提交，程序没法撤' + ('：' + '；'.join(notes) if notes else ''))
     if len(by) > 1:

@@ -16,7 +16,7 @@ A missing file, section or key falls back to the built-in default, which is the 
 """
 import os
 
-from . import legacy
+from . import confdir
 
 try:
     import tomllib
@@ -41,7 +41,7 @@ DEFAULTS = {
 
 
 def path():
-    return os.environ.get('AB_USER_CONFIG') or legacy.config_path('config.toml')
+    return os.environ.get('AB_USER_CONFIG') or confdir.config_path('config.toml')
 
 
 def load(p=None):

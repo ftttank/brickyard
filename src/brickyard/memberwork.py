@@ -44,6 +44,21 @@ MEMBER_LEASE_S = 600
 LEASE_MIN, LEASE_MAX = 60, DEFAULT_LEASE_S
 BRANCH_RE = re.compile(r'ab/[A-Z]\d+(?:[-/][\w.-]+)?')
 SHA_RE = re.compile(r'[0-9a-f]{40}')
+# R10241-4: a member card's segments, seconds, in the order they happen. claim_wait_s is the host's (queued ->
+# claimed); the rest the remote `ab done` sends: pull_s (clone pull + worktree, by the runner), agent_s (agent start
+# -> its `ab done`, cold start included), checks_s (the done checks), push_s (git push of ab/<id>)
+TIMING = ('claim_wait_s', 'pull_s', 'agent_s', 'checks_s', 'push_s')
+
+
+def timing_of(it, sent):
+    """-> the `timing` record of a member's done: what its `ab done` sent (known keys, numbers >= 0; anything else
+    is dropped: a measurement never refuses a hand-in) plus the host's claim wait."""
+    sent = sent if isinstance(sent, dict) else {}
+    out = {k: round(float(v), 1) for k, v in sent.items() if k in TIMING[1:]
+           and isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v < 10 ** 7}
+    if it.get('claim_t') and it.get('queued_t'):
+        out['claim_wait_s'] = round(max(0.0, it['claim_t'] - it['queued_t']), 1)
+    return {k: out[k] for k in TIMING if k in out}
 POST_KINDS = ('request', 'notice', 'report', 'changed', 'decision')
 
 
@@ -62,7 +77,7 @@ def version():
 
 def check_api(body):
     got = body.get('api')
-    if got != API_VERSION:
+    if got != API_VERSION:     # 'this host speaks api N' is read by runner.API_REFUSED_RE (R10306-3): keep it
         raise MemberApiError(f'client api {got!r}, this host speaks api {API_VERSION}: update brickyard on the '
                              f'machine that calls it (server version {version()["version"]})', 409)
 
@@ -80,9 +95,24 @@ def _item(items, item_id):
     return it
 
 
-def _row(it):
-    return {k: it.get(k) for k in ('id', 'kind', 'to', 'title', 'body', 'state', 'instance', 'lease_until',
-                                   'modify', 'model', 'effort', 'parent')}
+def _picked(items, it, key):
+    """R10226: the model / effort picked for a card in the console, else its nearest parent's (as the daemon's
+    item_model / item_effort do on the owner's machine): a member's runner starts its agent with it."""
+    seen = set()
+    while it and it['id'] not in seen:
+        seen.add(it['id'])
+        if it.get(key):
+            return it[key]
+        it = items.get(it.get('parent')) if it.get('parent') else None
+    return None
+
+
+def _row(it, items=None):
+    row = {k: it.get(k) for k in ('id', 'kind', 'to', 'title', 'body', 'state', 'instance', 'lease_until',
+                                  'modify', 'model', 'effort', 'parent')}
+    if items is not None:
+        row['model'], row['effort'] = _picked(items, it, 'model'), _picked(items, it, 'effort')
+    return row
 
 
 DAEMON_STALE_S = 600   # no daemon tick this long: the merge queue is not running
@@ -112,11 +142,50 @@ def cards(fdir, member):
     """-> {'ready': open cards assigned to this member whose deps are done, 'held': the ones its runners hold}."""
     items = _board(fdir).fold()
     mine = [it for it in items.values() if it.get('assignee') == member and it['kind'] in CLAIMABLE]
-    ready = [_row(it) for it in sorted(mine, key=lambda i: i['seq'])
+    ready = [_row(it, items) for it in sorted(mine, key=lambda i: i['seq'])
              if it['state'] == 'open' and deps_done(it, items)]
-    held = [_row(it) for it in mine if it['state'] == 'claimed' and it.get('member') == member]
+    held = [_row(it, items) for it in mine if it['state'] == 'claimed' and it.get('member') == member]
     host = {'cooperate': bool(members.cooperate_brief(fdir).get('enabled')), 'merge': merge_state(fdir, items)}
     return {'ready': ready, 'held': held, 'host': host}
+
+
+HOLD_MAX_S = 25      # R10318: longest a held /api/member/cards waits (under common proxy idle timeouts)
+HOLD_POLL_S = 0.5    # how often the held call reads the poke token (the daemon's poke_poll)
+
+
+def hold_s(body):
+    """R10318: the `hold_s` a runner asks for on /api/member/cards, clamped to 0..HOLD_MAX_S (0/absent: answer now)."""
+    v = body.get('hold_s')
+    if v is None:
+        return 0
+    if not isinstance(v, (int, float)) or isinstance(v, bool):
+        raise MemberApiError('hold_s: seconds to hold the call while nothing is ready (number)', 400)
+    return max(0, min(HOLD_MAX_S, v))
+
+
+def held_cards(fdir, member, body, lock, clock=None, nap=None):
+    """R10318 (R10241-1): /api/member/cards that, asked with `hold_s`, holds the call until a card is ready for
+    this member or hold_s ran out, so a runner claims a new card about a second after it is posted instead of at
+    its next poll. It wakes on the board's poke token, the one the owner's daemon reads (board_base.POKE_OPS:
+    post, assign, release, done ... advance it); a lease that runs out moves no token: the hold's end covers it.
+    Each look is `cards` under `lock` (the family lock); the wait itself holds no lock. The reply carries
+    `hold_s` only when held, so a runner knows this host holds (an older host answers at once without it)."""
+    import time
+    from .board_base import read_poke
+    clock, nap = clock or time.monotonic, nap or time.sleep
+    wait = hold_s(body)
+    root = os.path.join(fdir, '_board')
+    end = clock() + wait
+    while True:
+        token = read_poke(root)        # read before the look: a post between the two still wakes the wait
+        with lock:
+            res = handle('/api/member/cards', fdir, member, body)
+        if not wait:
+            return res
+        if res['ready'] or clock() >= end:
+            return dict(res, hold_s=wait)
+        while read_poke(root) == token and clock() < end:
+            nap(HOLD_POLL_S)
 
 
 def claim(fdir, member, item_id, inst, lease_s=None):
@@ -135,7 +204,7 @@ def claim(fdir, member, item_id, inst, lease_s=None):
     b.touch(instance)
     got = b.fold()[it['id']]
     return {'id': it['id'], 'instance': instance, 'lease_s': lease, 'lease_until': got.get('lease_until'),
-            'card': _row(got)}
+            'card': _row(got, b.fold())}
 
 
 def heartbeat(fdir, member, inst):
@@ -203,6 +272,9 @@ def done(fdir, member, body):
             raise MemberApiError('commit: the full 40-character sha at the tip of that branch', 400)
         extra['delivery'] = {'member': member, 'branch': branch, 'commit': commit.lower()}
         extra['merge'] = merge_record(fdir, it, branch, commit.lower())
+    timing = timing_of(it, body.get('timing'))
+    if timing:
+        extra['timing'] = timing
     if fields is not None:
         ev = b.done(it['id'], instance, None, extra=extra)
         return {'id': it['id'], 'seq': ev['seq'], 'delivery': extra.get('delivery')}

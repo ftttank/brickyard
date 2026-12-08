@@ -22,9 +22,8 @@ KEY_VARS = ('DEEPSEEK_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'AB_GEMINI_S
             'AB_CODEX_EXE', 'CODEX_API_KEY')
 
 
-def wait_done(rt, handle, timeout=30):
-    end = time.time() + timeout
-    while rt.alive(handle) and time.time() < end:
+def wait_done(rt, handle):
+    while rt.alive(handle):         # R11189: no deadline, a hang is the suite's outer timeout
         time.sleep(0.05)
     return rt.telemetry(handle)
 
@@ -204,10 +203,8 @@ class CodexTests(NoKeys):
         time.sleep(0.5)
         self.assertTrue(rt.alive(h))
         rt.stop(h)
-        end = time.time() + 15
-        while rt.alive(h) and time.time() < end:
+        while rt.alive(h):              # R11189: no deadline
             time.sleep(0.1)
-        self.assertFalse(rt.alive(h))
         self.assertFalse(rt.telemetry(h)['ok'])
 
     def test_finished_reads_only_the_tail(self):

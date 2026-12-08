@@ -199,43 +199,6 @@ class ConsoleEtaTest(unittest.TestCase):
         s.runtime = RT()
         self.assertEqual(views.eta_of(s, self.b.fold()[self.id])['level'], 'slow')
 
-    def _check(self):   # what daemon/core.py Tick.eta_checks posts
-        self.clock.t = T0 + 700
-        return self.b.post('request', 'scripts', 'daemon', f'check on {self.id}: 11m vs eta 5m, stuck', 'look',
-                           refs=[self.id])['id']
-
-    def test_alert_names_its_check_and_its_state(self):   # R4975
-        cid = self._check()
-        [a] = self.eta_alerts(self.snap(900))
-        self.assertEqual((a['check']['id'], a['check']['state'], a['level'], a['checked']), (cid, 'queued', 'warn', False))
-        self.assertIn(f'Check {cid} queued', a['reason'])
-        self.b.claim(cid, 'scripts', 'inst-2')
-        [a] = self.eta_alerts(self.snap(900))
-        self.assertEqual(a['check']['state'], 'checking')
-
-    def test_progressing_verdict_turns_it_into_a_grey_line(self):   # R4975
-        cid = self._check()
-        self.b.claim(cid, 'scripts', 'inst-2')
-        self.clock.t = T0 + 800
-        self.b.touch('inst-1')
-        self.b.done(cid, 'inst-2', 'progressing: running 491 tests')
-        w = views.waiting(self.snap(900))
-        [a] = [x for x in w['items'] if x.get('id') == f'eta:{self.id}']
-        self.assertEqual((a['level'], a['checked'], a['check']['state']), ('info', True, 'progressing'))
-        self.assertIn(f'checked by {cid}: progressing', a['title'])
-        self.assertIn('491 tests', a['reason'])
-        self.assertNotIn(f'eta:{self.id}', [x['id'] for x in w['items'] if x['type'] == 'alert' and x['level'] == 'warn'])
-        [a] = self.eta_alerts(self.snap(800 + 700))         # silent for eta_quiet since the verdict: alert again
-        self.assertEqual((a['level'], a['checked']), ('warn', False))
-
-    def test_check_that_asked_you_points_at_the_question(self):   # R4975
-        cid = self._check()
-        self.b.claim(cid, 'scripts', 'inst-2')
-        qid = self.b.post('request', 'user', 'scripts', 'stop it?', refs=[self.id])['id']
-        self.b.done(cid, 'inst-2', 'stuck; asked')
-        [a] = self.eta_alerts(self.snap(900))
-        self.assertEqual((a['check']['state'], a['check']['question'], a['level']), ('asked', qid, 'warn'))
-
     def test_plan_limit_hold_no_alert_and_counts_from_resume(self):   # R7217
         from brickyard.daemon.registry import Registry
         reg = Registry(self.fdir)
@@ -257,8 +220,8 @@ class ConsoleEtaTest(unittest.TestCase):
         self.assertEqual(self.eta_alerts(self.snap(5000)), [])
 
 
-class DaemonEtaCheckTest(unittest.TestCase):
-    """R329: stuck -> the daemon posts one check card per claim to the same workload (R8249: slow does not)."""
+class DaemonEtaTest(unittest.TestCase):
+    """R11095-6: a stuck item gets no daemon card at all; the daemon only records plan-limit holds (R7217)."""
 
     def setUp(self):
         from brickyard.daemon.registry import Registry
@@ -281,39 +244,22 @@ class DaemonEtaCheckTest(unittest.TestCase):
         from brickyard.runtime import FakeRuntime
         t = Tick(self.fdir, FakeRuntime(), now=T0 + dt)
         t.refresh_board()
-        t.eta_checks()
+        t.eta_holds()
         t.save()
         return t
 
-    def checks(self):
-        return [i for i in Board(self.b.root).fold().values() if i['from'] == 'daemon' and i['kind'] == 'request']
-
-    def test_one_check_per_claim(self):
-        self.tick(500)                                         # over, not past 2x: nothing
-        self.assertEqual(self.checks(), [])
-        t = self.tick(900)                                     # stuck
-        [c] = self.checks()
-        self.assertEqual((c['to'], c['refs']), ('scripts', [self.id]))
-        self.assertIn(f'check on {self.id}', c['title'])
-        self.assertIn('silent for', c['body'])
-        self.assertIn('git -C /wt/x', c['body'])
-        self.assertIs(c['modify'], False)                      # R8894: a read-only check, stated when posted
-        self.assertTrue(any(a['action'] == 'eta_check' for a in t.actions))
-        self.assertIn(c['id'], Board(self.b.root).fold()[self.id]['notes'][-1]['text'])
-        self.b.claim(c['id'], 'scripts', 'inst-1')             # the check itself running long is not checked
-        self.tick(5000)
-        self.assertEqual(len(self.checks()), 1)
-
-    def test_slow_gets_no_check(self):   # R8249 (R8215: slow checks were false alarms)
+    def held(self):
         from brickyard.daemon.registry import Registry
-        reg = Registry(self.fdir)
-        reg.instances['inst-1']['turn'] = {'started_t': T0 + 800}   # active 100s ago: slow, not stuck
-        reg.save()
-        self.tick(900)
-        self.assertEqual(self.checks(), [])
-        self.tick(800 + 700)                                   # silent 700s >= eta_quiet 10m: stuck now
-        [c] = self.checks()
-        self.assertIn('stuck', c['title'])
+        return Registry(self.fdir).data.get('eta_held') or {}
+
+    def test_stuck_posts_nothing(self):
+        t = self.tick(5000)                                    # far past 2x and silent: stuck
+        self.assertEqual([i for i in Board(self.b.root).fold().values() if i['from'] == 'daemon'], [])
+        self.assertEqual(Board(self.b.root).fold()[self.id].get('notes') or [], [])
+        self.assertEqual([a for a in t.actions if a['action'].startswith(('eta', 'stuck'))], [])
+        s = views.Snapshot(self.fdir, now=T0 + 5000)
+        [a] = views.eta_alerts(s)                              # only the console's red alert
+        self.assertEqual((a['level'], a['item']), ('warn', self.id))
 
     def _hold(self, until=None, cut=None, account=None):
         from brickyard.daemon.registry import Registry
@@ -324,114 +270,27 @@ class DaemonEtaCheckTest(unittest.TestCase):
             reg.instances['inst-1']['limit_cut'] = cut
         reg.save()
 
-    def test_plan_limit_hold_stops_the_clock(self):   # R7217 (R7183: 6 of 12 checks were such holds)
+    def test_plan_limit_hold_is_recorded_and_the_clock_restarts(self):   # R7217
         self._hold(until=3000)
-        self.tick(900)                                         # past 2x, but its account is held: no check
-        self.tick(2900)
-        self.assertEqual(self.checks(), [])
+        self.tick(900)
+        self.tick(2900)                                        # account held: the last held moment is kept
+        self.assertEqual(self.held()[self.id]['t'], T0 + 2900)
         self._hold(until=None, cut=True)                       # window reset, resume turn not delivered yet
         self.tick(3100)
-        self.assertEqual(self.checks(), [])
+        self.assertEqual(self.held()[self.id]['t'], T0 + 3100)
         self._hold(until=None, cut=False)                      # resumed: time counts from the last held tick
-        self.tick(3100 + 500)                                  # 500s since the resume: over, not past 2x
-        self.assertEqual(self.checks(), [])
-        self.tick(3100 + 700)                                  # 700s > 2 x 5m: checked as usual
-        [c] = self.checks()
-        self.assertIn('11m vs eta 5m', c['title'])
+        self.tick(3100 + 500)
+        self.assertEqual(self.held()[self.id]['t'], T0 + 3100)
+        s = views.Snapshot(self.fdir, now=T0 + 3100 + 500)
+        self.assertEqual(views.eta_of(s, s.items[self.id])['level'], 'over')   # 500s since the resume
+        self.b.release(self.id, 'inst-1')                      # its claim ended: the hold is forgotten
+        self.tick(3100 + 600)
+        self.assertNotIn(self.id, self.held())
 
     def test_hold_of_another_account_does_not_stop_the_clock(self):
         self._hold(until=3000, account='other')
         self.tick(900)
-        self.assertEqual(len(self.checks()), 1)
-
-    def test_off_and_waiting(self):
-        write_policy(self.fdir, {'eta_check': False, 'max_total': 0})
-        self.tick(5000)
-        self.assertEqual(self.checks(), [])
-
-    # R6127 (expert-family R1310/R1313): the user's Stop on the checker's question stops the instance itself
-    def _stop_tick(self, dt, rt):
-        from brickyard.daemon.core import Tick
-        t = Tick(self.fdir, rt, now=T0 + dt)
-        t.refresh_board()
-        t.live = {}
-        t.stuck_stops()
-        t.save()
-        return t
-
-    def _ask(self, answer, **kw):
-        self.clock.t = T0 + 950                              # asked after the check was posted (T0 + 900)
-        q =self.b.post('request', 'user', 'scripts', 'R? looks stuck: stop it?', refs=[self.id],
-                        options=[{'key': 'stop', 'label': 'Stop'}, {'key': 'run', 'label': 'Let it run'}], **kw)['id']
-        self.b.done(q, 'user', answer, force=True)
-        return q
-
-    def _rt(self):
-        from brickyard.daemon.registry import Registry
-        from brickyard.runtime import FakeRuntime
-        rt = FakeRuntime()
-        rt.turns['inst-1'] = {'running': True}           # a turn hung on a usage limit: it never ends by itself
-        reg = Registry(self.fdir)
-        reg.instances['inst-1'].update(handle={'instance': 'inst-1'}, worktree=None, turn={'running': True})
-        reg.save()
-        return rt
-
-    def test_stop_answer_stops_the_instance_and_requeues(self):
-        self.tick(900)
-        [c] = self.checks()
-        self.assertIn('--type stuck_stop', c['body'])
-        self.assertIn('"stop|', c['body'])
-        rt = self._rt()
-        q = self._ask('stop: 停掉它', type='stuck_stop')
-        t = self._stop_tick(1000, rt)
-        from brickyard.daemon.registry import Registry
-        rec = Registry(self.fdir).instances['inst-1']
-        self.assertEqual((rec['state'], rec['stop_by'], rec['turn']['running']), ('stopped', 'user', False))
-        self.assertIn({'op': 'stop', 'instance': 'inst-1'}, rt.calls)
-        items = Board(self.b.root).fold()
-        self.assertEqual(items[self.id]['state'], 'open')
-        self.assertIn('Stop', items[q]['notes'][-1]['text'])
-        self.assertTrue(any(a['action'] == 'stuck_stop' for a in t.actions))
-        self.assertEqual(Registry(self.fdir).data['eta_check_of'], {})
-
-    def test_stop_answer_without_type_is_still_recognised(self):   # R1313 had no type
-        self.tick(900)
-        rt = self._rt()
-        self._ask('stop')
-        self._stop_tick(1000, rt)
-        self.assertEqual(Board(self.b.root).fold()[self.id]['state'], 'open')
-
-    def test_run_answer_or_a_new_claim_stops_nothing(self):
-        self.tick(900)
-        rt = self._rt()
-        self._ask('run')
-        self._stop_tick(1000, rt)
-        self.assertEqual(Board(self.b.root).fold()[self.id]['state'], 'claimed')
-        self.b.release(self.id, 'inst-1')                  # its claim ended; a later Stop must not touch the new one
-        self.b.claim(self.id, 'scripts', 'inst-1')
-        self._ask('stop')
-        self._stop_tick(1100, rt)
-        self.assertEqual(Board(self.b.root).fold()[self.id]['state'], 'claimed')
-        self.assertNotIn({'op': 'stop', 'instance': 'inst-1'}, rt.calls)
-
-    def test_open_stop_question_closed_once_item_moved_on(self):   # R6401/R6406 (R6387, R6358 stayed open)
-        self.tick(900)
-        self.clock.t = T0 + 950
-        q = self.b.post('request', 'user', 'scripts', 'looks stuck: stop it?', refs=[self.id], type='stuck_stop',
-                        options=[{'key': 'stop', 'label': 'Stop'}, {'key': 'run', 'label': 'Let it run'}])['id']
-        other = self.b.post('request', 'user', 'scripts', 'unrelated question', refs=[self.id],
-                            options=[{'key': 'a', 'label': 'A'}])['id']
-        rt = self._rt()
-        self._stop_tick(1000, rt)                          # still claimed: the question stays
-        self.assertEqual(Board(self.b.root).fold()[q]['state'], 'open')
-        self.b.done(self.id, 'inst-1', 'finished after all')
-        t = self._stop_tick(1100, rt)
-        items = Board(self.b.root).fold()
-        self.assertEqual(items[q]['state'], 'cancelled')
-        self.assertIn(f'{self.id} 已经 done', str(items[q]))
-        self.assertEqual(items[other]['state'], 'open')
-        self.assertNotIn({'op': 'stop', 'instance': 'inst-1'}, rt.calls)
-        self.assertTrue(any(a['action'] == 'stuck_stop' and a.get('id') == q for a in t.actions))
+        self.assertEqual(self.held(), {})
 
 
 if __name__ == '__main__':

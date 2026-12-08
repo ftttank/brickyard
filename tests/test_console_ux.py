@@ -332,6 +332,19 @@ class FollowUpTest(ServerBase):
         r2 = self.c.post('/api/quote', {'id': tid, 'text': 'and the male route too'})[1]
         self.assertEqual(self.items()[r2['id']]['refs'], [tid])
 
+    def test_authorized_quotes_shown_on_the_quoted_card(self):   # R10271 (R10238-2): warn before a 2nd authorized Quote
+        tid = self.finish(result='1. do a\n2. do b')
+        self.assertEqual(self.card(tid)['authorized_quotes'], [])
+        self.c.post('/api/quote', {'id': tid, 'text': 'talk more', 'modify': 'discuss'})   # a Plan Quote: no warning
+        self.assertEqual(self.card(tid)['authorized_quotes'], [])
+        a = self.c.post('/api/quote', {'id': tid, 'text': '', 'modify': True})[1]['id']
+        self.assertEqual(self.card(tid)['authorized_quotes'], [{'id': a, 'state': 'open'}])
+        self.c.post('/api/cancel', {'id': a})                       # a cancelled one makes nothing: no warning
+        self.assertEqual(self.card(tid)['authorized_quotes'], [])
+        with open(os.path.join(os.path.dirname(HERE), 'src', 'brickyard', 'ui', 'static', 'app.js'), encoding='utf-8') as fh:
+            js = fh.read()
+        self.assertIn('<summary>quote</summary>` + quoteDupNote(t)', js)   # shown as the box opens, before any send
+
     def test_quote_of_a_manual_skill_card_is_a_plain_task(self):   # R5644: game-family R294 quoted Clarify card R237
         for typ, want in (('manual:reflect', None), ('reflect', 'reflect')):
             tid = self.board.post('request', 'scripts', 'user', 'a skill card', type=typ)['id']
@@ -810,25 +823,21 @@ class ConsoleRestartLiveTest(unittest.TestCase):
                     pass
         # Windows frees a killed process's files (console.log) a moment after TerminateProcess,
         # longer under the full suite's load: wait for the pids to go, then retry the delete (R6658)
-        end = time.time() + 15
-        while time.time() < end and any(pid_alive(pid) for pid in self.pids):
+        while any(pid_alive(pid) for pid in self.pids):     # R11189: no deadline
             time.sleep(0.1)
-        for _ in range(50):
+        while True:                                         # R11189: no deadline
             try:
                 self.tmp.cleanup()
                 return
             except PermissionError:
                 time.sleep(0.2)
-        self.tmp.cleanup()
 
-    def wait_record(self, not_pid=None, timeout=20):
-        end = time.time() + timeout
-        while time.time() < end:
+    def wait_record(self, not_pid=None):
+        while True:                                         # R11189: no deadline
             rec = console.read_record(self.fdir)
             if rec and rec['pid'] != not_pid:
                 return rec
             time.sleep(0.2)
-        self.fail('console never wrote its record; log: ' + self.log())
 
     def log(self):
         try:
@@ -845,17 +854,17 @@ class ConsoleRestartLiveTest(unittest.TestCase):
         p = subprocess.Popen([real_py, '-m', 'brickyard.ui', '--family-dir', self.fdir, '--port', '0',
                               '--no-attach'], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL)
-        self.pids.append(p.pid)
         rec = self.wait_record()
-        self.assertEqual(rec['pid'], p.pid)
-        ok, msg = console.restart(self.fdir, wait_s=20)
+        self.pids += [rec['pid'], p.pid]                             # children first: then the launcher
+        self.assertEqual(rec['launcher']['pid'], p.pid)              # R10306-4: the console proper is its child
+        ok, msg = console.restart(self.fdir, wait_s=float('inf'))   # R11189: no deadline on the real restart
         self.assertTrue(ok, msg + '\n' + self.log())
         new = console.read_record(self.fdir)
-        self.pids.append(new['pid'])
-        self.assertNotEqual(new['pid'], p.pid)
+        self.pids.insert(0, new['pid'])
+        self.assertNotEqual(new['pid'], rec['pid'])
         self.assertIn(f'now pid {new["pid"]}', msg)
-        p.wait(timeout=10)                                           # the old one is gone
-        self.assertTrue(pid_alive(new['pid']))
+        self.assertEqual(new['launcher']['pid'], p.pid)              # restarted by the same launcher
+        self.assertIsNone(p.poll())
         self.assertTrue(console.is_running(new))
 
     def test_no_record(self):

@@ -1,12 +1,11 @@
-"""Daemon self-restarts: when brickyard's code changed after the daemon started, ask the user once, and on
-approval start a successor and hand it the run lock (board R47 -> R183 -> R195).
+"""Daemon self-restarts: when brickyard's code changed after the daemon started, ask the user once (or, with
+policy auto_restart, restart on its own), and on approval exit for its launcher to start the new code (board
+R47 -> R183 -> R195 -> R10306-4).
 
-The flow mirrors console restarts (daemon/console.py), except that the process being replaced is the one
-doing the work, so the handover is cooperative instead of stop-then-start:
-
-  1. `run` writes _runtime/daemon.json once it holds _runtime/run.lock:
-         {pid, ctime, started_t, argv, cwd, pythonpath, log}
-     `log` = the file its stdout goes to (so the successor appends to the same daemon.out.txt).
+  1. `run` is a launcher (brickyard/launcher.py); the daemon proper is its child. The child writes
+     _runtime/daemon.json once it holds _runtime/run.lock:
+         {pid, ctime, started_t, argv, cwd, pythonpath, log, launcher: {pid, ctime, exe}}
+     `log` = the file its stdout goes to (the launcher and every child it starts share it).
   2. After every tick, `pending()` looks at the board:
        - a done `--type restart-daemon` request (from the user's answer in Waiting on you, or one an agent
          posted with `ab post --to user --type restart-daemon`): approve -> restart, anything else -> nothing;
@@ -14,11 +13,11 @@ doing the work, so the handover is cooperative instead of stop-then-start:
        - brickyard's code (src/brickyard/**/*.py, ui/ excluded: the console has its own restart) newer than
          this process -> one request to the user. Asked once per code version (`proposed_for` = newest mtime):
          a reject is not re-asked until the code changes again.
-  3. `hand_over()`: flush the log, start the successor detached (brickyard/detach.py: WMI, outside any job, R464) with the same argv / cwd / PYTHONPATH, hidden window
-     and own process group (winproc), env AB_DAEMON_TAKEOVER=<old pid> (the successor then waits up to 60s
-     for run.lock instead of 0.5s); release run.lock; wait until the successor rewrote daemon.json with its
-     own pid (it does that only once it holds the lock); then the old process exits. If the successor never
-     reports, the old one takes the lock back and keeps running (and says so on the board).
+  3. A restart: the child releases run.lock and exits with launcher.RESTART; the launcher starts a new child (on the
+     run copy, brickyard/release.py) only once the old one is gone, so two daemons never overlap and no hand-over
+     can half-fail. The launcher's lock (_runtime/daemon.launcher.lock) keeps one launcher per family.
+     AB_DAEMON_TAKEOVER is left from the older hand-over (a successor started by a pre-launcher daemon waits up to
+     60s for run.lock): a launcher passes it to its first child.
 
 Resident instances are not touched: their supervisors are separate processes and the registry keeps their
 ports, so the successor talks to the same ports again (docs/daemon.md, "Resident instances across a daemon
@@ -33,12 +32,12 @@ import time
 from .. import detach
 from ..board import CLAIMABLE, Board, picked_option
 from ..control.common import atomic_write, now as _now, paths, read_json
-from ..procs import pid_alive, proc_ctime, proc_exe
+from ..procs import proc_ctime, proc_exe
 from .registry import runtime_dir
 
 TYPE = 'restart-daemon'
 OPTIONS = [{'key': 'approve', 'label': 'Restart the daemon',
-            'desc': 'it starts a fresh copy of itself with the same arguments and hands over; instances keep running'},
+            'desc': 'it exits and its launcher starts it again on the new code; instances keep running'},
            {'key': 'reject', 'label': 'Not now', 'desc': 'nothing happens; asked again after the next code change'}]
 TAKEOVER_ENV = 'AB_DAEMON_TAKEOVER'
 TAKEOVER_LOCK_WAIT = 60.0
@@ -82,13 +81,17 @@ def stdout_path():
         return None
 
 
-def write_record(family_dir, args, pid=None, now=None, log=None):
-    """Called by `run` once it holds run.lock. `args` = its command-line arguments (without the program)."""
+def write_record(family_dir, args, pid=None, now=None, log=None, launcher=None):
+    """Called by `run` once it holds run.lock. `args` = its command-line arguments (without the program);
+    `launcher` = the pid of the launcher that started it (R10306-4), recorded with its creation time."""
     pid = os.getpid() if pid is None else pid
     fdir = os.path.abspath(family_dir)
     rec = {'pid': pid, 'ctime': proc_ctime(pid), 'exe': proc_exe(pid), 'started_t': _now() if now is None else now,
            'argv': [sys.executable, '-m', 'brickyard.daemon'] + list(args), 'cwd': detach.steady_cwd(os.getcwd()),
            'pythonpath': SRC_DIR, 'log': log or stdout_path() or default_log(fdir)}
+    if launcher:
+        from .. import launcher as la
+        rec['launcher'] = la.info(launcher)
     try:                                   # the commit its code is from: `ab wait --commit` checks against it (R331)
         from .loaded import current_head
         rec['head'] = current_head()
@@ -188,8 +191,8 @@ def pending(family_dir, rec, now=None, newer=code_newer, propose=True, humans=('
         ev = board.post('request', 'user', 'daemon', 'Restart the daemon? brickyard code changed after it started',
                         f'The daemon (pid {rec["pid"]}) runs brickyard code older than the files in '
                         f'{PKG_DIR} (newest change {time.strftime("%Y-%m-%d %H:%M", time.localtime(m))}), so '
-                        'recent changes are not live yet. Approve and, after its current tick, it starts a fresh '
-                        'copy of itself with the same arguments and hands over. Running instances are not '
+                        'recent changes are not live yet. Approve and, after its current tick, it exits and its '
+                        'launcher starts it again on the new code. Running instances are not '
                         'restarted. Not now: asked again only after the next code change.',
                         type=TYPE, options=OPTIONS, recommend='approve')
         out.append({'action': 'daemon_restart_proposed', 'id': ev['id'],
@@ -246,47 +249,8 @@ def mark_auto(family_dir, m):
     atomic_write(state_path(family_dir), json.dumps(st, ensure_ascii=False, indent=1) + '\n')
 
 
-def _spawn(rec, family_dir):
-    from .. import release
-    rec = release.retarget(rec)            # R8698-2: the successor runs the configured run copy
-    env = dict(os.environ)
-    pp = rec.get('pythonpath')
-    if pp:
-        # this process's own src goes too: after a move to the run copy it must not stay on the path (R8698-2)
-        rest = [x for x in (env.get('PYTHONPATH') or '').split(os.pathsep) if x and x not in (pp, SRC_DIR)]
-        env['PYTHONPATH'] = os.pathsep.join([pp] + rest)
-    env[TAKEOVER_ENV] = str(rec['pid'])
-    log = rec.get('log') or default_log(family_dir)   # appended: the old daemon's lines stay
-    # outside this process's tree and job (R464): the successor must not end with whatever started us
-    pid, _how = detach.spawn(rec['argv'], log, cwd=rec.get('cwd') or None, env=env)
-    return pid
-
-
-def hand_over(family_dir, rec, release, reacquire, spawn=_spawn, wait_s=TAKEOVER_LOCK_WAIT - 10, alive=pid_alive):
-    """Start the successor, give it run.lock, wait for it to report. -> (ok, message).
-    ok: the successor runs and holds the lock; the caller must exit (without printing: the successor now
-    writes the same log). Not ok: the caller holds run.lock again (via `reacquire`) and keeps running.
-    `release()` drops run.lock; `reacquire()` -> True if it got run.lock back, False if someone else has it."""
-    for s in (sys.stdout, sys.stderr):
-        try:
-            s.flush()
-        except Exception:
-            pass
-    try:
-        new = spawn(rec, family_dir)
-    except Exception as e:
-        return False, f'starting the new daemon failed: {e}; this one (pid {rec["pid"]}) keeps running'
-    release()
-    end = time.time() + wait_s
-    why = f'the new daemon (pid {new}) did not report within {wait_s:.0f}s'
-    while time.time() < end:
-        cur = read_record(family_dir)
-        if cur and cur.get('pid') == new:
-            return True, f'daemon restarted: pid {rec["pid"]} handed over to pid {new} (log: {cur.get("log")})'
-        if not alive(new):
-            why = f'the new daemon (pid {new}) exited at once: see {rec.get("log") or default_log(family_dir)}'
-            break
-        time.sleep(0.2)
-    if reacquire():
-        return False, f'{why}; this one (pid {rec["pid"]}) keeps running'
-    return True, f'daemon restarted: pid {new} holds run.lock (it had not reported yet)'
+def restart_message(rec):
+    """The line logged and posted when the daemon exits for its launcher to start the new code (R10306-4)."""
+    la = ((rec or {}).get('launcher') or {}).get('pid')
+    return (f'daemon pid {(rec or {}).get("pid")} exits; its launcher (pid {la}) starts it again on the new code '
+            f'(log: {(rec or {}).get("log")})')

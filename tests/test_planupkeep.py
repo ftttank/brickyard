@@ -456,9 +456,14 @@ class KnowledgeStaleTests(Base):
         _, view, _ = self.f.run(t, **pol)
         return view['plan_upkeep'].get('knowledge')
 
-    def fm(self, name):
+    def file_fm(self, name):
         from brickyard.plan import front_matter
         return front_matter(self.read(os.path.join(self.kd, name + '.md')))
+
+    def fm(self, name):
+        """The entry as the staleness rules see it: its file plus reconcile's runtime mark / re-stamp (R11095-3)."""
+        from brickyard import knowledge as kn
+        return kn.with_marks(self.file_fm(name), name + '.md', kn.read_marks(self.f.dir))
 
     def reviews(self):
         return [i for i in self.f.board.fold().values() if i.get('type') == 'knowledge-review']
@@ -479,8 +484,10 @@ class KnowledgeStaleTests(Base):
         self.assertIn('R200', fm['stale'])
         self.assertEqual(fm['stale_since'], _day(T0 + 20))
         self.assertNotIn('stale', self.fm('b'))
-        self.assertEqual(_git(self.f.dir, 'status', '--porcelain', '--', 'knowledge'), '')   # committed
-        self.assertIn('is stale', _git(self.f.dir, 'log', '-1', '--format=%s'))
+        # R11095-3: the mark is runtime state: the file is untouched and nothing is committed
+        self.assertNotIn('stale', self.file_fm('a'))
+        self.assertEqual(_git(self.f.dir, 'status', '--porcelain', '--', 'knowledge'), '')
+        self.assertEqual(_git(self.f.dir, 'log', '-1', '--format=%s'), 'add')
         names = kn.names(self.f.dir)
         self.assertNotIn('a', names)
         self.assertIn('b', names)
@@ -505,8 +512,8 @@ class KnowledgeStaleTests(Base):
         self.assertEqual(entry_names('---\ntitle: a entry\n---\nbody\n'), [])
 
     def test_restamp_when_no_named_name_changed(self):
-        """R8258: a code change that touches none of the names an entry mentions re-stamps it (committed, no mark,
-        no review); one touching a name marks it with that name; an entry naming nothing is marked as before."""
+        """R8258: a code change that touches none of the names an entry mentions re-stamps it (runtime state, the
+        file keeps its as_of, R11095-3; no mark, no review); one touching a name marks it with that name; an entry naming nothing is marked as before."""
         base = self.commit_file('src/a.py', 'def compute_total():\n    return 1\n\n\nother = 1\n', 'R1: defs')
 
         def note(name, body):
@@ -525,9 +532,10 @@ class KnowledgeStaleTests(Base):
         for n in ('total', 'unrelated'):
             self.assertNotIn('stale', self.fm(n))
             self.assertTrue(head.startswith(self.fm(n)['as_of']), self.fm(n))
+            self.assertEqual(self.file_fm(n)['as_of'], base)
         self.assertIn('stale', self.fm('plain'))
         self.assertEqual(_git(self.f.dir, 'status', '--porcelain', '--', 'knowledge'), '')
-        self.assertIn('re-stamped', _git(self.f.dir, 'log', '--format=%s'))
+        self.assertNotIn('re-stamped', _git(self.f.dir, 'log', '--format=%s'))
         self.commit_file('src/a.py', 'def compute_total():\n    return 2\n\n\nother = 1\nz = 2\n', 'R201: rename')
         self.commit_file('src/a.py', 'def compute_total2():\n    return 2\n\n\nother = 1\nz = 2\n', 'R202: rename')
         out = self.run_(T0 + 20)
@@ -758,7 +766,8 @@ class KnowledgeStaleTests(Base):
         self.assertIn('R203', self.fm('w')['stale'])
 
     def test_old_file_level_mark_is_cleared(self):
-        """R1488: a code mark the current rule no longer gives is removed and committed; expires marks stay."""
+        """R1488: a code mark the current rule no longer gives is removed; expires marks stay. R11095-3: marks an
+        older reconcile wrote into the files move to the runtime marks in one commit."""
         base = self.commit_file('src/a.py', 'def f():\n    return 1\n\n\ndef g():\n    return 1\n', 'R1: defs')
         self.commit_file('src/a.py', 'def f():\n    return 1\n\n\ndef g():\n    return 2\n', 'R200: g only')
         self.entry('f', anchor='code:src/a.py#f', as_of=base, stale='"1 commit(s) on code:src/a.py since x: first y"',
@@ -769,8 +778,9 @@ class KnowledgeStaleTests(Base):
         self.assertNotIn('stale', self.fm('f'))
         self.assertNotIn('stale_since', self.fm('f'))
         self.assertIn('stale', self.fm('e'))
+        self.assertNotIn('stale', self.file_fm('e'))
         self.assertEqual(_git(self.f.dir, 'status', '--porcelain', '--', 'knowledge'), '')
-        self.assertIn('no longer stale', _git(self.f.dir, 'log', '-1', '--format=%s'))
+        self.assertIn('move stale marks of 2 entries', _git(self.f.dir, 'log', '-1', '--format=%s'))
 
     def test_stale_command_reports_without_writing(self):
         from brickyard import plan as pl
@@ -813,8 +823,9 @@ class KnowledgeStaleTests(Base):
         self.change('src/a.py', 'R200: change')
         self.run_(T0)
         self.assertIn('stale', self.fm('a'))
-        self.assertTrue(any('stale' in w for w in pl.knowledge_warnings(self.kd)))
+        self.assertTrue(any('stale' in w for w in pl.knowledge_warnings(self.kd, self.f.dir)))
         self.assertEqual(pl.knowledge_main(['stamp', self.f.dir, 'knowledge/a.md']), 0)
+        self.assertFalse(any('stale' in w for w in pl.knowledge_warnings(self.kd, self.f.dir)))
         fm = self.fm('a')
         self.assertNotIn('stale', fm)
         self.assertNotIn('stale_since', fm)
@@ -845,6 +856,33 @@ class KnowledgeStaleTests(Base):
         self.f.at(T0 + 500).done(r['id'], 'w1', 'kept for now')
         self.assertIn('review cooldown', self.run_(T0 + 600))
         self.assertIn('review posted', self.run_(T0 + 600 + 6 * 3600))
+
+    def test_check_runs_only_when_a_head_an_entry_or_the_day_moved(self):
+        """R10660: past the throttle, a pass with every repo HEAD, every knowledge/ file, the day and the review gate
+        as the last pass left them is skipped ('same', no git log); any of them moving runs it again."""
+        from unittest import mock
+        from brickyard.control import knowstale
+        every = {'plan_knowledge_every': 300}
+        self.entry('a', anchor='code:src/a.py', as_of=self.base)
+        self.assertEqual(self.run_(T0, **every), 'ok')
+        real_git, logs = knowstale._git, []
+
+        def git(args, cwd):
+            if args[0] == 'log':
+                logs.append(args)
+            return real_git(args, cwd)
+        with mock.patch.object(knowstale, '_git', git):
+            self.assertEqual(self.run_(T0 + 400, **every), 'same')
+        self.assertEqual(logs, [])
+        self.change('src/a.py', 'R200: change')                       # the code repo's HEAD moved
+        self.assertTrue(self.run_(T0 + 800, **every).startswith('marked 1'))
+        self.assertNotEqual(self.run_(T0 + 1200, **every), 'same')  # the review it posted moved the gate
+        self.assertEqual(self.run_(T0 + 1600, **every), 'same')
+        self.entry('b', commit=False, anchor='user:x', expires='never')   # a knowledge/ file changed
+        self.assertNotEqual(self.run_(T0 + 2000, **every), 'same')
+        self.assertEqual(self.run_(T0 + 2400, **every), 'same')
+        self.assertNotEqual(self.run_(T0 + self.DAY, **every), 'same')   # a new day (expires:, delete age)
+        self.assertNotEqual(self.run_(T0 + self.DAY + 1, **{'plan_knowledge_every': 0}), 'same')   # 0: every time
 
     def test_user_entry_cross_checked_against_same_topic_code_entry(self):
         """R1491: a user:/env:/tool: entry never goes stale by a commit; a new code entry on its topic is put next
@@ -978,10 +1016,17 @@ class KnowledgeStaleTests(Base):
 
 
 class KnowledgeCondenseTests(Base):
-    """R6643: while idle, reconcile posts one small knowledge-condense card per topic (3+ live entries on one
-    code file), at most knowledge_condense_per_day a day, knowledge_condense_cooldown apart, never two open."""
+    """R6643/R10259: while idle, reconcile posts one small knowledge-condense card per group of overlapping live
+    entries (any anchor), at most knowledge_condense_per_day a day, knowledge_condense_cooldown apart, never two
+    open."""
     setUp = KnowledgeStaleTests.setUp
     entry = KnowledgeStaleTests.entry
+
+    def text_entry(self, name, title, text, anchor):
+        self.write(os.path.join(self.kd, name + '.md'),
+                   f'---\ntitle: {title}\nevidence: R100\nanchor: {anchor}\nas_of: {self.base}\nexpires: never\n---\n{text}\n')
+        _git(self.f.dir, 'add', '--', f'knowledge/{name}.md')
+        _git(self.f.dir, 'commit', '-q', '-m', 'add', '--', f'knowledge/{name}.md')
 
     def cards(self):
         return [i for i in self.f.board.fold().values() if i.get('type') == 'knowledge-condense']
@@ -991,14 +1036,16 @@ class KnowledgeCondenseTests(Base):
         _, view, _ = self.f.run(t, **pol)
         return view['plan_upkeep'].get('condense')
 
-    def test_topic_card_gates_and_cooldowns(self):
-        from brickyard.control.knowcondense import CONDENSE_PART
-        for i in range(CONDENSE_PART + 1):
-            self.entry(f'a{i}', anchor=f'code:src/a.py#f{i}', as_of=self.base)
-        for i in range(3):
-            self.entry(f'b{i}', anchor='code:src/b.py', as_of=self.base)
-        self.entry('c0', anchor='code:src/c.py', as_of=self.base)      # 1 entry: no topic
-        self.entry('u0', anchor='user:likes', expires='never')          # not code: no topic
+    def test_overlap_groups_gates_and_cooldowns(self):
+        e = self.text_entry
+        # two overlapping pairs, each across two code files; the a-pair shares more words
+        e('a1', 'kumquat ledger shard rotation', 'kumquat ledger shard rotation walrus quorum', 'code:src/a.py')
+        e('a2', 'kumquat ledger shard rotation notes', 'kumquat ledger shard rotation walrus quorum', 'code:src/b.py')
+        e('b1', 'pelican sundial cache', 'pelican sundial cache marble', 'code:src/b.py')
+        e('b2', 'pelican sundial cache again', 'pelican sundial cache lantern', 'code:src/a.py')
+        # one file, distinct topics: no group (R6754: entries on one file tell different parts of it)
+        for i, w in enumerate(('violin harbor', 'tundra compass', 'saffron engine', 'orchid tunnel')):
+            e(f'c{i}', w, f'{w} {w}', 'code:src/a.py')
         self.assertEqual(self.up(T0, knowledge_condense=0), None)
         self.assertEqual(self.cards(), [])
         b = self.f.at(T0)
@@ -1006,25 +1053,26 @@ class KnowledgeCondenseTests(Base):
         self.assertEqual(self.up(T0 + 1), 'busy')
         b.claim(busy, 'scripts', 'w-1')
         b.done(busy, 'w-1', 'ok')
-        self.assertEqual(self.up(T0 + 2), 'posted src/a.py')            # biggest topic first, capped
+        self.assertEqual(self.up(T0 + 2), 'posted a1')                  # closest pair first
         cs = self.cards()
         self.assertEqual(len(cs), 1)
-        self.assertEqual(cs[0]['title'], f'knowledge: condense {CONDENSE_PART} entries on src/a.py')
-        self.assertEqual(cs[0]['body'].count('- knowledge/a'), CONDENSE_PART)
+        self.assertEqual(cs[0]['title'], 'knowledge: condense 2 entries like a1')
+        self.assertIn('- knowledge/a2.md', cs[0]['body'])
+        self.assertNotIn('knowledge/c0.md', cs[0]['body'])
         self.assertIn('context collapse', cs[0]['body'])
         self.assertIn('condensed: merged', cs[0]['body'])
         self.assertIs(cs[0]['modify'], False)                           # R8894: knowledge/ only
         self.assertEqual(self.up(T0 + 3), 'open')
         self.f.at(T0 + 4).claim(cs[0]['id'], 'scripts', 'w-2')
-        self.f.at(T0 + 5).done(cs[0]['id'], 'w-2', 'condensed: merged 0, deleted 0, archived 0, moved 0, kept 8')
+        self.f.at(T0 + 5).done(cs[0]['id'], 'w-2', 'condensed: merged 0, deleted 0, archived 0, moved 0, kept 2')
         self.assertEqual(self.up(T0 + 6), 'cooldown')
-        self.assertEqual(self.up(T0 + 7300), 'posted src/b.py')         # a.py waits TOPIC_COOLDOWN
+        self.assertEqual(self.up(T0 + 7300), 'posted b1')               # a1, a2 wait ENTRY_COOLDOWN
         c = [x for x in self.cards() if x['state'] == 'open'][0]
-        self.assertIn('- knowledge/b0.md', c['body'])
+        self.assertIn('- knowledge/b2.md', c['body'])                    # across anchor files
         self.assertEqual(self.up(T0 + 7301), 'open')
         self.f.at(T0 + 7302).claim(c['id'], 'scripts', 'w-3')
         self.f.at(T0 + 7303).done(c['id'], 'w-3', 'ok')
-        self.assertEqual(self.up(T0 + 7300 * 3), 'none')               # c.py too small, a.py and b.py cooling down
+        self.assertEqual(self.up(T0 + 7300 * 3), 'none')               # c* overlap nothing, a* and b* cooling down
         self.assertEqual(len(self.cards()), 2)
 
     def test_day_cap(self):

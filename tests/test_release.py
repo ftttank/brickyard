@@ -4,7 +4,7 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'src'))
 
-from brickyard import release  # noqa: E402
+from brickyard import launcher, release  # noqa: E402
 from brickyard.daemon import console, selfrestart, watchdog  # noqa: E402
 
 
@@ -76,7 +76,9 @@ def test_starts_and_restarts_use_the_run_copy(tmp_path, monkeypatch):
     watchdog.start_daemon(str(fdir), rec, spawn=spawn, wait_s=0)
     watchdog.start_console(str(fdir), {'argv': ['C:/py/pythonw.exe', '-m', 'brickyard.ui']}, spawn=spawn, wait_s=0)
     monkeypatch.setattr(selfrestart.detach, 'spawn', spawn)
-    selfrestart._spawn(rec, str(fdir))
+    argv, env, _cwd = launcher.module_command('brickyard.daemon', ['run'])   # R10306-4: every child a launcher starts
+    seen.append((argv[0], env['PYTHONPATH'].split(os.pathsep)[0]))
+    assert selfrestart.SRC_DIR not in env['PYTHONPATH'].split(os.pathsep)
     console._spawn({'argv': ['C:/py/pythonw.exe', '-m', 'brickyard.ui'], 'pythonpath': 'dev/src'}, str(fdir))
     src = os.path.normpath(str(root / 'src'))
     py, pyw = os.path.normpath(str(scripts / 'python.exe')), os.path.normpath(str(scripts / 'pythonw.exe'))
@@ -92,31 +94,21 @@ def test_watchdog_task_runs_the_run_copy(tmp_path, monkeypatch):
     assert os.path.normpath(str(root / 'src')) in args and selfrestart.SRC_DIR not in args
 
 
-def test_elsewhere_is_false_inside_the_run_copy(tmp_path, monkeypatch):
-    root, scripts, cfg = _copy(tmp_path)
-    monkeypatch.setenv('AB_RELEASE', str(cfg))
-    assert release.elsewhere()                                     # this checkout is not the run copy
-    assert not release.elsewhere(here=str(root / 'src'))
-    monkeypatch.setenv('AB_RELEASE', 'off')
-    assert not release.elsewhere()
-
-
-def test_daemon_from_another_checkout_hands_over_to_the_run_copy(tmp_path, monkeypatch):
+def test_daemon_launcher_starts_its_child_on_the_run_copy(tmp_path, monkeypatch):
+    """R10306-4 (was R8698-2's hand-over to the run copy): a `run` started from any checkout is a launcher whose
+    child runs the run copy; without one, this checkout."""
     from brickyard.daemon import cli
     root, scripts, cfg = _copy(tmp_path)
     fdir = tmp_path / 'fam'
-    (fdir / '_board').mkdir(parents=True)
-    logged, calls = [], []
+    (fdir / '_runtime').mkdir(parents=True)
+    seen = []
 
-    def hand_over(f, rec, rel, reacq):
-        calls.append(rec)
-        return True, 'handed over'
-
+    def call(argv, env, cwd):
+        seen.append((argv[0], env['PYTHONPATH'].split(os.pathsep)[0], env[launcher.ENV]))
+        return 0
     monkeypatch.setenv('AB_RELEASE', 'off')
-    assert cli._to_run_copy(str(fdir), {'pid': 1}, None, None, logged.append, hand_over=hand_over) is False
-    assert calls == [] and logged == []
+    assert cli.launch(str(fdir), ['run'], call=call) == 0
     monkeypatch.setenv('AB_RELEASE', str(cfg))
-    assert cli._to_run_copy(str(fdir), {'pid': 1}, None, None, logged.append, hand_over=hand_over) is True
-    assert logged[-1]['id'] == 'run-copy' and logged[-1]['ok'] is True
-    failed = lambda *a: (False, 'the new daemon exited at once')
-    assert cli._to_run_copy(str(fdir), {'pid': 1}, None, None, logged.append, hand_over=failed) is False
+    assert cli.launch(str(fdir), ['run'], call=call) == 0
+    assert seen[0][1] == selfrestart.SRC_DIR and seen[0][2] == str(os.getpid())
+    assert seen[1][:2] == (os.path.normpath(str(scripts / 'python.exe')), os.path.normpath(str(root / 'src')))

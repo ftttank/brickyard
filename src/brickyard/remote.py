@@ -3,7 +3,10 @@
 A member's runner (R9045-3) starts each worker with AB_REMOTE = the path of a JSON file on the member's machine:
 
     {"url": "https://<host>", "family": "<family>", "token": "<member token>", "instance": "<runner instance>",
-     "clone": "<the member's clone of the family's Code repo>", "worktree": "<the card's git worktree>"?}
+     "clone": "<the member's clone of the family's Code repo>", "worktree": "<the card's git worktree>"?,
+     "knowledge": "<the member's clone of the family's knowledge repo>"?,
+     "pull_s": <seconds the runner spent pulling the clone + making the worktree>?,
+     "agent_t": <epoch seconds the runner started the agent>?}
 
 `instance` is the runner's name for the claim (memberwork.INST_RE; the board records `m.<member>.<instance>`);
 `worktree` only on a code card. The token sits in that file, not in the environment, so it does not reach every
@@ -11,10 +14,11 @@ child process's environment block or a process listing.
 
 With AB_REMOTE set, `ab` never opens a local board folder: the board is on the owner's machine (only the queue,
 claims and heartbeats are there). `ab show / post / done` go to the host's /api/member/* (memberwork); every
-other board command is refused with what to do instead. Knowledge is a file of the code repo (R9083): it is read
-from `<clone>/.brickyard/knowledge` (knowledge.home asks remote_home), so `ab plan knowledge list|find|near`,
-the brief's knowledge hints (preclaim) and the knowledge check of `ab done` all work on the member's clone;
-`ab plan knowledge near <id>` reads the card over the API.
+other board command is refused with what to do instead. Knowledge lives in its own repository (R11095-1, not
+the code repo): it is read from `<knowledge>/knowledge`, the runner's clone of it (knowledge.home asks
+remote_home), so `ab plan knowledge list|find|near`, the brief's knowledge hints (preclaim) and the knowledge
+check of `ab done` all work on the member's knowledge clone; `ab plan knowledge near <id>` reads the card over
+the API.
 
 `ab done` runs the checks the CLI runs on the owner's machine that need only the card and the clone (conclusion,
 records in the answer, retelling, knowledge entry named), then, on a code card, pushes the worktree's HEAD to
@@ -25,6 +29,7 @@ import json
 import os
 import re
 import subprocess
+import time
 import urllib.error
 import urllib.request
 
@@ -78,18 +83,17 @@ def config(required=True):
 
 
 def remote_home():
-    """-> `<clone>/.brickyard` (posix) on a member's machine whose clone has it, else ''. knowledge.home asks this
-    first, so every knowledge reader works on the member's clone."""
+    """-> the member's clone of the family's knowledge repository (the file's `knowledge`, posix; R11202) when it
+    is a folder, else ''. knowledge.home asks this first, so every knowledge reader works on that clone. Knowledge
+    no longer comes from the code clone (R11095-1: it is not in the code repository)."""
     try:
         cfg = config(required=False)
     except RemoteError:
         return ''
-    clone = (cfg or {}).get('clone')
-    if not isinstance(clone, str) or not clone:
+    h = (cfg or {}).get('knowledge')
+    if not isinstance(h, str) or not h or not os.path.isdir(h):
         return ''
-    from .knowledge import HOME_DIR
-    h = os.path.join(clone, HOME_DIR)
-    return os.path.normpath(h).replace('\\', '/') if os.path.isdir(h) else ''
+    return os.path.normpath(h).replace('\\', '/')
 
 
 def call(cfg, path, body=None):
@@ -208,7 +212,8 @@ def main(argv):
 def _run(cfg, a, js):
     if a.cmd == 'whoami':
         print(json.dumps({'remote': cfg['url'], 'family': cfg['family'], 'instance': cfg['instance'],
-                          'clone': cfg.get('clone'), 'worktree': cfg.get('worktree')}, ensure_ascii=False))
+                          'clone': cfg.get('clone'), 'knowledge': cfg.get('knowledge'),
+                          'worktree': cfg.get('worktree')}, ensure_ascii=False))
         return 0
     if a.cmd == 'show':
         got = fetch(cfg, a.id)
@@ -289,7 +294,7 @@ def delivery(cfg, item_id):
     if _git(wt, 'status', '--porcelain', '--untracked-files=no'):
         raise RemoteError(f'not done: {wt} has uncommitted changes: commit them (`R{item_id[1:]}: ...`) first', 4)
     sha = _git(wt, 'rev-parse', 'HEAD')
-    base = cfg.get('base') or 'origin/master'
+    base = cfg.get('base') or 'origin/HEAD'     # R11349: the remote's default branch (main or master)
     if not _git(wt, 'rev-list', '--max-count=1', f'{base}..HEAD'):
         return None, None
     branch = f'ab/{item_id}'
@@ -301,9 +306,17 @@ def delivery(cfg, item_id):
 
 def done(cfg, item_id, path, js=False):
     item_id = item_id.strip().upper()
+    t0 = time.time()
     f = _checks(cfg, item_id, path)
+    t1 = time.time()
     branch, sha = delivery(cfg, item_id)
-    body = {'id': item_id, 'instance': cfg['instance'], 'fields': f}
+    # R10241-4: the member card's segments (the runner put pull_s and agent_t in the AB_REMOTE file)
+    timing = {'checks_s': round(t1 - t0, 1), 'push_s': round(time.time() - t1, 1)}
+    if isinstance(cfg.get('pull_s'), (int, float)):
+        timing['pull_s'] = cfg['pull_s']
+    if isinstance(cfg.get('agent_t'), (int, float)):
+        timing['agent_s'] = round(max(0.0, t0 - cfg['agent_t']), 1)
+    body = {'id': item_id, 'instance': cfg['instance'], 'fields': f, 'timing': timing}
     if branch:
         body.update(branch=branch, commit=sha)
     res = call(cfg, '/api/member/done', body)

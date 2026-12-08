@@ -256,7 +256,8 @@ def _parser():
     x.add_argument('--cmd', dest='cmdline', help='the command line, for the record')
     x.add_argument('--keep', action='store_true',
                    help='R1688: long-running on purpose (a guard, a monitor): listed as long-running, never '
-                        'orphaned; when it is gone the daemon posts a card')
+                        'orphaned. Without --on-exit, the one card you hold waits on it (proc:<pid>, R11199) and '
+                        'goes back to open when it is gone; holding none, the daemon posts a card then')
     x.add_argument('--on-exit', dest='on_exit',
                    help='with --keep: who gets that card, a workload or "user" (default: your workload); '
                         '"restart" (R1709, needs --cmd): the daemon runs --cmd again in this directory, at most '
@@ -576,7 +577,7 @@ def main(argv=None):
             if fp and os.path.isdir(fp):
                 e = _field_refusal(b, a.cmd, 'knowledge', (
                     f'knowledge names no entry under {fp} (R1025/R1351); "none" when the item taught nothing new. '
-                    'An entry marked `stale:` does not count until it is re-checked and stamped (R2155).'))
+                    'An entry reconcile marked stale does not count until it is re-checked and stamped (R2155).'))
                 raise BoardError(str(e) + _nearest_note(os.path.dirname(fp), b.fold().get(a.id), a.result))
             if fp:
                 raise _field_refusal(b, a.cmd, 'knowledge', 'knowledge is empty (R1025).')
@@ -726,6 +727,23 @@ def main(argv=None):
     return 2
 
 
+def _proc_wait(who, inst, a):
+    """R11199 (R11172): `ab proc add --keep` by an instance holding exactly one card that waits on nothing puts
+    that card on `proc:<pid>` (a resume wait): the process ending gives the card back, not a new card next to it
+    nobody can close (R630). -> the card id, or None (no such card: the old card on exit stays)."""
+    b = Board(who['board'])
+    mine = [it for it in b.fold().values()
+            if it['state'] == 'claimed' and it.get('instance') == inst and not it.get('waiting')]
+    if len(mine) != 1:
+        return None
+    try:
+        b.wait(mine[0]['id'], inst, [f'proc:{a.pid}'],
+               f'长进程 {a.label or a.pid}（pid {a.pid}）结束后接着做：读它的结果和日志，收尾。')
+    except BoardError:
+        return None
+    return mine[0]['id']
+
+
 def _proc(a, who):
     """`ab proc add|rm|list`: `<family>/_status/<workload>/<instance>.procs.json` of the calling instance."""
     from . import procs
@@ -749,6 +767,10 @@ def _proc(a, who):
         gone = (f'the daemon restarts it when it is gone (in {e.get("cwd")}, at most {procs.RESTART_MAX} times an '
                 f'hour, then a card to {wl})' if a.on_exit == procs.RESTART
                 else f'its exit is reported to {a.on_exit or wl}')
+        held = _proc_wait(who, inst, a) if a.keep and not a.on_exit else None
+        if held:
+            gone = (f'{held} now waits on it (proc:{a.pid}): when it exits, {held} goes back to open with its run '
+                    f'time and log tail, and whoever claims it next finishes the work (R11199)')
         return _out(a, e, f'registered pid {a.pid} ({a.label}) for {wl}/{inst}'
                     + (f'; long-running, {gone}' if a.keep else ''))
     if a.proc_cmd == 'rm':

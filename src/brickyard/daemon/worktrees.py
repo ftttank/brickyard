@@ -19,8 +19,10 @@ another's commit (and in its Rewind). With `worktrees` in policy.json the daemon
   owner has ended (core.take_worktree), rebases it onto base there and fixes it, like a GitHub merge queue /
   bors / GitLab merge train: one branch, no redo in a second worktree that the first one is left behind by.
   `rerere.enabled` is set on the repo then, so a resolved conflict is replayed when it comes back.
-- end (stopped / failed, not handed to a successor): removed (`worktree remove` + `branch -d`) only when it
-  has no uncommitted changes and its branch is merged into base; otherwise kept, and the user is told.
+- end (stopped / failed, not handed to a successor): removed (`worktree remove` + `branch -D`) only when its
+  branch's content is in base (content_in, R11095-4) and it has no uncommitted changes, or the card its
+  instance worked on is done and merged (then uncommitted changes go with it); otherwise kept, and the user is
+  told.
 The daemon itself runs the git commands: an instance can't (`git worktree` is outside its tools).
 """
 import os
@@ -121,8 +123,10 @@ def brief_note(info, merge_queue=False, fix=None, family=None):
     return actionrules.compose(facts, values, family, skills=BRIEF_SKILLS)
 
 
-def release(info, run=git):
-    """At the end of an instance. -> (removed, message)."""
+def release(info, run=git, dirty_ok=False):
+    """At the end of an instance. -> (removed, message). Removed when its branch's content is in base
+    (content_in). Uncommitted changes keep it, unless `dirty_ok` (R11095-4: the caller knows the card the
+    instance worked on is done and merged, so what a crashed instance left uncommitted is of no use: it goes)."""
     path, repo = info['path'], info['repo']
     if not os.path.isdir(path):
         return True, f'worktree {path} is already gone'
@@ -131,21 +135,18 @@ def release(info, run=git):
     rc, out = run(['-C', path, 'status', '--porcelain'])
     if rc != 0:
         return False, f'kept worktree {path}: git status failed: {out[-200:]}'
-    if out.strip():
-        n = len(out.strip().splitlines())
-        return False, f'kept worktree {path}: {n} uncommitted change(s) on {info["branch"]}'
-    rc, _ = run(['-C', repo, 'merge-base', '--is-ancestor', info['branch'], info['base']])
-    merged = rc == 0
-    if not merged and not in_base(info, run):
+    dirty = len(out.strip().splitlines()) if out.strip() else 0
+    if dirty and not dirty_ok:
+        return False, f'kept worktree {path}: {dirty} uncommitted change(s) on {info["branch"]}'
+    if not in_base(info, run):
         return False, f'kept worktree {path}: branch {info["branch"]} has commits not merged into {info["base"]}'
-    rc, out = run(['-C', repo, 'worktree', 'remove', path])
+    rc, out = run(['-C', repo, 'worktree', 'remove'] + (['--force'] if dirty else []) + [path])
     if rc != 0:
         return False, f'kept worktree {path}: git worktree remove failed: {out[-200:]}'
-    # -D only when every commit's change is in base already (`git cherry`: redone elsewhere, R373)
-    rc, out = run(['-C', repo, 'branch', '-d' if merged else '-D', info['branch']])
+    rc, out = run(['-C', repo, 'branch', '-D', info['branch']])     # its content is in base (content_in)
     tail = '' if rc == 0 else f' (branch {info["branch"]} not deleted: {out[-120:]})'
-    how = 'merged into' if merged else 'its changes already in'
-    return True, f'removed worktree {path} (clean, {how} {info["base"]}){tail}'
+    what = f'{dirty} uncommitted change(s) dropped, its card merged' if dirty else 'clean'
+    return True, f'removed worktree {path} ({what}, its content in {info["base"]}){tail}'
 
 
 RETRYABLE = ('git worktree remove failed', 'could not delete the empty folder', 'could not delete the leftover folder')
@@ -207,9 +208,7 @@ def drop_shell(info, run=git):
     if reg is not False:
         why = 'git still lists it' if reg else 'git worktree list failed'
         return False, f'kept worktree {path}: {what}, {why}'
-    rc, _ = run(['-C', repo, 'merge-base', '--is-ancestor', info['branch'], info['base']])
-    merged = rc == 0
-    if not merged and not in_base(info, run):
+    if not in_base(info, run):
         rc, _ = run(['-C', repo, 'rev-parse', '--verify', '--quiet', 'refs/heads/' + info['branch']])
         if rc == 0:
             return False, (f'kept worktree {path}: {what}, but branch {info["branch"]} has commits not '
@@ -224,7 +223,7 @@ def drop_shell(info, run=git):
     except OSError as e:
         kind = 'empty' if empty else 'leftover'
         return False, f'kept worktree {path}: could not delete the {kind} folder: {e}'
-    rc, out = run(['-C', repo, 'branch', '-d' if merged else '-D', info['branch']])
+    rc, out = run(['-C', repo, 'branch', '-D', info['branch']])
     tail = '' if rc == 0 else f' (branch {info["branch"]} not deleted: {out[-120:]})'
     return True, f'removed worktree {path} (a {what} left by an earlier remove; branch in {info["base"]}){tail}'
 
@@ -242,7 +241,27 @@ def discard(info, run=git):
     return True, f'discarded worktree {path} and branch {info["branch"]}{tail}'
 
 
+def content_in(repo, base, ref, run=git):
+    """R11095-4: THE rule for "is it merged": merging `ref` into `base` would change nothing. `git merge-tree
+    --write-tree base ref` merges in memory; no conflict and a tree equal to base's tree -> True. It holds however
+    the change got there (fast-forward, the train's rebase, a cherry-pick with a conflict fixed, another card that
+    made the same change, a squash), so no record of rewritten shas, twins or item ids is needed. False: merging
+    would change something or conflicts (also the accepted miss: base changed the same lines again after the
+    change landed). None: git cannot tell (an unknown ref, e.g. a commit pruned since)."""
+    rc, _ = run(['-C', repo, 'rev-parse', '--verify', '-q', f'{ref}^{{commit}}'])
+    if rc != 0:
+        return None
+    rc, out = run(['-C', repo, 'merge-tree', '--write-tree', base, ref])
+    if rc == 1:
+        return False                  # conflicts: merging is not a no-op
+    if rc != 0 or not out.strip():
+        return None
+    rc, tree = run(['-C', repo, 'rev-parse', f'{base}^{{tree}}'])
+    if rc != 0:
+        return None
+    return out.split()[0] == tree.strip()
+
+
 def in_base(info, run=git):
-    """Every commit of the branch has an equivalent change in base (`git cherry` lists none with '+')."""
-    rc, out = run(['-C', info['repo'], 'cherry', info['base'], info['branch']])
-    return rc == 0 and not any(l.startswith('+') for l in out.splitlines())
+    """The branch's content is in base (content_in): nothing of it is left to merge."""
+    return content_in(info['repo'], info['base'], info['branch'], run) is True

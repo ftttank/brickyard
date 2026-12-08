@@ -21,6 +21,7 @@
   </div>
 </header>
 
+
 <main class="cols">
   <section class="col" id="col-tasks" aria-label="Tasks">
     <div class="colhead">
@@ -30,6 +31,9 @@
           <summary aria-label="Which tasks"></summary>
           <div class="msel-menu" role="group" aria-label="Which tasks (pick several)"></div>
         </details>
+        <select id="task-scope" hidden aria-label="Whose tasks" title="Shared board: show every task, or only the threads you started (questions to you always show)">
+          <option value="everyone">All</option><option value="mine">Mine</option>
+        </select>
         <button id="btn-new" class="primary">+ New task</button>
       </div>
     </div>
@@ -137,7 +141,7 @@
     <label class="small">Your name on that board (letters, digits, . _ -)
       <input type="text" id="join-name" maxlength="40" placeholder="alice" autocomplete="off" spellcheck="false" required>
     </label>
-    <p class="small muted">The owner approves the request; this page then gets your member token by itself and shows "Open shared board".</p>
+    <p class="small muted">The owner approves the request; this page then gets your member token by itself and lists the shared board in the family list (top left) as "&lt;family&gt; · shared".</p>
     <div class="row">
       <span class="grow"></span>
       <button type="button" class="ghost" id="join-cancel">Cancel</button>

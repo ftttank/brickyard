@@ -115,12 +115,12 @@ class RewindGitTest(unittest.TestCase):
         commit(self.repo, 'h.txt', 'h\n', 'R9: elsewhere')                      # base moved: the rebase rewrites
         res = mergequeue.merge_branch(info)
         self.assertEqual(res['status'], 'merged', res)
-        mergequeue.add_rewrites(self.fdir, res['rewrites'])
         self.assertTrue(worktrees.release(info)[0])                           # the worktree is gone by now
         it = {'id': 'R1', 'commits': {info['path']: [[old, 'R1: add g']]}}
         e = rewind.start(self.fdir, 'R1', [it], self.pol)
         self.assertEqual(e['state'], 'queued', e)
-        self.assertEqual(e['commits'][0][0], res['commit'])
+        self.assertNotEqual(old, res['commit'])
+        self.assertEqual(e['commits'][0][0], old)     # R11095-4b: its content is on base; reverting it undoes it
         self.assertNotIn('g.txt', git('-C', self.repo, 'ls-tree', '--name-only', e['tip']))
 
     def test_nothing_recorded_or_not_merge_queued(self):

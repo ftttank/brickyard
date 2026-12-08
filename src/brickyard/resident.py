@@ -186,6 +186,15 @@ def kill_tree(pid):
             pass
 
 
+def base_python():
+    """-> the interpreter that runs a supervisor: the base install behind a venv, not the venv's python.exe. On
+    Windows that one is a launcher that runs the real interpreter as its child, in a job that kills it when the
+    launcher ends: a watchdog that stopped the daemon's tree spared the supervisor but ended its launcher, and
+    took the instance with it (R10901). brickyard has no third-party dependencies; SRC goes on PYTHONPATH."""
+    base = getattr(sys, '_base_executable', None)
+    return base if base and os.path.isfile(base) else sys.executable
+
+
 def _detached_kw(breakaway=False):
     # NEW_PROCESS_GROUP | NO_WINDOW: its own hidden console, not killed with the parent's console (no
     # DETACHED_PROCESS: see brickyard/winproc.py); BREAKAWAY_FROM_JOB: not killed with the parent's job
@@ -758,7 +767,7 @@ class ResidentRuntime(Runtime):
     'module:Class', built with `protocol_options`).
 
     Options: ports ('lo-hi', default 47200-47299), log_dir (default <AB_RUNTIME_DIR>/<log_name>),
-    supervisor_python (default this interpreter), start_timeout (s to wait for the port), stop_grace (s the
+    supervisor_python (default this interpreter's base install, not a venv launcher: base_python), start_timeout (s to wait for the port), stop_grace (s the
     agent gets to exit after its input closes), stop_wait (s stop() waits for the supervisor to exit),
     http_timeout, linger_s (how long a supervisor whose agent exited by itself keeps answering), dry_run.
 
@@ -781,7 +790,7 @@ class ResidentRuntime(Runtime):
         self.ports = ports
         parse_ports(ports)   # validate early
         self.log_dir = log_dir
-        self.python = supervisor_python or sys.executable
+        self.python = supervisor_python or base_python()
         self.start_timeout = float(start_timeout)
         self.stop_grace = float(stop_grace)
         self.stop_wait = float(stop_wait)
@@ -1072,6 +1081,39 @@ class ResidentRuntime(Runtime):
         """turn-N.jsonl of the current turn (R329), or None."""
         d = self._dir(handle)
         return os.path.join(d, f'turn-{int(self._locate(handle).get("turn") or 1)}.jsonl') if d else None
+
+    LAST_TOOL_TAIL = 256 * 1024     # R11071: bytes read from the end of turn-N.jsonl (every console poll)
+
+    def last_tool(self, handle):
+        """R11071 (Runtime.last_tool): from the tail of the current turn's turn-N.jsonl, through the protocol's
+        optional `tool_events(event)`. The file's mtime is `t`: while a call runs nothing else is written."""
+        path = self.output_path(handle)
+        fn = getattr(self.protocol, 'tool_events', None)
+        if not path or fn is None:
+            return None
+        try:
+            size = os.path.getsize(path)
+            with open(path, 'rb') as fh:
+                fh.seek(max(0, size - self.LAST_TOOL_TAIL))
+                lines = fh.read().decode('utf-8', 'replace').splitlines()
+            t = os.path.getmtime(path)
+        except OSError:
+            return None
+        if size > self.LAST_TOOL_TAIL:
+            lines = lines[1:]       # cut mid-line
+        calls, done = [], set()
+        for line in lines:
+            for ev in self.protocol.parse(line):
+                for te in fn(ev) or []:
+                    if te.get('kind') == 'tool':
+                        calls.append(te)
+                    elif te.get('kind') == 'tool_result':
+                        done.add(te.get('id'))
+        if not calls:
+            return None
+        open_ = [c for c in calls if c.get('id') not in done]
+        c = (open_ or calls)[-1]
+        return {'tool': c.get('tool'), 'text': str(c.get('text') or '')[:400], 'pending': bool(open_), 't': t}
 
     def stop(self, handle):
         h = self._locate(handle)

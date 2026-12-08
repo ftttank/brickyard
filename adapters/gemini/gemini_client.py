@@ -22,7 +22,7 @@ import threading
 import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), 'src'))
-from brickyard import legacy  # noqa: E402
+from brickyard import confdir  # noqa: E402
 from brickyard.llm import Reply, Slots, Usage  # noqa: E402
 
 PRICES = {  # model: (input, cached input, output)
@@ -51,7 +51,7 @@ def _load_sa():
     return json.loads(entry['value'])
 
 
-API_KEY_FILE = legacy.config_path('gemini_api_key')
+API_KEY_FILE = confdir.config_path('gemini_api_key')
 API_URL = 'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent'
 
 

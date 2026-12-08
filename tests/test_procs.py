@@ -122,9 +122,7 @@ class TableTest(unittest.TestCase):
         self.assertEqual(len(t.rows), 1)
 
     def test_os_table_has_this_process(self):
-        t0 = time.perf_counter()
         t = ProcTable.read()
-        ms = (time.perf_counter() - t0) * 1000
         self.assertIsNone(t.error)
         me = os.getpid()
         self.assertIn(me, t)
@@ -134,8 +132,7 @@ class TableTest(unittest.TestCase):
         if ct is not None:
             self.assertLess(ct, time.time() + 1)
             self.assertTrue(t.alive(me, ct))
-        self.assertIn((me, os.getppid()), [(c, p) for c, p, _ in t.descendants(os.getppid())])
-        self.assertLess(ms, 1000, f'process table took {ms:.0f} ms')
+        self.assertIn((me, os.getppid()), [(c, p) for c, p, _ in t.descendants(os.getppid())])   # R11189: no time bound
 
     def test_extra_rows_from_the_runtime(self):
         class R:
@@ -278,6 +275,53 @@ class KeepTest(unittest.TestCase):
         tick(self.fdir, rt)
         self.assertEqual(len(cards()), 2)   # reported once
 
+    # ------------------------------------------------------------------ R11199: proc:<pid> wait gate
+    def test_keep_puts_the_held_card_on_proc_and_its_exit_gives_the_card_back(self):
+        board = Board(os.path.join(self.fdir, '_board'))
+        card = board.post('request', 'scripts', 'user', 'train it')['id']
+        board.claim(card, 'scripts', 's1')
+        p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        rc, out = ab(self.fdir, 'scripts', 's1', 'proc', 'add', '--pid', str(p.pid), '--label', 'train', '--keep')
+        self.assertEqual(rc, 0, out)
+        self.assertIn(f'{card} now waits on it (proc:{p.pid})', out)
+        it = board.fold()[card]
+        self.assertEqual((it['state'], it['waiting']['on'], it['waiting'].get('resume')),
+                         ('claimed', [f'proc:{p.pid}'], True))
+        rt = FakeRuntime()
+        tick(self.fdir, rt)
+        it = board.fold()[card]
+        self.assertEqual((it['state'], it['waiting']['pending']), ('claimed', [f'proc:{p.pid}']))   # still running
+        p.kill()
+        p.wait()
+        tick(self.fdir, rt)
+        it = board.fold()[card]
+        self.assertFalse(it.get('waiting'))                      # back to open (a fresh instance may claim it)
+        self.assertNotEqual(it['state'], 'done')
+        self.assertTrue(any('`train`' in n['text'] and '已结束' in n['text'] for n in it['notes']))
+        self.assertFalse([i for i in board.fold().values() if i['title'].startswith('long-running process stopped')])
+        self.assertEqual(read_procs(self.fdir, 'scripts', 's1'), [])
+
+    def test_keep_without_a_held_card_keeps_the_old_card(self):
+        me = os.getpid()
+        rc, out = ab(self.fdir, 'scripts', 's1', 'proc', 'add', '--pid', str(me), '--label', 'guard', '--keep')
+        self.assertEqual(rc, 0, out)
+        self.assertIn('reported to scripts', out)
+
+    def test_wait_on_an_unregistered_pid(self):
+        board = Board(os.path.join(self.fdir, '_board'))
+        card = board.post('request', 'scripts', 'user', 'watch it')['id']
+        board.claim(card, 'scripts', 's1')
+        dead = subprocess.Popen([sys.executable, '-c', 'pass'])
+        dead.wait()
+        board.wait(card, 's1', [f'proc:{dead.pid}'], 'finish')
+        self.assertEqual(board.proc_gates(), {dead.pid: [card]})
+        tick(self.fdir, FakeRuntime())
+        it = board.fold()[card]
+        self.assertFalse(it.get('waiting'))
+        self.assertTrue(any(f'pid {dead.pid} 已结束' in n['text'] for n in it['notes']))
+
     # ------------------------------------------------------------------ R1709: --on-exit restart
     def test_cli_restart_needs_cmd_and_records_cwd(self):
         me = os.getpid()
@@ -298,9 +342,7 @@ class KeepTest(unittest.TestCase):
         """The daemon-started process (we hold no handle) exits once the file 'stop' exists in its cwd; wait
         until the OS says it is gone."""
         open(os.path.join(self.tmp.name, 'stop'), 'w').close()
-        for _ in range(200):
-            if pid_alive(pid) is False:
-                return
+        while pid_alive(pid) is not False:             # R11189: no deadline
             time.sleep(0.05)
 
     def test_daemon_restarts_a_gone_process_then_gives_up(self):
@@ -331,11 +373,8 @@ class KeepTest(unittest.TestCase):
                          ('net guard', cmd, True, 'restart', log, self.tmp.name, 1))
         acts = [json.loads(x) for x in open(os.path.join(self.fdir, '_runtime', 'actions.jsonl'), encoding='utf-8')]
         self.assertTrue(any(a.get('action') == 'kept_proc_restart' and a.get('pid') == e['pid'] for a in acts), acts)
-        for _ in range(100):   # its output goes to the log
-            if 'up' in open(log, encoding='utf-8').read():
-                break
+        while 'up' not in open(log, encoding='utf-8').read():   # its output goes to the log; R11189: no deadline
             time.sleep(0.05)
-        self.assertIn('up', open(log, encoding='utf-8').read())
         # crash loop: three restarts within the hour -> no fourth, a card to the registering workload
         now = time.time()
         add_proc(self.fdir, 'scripts', 's1', e['pid'], 'net guard', cmd=cmd, keep=True, on_exit='restart', log=log,

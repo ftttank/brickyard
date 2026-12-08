@@ -2,9 +2,10 @@
 wait / merge / restart status of a card, queue lines, and the question helpers the cards share."""
 import time
 
-from ..board import (LIVE, WaitFacts, answer_taken, awaiting_merge, count_since, followups, links, merge_holds, merges_after,
-                     unmet_deps, wait_deadline_at as _deadline_at, wait_gate)
+from ..board import (LIVE, WaitFacts, answer_taken, awaiting_merge, count_since, followups, has_read, links, merge_holds,
+                     merges_after, own_merge_start, unmet_deps, wait_deadline_at as _deadline_at, wait_gate)
 from ..board_text import conclusions, event_fields, event_text, event_view, legacy_fields, result_view
+from ..itemview import timing_text
 
 
 def _conclusion(it):
@@ -56,6 +57,22 @@ def quote_rounds(snap, it, hops=QUOTE_ROUNDS):
                     'rounds': result_view(prev)})   # R9109-4
         cur = prev
     return out[::-1]
+
+
+def authorized_quotes(items):
+    """R10271 (R10238-2): quoted task id -> the Quotes of it sent with Allow changes (modify True), not cancelled,
+    oldest first: [{'id', 'state'}]. The console's Quote box of that card warns before the user authorizes it
+    again (only a warning, never a block: R10205). A Quote is a user request whose body has QUOTE_MARK; what it
+    quotes is its first ref on the board (quote_rounds walks the same link)."""
+    out = {}
+    for i in sorted(items.values(), key=lambda i: i['seq']):
+        if (i['kind'] != 'request' or i.get('from') != USER or i.get('modify') is not True
+                or i['state'] == 'cancelled' or QUOTE_MARK not in (i.get('body') or '')):
+            continue
+        q = next((r for r in i.get('refs') or [] if r in items), None)
+        if q:
+            out.setdefault(q, []).append({'id': i['id'], 'state': i['state']})
+    return out
 
 
 def _route_info(snap, it, chosen_from=None):
@@ -126,12 +143,53 @@ def task_bucket(c):
 DONE_PAGE = 30   # R1036: finished-and-read cards sent per page, per bucket
 
 
-def tasks(snap, page=None, offset=0, limit=DONE_PAGE):
+def sender(it):
+    """R10270: who sent a user request: the member's name (trigger.member, set by the server, R8369), '' for the
+    host's owner (a card without a member name is the owner's, R10238)."""
+    tr = it.get('trigger')
+    return (tr.get('member') or '') if isinstance(tr, dict) else ''
+
+
+def task_people(items, it):
+    """R10270 (R10238-3): whose thread a task is, for the console's Mine / All switch: the sender of the task and of
+    every user request up its Quote chain (first ref, as quote_rounds walks) and parent links. Daemon sub-cards and
+    questions are not tasks: they show inside their task card, so they follow its people. A member's Quote of the
+    owner's card is both of theirs (each waits on it)."""
+    out, seen, cur = {sender(it)}, {it['id']}, it
+    while True:
+        nxt = None
+        for r in [cur.get('parent')] + list(cur.get('refs') or [])[:1]:
+            p = items.get(r) if r else None
+            if p and p['id'] not in seen and p['kind'] == 'request' and p.get('from') == USER:
+                nxt = p
+                break
+        if not nxt:
+            return sorted(out)
+        seen.add(nxt['id'])
+        out.add(sender(nxt))
+        cur = nxt
+
+
+def people_counts(light):
+    """R10270: per person, how many tasks of each bucket the Mine setting shows: their threads plus every Needs-you
+    card (questions are still answered as the single user, so Mine never hides one, R10238)."""
+    everyone = {p for x in light for p in x[4]['people']}
+    out = {p: {b: 0 for b in BUCKETS} for p in everyone}
+    for x in light:
+        c = x[4]
+        for p in (everyone if c['bucket'] == 'needs_you' else c['people']):
+            out[p][c['bucket']] += 1
+    return out
+
+
+def tasks(snap, page=None, offset=0, limit=DONE_PAGE, reader=USER, joined=None):
     """The Tasks column. Every task is bucketed (task_bucket) from a light card first; full cards (timeline,
     thread, route, ...) are built only for what is sent (R1036: the board keeps growing, Done never shrinks).
     page=None: all live cards + the newest `limit` cards of each finished bucket (Done), with
     `more` = how many of each are left. page='done' (old 'cancelled' = 'done'): only that bucket's cards
-    [offset:offset+limit] (GET /api/tasks?page=done&offset=30), for the console's 'more' button."""
+    [offset:offset+limit] (GET /api/tasks?page=done&offset=30), for the console's 'more' button.
+    R10192: unread / Done are `reader`'s own (the owner 'user', a member 'member:<name>' who joined at
+    `joined`: board_base.has_read)."""
     items = snap.items
     user_tasks = [i for i in items.values() if i['kind'] == 'request' and i.get('from') == USER]
     task_ids = {i['id'] for i in user_tasks}
@@ -156,6 +214,7 @@ def tasks(snap, page=None, offset=0, limit=DONE_PAGE):
     status_by = {s['instance']: s for s in snap.statuses}
     from .. import rewind
     rewinds = rewind.status(snap.fdir)     # R2051: queued / merging / merged / conflict … of a console Rewind
+    authorized = authorized_quotes(items)   # R10271: shown in the Quote box before a second authorized Quote
     light = []
     for it in sorted(user_tasks, key=lambda i: -i['seq']):
         if it['id'] in successor_of:
@@ -176,9 +235,11 @@ def tasks(snap, page=None, offset=0, limit=DONE_PAGE):
              'followups': [{'id': q['id'], 'from': q['from']} for q in questions if q['followup']],
              'waiting': _waiting(snap, it),
              'merge': awaiting_merge(it),      # R8198: 'pending' / 'failed' (delivered, awaiting merge) or None
-             'unread': it['state'] in ('done', 'cancelled') and USER not in (it.get('readers') or []),
+             'unread': it['state'] in ('done', 'cancelled') and not has_read(it, reader, joined),
              'rewind': rewinds.get(it['id']),
              'assignee': it.get('assignee'),   # R9168: a member's card: waits for their runner, not this daemon
+             'authorized_quotes': authorized.get(it['id'], []),   # R10271
+             'people': task_people(items, it),                    # R10270: the Mine / All switch
              'progress': _progress(followups(items, it, cands=mine))}
         c['stage'] = task_stage(c)
         c['bucket'] = task_bucket(c)
@@ -188,7 +249,7 @@ def tasks(snap, page=None, offset=0, limit=DONE_PAGE):
     offset, limit = max(0, int(offset or 0)), max(1, int(limit or DONE_PAGE))
 
     def full(x):
-        return _task_card(snap, *x, qlines=qlines, status_by=status_by)
+        return _task_card(snap, *x, qlines=qlines, status_by=status_by, reader=reader, joined=joined)
 
     if page is not None:
         page = OLD_PAGES.get(page, page)
@@ -206,7 +267,7 @@ def tasks(snap, page=None, offset=0, limit=DONE_PAGE):
                                                    x[4]['bucket'] == 'needs_you' and x[4]['unread']))]
     rest = [full(x) for x in light if x[4]['id'] in first]
     return {'live': len(live), 'total': len(light), 'unread': sum(1 for x in light if x[4]['unread']),
-            'counts': counts, 'limit': limit, 'more': {b: max(0, len(finished[b]) - limit) for b in FINISHED_READ},
+            'counts': counts, 'people_counts': people_counts(light), 'limit': limit, 'more': {b: max(0, len(finished[b]) - limit) for b in FINISHED_READ},
             'tasks': live + rest}
 
 
@@ -241,7 +302,7 @@ def _progress(subs):
                      for s in subs if s['state'] in LIVE]}
 
 
-def _task_card(snap, it, chosen_from, mine, questions, light, qlines, status_by):
+def _task_card(snap, it, chosen_from, mine, questions, light, qlines, status_by, reader=USER, joined=None):
     """One full task card (tasks): the light card's fields plus timeline, thread, route, claim, children."""
     items = snap.items
     timeline = []
@@ -320,7 +381,7 @@ def _task_card(snap, it, chosen_from, mine, questions, light, qlines, status_by)
         'merge_info': _merge_info(it),   # R8198: the branch, the repair item, the --after-merge step and card
         'queue': qlines.get(it['id']) if it['state'] == 'open' and not snap.is_unrouted(it) else None,
         'children': children,
-        'read': USER in (it.get('readers') or []),
+        'read': has_read(it, reader, joined),
     })
 
 
@@ -413,6 +474,9 @@ def task_thread(snap, it, notes, questions, children=(), hosted=()):
             raw.append({'t': e['t'], 'who': 'agent', 'kind': 'done', 'seq': e['seq'], 'by': e.get('by'), 'instance': who_inst,
                         'text': _clip(event_text(e), 6000), 'given': given, 'conclusion': event_fields(e)['conclusion'] or None,
                         'rounds': event_view(e, 'result', it)})   # R9109-4
+            if timing_text(e.get('timing')):     # R10241-4: a member's card, segment by segment
+                raw.append({'t': e['t'], 'who': 'system', 'op': 'timing',
+                            'text': f'member timing: {timing_text(e["timing"])}'})
         else:
             label = {'claim': f'claimed by {e.get("by") or ""}'.strip() + (f' ({who_inst})' if who_inst else ''),
                      'release': 'released (back in the queue)', 'renew': 'lease renewed', 'reopen': "reopened with the user's answer",
@@ -569,48 +633,11 @@ def eta_card(snap, it):
     return dict({k: v for k, v in g.items() if k not in ('elapsed_s', 'quiet_s')}, claim_t=start_t(it, snap.reg.data))
 
 
-def eta_check(snap, it):
-    """R4975: the daemon's check card for this claim (daemon/core.py Tick.eta_checks: request from the daemon to
-    a workload, refs exactly [id], no parent, posted after the claim), newest, with where it is: queued / checking /
-    asked (it posted a question to you naming the item or the check, still open) / progressing (done, no open
-    question: its verdict is that the item moves) / cancelled. None when no check was posted yet.
-    R5289: found by the ref it was posted with, not by its title ("check on <id>:"); a recheck card (parent = the
-    card) and a question to the user are not it."""
-    cid = it['id']
-    cs = [c for c in snap.items.values() if c.get('from') == 'daemon' and c['kind'] == 'request'
-          and list(c.get('refs') or []) == [cid] and not c.get('parent') and c.get('to') not in snap.human
-          and (c.get('t') or 0) >= (it.get('claim_t') or 0)]
-    if not cs:
-        return None
-    c = max(cs, key=lambda x: x['seq'])
-    asked = sorted((q for q in snap.items.values() if q['state'] in ('open', 'claimed') and snap.is_question(q)
-                    and q['seq'] > c['seq'] and {cid, c['id']} & set(q.get('refs') or [])), key=lambda q: q['seq'])
-    if asked:
-        state = 'asked'
-    elif c['state'] == 'done':
-        state = 'progressing'
-    else:
-        state = {'open': 'queued', 'claimed': 'checking'}.get(c['state'], c['state'])
-    return {'id': c['id'], 'state': state, 'question': asked[0]['id'] if asked else None,
-            'verdict': _clip(c.get('result') or '', 400) if c['state'] == 'done' else None,
-            'closed_t': c.get('closed_t')}
-
-
-CHECK_TEXT = {'queued': 'check {id} queued (a fresh instance will look at it)',
-              'checking': 'check {id} running: an instance is looking at its output and worktree',
-              'asked': 'check {id} found it may be stuck and asked you: {question}',
-              'progressing': 'checked by {id}: progressing',
-              'cancelled': 'check {id} cancelled'}
-
-
 def eta_alerts(snap):
     """R652: claimed items far past their estimate. stuck (nothing from the instance for eta_quiet) -> warn,
     counted in Waiting on you, with Attach / Stop of the instance; slow (past it, but still active) -> info.
-    R4975: each names the daemon's check card for the claim and where it is (eta_check); once the check says it
-    is progressing the alert is `checked` (one grey line, never counted), unless the instance has been silent
-    since that verdict for eta_quiet again."""
-    from ..eta import fmt, settings
-    quiet = settings(snap.dpol)[2]
+    R11095-6: this red alert is the only thing a stuck item gets (no daemon check card, no question)."""
+    from ..eta import fmt
     out = []
     for it in sorted(snap.items.values(), key=lambda i: i['seq']):
         g = eta_of(snap, it)
@@ -630,19 +657,8 @@ def eta_alerts(snap):
             reason = (f'{it["to"]}: {_clip(it["title"], 120)}. Last activity {fmt(g["quiet_s"])} ago; '
                       'still working.')
             level = 'info'
-        chk = eta_check(snap, it)
-        checked = False
-        if chk:
-            line = CHECK_TEXT.get(chk['state'], 'check {id}: ' + chk['state']).format(**chk)
-            reason += f' {line[0].upper()}{line[1:]}' + (f': {chk["verdict"]}' if chk['verdict'] else '.')
-            since = snap.now - (chk.get('closed_t') or snap.now)
-            # silent for eta_quiet again after the verdict: the verdict is stale, the alert stands
-            checked = chk['state'] == 'progressing' and not (g['quiet_s'] >= since >= quiet)
-            if checked:
-                title = f'{it["id"]} {line}: {fmt(g["elapsed_s"])} elapsed, {est}'
-                level = 'info'
         out.append({'level': level, 'id': f'eta:{it["id"]}', 'title': title, 'reason': reason, 't': it['claim_t'],
-                    'item': it['id'], 'instance': inst, 'instance_name': name, 'check': chk, 'checked': checked,
+                    'item': it['id'], 'instance': inst, 'instance_name': name,
                     'attachable': inst in snap.reg.instances,
                     'stoppable': (snap.reg.instances.get(inst) or {}).get('state') not in (None, 'stopping', 'stopped',
                                                                                          'failed')})
@@ -1041,8 +1057,10 @@ def wait_facts(snap):
 
     def count(source, pattern, t, card=None):     # raises on a bad pattern: wait_gate shows it as unreadable
         return count_since(source, snap.actions() if source == 'actions' else snap.events, pattern, t, card)
+    def own_start(t, inst=None):  # R10675: count: gates too
+        return own_merge_start(snap.actions(), t, inst, reg.instances if reg is not None else None)
     f = WaitFacts(merges, count, lambda it: merge_status(snap, it),
-                  (getattr(snap, 'dpol', None) or {}).get('wait_deadline_default'))
+                  (getattr(snap, 'dpol', None) or {}).get('wait_deadline_default'), own_start)
     try:
         snap._wait_facts = f
     except AttributeError:

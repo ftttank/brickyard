@@ -131,7 +131,7 @@ class Client:
 
     def _do(self, req):
         try:
-            with urllib.request.urlopen(req, timeout=20) as r:
+            with urllib.request.urlopen(req) as r:          # R11189: no deadline
                 data = r.read()
                 ctype = r.headers.get('Content-Type', '')
                 return r.status, (json.loads(data) if 'json' in ctype else data.decode('utf-8')), ctype
@@ -551,14 +551,14 @@ class ServerTest(ServerBase):
         self.assertEqual(sorted(used - declared - known), [])
         node = shutil.which('node')
         if node:
-            r = subprocess.run([node, '--check', path], capture_output=True, text=True, timeout=60)
+            r = subprocess.run([node, '--check', path], capture_output=True, text=True)   # R11189: no deadline
             self.assertEqual(r.returncode, 0, r.stderr)
 
     def _state(self, etag=None):
         """-> (status, ETag, parsed body or None) of one GET /api/state, conditional when `etag` is given."""
         req = urllib.request.Request(self.c.base + '/api/state', headers={'If-None-Match': etag} if etag else {})
         try:
-            with urllib.request.urlopen(req, timeout=20) as r:
+            with urllib.request.urlopen(req) as r:          # R11189: no deadline
                 return r.status, r.headers.get('ETag'), json.loads(r.read())
         except urllib.error.HTTPError as e:
             with e:
@@ -1076,14 +1076,17 @@ class ServerTest(ServerBase):
         reg = Registry(self.fdir)
         reg.data['last_tick'] = time.time()
         reg.save()
-        waiting = lambda: [x['id'] for x in self.c.get('/api/waiting')[1]['items'] if x['type'] in ('proposal', 'held')]
-        self.assertNotIn('start:upkeep', waiting())
-        reg = Registry(self.fdir)
-        reg.set_held('start:upkeep', 'over_cap: 3 live + 1 > max_total 3', 'start `upkeep`', time.time())
-        reg.save()
-        self.assertIn('start:upkeep', waiting())
-        decide(self.fdir, 'start:upkeep', 'approve', by='policy', refresh=False)   # proposals.json still says open
-        self.assertNotIn('start:upkeep', waiting())
+        from brickyard.lock import FileLock   # R10370-1: ticking = a process holds run.lock
+        with FileLock(os.path.join(self.fdir, '_runtime', 'run.lock'), timeout=float('inf')):   # R11189: no deadline
+            waiting = lambda: [x['id'] for x in self.c.get('/api/waiting')[1]['items']
+                               if x['type'] in ('proposal', 'held')]
+            self.assertNotIn('start:upkeep', waiting())
+            reg = Registry(self.fdir)
+            reg.set_held('start:upkeep', 'over_cap: 3 live + 1 > max_total 3', 'start `upkeep`', time.time())
+            reg.save()
+            self.assertIn('start:upkeep', waiting())
+            decide(self.fdir, 'start:upkeep', 'approve', by='policy', refresh=False)   # proposals.json still says open
+            self.assertNotIn('start:upkeep', waiting())
 
     def test_decide_held_daemon_action(self):
         reg = Registry(self.fdir)
@@ -1300,6 +1303,8 @@ class MiscTest(unittest.TestCase):
             reg.data['last_tick'] = time.time()
             reg.data['instances']['i1'] = {'id': 'i1', 'workload': 'female', 'state': 'active', 'turn': {}}
             reg.save()
+            from brickyard.lock import FileLock   # R10370-1: running = a process holds run.lock
+            run_lock = FileLock(os.path.join(fdir, '_runtime', 'run.lock'), timeout=float('inf')).__enter__()   # R11189
             q = card(a)['queue']
             self.assertEqual(q['ahead'], 0)
             self.assertEqual(q['why'], ['`female` at its max 1/1'])
@@ -1319,6 +1324,8 @@ class MiscTest(unittest.TestCase):
             self.assertEqual(card(a, snap)['queue']['stuck'], 'idle i1 not claiming')
             b.claim(a, 'female', 'i1')
             self.assertIsNone(card(a)['queue'])   # claimed: the line is gone
+            run_lock.__exit__(None, None, None)    # R10370-1: a recent tick but no process holds run.lock = down
+            self.assertTrue(any('not running' in w for w in card(c)['queue']['why']))
 
     def test_orphan_notice_to_user_waits_until_read(self):   # board R4183
         with tempfile.TemporaryDirectory() as d:
@@ -1742,8 +1749,12 @@ class MemberSeesNoPlanFilesTest(ServerBase):
         self.assertEqual(st['tasks']['tasks'][0]['claim']['by'], 'scripts')
         self.assertEqual(self.c.get('/api/card?id=' + self.cid, headers=self.auth)[1]['title'], 'a task on the board')
         self.assertIn('scripts', [t['name'] for t in self.c.get('/api/workloads', headers=self.auth)[1]['targets']])
-        for k in ('sessions', 'workloads', 'attach', 'reflect', 'manual', 'gateway', 'mcp'):
+        for k in ('workloads', 'attach', 'reflect', 'manual', 'gateway', 'mcp'):
             self.assertNotIn(k, st)
+        # R10228: of sessions only the Model / Effort picker lists reach a member (memberview.PICKER_KEYS)
+        from brickyard.ui import memberview
+        self.assertLessEqual(set(st.get('sessions', {})), {'daemon'})
+        self.assertLessEqual(set(st.get('sessions', {}).get('daemon', {})), set(memberview.PICKER_KEYS))
 
     def test_owner_still_gets_them(self):
         st = self.c.get('/api/state')[1]

@@ -18,9 +18,9 @@ takes every branch that is ready (of one repo and base) and lands them as one tr
      each branch last failed); failing with named tests, the full suite is not run and step 3's failure path
      below goes on with those tests. Otherwise
      the full test suite ONCE, in the last worktree (worktree config `test`, default `python -m pytest -q`, plus
-     `-n auto --dist loadgroup` when pytest-xdist is installed, R2221), at below-normal CPU priority. Failures
-     are rerun once by themselves, serially (node ids, like `--lf`): passing then =
-     flaky, logged by name, merged anyway. Still failing: R8890 first those tests alone on base itself (a
+     `-n auto --dist loadgroup` when pytest-xdist is installed, R2221), at below-normal CPU priority. A failed
+     test is not rerun (R11189: the tests hold no time limits, so a failure is a failure, not load). Failing:
+     R8890 first those tests alone on base itself (a
      detached checkout, base_probe); failing there too, base or the environment is broken: no branch gets an
      item, each is `base_broken` and stays queued, core posts ONE item for base (none while one for the same tests
      is open) and tries the branches again once base moves or that item closes. Passing on base: the stack is bisected for the first branch that
@@ -32,7 +32,7 @@ takes every branch that is ready (of one repo and base) and lands them as one tr
      suite and lands, the `merged` log line saying why (`suite_skipped`);
   4. `git merge --ff-only <tested sha>` in the main checkout (the sha the suite ran on, not whatever the branch
      points at by then). Refused (main checkout not on base, local changes in the way): a request item too.
-     R9083-3: this step (and sync_in's join, and sync_out) holds the repo's base lock (lock.base_lock), which a
+     R9083-3: this step (and the join with the cloud) holds the repo's base lock (lock.base_lock), which a
      direct knowledge commit takes too; knowledge committed on base during the suite (only .brickyard/ changed)
      is taken in by putting the tested stack on it again, without another suite; any other new commit there:
      `requeued` for the next round, no item (R9555).
@@ -45,14 +45,13 @@ second worktree that would leave the first behind: the new instance that takes t
 branch's worktree once its owner has ended (core.take_worktree), rebases it onto base, resolves, and the queue
 lands it again. The queue's own rebases run with rerere (replaying a resolution recorded in the repo). Only when
 the item goes to someone else (owner still live) is it cherry-picked; then the old worktree is removed once its
-content is in base (worktrees.release compares by patch, `git cherry`).
+content is in base (worktrees.content_in).
 
-A rebase rewrites the branch's commits, so a `restart:*` wait naming a pre-rebase sha would never be met: the
-old -> new shas are kept in `_runtime/merge_rewrites.json` and loaded.commit_loaded maps through them. They are
-written before the ff-only merge (R579), and a merge whose thread was lost (daemon restart mid-merge) is finished
-as merged on the next start when its commits are on base (twins(): same author, author time, subject). A wait
-naming a commit that never landed itself (redone elsewhere) is matched the same way, or by the item id at the
-start of a commit message; unmatched ones are listed in `_runtime/wait_commits.json` for the console.
+Whether a card, a branch or a lost train is merged has one rule (R11095-4, worktrees.content_in): merging it into
+base would change nothing. It holds however the change got there, so no record of rewritten shas is kept: a
+`restart:*` wait naming a pre-rebase sha, a Rewind of a rebased commit and the console's wait list use the same
+rule (R11095-4b: loaded.commit_loaded, headclock.plan_wait_commits, rewind.on_base). Waits whose commit is not in
+base are listed in `_runtime/wait_commits.json` for the console.
 """
 import json
 import os
@@ -67,7 +66,6 @@ from .registry import runtime_dir
 
 FAILED_STATES = ('conflict', 'tests_failed', 'merge_failed')
 OUTPUT_TAIL = 3000
-REWRITES_MAX = 2000
 
 
 XDIST_ARGS = ['-n', 'auto', '--dist', 'loadgroup']
@@ -116,7 +114,10 @@ def test_cmd(info):
     return c if isinstance(c, list) else str(c)
 
 
-def run_tests(cmd, cwd, timeout=1800):
+TEST_TIMEOUT = 7200     # R11189: only against a hung suite (650-1700 s under full load), never to judge speed
+
+
+def run_tests(cmd, cwd, timeout=TEST_TIMEOUT):
     """-> (returncode, output). The suite runs with the daemon's environment minus AB_* (it must not act on
     the board or repos the daemon runs with) and with the worktree's own src first on PYTHONPATH."""
     import subprocess
@@ -172,9 +173,6 @@ def precheck(info, run=worktrees.git):
     return 'ready', tip
 
 
-RERUN_MAX = 50      # more failures than this: not flaky, no rerun
-
-
 def rerun_cmd(cmd, names):
     """The suite's command limited to `names` (pytest node ids): what `pytest --lf` would run, without needing
     pytest's cache (the default command turns the cache off so the worktree stays clean). Serial (R2221)."""
@@ -193,24 +191,15 @@ def with_targets(cmd, names):
 
 
 def suite(info, path, tests, timeout):
-    """One full-suite run in `path`; failures are rerun once by themselves (R532). -> dict with ok, and
-    tests / failed_names / returncode / output (of the failing run), flaky (failed, then passed on the rerun)."""
+    """One full-suite run in `path`, failures not rerun (R11189). -> dict with ok, and tests / failed_names (the
+    failed tests' node ids; [] when none could be read: collection error, timeout) / returncode / output."""
     cmd = test_cmd(info)
     trc, tout = tests(cmd, path, timeout)
     pr = pytest_run(str(cmd), tout) or {}
-    out = {'tests': {k: pr.get(k) for k in ('passed', 'failed', 'errors', 'skipped')} if pr else None,
-           'flaky': []}
+    out = {'tests': {k: pr.get(k) for k in ('passed', 'failed', 'errors', 'skipped')} if pr else None}
     if not (trc != 0 or pr.get('failed') or pr.get('errors')):
         return dict(out, ok=True)
-    names = pr.get('failed_names') or []
-    fail = dict(out, ok=False, returncode=trc, failed_names=names, output=tout[-OUTPUT_TAIL:])
-    if not names or len(names) > RERUN_MAX:
-        return fail
-    rc2, out2 = tests(rerun_cmd(cmd, names), path, timeout)
-    pr2 = pytest_run(str(cmd), out2) or {}
-    if rc2 == 0 and pr2 and not pr2.get('failed') and not pr2.get('errors') and pr2.get('passed'):
-        return dict(out, ok=True, flaky=names)
-    return dict(fail, rerun_failed=pr2.get('failed_names') or names, rerun_output=out2[-OUTPUT_TAIL:])
+    return dict(out, ok=False, returncode=trc, failed_names=pr.get('failed_names') or [], output=tout[-OUTPUT_TAIL:])
 
 
 QUICK_SHARE = 0.5   # R9754-3: a selection of at least this share of the test files is no quicker than the suite
@@ -242,10 +231,9 @@ def quick_targets(infos, stack):
 def quick(infos, stack, tests, timeout):
     """R9754-3: before the full suite, the selected tests (quick_targets) on the top of the stack, in parallel like
     the suite. -> None when skipped (no selection, or a test command that is not pytest), else a dict like
-    suite()'s with quick=True and `targets`. Failures are rerun once by themselves like the suite's: passing then
-    = flaky, `ok`. A failure that keeps its names (`rerun_failed`) stands for the full suite's failure: the train
-    goes on with it (base probe, bisection) without running the full suite; one without names (collection error,
-    timeout) is not judged here, the full suite runs."""
+    suite()'s with quick=True and `targets`; failures are not rerun (R11189). A failure with its tests named stands
+    for the full suite's failure: the train goes on with it (base probe, bisection) without running the full
+    suite; one without names (collection error, timeout) is not judged here, the full suite runs."""
     info = infos[stack[-1]]
     cmd = test_cmd(info)
     if 'pytest' not in str(cmd):
@@ -255,19 +243,11 @@ def quick(infos, stack, tests, timeout):
         return None
     rc, tout = tests(with_targets(cmd, targets), info['path'], timeout)
     pr = pytest_run(str(cmd), tout) or {}
-    out = {'quick': True, 'targets': targets, 'flaky': [],
+    out = {'quick': True, 'targets': targets,
            'tests': {k: pr.get(k) for k in ('passed', 'failed', 'errors', 'skipped')} if pr else None}
     if rc == 0 and pr and not pr.get('failed') and not pr.get('errors'):
         return dict(out, ok=True)
-    names = pr.get('failed_names') or []
-    fail = dict(out, ok=False, returncode=rc, failed_names=names, output=tout[-OUTPUT_TAIL:])
-    if not names or len(names) > RERUN_MAX:
-        return fail
-    rc2, out2 = tests(rerun_cmd(cmd, names), info['path'], timeout)
-    pr2 = pytest_run(str(cmd), out2) or {}
-    if rc2 == 0 and pr2 and not pr2.get('failed') and not pr2.get('errors') and pr2.get('passed'):
-        return dict(out, ok=True, flaky=names)
-    return dict(fail, rerun_failed=pr2.get('failed_names') or names, rerun_output=out2[-OUTPUT_TAIL:])
+    return dict(out, ok=False, returncode=rc, failed_names=pr.get('failed_names') or [], output=tout[-OUTPUT_TAIL:])
 
 
 def _ff(run, repo, base, tip):
@@ -280,13 +260,15 @@ def _ff(run, repo, base, tip):
 
 
 def probe(info, path, tests, names, timeout):
-    """R2219: only the tests `names` (node ids) in `path`: seconds, not a full suite. -> dict like suite()'s."""
+    """R2219: only the tests `names` (node ids) in `path`, serially, once: seconds, not a full suite.
+    -> dict like suite()'s; failed_names are those of `names` that failed (all of them when none could be read)."""
     cmd = test_cmd(info)
     rc, out = tests(rerun_cmd(cmd, names), path, timeout)
     pr = pytest_run(str(cmd), out) or {}
     ok = rc == 0 and bool(pr) and not pr.get('failed') and not pr.get('errors')
+    left = [] if ok else ([n for n in (pr.get('failed_names') or []) if n in names] or list(names))
     return {'ok': ok, 'tests': {k: pr.get(k) for k in ('passed', 'failed', 'errors', 'skipped')} if pr else None,
-            'returncode': rc, 'failed_names': pr.get('failed_names') or list(names), 'output': out[-OUTPUT_TAIL:]}
+            'returncode': rc, 'failed_names': left, 'output': out[-OUTPUT_TAIL:]}
 
 
 def base_path(repo):
@@ -362,8 +344,9 @@ def regen_config(path):
             d = tomllib.load(fh)
     except (OSError, ValueError):
         return {}
-    from .. import legacy
-    r = legacy.tool_section(d, 'regenerate', where=os.path.join(path, 'pyproject.toml')) or {}
+    tool = d.get('tool') if isinstance(d.get('tool'), dict) else {}
+    own = tool.get('brickyard') if isinstance(tool.get('brickyard'), dict) else {}
+    r = own.get('regenerate') or {}
     if not isinstance(r, dict):
         return {}
     out = {}
@@ -488,7 +471,7 @@ def _place(run, info, res, onto):
     if rc != 0:
         rcu, files = run(['-C', path, 'diff', '--name-only', '--diff-filter=U'])
         run(['-C', path, 'rebase', '--abort'])
-        res.update(tip=_sha(run, repo, info['branch']) or tip0, commits=old, old_commits=old, rewrites={},
+        res.update(tip=_sha(run, repo, info['branch']) or tip0, commits=old, old_commits=old,
                    files=[f for f in files.splitlines() if f.strip()] if rcu == 0 else [],
                    output=((res['regen_error'] + '\n') if res.get('regen_error') else '') + out[-OUTPUT_TAIL:])
         if not onto:            # R1151: a conflict with base: name what landed first and what this branch wanted
@@ -497,12 +480,7 @@ def _place(run, info, res, onto):
         return False
     tip = _sha(run, path, 'HEAD')
     new = _commits(run, repo, f'{onto or base}..{tip}')
-    rewrites = {}
-    if tip and tip != tip0:
-        rewrites[tip0] = tip
-        if len(old) == len(new):
-            rewrites.update({o: n for o, n in zip(old, new) if o != n})
-    res.update(tip=tip, commits=new, rewrites=rewrites, old_commits=old)
+    res.update(tip=tip, commits=new, old_commits=old)
     res.pop('files', None)
     res.pop('output', None)
     return True
@@ -510,9 +488,9 @@ def _place(run, info, res, onto):
 
 def _locate(infos, stack, full, tests, timeout):
     """-> (n, report): the first prefix length n of `stack` that fails, and the run to report for it.
-    R2219: with the failing tests known (they failed the full run and its rerun), each bisection step runs only
-    those tests (seconds); without them (collection error, timeout, too many) each step is a full suite run."""
-    names = full.get('rerun_failed')
+    R2219: with the failing tests known (they failed the full run), each bisection step runs only those tests
+    (seconds); without them (collection error, timeout) each step is a full suite run."""
+    names = full.get('failed_names')
     runs = {len(stack): full}
     lo, hi = 0, len(stack)                        # prefix lo passes (0 = base), prefix hi fails
     while hi - lo > 1:
@@ -532,8 +510,13 @@ def _locate(infos, stack, full, tests, timeout):
 # push refused (someone pushed in between): merging goes on locally, the next round tries again; nothing lost.
 # Only the remote base tracks (`branch.<base>.remote/merge`, else origin's branch of that name): the public
 # mirror is another repo/remote with its own manual `ab publish brickyard-public`.
+#
+# R10653: the train no longer goes online. The push thread (cloudsync) fetches every PULL_EVERY with Cooperate on,
+# fast-forwards base when the cloud is only newer and pushes base when base is newer; the train joins what that
+# last fetch brought (join(): the tracking ref) only when both sides moved, so the joined code gets the suite.
 SYNC_TIMEOUT = 120
 SYNC_OK = ('same', 'pulled', 'joined', 'ahead')      # base contains the remote tip: a push can go
+TRAIN_SYNC_OK = SYNC_OK + ('unfetched',)             # R10653: no fetch yet (offline since the start): land locally
 
 
 def upstream(run, repo, base):
@@ -559,10 +542,9 @@ def _ancestor(run, repo, a, b):
     return rc == 0
 
 
-def sync_in(run, info):
-    """Fetch the remote branch base tracks and join it into base (in the main checkout). -> sync dict:
-    status same | pulled (base fast-forwarded) | joined (merge commit) | ahead (base has more) | no_upstream |
-    fetch_failed | conflict (`files`; the join was aborted, base left as it was) | join_failed | error."""
+def fetch(run, info):
+    """Fetch the remote branch base tracks into its tracking ref (no lock: base is not touched). -> sync dict:
+    status fetched | no_upstream | fetch_failed; `remote`, `ref`, `fetch_secs`."""
     repo, base = info['repo'], info['base']
     up = upstream(run, repo, base)
     if not up:
@@ -570,22 +552,61 @@ def sync_in(run, info):
     remote, ref = up
     s = {'remote': remote, 'ref': ref}
     t = time.monotonic()
-    track = tracking_ref(remote, ref)
-    rc, out = run(['-C', repo, 'fetch', '-q', remote, f'+{ref}:{track}'], timeout=SYNC_TIMEOUT)
+    rc, out = run(['-C', repo, 'fetch', '-q', remote, f'+{ref}:{tracking_ref(remote, ref)}'], timeout=SYNC_TIMEOUT)
     s['fetch_secs'] = round(time.monotonic() - t, 1)
     if rc != 0:
         return dict(s, status='fetch_failed', output=out[-OUTPUT_TAIL:])
-    theirs, ours = _sha(run, repo, track), _sha(run, repo, base)
-    if not theirs or not ours:
-        return dict(s, status='error', output=f'no commit for {base} or its upstream after the fetch')
-    s['remote_sha'] = theirs
+    return dict(s, status='fetched')
+
+
+def relate(run, info, s=None):
+    """R10653: base against the remote tip of the LAST fetch (the tracking ref; no network). -> sync dict: status
+    same | ahead (base has more) | behind | diverged | unfetched (never fetched) | no_upstream | error, with
+    `remote_sha`, `sha` (base)."""
+    repo, base = info['repo'], info['base']
+    if s is None:
+        up = upstream(run, repo, base)
+        if not up:
+            return {'status': 'no_upstream'}
+        s = {'remote': up[0], 'ref': up[1]}
+    s = {k: v for k, v in s.items() if k not in ('status', 'output')}
+    theirs, ours = _sha(run, repo, tracking_ref(s['remote'], s['ref'])), _sha(run, repo, base)
+    if not ours:
+        return dict(s, status='error', output=f'no commit for {base}')
+    if not theirs:
+        return dict(s, status='unfetched', sha=ours)
+    s.update(remote_sha=theirs, sha=ours)
     if theirs == ours:
         return dict(s, status='same')
     if _ancestor(run, repo, theirs, ours):
         return dict(s, status='ahead')
     if _ancestor(run, repo, ours, theirs):
+        return dict(s, status='behind')
+    return dict(s, status='diverged')
+
+
+def sync_in(run, info):
+    """Fetch the remote branch base tracks and join it into base (in the main checkout). -> sync dict:
+    status same | pulled (base fast-forwarded) | joined (merge commit) | ahead (base has more) | no_upstream |
+    fetch_failed | conflict (`files`; the join was aborted, base left as it was) | join_failed | error."""
+    s = fetch(run, info)
+    if s['status'] != 'fetched':
+        return s
+    return join(run, info, s)
+
+
+def join(run, info, s=None):
+    """R10653: join the LAST fetched remote tip into base (in the main checkout; the caller holds the base lock):
+    ff when base is behind, a merge commit when both moved. No network: the push thread (cloudsync) fetches.
+    -> sync dict as sync_in's, or status unfetched (no fetch yet: base is left as it is)."""
+    repo, base = info['repo'], info['base']
+    s = relate(run, info, s)
+    if s['status'] in ('same', 'ahead', 'unfetched', 'no_upstream', 'error'):
+        return s
+    remote, ref, theirs = s['remote'], s['ref'], s['remote_sha']
+    if s['status'] == 'behind':
         why = _ff(run, repo, base, theirs)
-        return dict(s, status='join_failed', output=why) if why else dict(s, status='pulled')
+        return dict(s, status='join_failed', output=why) if why else dict(s, status='pulled', sha=theirs)
     rc, head = run(['-C', repo, 'symbolic-ref', '--short', '-q', 'HEAD'])
     if rc != 0 or head.strip() != base:
         return dict(s, status='join_failed',
@@ -601,19 +622,131 @@ def sync_in(run, info):
     return dict(s, status='conflict' if files else 'join_failed', files=files, output=out[-OUTPUT_TAIL:])
 
 
+# R11349 (R11310-2): the code repository's origin becomes the public repository, so every push publishes. Before
+# any push of a code repo (push thread, Cooperate on/off) the commits the remote does not have yet are scanned:
+# their added lines, the paths they add or change, their messages and author/committer lines (forbid words only there: user.email is every author). Only those commits:
+# the old history (already up there) is not judged again. Words: the plan folder's push_guard.json `forbid`
+# (case-insensitive; private family names must not be written into the code), `allow` the files whose content
+# is not scanned for them; the home folder and git user.email (publish.private_patterns) are always looked for.
+# The knowledge repository is not scanned: it is private and names paths and families by design.
+PUSH_GUARD = 'push_guard.json'
+SCAN_HITS = 20
+
+
+def push_guard(plan_dir):
+    """-> the guard dict for sync_out: {'forbid': [...], 'allow': [...]} from the plan folder's push_guard.json
+    ({} lists when there is none; `error` when it cannot be read: then nothing is pushed)."""
+    p = os.path.join(plan_dir, PUSH_GUARD)
+    if not os.path.isfile(p):
+        return {'forbid': [], 'allow': []}
+    try:
+        with open(p, encoding='utf-8') as fh:
+            cfg = json.load(fh)
+        if not isinstance(cfg, dict):
+            raise ValueError('not a JSON object')
+    except (OSError, ValueError) as e:
+        return {'forbid': [], 'allow': [], 'error': f'{PUSH_GUARD}: {e}'}
+    return {'forbid': [str(w) for w in cfg.get('forbid') or [] if str(w).strip()],
+            'allow': [str(a) for a in cfg.get('allow') or []]}
+
+
+def guard_patterns(run, repo, home=None):
+    """-> the home folder forms and git user.email of repo (publish.private_patterns, through this module's run)."""
+    from ..publish import private_patterns
+    return private_patterns(repo, home=home, run=lambda r, *a: tuple(run(['-C', r] + list(a))) + ('',))
+
+
+def push_scan(run, repo, rng, words=(), pats=(), allow=()):
+    """-> (hits, error): up to SCAN_HITS strings '<commit> <where>: <word> | <text>' for the forbid `words` and the
+    private `pats` in the commits of rng (git rev-list syntax): added lines (files in `allow` skip the words),
+    added/changed paths, messages, author and committer. error: the scan could not run (then push nothing)."""
+    needles = [(w, w.lower(), True) for w in words] + [(p, p.lower(), False) for p in pats]
+    if not needles:
+        return [], ''
+    hits = []
+
+    def look(text, where, commit, word_ok=True, pat_ok=True):
+        low = text.lower()
+        for w, lw, is_word in needles:
+            if lw in low and (word_ok if is_word else pat_ok):
+                hits.append(f'{commit} {where}: {w} | {text.strip()[:160]}')
+                return
+
+    def allowed(path):
+        return any(path == a or (a.endswith('/') and path.startswith(a)) for a in allow)
+
+    rc, out = run(['-C', repo, 'log', '--format=%x1e%h%x1f%an <%ae>%x1f%cn <%ce>%x1f%B', rng], timeout=SYNC_TIMEOUT)
+    if rc != 0:
+        return [], f'git log {rng}: {out[-300:]}'
+    for rec in out.split('\x1e'):
+        parts = rec.split('\x1f')
+        if len(parts) < 4:
+            continue
+        c = parts[0].strip()
+        # author/committer: the forbid words only. user.email IS the author of every commit made here: whether
+        # it may be public is the git identity's choice (a noreply address), not something a scan can judge
+        look(parts[1], '作者', c, pat_ok=False)
+        look(parts[2], '提交者', c, pat_ok=False)
+        for ln in parts[3].splitlines():
+            look(ln, '提交说明', c)
+    rc, out = run(['-C', repo, 'log', '-p', '--no-color', '--no-ext-diff', '--format=commit %h', rng],
+                  timeout=SYNC_TIMEOUT)
+    if rc != 0:
+        return [], f'git log -p {rng}: {out[-300:]}'
+    commit, path, head = '', '', False
+    for ln in out.splitlines():
+        if len(hits) >= SCAN_HITS:
+            break
+        if ln.startswith('commit ') and not head:
+            commit, path = ln[7:].strip(), ''
+        elif ln.startswith('diff --git '):
+            head, path = True, ''
+        elif head and ln.startswith('+++ '):
+            path = ln[4:].strip()
+            path = path[2:] if path.startswith('b/') else ('' if path == '/dev/null' else path)
+            if path:
+                look(path, '路径', commit)
+        elif head and ln.startswith('rename to '):
+            path = ln[len('rename to '):].strip()
+            look(path, '路径', commit)
+        elif ln.startswith('@@'):
+            head = False
+        elif not head and ln.startswith('+') and path:
+            look(ln[1:], path, commit, word_ok=not allowed(path))
+    return hits[:SCAN_HITS], ''
+
+
+def guard_check(run, info, rng):
+    """-> (hits, error) for info['guard'] (none: ([], ''))."""
+    g = info.get('guard')
+    if g is None:
+        return [], ''
+    if g.get('error'):
+        return [], g['error']
+    pats = g['pats'] if 'pats' in g else guard_patterns(run, info['repo'], g.get('home'))
+    return push_scan(run, info['repo'], rng, g.get('forbid') or (), pats, g.get('allow') or ())
+
+
 def sync_out(run, info, s):
     """Push base to the remote branch (no force) when base holds the remote tip and more. -> `s` updated:
-    `push` = pushed | nothing | rejected | failed | skipped (the join did not happen)."""
+    `push` = pushed | nothing | rejected | failed | skipped (the join did not happen) | blocked (R11349: the new
+    commits hold a forbidden word or a private string, `hits`; nothing pushed)."""
     if s.get('status') not in SYNC_OK:
         return dict(s, push='skipped')
     repo, base = info['repo'], info['base']
     tip = _sha(run, repo, base)
     if not tip or tip == s.get('remote_sha'):
         return dict(s, push='nothing')
+    hits, err = guard_check(run, info, f'{s["remote_sha"]}..{tip}' if s.get('remote_sha') else tip)
+    if err:
+        return dict(s, push='failed', output=f'privacy scan failed, nothing pushed: {err}')
+    if hits:
+        return dict(s, push='blocked', hits=hits, sha=tip)
     t = time.monotonic()
     rc, out = run(['-C', repo, 'push', '-q', '--porcelain', s['remote'], f'{tip}:{s["ref"]}'], timeout=SYNC_TIMEOUT)
     s = dict(s, push_secs=round(time.monotonic() - t, 1))
-    if rc == 0:
+    if rc == 0:     # R10653: the tracking ref follows, so relate() (no network) sees base == remote
+        run(['-C', repo, 'update-ref', tracking_ref(s['remote'], s['ref']), tip])
         return dict(s, push='pushed', pushed=tip)
     rejected = 'rejected' in out or 'non-fast-forward' in out or 'fetch first' in out
     return dict(s, push='rejected' if rejected else 'failed', output=out[-OUTPUT_TAIL:])
@@ -629,13 +762,18 @@ OVERWRITTEN_REF = 'refs/brickyard/overwritten/'
 
 def family_repos(pol, raw=None):
     """-> sorted distinct (repo, base) of the family's Code repos (policy `worktrees.*.repo`)."""
+    return sorted(family_configs(pol, raw))
+
+
+def family_configs(pol, raw=None):
+    """-> {(repo, base): worktrees.config of the first workload using it} (its `test`, `test_timeout`)."""
     allw = (pol or {}).get('worktrees') or (raw or {}).get('worktrees') or {}
-    out = set()
-    for wl in (allw if isinstance(allw, dict) else {}):
+    out = {}
+    for wl in sorted(allw if isinstance(allw, dict) else {}):
         c = worktrees.config(pol, raw, wl)
         if c:
-            out.add((c['repo'], c['base']))
-    return sorted(out)
+            out.setdefault((c['repo'], c['base']), c)
+    return out
 
 
 def _origin(run, repo):
@@ -643,8 +781,9 @@ def _origin(run, repo):
     return url.strip() if rc == 0 else ''
 
 
-def _enable_repo(run, repo, base, stamp):
-    """-> per-repo dict: ok, how (same | pushed | overwritten), overwritten (commit count), ref, error."""
+def _enable_repo(run, repo, base, stamp, guard=None):
+    """-> per-repo dict: ok, how (same | pushed | overwritten), overwritten (commit count), ref, error, hits
+    (R11349: the commits the remote lacks failed the privacy scan of `guard`, see push_guard)."""
     remote, ref = upstream(run, repo, base) or ('origin', f'refs/heads/{base}')
     r = {'repo': repo, 'base': base, 'remote': remote, 'ref': ref}
     ours = _sha(run, repo, base)
@@ -670,7 +809,11 @@ def _enable_repo(run, repo, base, stamp):
                 return dict(r, ok=False, error=f'{repo}：存不下云端旧 tip（{keep}）：{out.strip()[-300:]}')
             r['kept'] = keep
             lease, how = theirs, 'overwritten'
-    cmd = ['-C', repo, 'push', '-q', '--porcelain']
+    hits, err = guard_check(run, {'repo': repo, 'guard': guard}, f'{theirs}..{ours}' if theirs else ours)
+    if err or hits:
+        return dict(r, ok=False, hits=hits, error=f'{repo}：推送前的隐私扫描' + (
+            f'没跑成（{err}），没推' if err else '在云端还没有的提交里找到禁用词或私人信息，没推：' + '；'.join(hits[:5])))
+    cmd =['-C', repo, 'push', '-q', '--porcelain']
     if lease:
         cmd.append(f'--force-with-lease={ref}:{lease}')
     rc, out = run(cmd + [remote, f'{ours}:{ref}'], timeout=SYNC_TIMEOUT)
@@ -679,8 +822,8 @@ def _enable_repo(run, repo, base, stamp):
     return dict(r, ok=True, how=how, overwritten=n, pushed=ours)
 
 
-def cooperate_enable(run, repos, stamp=None):
-    """R9104-1 (a): -> {'op': 'enable', 'ok', 'message', 'repos', 'overwritten'}."""
+def cooperate_enable(run, repos, stamp=None, guard=None):
+    """R9104-1 (a): -> {'op': 'enable', 'ok', 'message', 'repos', 'overwritten'}. `guard`: R11349, push_guard."""
     stamp = stamp or time.strftime('%Y%m%d-%H%M%S')
     res = {'op': 'enable', 'status': 'switch', 'repos': [], 'overwritten': 0}
     if not repos:
@@ -690,7 +833,7 @@ def cooperate_enable(run, repos, stamp=None):
         return dict(res, ok=False, missing=missing, message='这些代码仓库没有 origin 远程，没开启：' + '、'.join(missing)
                     + '。在每个仓库里运行 gh repo create <名字> --private --source . --push 建一个私有云端仓库后再开')
     for repo, base in repos:
-        r = _enable_repo(run, repo, base, stamp)
+        r = _enable_repo(run, repo, base, stamp, guard)
         res['repos'].append(r)
         if not r['ok']:
             return dict(res, ok=False, message='推送没成功，没开启：' + r['error'])
@@ -702,7 +845,7 @@ def cooperate_enable(run, repos, stamp=None):
     return dict(res, ok=True, message=msg)
 
 
-def cooperate_disable(run, repos, infos=(), train=None):
+def cooperate_disable(run, repos, infos=(), train=None, guard=None):
     """R9104-1 (c): the delivered branches (`infos`, one repo) land first through `train(infos)` (merge_train with
     sync), then every repo gets a full sync (sync_in + sync_out). -> the train's results + one switch result
     {'op': 'disable', 'ok', 'message', 'repos'}: ok only when every repo's base equals its remote tip."""
@@ -710,7 +853,7 @@ def cooperate_disable(run, repos, infos=(), train=None):
     res = {'op': 'disable', 'status': 'switch', 'repos': []}
     bad = []
     for repo, base in repos:
-        info = {'repo': repo, 'base': base}
+        info = {'repo': repo, 'base': base, 'guard': guard}
         try:
             with base_lock(repo):       # R9083-3
                 s = sync_out(run, info, sync_in(run, info))
@@ -723,7 +866,9 @@ def cooperate_disable(run, repos, infos=(), train=None):
             why = {'no_upstream': '没有 origin 远程', 'fetch_failed': '拉取失败（断网或云端不可达）',
                    'conflict': '和云端的改动冲突（' + '、'.join(s.get('files') or []) + '）',
                    'join_failed': '并入云端失败'}.get(s['status'], s['status'])
-            if s['status'] in SYNC_OK:
+            if s.get('push') == 'blocked':
+                why = '推送前的隐私扫描找到禁用词或私人信息，没推：' + '；'.join((s.get('hits') or [])[:5])
+            elif s['status'] in SYNC_OK:
                 why = f'推送失败（{s.get("push")}）'
             out = (s.get('output') or '').strip()[-300:]
             bad.append(f'{repo}：{why}' + (f'：{out}' if out else ''))
@@ -734,14 +879,16 @@ def cooperate_disable(run, repos, infos=(), train=None):
     return results + [dict(res, ok=True, message='已关闭：本地未推的提交已推上，本地和云端一致')]
 
 
-def merge_train(infos, run=worktrees.git, tests=run_tests, timeout=1800, planned=None, sync=False, passed_file=None):
+_STAGE_OF = {quick: 'quick', suite: 'suite', base_probe: 'base_probe', _locate: 'bisect'}   # R11071: timed() -> stage
+
+
+def merge_train(infos, run=worktrees.git, tests=run_tests, timeout=TEST_TIMEOUT, sync=False, passed_file=None):
     """Land several branches of one repo and base with ONE full-suite run (R532 merge train). -> one result
     per info, in order, each with `status`: merged | conflict | tests_failed | merge_failed | requeued |
     base_broken (R8890: the failed tests fail on base too; `failed_names`, `base_sha`) | dirty | nothing | gone | error.
 
     Each ready branch is rebased in its own worktree onto the one before it (the first onto base), so the last
-    worktree holds all of them; the suite runs there once. 0 failures (after rerunning failures by themselves,
-    see suite()) -> base is fast-forwarded to that tip and every branch is merged. Otherwise the first branch
+    worktree holds all of them; the suite runs there once. 0 failures (none rerun, R11189) -> base is fast-forwarded to that tip and every branch is merged. Otherwise the first branch
     that breaks it is found by bisection (R2219: running only the failed tests at each step, see _locate) and
     gets tests_failed; the ones after it, and the ones that conflicted with a branch of the train, are rebased
     again without it at once and the full suite runs once more on that stack (R2219: not pushed to the next
@@ -749,11 +896,8 @@ def merge_train(infos, run=worktrees.git, tests=run_tests, timeout=1800, planned
     is `requeued` (the next round takes it again, against the new base). Branches not merged are reset to the
     commits they had (`tip0`), so nothing of the stack is left in them.
 
-    `planned(rewrites)` is called with the old -> new shas of the branches about to land, just BEFORE the
-    ff-only merge (R579): a daemon that dies between the merge and merge_done (a self-restart mid-merge) has
-    them on disk already, so `restart:*` waits naming the old shas still settle.
-
-    `sync` (R9012, Cooperate on): sync_in() first, sync_out() last; every result then carries `sync`.
+    `sync` (R9012, Cooperate on): join() first (R10653: the last fetch of the push thread, cloudsync; no network,
+    no push here); every result then carries `sync`.
 
     `passed_file` (R9754-2; core: passed_path): every full suite that passes records its tree (tree_key: without
     .brickyard/, with the suite's command); a stack whose top has a recorded tree (younger than PASSED_TTL) skips
@@ -762,25 +906,30 @@ def merge_train(infos, run=worktrees.git, tests=run_tests, timeout=1800, planned
     secs = {'rebase': 0.0, 'suite': 0.0, 'ff': 0.0}    # R3127: where the train's time went, on every result
 
     def timed(key, fn, *a):
+        stage(_STAGE_OF.get(fn, key))     # R11071: what the train does now, for the console's overview
         t = time.monotonic()
         try:
             return fn(*a)
         finally:
             secs[key] += time.monotonic() - t
 
-    synced = dict(_locked_sync_in(run, infos[0]), repo=infos[0]['repo']) if sync and infos else None   # R9012
+    # R9012, R10653: join what the push thread last fetched (no network here); the push is that thread's too
+    if sync and infos:
+        stage('sync')
+    synced =dict(_locked_join(run, infos[0]), repo=infos[0]['repo']) if sync and infos else None
 
-    def out(push=True):
-        s = (sync_out(run, infos[0], synced) if push else dict(synced, push='skipped')) if synced is not None else None
+    def out():
         for r in results:
             r['secs'] = {k: round(v, 1) for k, v in secs.items()}
-            if s is not None:
-                r['sync'] = s
+            if synced is not None:
+                r['sync'] = synced
         return results
 
-    if synced is not None and synced['status'] not in SYNC_OK:
-        # R9104-1: Cooperate on and base is not in step with the remote (unreachable, no origin, a join conflict):
-        # nothing lands this round, the branches stay queued (requeued) and the next round tries again
+    if synced is not None and synced['status'] not in TRAIN_SYNC_OK:
+        # R9104-1: Cooperate on and base is not in step with the remote (no origin, a join conflict, a failed join):
+        # nothing lands this round, the branches stay queued (requeued) and the next round tries again.
+        # R10241-3, R10653: offline (no fetch yet) is not one of them: local wins anyway, the train lands locally
+        # and the push thread pushes once it is back online
         why = (f'协作开着，但这一轮和远端同步没成功（{synced["status"]}）：整趟不落地，分支留在队列里，下一轮再试'
                + (f'；{synced.get("output").strip()[-300:]}' if synced.get('output') else ''))
         for i, info in enumerate(infos):
@@ -788,6 +937,7 @@ def merge_train(infos, run=worktrees.git, tests=run_tests, timeout=1800, planned
                           'output': why}
         return out()
 
+    stage('rebase')
     for i, info in enumerate(infos):
         state, tip0 = precheck(info, run)
         res = {'branch': info['branch'], 'base': info['base'], 'tip0': tip0}
@@ -821,7 +971,7 @@ def merge_train(infos, run=worktrees.git, tests=run_tests, timeout=1800, planned
         key = tree_key(run, infos[top]['path'], tip, test_cmd(infos[top])) if passed_file else None
         hit = known.get(key) if key else None
         if hit:     # R9754-2: this very code passed the full suite already (a requeued train, base + only .brickyard/)
-            passed = {'ok': True, 'tests': hit.get('tests'), 'flaky': []}
+            passed = {'ok': True, 'tests': hit.get('tests')}
             how = '同一提交' if hit.get('tip') == tip else '代码相同（只差 .brickyard/ 下的文件）'
             skipped = (f'{how}：{time.strftime("%m-%d %H:%M", time.localtime(hit.get("t") or 0))} 已在 '
                        f'{(hit.get("tip") or "?")[:8]} 上跑过全量并通过，这次不再跑')
@@ -829,7 +979,7 @@ def merge_train(infos, run=worktrees.git, tests=run_tests, timeout=1800, planned
         # R9754-3: the quick stage first; a failure in it (with its tests named) is the stack's failure, no full run
         q = timed('suite', quick, infos, stack, tests, timeout)
         quick_runs += q is not None
-        if q is not None and not q['ok'] and q.get('rerun_failed'):
+        if q is not None and not q['ok'] and q.get('failed_names'):
             r = q
         else:
             r = timed('suite', suite, infos[top], infos[top]['path'], tests, timeout)
@@ -840,7 +990,7 @@ def merge_train(infos, run=worktrees.git, tests=run_tests, timeout=1800, planned
                 break
         # R8890: the failed tests on base alone first. Failing there too = base / environment broken: no branch
         # is to blame, none is handed back; they wait in the queue for the fix (one item, core.merge_done).
-        names = r.get('rerun_failed')
+        names = r.get('failed_names')
         if names:
             new = [x for x in names if x not in base_bad and x not in base_good]
             if new:
@@ -857,7 +1007,7 @@ def merge_train(infos, run=worktrees.git, tests=run_tests, timeout=1800, planned
             if not own:
                 broken = base_rep
                 break
-            r = dict(r, rerun_failed=own)
+            r = dict(r, failed_names=own)
         elif r.get('returncode') != 124 and not base_whole:      # no test names (collection error, no pytest)
             base_whole = True
             b = timed('suite', base_probe, infos[stack[0]], run, tests, None, timeout)
@@ -871,7 +1021,7 @@ def merge_train(infos, run=worktrees.git, tests=run_tests, timeout=1800, planned
         res = results[b]
         _reset(run, infos[b], res)
         res.update(status='tests_failed', tests=rep.get('tests'), returncode=rep.get('returncode'),
-                   failed_names=rep.get('rerun_failed') or rep.get('failed_names') or [],
+                   failed_names=rep.get('failed_names') or [],
                    output=rep.get('output') or '', stacked_on=[infos[j]['branch'] for j in stack[:n - 1]],
                    quick=bool(r.get('quick')))
         if res['failed_names']:     # R9754-3: the fixer's `ab done` and the next train run these first
@@ -882,13 +1032,13 @@ def merge_train(infos, run=worktrees.git, tests=run_tests, timeout=1800, planned
         waiting = []
         timed('rebase', build, sorted(rest))      # their train order; each is put back on tip0 before its rebase
     if broken is not None:
-        bad = sorted(base_bad) or broken.get('rerun_failed') or broken.get('failed_names') or []
+        bad = sorted(base_bad) or broken.get('failed_names') or []
         for i in stack + waiting:
             res = results[i]
             _reset(run, infos[i], res)
             res.update(status='base_broken', failed_names=bad, tests=broken.get('tests'),
                        returncode=broken.get('returncode'), base_sha=broken.get('base_sha'),
-                       output=broken.get('rerun_output') or broken.get('output') or '')
+                       output=broken.get('output') or '')
         stack, waiting = [], []
     for i in ready:
         res = results[i]
@@ -904,6 +1054,7 @@ def merge_train(infos, run=worktrees.git, tests=run_tests, timeout=1800, planned
         requeue_waiting()
         return out()
     repo, base = infos[0]['repo'], infos[0]['base']
+    stage('ff')
     try:
         lk = base_lock(repo)
         lk.__enter__()
@@ -912,7 +1063,7 @@ def merge_train(infos, run=worktrees.git, tests=run_tests, timeout=1800, planned
             _reset(run, infos[i], results[i])
             results[i].update(status='requeued', output=f'base of {repo} stayed locked (a direct commit); '
                               'tried again in the next round')
-        return out(push=False)
+        return out()
     try:
         # R9083-3: knowledge is committed straight on base during the suite (R9524: ff refused). Commits that only
         # change .brickyard/ (project code and tests never read it) are taken in: the stack is put on them again,
@@ -935,27 +1086,19 @@ def merge_train(infos, run=worktrees.git, tests=run_tests, timeout=1800, planned
         requeue_waiting()
         if not stack:
             return out()
-        rw = {}
-        for i in stack:
-            rw.update(results[i].get('rewrites') or {})
-        if planned:
-            try:
-                planned(rw)
-            except Exception:       # never lose the merge over the bookkeeping; merge_done records them again
-                pass
         why = timed('ff', _ff, run, repo, base, results[stack[-1]]['tip'])
         for i in stack:
             res = results[i]
-            if not why:     # out() pushes base when synced (R9012): right after the ff, not a round later
+            if not why:     # R10653: core wakes the push thread once the results are in
                 res.update(status='merged', commit=res['tip'], tests=passed.get('tests'),
-                           flaky=passed.get('flaky') or [], train=len(stack), suite_runs=full_runs, probe_runs=probes,
+                           train=len(stack), suite_runs=full_runs, probe_runs=probes,
                            quick_runs=quick_runs)
                 if skipped:
                     res['suite_skipped'] = skipped
                 continue
             _reset(run, infos[i], res)
             res.update(status='merge_failed', output=why, tests=passed.get('tests'))
-        return out()            # the push too, in the lock: a direct commit made now goes up with the next train
+        return out()
     finally:
         lk.__exit__(None, None, None)
 
@@ -1023,13 +1166,65 @@ def moved_on_base(run, repo, base, tip):
 PRIVATE_PREFIX = '.brickyard/'      # knowledge and family skills (R9083-2); the project's code does not read it
 
 
-def _locked_sync_in(run, info):
-    """R9083-3: sync_in in the base lock (its join moves base in the main checkout)."""
+def _locked_join(run, info):
+    """R9083-3: join in the base lock (it moves base in the main checkout)."""
     try:
         with base_lock(info['repo']):
-            return sync_in(run, info)
+            return join(run, info)
     except LockTimeout:
         return {'status': 'error', 'output': f'base of {info["repo"]} stayed locked (a direct commit)'}
+
+
+def join_train(info, run=worktrees.git, tests=run_tests, timeout=TEST_TIMEOUT):
+    """R10653: the train with no branch that only joins the cloud, when both sides have commits (the push thread
+    saw them diverge and core started it). The merge commit is made in a detached checkout beside the repo
+    (`<repo>-cloudjoin`), the full suite runs there, and only when it passes base is fast-forwarded to it (in the
+    base lock); base is never moved untested. -> one result {'status': merged | nothing | conflict | tests_failed
+    | requeued | error, 'sync': {...status joined | same | ahead | behind | conflict | join_tests_failed | ...}}."""
+    import shutil
+    repo, base = info['repo'], info['base']
+    s = dict(relate(run, info), repo=repo)
+    if s['status'] != 'diverged':       # settled meanwhile (a train joined it, the push thread pulled): nothing to do
+        return {'status': 'nothing', 'sync': s}
+    path = os.path.abspath(repo).rstrip('/\\') + '-cloudjoin'
+
+    def clean():
+        run(['-C', repo, 'worktree', 'remove', '--force', path])
+        if os.path.isdir(path):
+            shutil.rmtree(path, ignore_errors=True)
+        run(['-C', repo, 'worktree', 'prune'])
+    clean()     # one a dead train left behind
+    rc, out = run(['-C', repo, 'worktree', 'add', '--detach', '-q', path, s['sha']], timeout=300)
+    if rc != 0:
+        return {'status': 'error', 'output': out[-OUTPUT_TAIL:], 'sync': dict(s, status='join_failed', output=out[-OUTPUT_TAIL:])}
+    try:
+        name = s['ref'][len('refs/heads/'):] if s['ref'].startswith('refs/heads/') else s['ref']
+        rc, out = run(['-C', path, 'merge', '--no-ff', '--no-edit', '-q', '-m',
+                       f'Merge {s["remote"]}/{name} into {base} (merge queue sync)', s['remote_sha']], timeout=SYNC_TIMEOUT)
+        if rc != 0:
+            _, files = run(['-C', path, 'diff', '--name-only', '--diff-filter=U'])
+            files = [f for f in files.splitlines() if f.strip()]
+            st = 'conflict' if files else 'join_failed'
+            return {'status': st, 'sync': dict(s, status=st, files=files, output=out[-OUTPUT_TAIL:])}
+        tip = _sha(run, path, 'HEAD')
+        stage('suite')
+        r = suite(info, path, tests, timeout)
+        if not r['ok']:
+            names = r.get('failed_names') or []
+            return {'status': 'tests_failed', 'tests': r.get('tests'), 'failed_names': names,
+                    'sync': dict(s, status='join_tests_failed', failed_names=names, output=r.get('output') or '')}
+        stage('ff')
+        try:
+            with base_lock(repo):
+                why = _ff(run, repo, base, tip)
+        except LockTimeout:
+            why = f'base of {repo} stayed locked (a direct commit)'
+        if why:             # base moved during the suite: the push thread sees it and wakes the next round
+            return {'status': 'requeued', 'output': why, 'sync': dict(s, status='join_failed', output=why)}
+        return {'status': 'merged', 'commit': tip, 'tests': r.get('tests'),
+                'sync': dict(s, status='joined', sha=tip)}
+    finally:
+        clean()
 
 
 def _reset(run, info, res):
@@ -1037,7 +1232,7 @@ def _reset(run, info, res):
     tip0 = res.get('tip0')
     if tip0 and res.get('tip') != tip0:
         run(['-C', info['path'], 'reset', '-q', '--hard', tip0])
-    res.update(tip=tip0, commits=res.get('old_commits') or res.get('commits'), rewrites={})
+    res.update(tip=tip0, commits=res.get('old_commits') or res.get('commits'))
 
 
 def follow_release(infos, results, run=worktrees.git, follow=None):
@@ -1046,6 +1241,7 @@ def follow_release(infos, results, run=worktrees.git, follow=None):
     merge at a time, and the restart hold (a train is running) covers it. Every result then carries `release`."""
     if not infos or not any(isinstance(r, dict) and r.get('status') == 'merged' for r in results):
         return results
+    stage('release')
     try:
         if follow is None:
             from ..release import follow
@@ -1058,7 +1254,7 @@ def follow_release(infos, results, run=worktrees.git, follow=None):
     return results
 
 
-def merge_branch(info, run=worktrees.git, tests=run_tests, timeout=1800):
+def merge_branch(info, run=worktrees.git, tests=run_tests, timeout=TEST_TIMEOUT):
     """Rebase, test, ff-only merge one worktree branch (a train of one). -> result dict, see merge_train."""
     return merge_train([info], run, tests, timeout)[0]
 
@@ -1137,6 +1333,52 @@ def delete_remote_branch(run, info):
     return rc == 0, out[-OUTPUT_TAIL:]
 
 
+PRIVATE_LANE = '|private'      # R10241-2: the Runner key (family_dir + this) of land_private, beside the train's
+
+
+def land_private(d, run=worktrees.git):
+    """R10241-2: a member's delivery whose commits change only .brickyard/ (knowledge, skills: project code and tests
+    never read it) lands at once, as this machine's knowledge commits do (R9083-3), without waiting for or running
+    a train: fetched as fetch_delivery does, rebased on base and ff'd in the base lock, then its remote branch is
+    deleted. A train running meanwhile takes the new base commits in (moved_on_base). Base is not pushed here: the
+    push thread (cloudsync, R10653) takes it up, as it does the local knowledge commits. -> result for core.delivery_done
+    (`merged` / `nothing`, `private` set), or status `train`: not for this lane (it changes other files, conflicts,
+    or anything failed); the delivery then goes into the next train as before, which judges it the usual way."""
+    info, res = fetch_delivery(run, d)
+    if not info:
+        return dict(res, status='train', why=res.get('status'), output=res.get('output') or res.get('why'))
+    repo, base, path, want = info['repo'], info['base'], info['path'], info['commit']
+    try:
+        commits, only_kn = moved_on_base(run, repo, want, base)        # base..want: the commits it brings
+        rc, out = run(['-C', repo, 'log', '--format=', '--name-only', f'{base}..{want}'])
+        files = sorted({f.strip() for f in out.splitlines() if f.strip()}) if rc == 0 else []
+        if commits and not only_kn:
+            return {'status': 'train', 'why': 'code', 'files': files[:20]}
+        try:
+            with base_lock(repo):
+                rc, out = run(['-C', path, 'rebase', '-q', base], timeout=300)
+                if rc != 0:
+                    run(['-C', path, 'rebase', '--abort'])
+                    return {'status': 'train', 'why': 'conflict', 'files': files[:20], 'output': out[-OUTPUT_TAIL:]}
+                tip, top = _sha(run, path, 'HEAD'), _sha(run, repo, base)
+                if not tip or tip == top:
+                    st = 'nothing'
+                else:
+                    why = _ff(run, repo, base, tip)
+                    if why:
+                        return {'status': 'train', 'why': 'ff', 'output': why}
+                    st = 'merged'
+        except LockTimeout:
+            return {'status': 'train', 'why': 'locked', 'output': f'base of {repo} stayed locked'}
+        r = {'status': st, 'commit': tip or top, 'files': files[:20], 'private': True}
+        r['remote_deleted'], out = delete_remote_branch(run, info)
+        if not r['remote_deleted']:
+            r['remote_output'] = out
+        return r
+    finally:
+        drop_delivery(run, info)
+
+
 def with_deliveries(train, run=worktrees.git):
     """-> a train function that also takes members' deliveries: infos with `delivery` set (see fetch_delivery)
     are fetched first; the ones that came down go into `train` after the instances' branches. One result per
@@ -1148,6 +1390,7 @@ def with_deliveries(train, run=worktrees.git):
             if not i.get('delivery'):
                 own.append(k)
                 continue
+            stage('fetch')
             info, res = fetch_delivery(run, i)
             if info:
                 go.append((k, info))
@@ -1169,172 +1412,22 @@ def with_deliveries(train, run=worktrees.git):
     return fn
 
 
-# ------------------------------------------------------------------ old -> new shas of rebased commits
-def rewrites_path(family_dir):
-    return os.path.join(runtime_dir(family_dir), 'merge_rewrites.json')
-
-
-def load_rewrites(family_dir):
-    try:
-        with open(rewrites_path(family_dir), encoding='utf-8') as fh:
-            d = json.load(fh)
-        return d if isinstance(d, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-
-def add_rewrites(family_dir, mapping):
-    if not mapping:
-        return
-    d = load_rewrites(family_dir)
-    d.update(mapping)
-    if len(d) > REWRITES_MAX:
-        d = dict(list(d.items())[-REWRITES_MAX:])
-    p = rewrites_path(family_dir)
-    os.makedirs(os.path.dirname(p), exist_ok=True)
-    tmp = p + '.tmp'
-    with open(tmp, 'w', encoding='utf-8') as fh:
-        json.dump(d, fh, indent=0)
-    os.replace(tmp, p)
-
-
-def map_sha(sha, rewrites):
-    """-> the sha a (possibly abbreviated) pre-rebase sha became, following chains; `sha` when unknown."""
-    seen = set()
-    while rewrites and sha not in seen:
-        seen.add(sha)
-        hit = rewrites.get(sha) or next((v for k, v in rewrites.items() if len(sha) >= 7 and k.startswith(sha)), None)
-        if not hit:
-            break
-        sha = hit
-    return sha
-
-
-def map_commits(commit, rewrites):
-    """-> `commit` (a wait's --commit text, one or more shas) with every rewritten sha replaced by its new one."""
-    if not commit or not rewrites:
-        return commit
-    import re
-    return re.sub(r'\b[0-9a-f]{7,40}\b', lambda m: map_sha(m.group(0), rewrites), str(commit).lower())
-
-
-# ------------------------------------------------------------------ where did a commit land? (R579)
-# A rebase or a cherry-pick (conflicts fixed included) gives a commit a new sha and maybe a new patch, but keeps
-# its author, author time and subject: that triple finds its twin on base. Used when the merge thread was lost
-# (self-restart mid-merge: no rewrites recorded) and when a wait names a commit that never landed itself.
-TWIN_FMT = '--format=%H%x09%ae%x09%at%x09%s'
-TWIN_SCAN = 500
 WAIT_STATE = 'wait_commits.json'      # _runtime: restart waits whose commit is not on base (the console shows them)
 
 
-def _keyed(run, repo, args):
-    rc, out = run(['-C', repo, 'log', '--no-merges', TWIN_FMT] + list(args))
-    if rc != 0:
-        return []
-    res = []
-    for line in out.splitlines():
-        sha, _, key = line.partition('\t')
-        if len(sha) == 40 and key:
-            res.append((sha, key))
-    return res
-
-
-def twins(repo, base, shas, run=worktrees.git, scan=TWIN_SCAN):
-    """-> {full sha: its twin among the newest `scan` commits of base} for each of `shas` (any length, unknown
-    ones skipped) that is not itself on base but has one."""
-    have = {}
-    for s, k in _keyed(run, repo, [f'-n{scan}', base]):
-        have.setdefault(k, s)                       # newest first
-    out = {}
-    for sha in shas:
-        got = _keyed(run, repo, ['-n1', sha])
-        if got and have.get(got[0][1]) not in (None, got[0][0]):
-            out[got[0][0]] = have[got[0][1]]
-    return out
-
-
-def merge_commits(repo, shas, run=worktrees.git):
-    """R9551 (R9510 point 2): -> the set of `shas` that are merge commits (more than one parent). The train's
-    plain rebase drops them (their changes arrive through their parents) and twins() never matches them, so a
-    card that recorded one could never count as landed."""
-    out = set()
-    for sha in shas:
-        rc, line = run(['-C', repo, 'rev-list', '--parents', '-n1', sha])
-        if rc == 0 and len(line.split()) > 2:
-            out.add(sha)
-    return out
-
-
-def landed(repo, base, tip0, run=worktrees.git):
-    """-> {old sha: sha on base} for every commit of base..tip0 (tip0 included), when each has a twin on base
-    (the branch landed under new shas); {} when any is missing."""
-    old = [s for s, _ in _keyed(run, repo, [f'{base}..{tip0}'])]
-    if not old:
-        return {}
-    tw = twins(repo, base, old, run)
-    return tw if len(tw) == len(old) else {}
-
-
-def by_item(repo, base, item_id, since, run=worktrees.git, n=20):
-    """-> the newest commit on base committed after `since` whose message has a line starting with the item id
-    ("R465: ..."): the item's work, redone under another commit. None when there is none."""
-    import re
-    rc, out = run(['-C', repo, 'log', f'-n{n}', '-E', f'--grep=^{re.escape(item_id)}([^0-9]|$)',
-                   '--format=%H%x09%ct', base])
-    if rc != 0:
-        return None
-    for line in out.splitlines():
-        sha, _, ct = line.partition('\t')
-        if len(sha) == 40 and ct.strip().isdigit() and int(ct) >= since:
-            return sha
-    return None
-
-
-# ------------------------------------------------------------------ stale awaiting-merge records (R9806 = R9754-1)
-# A done card's merge record can outlive its branch: the commits landed under a changed author/subject (no twin),
-# another card redid the work, or the branch was deleted. The daemon (core.Tick.stale_merges) settles them.
+# ------------------------------------------------------------------ is a card merged? (R11095-4)
+# One rule (worktrees.content_in): a card is merged when merging each commit it recorded into its base would change
+# nothing. Used for awaiting cards and for dropped ones (a drop only means "stop waiting"), for deleting branches
+# and worktrees, and for a train lost in a daemon restart (core.merge_recover).
 
 def _same(a, b):
     return bool(a and b) and (a.startswith(b) or b.startswith(a))
 
 
-def patch_left(repo, base, shas, run=worktrees.git):
-    """-> the `shas` whose change is not on `base` by patch-id (`git cherry base sha sha^` says '+', or git cannot
-    tell: a root commit, an unknown sha). Merge commits are left out (their changes come through their parents)."""
-    left = []
-    for sha in shas:
-        if sha in merge_commits(repo, [sha], run):
-            continue
-        rc, out = run(['-C', repo, 'cherry', base, sha, f'{sha}^'])
-        if rc != 0 or not out.strip() or any(l.startswith('+') for l in out.splitlines()):
-            left.append(sha)
-    return left
-
-
-def redone(repo, base, item_id, shas, run=worktrees.git, n=20):
-    """-> a commit on base whose message has a line starting with `item_id`, committed no earlier than the
-    first of `shas` was written, that is none of `shas` and changes some file outside `.brickyard/` (a knowledge
-    commit straight on master carries the id too, but is not the card's work), or None."""
-    import re
-    t0 = None
-    for s in shas:
-        rc, out = run(['-C', repo, 'log', '-n1', '--format=%at', s])
-        if rc == 0 and out.strip().isdigit():
-            t0 = min(t0 or int(out), int(out))
-    if t0 is None:
-        return None
-    rc, out = run(['-C', repo, 'log', f'-n{n}', '--no-merges', '-E', f'--grep=^{re.escape(item_id)}([^0-9]|$)',
-                   '--format=%H%x09%ct', base])
-    if rc != 0:
-        return None
-    for line in out.splitlines():
-        sha, _, ct = line.partition('\t')
-        if len(sha) != 40 or not ct.strip().isdigit() or int(ct) < t0 or any(_same(sha, s) for s in shas):
-            continue
-        rc, files = run(['-C', repo, 'diff-tree', '--no-commit-id', '--name-only', '-r', sha])
-        if rc == 0 and any(f and not f.startswith('.brickyard/') for f in files.splitlines()):
-            return sha
-    return None
+def card_merged(repo, base, shas, run=worktrees.git):
+    """-> True when the content of every one of `shas` is in `base` (content_in); False for no shas or when git
+    cannot tell for one of them (an unknown sha: nothing shows it landed)."""
+    return bool(shas) and all(worktrees.content_in(repo, base, s, run) is True for s in shas)
 
 
 def branches(repo, run=worktrees.git):
@@ -1343,17 +1436,18 @@ def branches(repo, run=worktrees.git):
     return set(out.split()) if rc == 0 else None
 
 
-def only_given_up(repo, base, branch, known, run=worktrees.git):
-    """-> True when every commit of `branch` whose change is not on `base` (`git cherry`) is one of `known` (the
-    shas recorded by cards that gave the branch up or count as merged): deleting it loses nobody's other work."""
-    rc, out = run(['-C', repo, 'cherry', base, branch])
+def only_recorded(repo, base, branch, known, run=worktrees.git):
+    """-> True when every commit of base..branch is one of `known` (the shas recorded by cards that gave the
+    branch up): deleting it loses nobody's other work. Compared by sha, nothing else."""
+    rc, out = run(['-C', repo, 'rev-list', f'{base}..{branch}'])
     if rc != 0:
         return False
-    return all(any(_same(l[2:].strip(), k) for k in known) for l in out.splitlines() if l.startswith('+'))
+    return all(any(_same(s.strip(), k) for k in known) for s in out.splitlines() if s.strip())
 
 
-def drop_branch(repo, branch, run=worktrees.git):
-    """Remove `branch`'s worktree (if any; uncommitted tracked changes keep it) and the branch. -> (ok, message)."""
+def drop_branch(repo, branch, run=worktrees.git, dirty_ok=False):
+    """Remove `branch`'s worktree (if any; uncommitted tracked changes keep it unless `dirty_ok`: its cards are
+    merged, R11095-4) and the branch. -> (ok, message)."""
     rc, out = run(['-C', repo, 'worktree', 'list', '--porcelain'])
     path = None
     if rc == 0:
@@ -1364,7 +1458,7 @@ def drop_branch(repo, branch, run=worktrees.git):
             elif line.strip() == f'branch refs/heads/{branch}':
                 path = cur
     if path:
-        if os.path.isdir(path):
+        if os.path.isdir(path) and not dirty_ok:
             rc, out = run(['-C', path, 'status', '--porcelain', '--untracked-files=no'])
             if rc == 0 and out.strip():
                 return False, f'kept {path}: {len(out.strip().splitlines())} uncommitted change(s) on {branch}'
@@ -1399,6 +1493,68 @@ def save_wait_state(family_dir, state):
     with open(tmp, 'w', encoding='utf-8') as fh:
         json.dump(state, fh, indent=0)
     os.replace(tmp, p)
+
+
+# ------------------------------------------------------------------ R11071: what the running train does now
+TRAIN_FILE = 'merge_train.json'
+_STAGE = threading.local()      # .rec: the running train's record, in the train's own thread only
+STAGES = ('start', 'fetch', 'sync', 'rebase', 'quick', 'suite', 'base_probe', 'bisect', 'ff', 'release')
+
+
+def train_path(family_dir):
+    return os.path.join(runtime_dir(family_dir), TRAIN_FILE)
+
+
+def _write_train(rec):
+    p = rec['path']
+    tmp = f'{p}.{os.getpid()}.tmp'
+    try:
+        with open(tmp, 'w', encoding='utf-8') as fh:
+            json.dump({k: v for k, v in rec.items() if k != 'path'}, fh)
+        os.replace(tmp, p)
+    except OSError:
+        pass
+
+
+def stage(name):
+    """The train in this thread moves on to step `name` (STAGES): `_runtime/merge_train.json` says so, with since
+    when, so the console can show where a train is. No-op outside a train Runner started; never raises."""
+    rec = getattr(_STAGE, 'rec', None)
+    if rec is None or rec.get('stage') == name:
+        return
+    rec.update(stage=name, stage_t=time.time())
+    rec.setdefault('stages', []).append([name, rec['stage_t']])
+    _write_train(rec)
+
+
+def read_train(family_dir):
+    """-> {pid, t, insts, branches, stage, stage_t, stages} of the train running now, or None. A file whose
+    process is gone (a daemon killed mid-train) is left behind: the reader checks `pid` against the daemon."""
+    try:
+        with open(train_path(family_dir), encoding='utf-8') as fh:
+            d = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    return d if isinstance(d, dict) and d.get('t') else None
+
+
+def _train_begin(family_dir, insts, infos):
+    if not os.path.isdir(runtime_dir(family_dir)):
+        return None      # a lane key (family_dir + PRIVATE_LANE) is no family: land_private is not shown
+    rec = {'path': train_path(family_dir), 'pid': os.getpid(), 't': time.time(), 'insts': list(insts),
+           'branches': [i.get('branch') for i in infos], 'stage': None, 'stage_t': None}
+    _STAGE.rec = rec
+    stage('start')
+    return rec
+
+
+def _train_end(rec):
+    _STAGE.rec = None
+    if rec is not None:
+        try:
+            os.remove(rec['path'])
+        except OSError:
+            pass
 
 
 # ------------------------------------------------------------------ one merge at a time, off the tick
@@ -1442,9 +1598,11 @@ class Runner:
         job = {'insts': list(insts), 'result': None, 't': time.time()}
 
         def work():
+            rec = _train_begin(family_dir, insts, infos)
             try:
                 job['result'] = _run_train(fn, infos)
             finally:             # R3127: the wake-up signal (cli._wait_next_tick): results are applied by a tick
+                _train_end(rec)
                 job['end'] = time.time()
                 with self.lock:
                     self.ended += 1

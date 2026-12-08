@@ -142,9 +142,11 @@ def _start(pol, cmds, setup, family, workload, board_root, plan_dir, handoff=Fal
               'item': ''.join('\n' + ln for ln in pre.get('lines') or []),
               'hints': hint_text,
               'plan': plan_dir, 'needs-user': needs_user_text(pol), 'asks': '; '.join(asks),
-              'khome': kn.home(plan_dir) if plan_dir else plan_dir,     # R9083-2
+              # R9083-2; R11131-1: the card's own knowledge worktree once the daemon made it
+              'khome': kn.home(plan_dir, pre.get('id')) if plan_dir else plan_dir,
               # R531: the brief only points at the knowledge writing rules; they arrive when an entry is written
-              'knowledge-pointer': (kn.write_pointer(plan_dir, 'ab plan lint' if cmds.get('lint') else None)
+              'knowledge-pointer': (kn.write_pointer(plan_dir, 'ab plan lint' if cmds.get('lint') else None,
+                                                     card=pre.get('id'))
                                     if plan_dir else ''),
               'skills': actionrules.skills_named(family)}
     if handoff:     # R2086: what `start-successor` names besides the above (as handoff.successor_brief gives it)

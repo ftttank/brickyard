@@ -29,7 +29,7 @@ import re
 import threading
 import time
 
-from ..board import (CHAIN_WHY, Board, BoardError, Conflict, option_answer, question_owner, subtree)
+from ..board import (CHAIN_WHY, Board, BoardError, Conflict, option_answer, question_owner, reader_of, subtree)
 from ..board_text import MANUAL_PREFIX
 from ..control.common import ControlError, UsageError, paths
 from ..control.reconcile import read_decisions, reconcile as _reconcile
@@ -554,22 +554,21 @@ def _finished_task(snap, item_id):
     return it
 
 
-def mark_read(fdir, item_id, now=None):
+def mark_read(fdir, item_id, now=None, member=None):
     """The user has seen this task's result: it leaves Active. Only finished tasks (done / cancelled).
-    R4183: also a notice / report to you (one that names none of your tasks sits in "waiting on you" until read)."""
+    R4183: also a notice / report to you (one that names none of your tasks sits in "waiting on you" until read).
+    R10192: read for whoever pressed it only: the owner as 'user', a member (`member`, named by the server from
+    the token, never by the page) as 'member:<name>' (board_base.reader_of)."""
     snap = Snapshot(fdir, now)
+    reader = reader_of(member)
     it = snap.items.get(item_id)
-    if it and it['kind'] in ('notice', 'report') and it.get('to') in snap.human:
-        if USER in (it.get('readers') or []):
-            return {'id': item_id, 'already': True}
-        ev = _board(fdir).read(item_id, USER, UI_INSTANCE)
-        return {'id': item_id, 'seq': ev['seq']}
-    it = _finished_task(snap, item_id)
-    if it['state'] not in ('done', 'cancelled'):
-        raise UsageError(f'{item_id} is {it["state"]}; only finished tasks are marked read')
-    if USER in (it.get('readers') or []):
+    if not (it and it['kind'] in ('notice', 'report') and it.get('to') in snap.human):
+        it = _finished_task(snap, item_id)
+        if it['state'] not in ('done', 'cancelled'):
+            raise UsageError(f'{item_id} is {it["state"]}; only finished tasks are marked read')
+    if reader in (it.get('readers') or []):
         return {'id': item_id, 'already': True}
-    ev = _board(fdir).read(item_id, USER, UI_INSTANCE)
+    ev = _board(fdir).read(item_id, reader, UI_INSTANCE)
     return {'id': item_id, 'seq': ev['seq']}
 
 
@@ -822,3 +821,9 @@ def stop_instance(fdir, inst, now=None):
 def clear_instance(fdir, inst, now=None):
     from ..daemon import operator
     return operator.clear(fdir, inst, by=USER, now=now)
+
+
+def cleanup_worktree(fdir, inst, now=None):
+    """R10291: Cleanup on a Leftover worktrees row: remove that instance's kept worktree and branch."""
+    from ..daemon import operator
+    return operator.cleanup_worktree(fdir, inst, by=USER, now=now)

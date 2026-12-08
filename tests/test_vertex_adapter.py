@@ -122,9 +122,8 @@ class RuntimeTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def wait_done(self, rt, h, timeout=10):
-        t0 = time.time()
-        while rt.alive(h) and time.time() - t0 < timeout:
+    def wait_done(self, rt, h):
+        while rt.alive(h):              # R11189: no deadline, the suite's outer timeout catches a hang
             time.sleep(0.02)
         return not rt.alive(h)
 

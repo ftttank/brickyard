@@ -18,8 +18,8 @@ what it serves, layered so each only imports the ones above it:
 This module re-exports every name they define or import, so `views.X` and `from .views import X` keep working.
 Patch a name in the module that uses it (e.g. views_snapshot._ID), not here.
 """
-from . import views_snapshot, views_tasks, views_sessions, views_waiting, views_settings, views_attach
+from . import views_snapshot, views_tasks, views_sessions, views_waiting, views_settings, views_attach, views_now
 
-for _m in (views_snapshot, views_tasks, views_sessions, views_waiting, views_settings, views_attach):
+for _m in (views_snapshot, views_tasks, views_sessions, views_waiting, views_settings, views_attach, views_now):
     globals().update({k: v for k, v in vars(_m).items() if not k.startswith('__')})
 del _m

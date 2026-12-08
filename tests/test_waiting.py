@@ -85,6 +85,25 @@ class WaitingTests(unittest.TestCase):
         self.assertEqual(it['result'].count('x' * 500), 1)     # only the unread last one is written out
         self.assertIn('user', it['readers'])                    # the user read part 3 -> the parent is read too
 
+    def test_settled_parent_is_read_per_person(self):
+        # R10192: a member reading every child marks the settled parent read for that member only
+        rid = self.user_item()
+        kids = [self.b.post('request', 'other', 'w', f'part {n}', parent=rid)['id'] for n in (1, 2)]
+        self.b.wait(rid, 'i1', ['children'], 'all parts in')
+        for n, k in enumerate(kids, 1):
+            self.b.claim(k, 'other', f'o{n}')
+            self.b.done(k, f'o{n}', f'result {n}')
+        self.b.read(kids[0], 'member:alice', instance='ui')
+        self.assertEqual(self.b.fold()[rid]['readers'], [])
+        self.b.read(kids[1], 'member:alice', instance='ui')
+        self.assertEqual(self.b.fold()[rid]['readers'], ['member:alice'])
+        for k in kids:
+            self.b.read(k, 'user', instance='ui')
+        self.assertEqual(self.b.fold()[rid]['readers'], ['member:alice', 'user'])
+        # a late note on it: unread for both again
+        self.b.note(rid, 'one more thing', by='other')
+        self.assertEqual(self.b.fold()[rid]['readers'], [])
+
     def test_settled_parent_read_at_settle_when_children_were_read(self):
         rid = self.user_item()
         c1 = self.b.post('request', 'other', 'w', 'part 1', parent=rid)['id']
@@ -571,6 +590,44 @@ class WaitingTests(unittest.TestCase):
         self.assertEqual(items[rid]['state'], 'done')
         self.assertIn('count:board:2 已够数', items[fired[0][1]]['body'])
 
+    def test_count_gate_waits_for_the_cards_own_branch_before_counting(self):
+        """R10675 (R10671): R10652's count:actions:1 was met by records the old code wrote while its branch sat in
+        the merge queue. Like merges: (R2577), a count: gate counts nothing until the card's own branch merged,
+        then only records after that 'merged' record."""
+        from types import SimpleNamespace
+        from brickyard.daemon.core import Tick
+        from brickyard.ui import views
+        from brickyard.ui.views import gate_progress
+        rid = self.user_item()
+        self.clock.t += 10
+        wt = self.clock.t
+        self.b.wait(rid, 'i1', ['count:actions:1'], 'stats\n' + V, deadline_s=86400, count_pattern='kill')
+        insts = {'i1': {'worktree': {'branch': 'brickyard/own'}}}
+        log = [{'t': wt + 1, 'action': 'kill'}]                 # old code, before the change landed
+        logged = []
+        reg = SimpleNamespace(instances=insts, actions=lambda since_t=None: list(log))
+        t = SimpleNamespace(dry=False, board=self.b, reg=reg, now=wt + 2, pol={},
+                            log=lambda what, **kw: logged.append((what, kw)))
+        Tick.gate_waits(t)
+        self.assertEqual(logged, [])                          # not counted: own branch not merged
+        it = self.b.fold()[rid]
+        snap = SimpleNamespace(actions=lambda: list(log), reg=reg)
+        p = gate_progress(snap, it, 'count:actions:1')
+        self.assertEqual(p['done'], 0)
+        self.assertIn('waiting for own branch brickyard/own to merge', p['text'])
+        s = views.Snapshot(self.tmp.name, now=self.clock.t)
+        s._actions, s.reg = log, SimpleNamespace(instances=insts, data={})
+        row = next(r for r in views.monitors(s) if r['card'] and r['card']['id'] == rid)
+        self.assertEqual(row['waits_for'], 'its branch brickyard/own to merge, then matching records')
+        log.append({'t': wt + 3, 'action': 'merged', 'instance': 'i1', 'branch': 'brickyard/own'})
+        self.assertIn('0/1', gate_progress(snap, it, 'count:actions:1')['text'])   # the old record still not counted
+        Tick.gate_waits(t)
+        self.assertEqual(logged, [])
+        log.append({'t': wt + 4, 'action': 'kill'})
+        self.assertIn('1/1', gate_progress(snap, it, 'count:actions:1')['text'])
+        Tick.gate_waits(t)
+        self.assertEqual([w for w, _ in logged], ['recheck_fired'])
+
     def test_count_since_matches_only_newer_records_of_the_source(self):
         from brickyard.board import count_since
         board = [{'t': 5, 'title': 'R1 已复查'}, {'t': 15, 'result': 'R2 已复查'}, {'t': 16, 'body': 'nope'},
@@ -939,6 +996,26 @@ class WaitingTests(unittest.TestCase):
         sub = os.path.join(repo, 'pkg')                       # modules are relative to the package dir
         self.assertTrue(commit_loaded(b[:7], {'head': a, 'modules': ['b']}, repo=repo, pkg=sub))   # pkg/b != b
 
+    def test_commit_loaded_by_content_when_rebased(self):
+        """R373 / R11095-4b: the merge queue's rebase gives the waited sha a new one; the start HEAD that holds its
+        content has it loaded (no record of old -> new shas)."""
+        import subprocess
+        from brickyard.daemon.loaded import commit_loaded
+        repo, a, b = self._repo()
+        g = lambda *x: subprocess.run(['git', '-C', repo] + list(x), capture_output=True, text=True,
+                                      check=True).stdout.strip()
+        g('checkout', '-q', '-b', 'side', a)
+        with open(os.path.join(repo, 'c'), 'w') as fh:
+            fh.write('c')
+        g('add', 'c')
+        g('commit', '-q', '-m', 'c')
+        old = g('rev-parse', 'HEAD')
+        g('rebase', '-q', b)                                  # what the train does: old is now on no branch
+        new = g('rev-parse', 'HEAD')
+        self.assertNotEqual(old, new)
+        self.assertTrue(commit_loaded(old[:7], {'head': new}, repo=repo))
+        self.assertFalse(commit_loaded(old[:7], {'head': b}, repo=repo))
+
     def test_head_at_reads_the_branch_reflog(self):
         from brickyard.daemon.loaded import commit_loaded, head_at
         a, b = 'a' * 40, 'b' * 40
@@ -950,6 +1027,8 @@ class WaitingTests(unittest.TestCase):
                 return 0, f'{b} master@{{2000}}\n{a} master@{{1000}}'
             if 'merge-base' in args:
                 return (0 if args[-2] == 'a' * 7 or args[-1] == b else 1), ''
+            if 'merge-tree' in args:
+                return 1, ''                                 # merging it would change something
             return 0, '/repo'
         self.assertEqual(head_at(1500, '/repo', run), a)
         self.assertEqual(head_at(2500, '/repo', run), b)

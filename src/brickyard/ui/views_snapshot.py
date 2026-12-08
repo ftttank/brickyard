@@ -4,7 +4,7 @@ import os
 import re
 
 from ..board import CLAIMABLE, Board, host_tasks, is_user_task
-from ..control.common import fmt_age, paths, read_json, now as _now
+from ..control.common import paths, read_json, now as _now
 from ..control.reconcile import DEFAULT_POLICY as CONTROL_DEFAULTS, load_policy as load_control_policy, reconcile
 from ..daemon.policy import load_policy as load_daemon_policy
 from ..daemon.registry import Registry
@@ -191,18 +191,25 @@ class Snapshot:
 
 
 
-DAEMON_LATE = 180.0   # no daemon tick for this long (or 3 intervals, if longer): the daemon is down (R465/R464)
+def daemon_running(snap):
+    """R10370-1: a process holds the daemon's run.lock (the same test as the watchdog's). Read once per snapshot."""
+    if getattr(snap, '_daemon_running', None) is None:
+        from ..daemon.watchdog import lock_held
+        snap._daemon_running = lock_held(snap.fdir)
+    return snap._daemon_running
 
 
 def daemon_down(snap):
-    """-> None while the daemon ticks, else why nothing is being started ('never ticked' / last tick age)."""
+    """-> None while the daemon's process runs, else why nothing is being started ('never ticked' / not running).
+    R10370-1: down = no process holds run.lock; a slow tick is not down (it shows as the current step instead)."""
     if snap.dpol is None:
         return 'no daemon policy here'
+    if daemon_running(snap):
+        return None
     last = snap.reg.data.get('last_tick')
     if not last:
         return 'the daemon has never ticked'
-    late = max(DAEMON_LATE, 3 * (snap.dpol.get('interval') or 60))
-    return f'the daemon has not ticked for {fmt_age(snap.now - last)}' if snap.now - last > late else None
+    return 'the daemon is not running (no process holds its run.lock)'   # no age here: R1236, the page counts
 
 
 def terminated(snap):

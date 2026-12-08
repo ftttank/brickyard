@@ -206,7 +206,7 @@ def knowledge_lint(kdir):
             problems.append(f'{n}: unreadable ({e})')
             continue
         total += len(raw)
-        size = kn.entry_size(raw)       # R474: reconcile's stale mark does not count
+        size = len(raw)
         if size > KNOWLEDGE_FILE_MAX:
             problems.append(f'{n}: {size}B > {KNOWLEDGE_FILE_MAX}B: rewrite it to what holds now (drop what was '
                             'replaced), or split the entry')
@@ -264,12 +264,15 @@ def _anchor_problems(n, fm, anchors):
     return out
 
 
-def knowledge_warnings(kdir):
+def knowledge_warnings(kdir, plan_dir=None):
     """R2154: non-blocking notes: anchored entries without as_of (run `ab plan knowledge stamp`), expired
-    entries. A missing anchor is a knowledge_lint problem (R2156)."""
+    entries. A missing anchor is a knowledge_lint problem (R2156). plan_dir: where reconcile's runtime marks are
+    (R11095-3); without it no entry is reported stale."""
     out, today = [], datetime.date.today().isoformat()
     per_file = {}
+    marks = kn.read_marks(plan_dir) if plan_dir else {}
     for n, fm in _entries(kdir):
+        fm = kn.with_marks(fm, n, marks) if marks else fm
         a = fm.get('anchor')
         if not (isinstance(a, str) and a.strip()):
             continue
@@ -330,8 +333,8 @@ def _shape_warnings(kdir):
         if hist > kn.HISTORY_LINES_MAX:
             out.append(f'{n}: {hist} lines start with an R id or a date: it reads as a history; rewrite it to what '
                        'holds now (drop what was replaced, R ids go to evidence:)')
-        elif kn.NEAR_FULL <= kn.entry_size(raw) <= KNOWLEDGE_FILE_MAX:
-            out.append(f'{n}: {kn.entry_size(raw)}B of {KNOWLEDGE_FILE_MAX}B: before adding to it, drop what no longer holds '
+        elif kn.NEAR_FULL <= len(raw) <= KNOWLEDGE_FILE_MAX:
+            out.append(f'{n}: {len(raw)}B of {KNOWLEDGE_FILE_MAX}B: before adding to it, drop what no longer holds '
                        'or split it by `#symbol`')
     return out
 
@@ -417,7 +420,7 @@ def lint_main(argv):
     for w in (warnings(d, p) if p else []):
         if not w.startswith('knowledge/ '):
             print(f'warning: {w}')
-    kw = knowledge_warnings(kd) if kd else []
+    kw = knowledge_warnings(kd, d) if kd else []
     shown = kw if a.all else kw[:10]
     for w in shown:
         print(f'warning: knowledge/ {w}')
@@ -1020,6 +1023,10 @@ def knowledge_main(argv):
     pr.add_argument('plan_dir')
     pr.add_argument('--min', type=float, default=None, help='score floor (tuning; default knowhints.PAIR_MIN)')
     pr.add_argument('--top', type=int, default=None, help='pairs per entry (default knowhints.PAIR_TOP)')
+    cg = sub.add_parser('condense', help='the groups of overlapping entries reconcile would post as '
+                                         'knowledge-condense cards, in order (R10259; ignores the per-entry cooldown)')
+    cg.add_argument('plan_dir')
+    cg.add_argument('--min', type=float, default=None, help='pair score floor (tuning; default knowcondense.GROUP_MIN)')
     co = sub.add_parser('commit', help='commit knowledge/ (or skills/) files of the knowledge home, in the merge '
                                        "train's base lock (R9083-3: waits while the train moves base)")
     co.add_argument('plan_dir')
@@ -1037,7 +1044,9 @@ def knowledge_main(argv):
         items = Board(bd).fold() if os.path.isdir(bd) else {}
         repo_map = kn.repos(a.plan_dir)
         heads, n_stale, rows = {}, 0, _entries(kd)
+        marks = kn.read_marks(a.plan_dir)       # R11095-3: reconcile's re-stamps and marks are runtime state
         for n, fm in rows:
+            fm = kn.with_marks(fm, n, marks)
             r = knowstale.entry_reason(fm, repo_map, items, knowstale._day(time.time()), heads, {}, n)
             if r and knowstale._CODE_MARK_RE.match(r):     # R8258: what reconcile would do with this code reason
                 try:
@@ -1061,6 +1070,15 @@ def knowledge_main(argv):
             print(f'knowledge/{e["name"]}\t{e["title"]}')
             for c, sc, shared in hits:
                 print(f'  {sc:.2f}\tknowledge/{c["name"]}\t{c["title"]}\t({" ".join(shared[:6])})')
+        return 0
+    if a.cmd == 'condense':
+        from .control import knowcondense as kc
+        gs = kc.groups(a.plan_dir, min_score=kc.GROUP_MIN if a.min is None else a.min)
+        for seed, near in gs:
+            print(kc._line(seed)[2:])
+            for x, sc in near:
+                print('  ' + kc._line(x, sc)[2:])
+        print(f'{len(gs)} groups, {sum(1 + len(n) for _, n in gs)} entries')
         return 0
     if a.cmd == 'near':      # R6636: merge / new / none, before writing (Mem0's UPDATE / ADD / NOOP)
         from .board import Board
@@ -1211,6 +1229,7 @@ def knowledge_main(argv):
     else:
         names = [n for n, fm in _entries(kd) if isinstance(fm.get('anchor'), str) and fm['anchor'].strip()
                  and not (isinstance(fm.get('as_of'), str) and fm['as_of'].strip())]
+    marks = kn.read_marks(a.plan_dir)
     rc = 0
     for n in names:
         p = os.path.join(kd, n)
@@ -1228,11 +1247,22 @@ def knowledge_main(argv):
             rc = 1
             continue
         v = _stamp_value(anchor, repo_map)
-        new = drop_front_matter(set_front_matter(text, 'as_of', v), 'stale', 'stale_since')   # R2155: re-checked
+        new = set_front_matter(text, 'as_of', v)
         if new != text:
             with open(p, 'w', encoding='utf-8', newline='') as fh:
                 fh.write(new)
-        print(f'knowledge/{n}: as_of: {v}' + (' (stale mark cleared)' if fm.get('stale') else ''))
+        # R2155/R11095-3: re-checked: the new as_of ends reconcile's runtime mark and re-stamp of the entry; a stamp
+        # that leaves as_of as it was (same HEAD / day) drops them here
+        old = fm.get('as_of').strip() if isinstance(fm.get('as_of'), str) else ''
+        was = kn.stale_mark(marks, n, old)
+        if v == old and (n in marks['stale'] or n in marks['stamp']):
+            marks['stale'].pop(n, None)
+            marks['stamp'].pop(n, None)
+            try:
+                kn.write_marks(a.plan_dir, marks)
+            except OSError:
+                pass
+        print(f'knowledge/{n}: as_of: {v}' + (' (stale mark cleared)' if was else ''))
     return rc
 
 

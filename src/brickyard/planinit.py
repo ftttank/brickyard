@@ -31,7 +31,8 @@ from .winproc import quiet_kw
 WORKLOADS_HEAD = ('| Workload | Kind | Executor | Desired | Max | Owns | Notes |\n'
                   '|---|---|---|---|---|---|---|\n')
 MANUAL_NOTE = 'manual mode (ab plan adopt, R1536): no daemon; sessions run ab inbox/claim/done as this workload'
-GITIGNORE = ('_board/', '_runtime/', '_status/', '_scratch/', '_drafts/', 'dashboard.md')
+GITIGNORE = ('_board/', '_runtime/', '_status/', '_scratch/', '_drafts/', 'dashboard.md',
+             '.brickyard/')     # R11095-1: the knowledge repository, a git repo of its own (knowledge.knowledge_repo)
 FINDINGS_POINTER = ('# Findings\n'
                     'Kept in `knowledge/` (one file per entry, front matter `title:` and `evidence:`). '
                     'Check with `ab plan lint <plan_dir>` before committing.\n')

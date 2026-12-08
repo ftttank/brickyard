@@ -180,10 +180,12 @@ class BoardMergeTest(unittest.TestCase):
         self.assertIn('redone without the stray edit', it['merge']['reason'])
         self.assertEqual(len(items), n)                        # no --after-merge card
         self.assertEqual(_sub_status(it), 'done')
-        with self.assertRaises(Conflict):                      # once only; merged never follows
-            self.b.mark_merge(rid, 'merged')
+        with self.assertRaises(Conflict):                      # a dropped card never fails again
+            self.b.mark_merge(rid, 'failed', fix='R99')
         rc, out = ab(d, 'w', 'i2', 'merge', 'drop', rid, '--reason', 'again')
-        self.assertNotEqual(rc, 0, out)
+        self.assertNotEqual(rc, 0, out)                        # once only
+        self.b.mark_merge(rid, 'merged')                       # R11095-4: a drop only means "stop waiting"
+        self.assertEqual(self.b.fold()[rid]['merge']['state'], 'merged')
 
     def test_after_merge_with_nothing_to_merge_is_refused(self):
         d = os.path.join(self.tmp.name, '_board')
@@ -319,35 +321,32 @@ class DaemonMergeLandingTest(Base):
     def stale_tick(self, s):
         return self.tick(advance=s)
 
-    def test_patch_on_base_under_another_subject_counts_merged_and_branch_goes(self):
+    def test_content_on_base_under_another_subject_counts_merged_and_branch_goes(self):
+        """R11095-4: one rule, by content: merged as soon as it is in base; the branch goes with its worktree,
+        uncommitted changes a crashed instance left included (its card is merged)."""
         rid, side, sha = self.side_card()
         git('-C', self.repo, 'cherry-pick', sha)
-        git('-C', self.repo, 'commit', '-q', '--amend', '-m', 'someone else took it')     # no author/subject twin
-        self.tick()
-        self.assertEqual(awaiting_merge(self.board.fold()[rid]), 'pending')         # too young
-        acts = self.stale_tick(1300)
+        git('-C', self.repo, 'commit', '-q', '--amend', '-m', 'someone else took it')     # another sha and subject
+        with open(os.path.join(side, 'c.txt'), 'w', encoding='utf-8') as fh:
+            fh.write('left uncommitted by a crashed instance\n')
+        acts = self.tick() + self.stale_tick(1300)
         it = self.board.fold()[rid]
-        self.assertEqual(it['merge']['state'], 'merged', self.kinds(acts))
-        self.assertTrue(any('patch-id' in (n.get('text') or '') for n in it.get('notes') or []) or
-                        'patch-id' in str(it))
+        self.assertEqual(it['merge']['state'], 'merged')
         self.assertIn('stale_branch', self.kinds(acts))
         self.assertEqual(git('-C', self.repo, 'branch', '--list', 'stale'), '')
         self.assertFalse(os.path.isdir(side))
 
-    def test_redone_under_its_id_counts_only_after_two_hours_and_not_for_knowledge(self):
+    def test_other_content_under_its_id_does_not_count_but_a_dropped_card_turns_merged(self):
+        """R11095-4: no item-id or patch-id rule: a commit that names the card but changes other things leaves it
+        awaiting; a dropped card is judged by the same rule and turns merged once its content lands."""
         rid, side, sha = self.side_card()
-        os.makedirs(os.path.join(self.repo, '.brickyard', 'knowledge'), exist_ok=True)
-        commit(self.repo, '.brickyard/knowledge/x.md', 'k\n', msg=f'{rid}: knowledge')
+        commit(self.repo, 'd.txt', 'redone\n', msg=f'{rid}: redo it another way')
         acts = self.stale_tick(1300)
         self.assertEqual(awaiting_merge(self.board.fold()[rid]), 'pending', self.kinds(acts))
-        self.stale_tick(7300)
-        self.assertEqual(awaiting_merge(self.board.fold()[rid]), 'pending')       # knowledge only: not the work
-        redo = commit(self.repo, 'd.txt', 'redone\n', msg=f'{rid}: redo it another way')
-        acts = self.stale_tick(700)
-        it = self.board.fold()[rid]
-        self.assertEqual(it['merge']['state'], 'merged', self.kinds(acts))
-        self.assertIn(redo[:7], str(it))
-        self.assertEqual(git('-C', self.repo, 'branch', '--list', 'stale'), '')  # its own commit was given up
+        self.board.drop_merge(rid, 'given up by hand', 'user', 'user')
+        git('-C', self.repo, 'merge', '-q', '--no-edit', 'stale')                       # lands after all
+        self.tick()
+        self.assertEqual(self.board.fold()[rid]['merge']['state'], 'merged')
 
     def test_gone_branch_is_dropped_and_other_work_keeps_a_branch(self):
         rid, side, sha = self.side_card()

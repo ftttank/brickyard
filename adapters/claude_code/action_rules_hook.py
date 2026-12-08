@@ -90,13 +90,16 @@ def knowledge_entry(full, plans, env):
 def worktree_knowledge(full, plans, env):
     """R9809: is `full` a .md under `.brickyard/knowledge/` of another checkout (the instance's worktree) while a
     plan's knowledge home is `<main checkout>/.brickyard`? -> that plan dir. Such an edit rides the branch and
-    conflicts at merge; the entry belongs in the home's copy (committed on master by `ab plan knowledge commit`)."""
+    conflicts at merge; the entry belongs in the home's copy (committed on master by `ab plan knowledge commit`).
+    R11131-1: with a card knowledge worktree (AB_KNOWLEDGE_HOME) as home, an edit in the knowledge repository's
+    main checkout is the wrong copy too (the daemon is its one writer)."""
     seg = os.sep + os.path.join('.brickyard', 'knowledge') + os.sep
     if not full.lower().endswith('.md') or os.path.normcase(seg) not in full:
         return None
+    card = bool((env or {}).get('AB_KNOWLEDGE_HOME'))
     for d in plans:
         h = _home(d)
-        if os.path.basename(os.path.normpath(h)) == '.brickyard' and not _under(full, h):
+        if (card or os.path.basename(os.path.normpath(h)) == '.brickyard') and not _under(full, h):
             return d
     return None
 

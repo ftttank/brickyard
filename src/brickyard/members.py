@@ -80,6 +80,13 @@ def listing(fdir):
     return [{'name': r.get('name'), 'created': r.get('created'), 'revoked': r.get('revoked')} for r in _rows(fdir)]
 
 
+def joined(fdir, name):
+    """R10192: when `name` first became a member of this board (the earliest `created` of its rows), else None.
+    A card finished before then counts as read for them (board_base.has_read)."""
+    ts = [r.get('created') for r in _rows(fdir) if r.get('name') == name and r.get('created')]
+    return min(ts) if ts else None
+
+
 def add(fdir, name, now=None):
     """A new member; -> the token (shown only now). A name already active is refused (revoke it first)."""
     _check_name(name)
@@ -386,7 +393,8 @@ def _tailscale_exe():
 
 def funnel_status(now=None):
     """-> {'state': 'on'|'off'|'unknown', 'detail'}: is Tailscale Funnel serving this host publicly. Read-only
-    (`tailscale funnel status --json`); the console never turns it on (R8514). No tailscale / an error = unknown."""
+    (`tailscale funnel status --json`); the daemons turn it on / off (funnel_sync, R10169). No tailscale / an
+    error = unknown."""
     now = time.monotonic() if now is None else now
     hit = _funnel_cache.get('v')
     if hit and now - hit[0] < FUNNEL_TTL:
@@ -412,6 +420,112 @@ def funnel_status(now=None):
     return out
 
 
+# R10169 (plan R10160, overturns R8514 and R10154's per-family switch): Funnel follows sharing, machine-wide. One
+# console serves every family on this machine on one port, and Funnel publishes that port, so it is on while ANY
+# family has its share switch on (cooperate.json `enabled`, read even when that family's daemon is down: the
+# console still serves its members) and off when none has. Each daemon runs funnel_sync after a share switch and
+# once at its start (so a reboot or a hand-made `funnel off` heals); it does nothing when Funnel is already as it
+# should be, and only ever touches the https:443 handler that proxies to the console's port. $AB_FUNNEL_AUTO=off:
+# never (the test suite). The last outcome goes into the console's home family: _runtime/funnel_auto.json.
+FUNNEL_RUN_TIMEOUT = 30.0   # `funnel --bg` waits (polls) when the tailnet has not allowed Funnel yet: cut it here
+
+
+def _console_home(fdir):
+    from .daemon import console
+    rec = console.find_record(fdir)
+    return console.home_of(fdir, rec), rec
+
+
+def funnel_auto_path(fdir):
+    return os.path.join(_runtime(_console_home(fdir)[0]), 'funnel_auto.json')
+
+
+def sharing_families(fdir):
+    """-> the family dirs on this machine (this one + the board families beside it) whose share switch is on."""
+    from .daemon import console
+    return [d for d in [os.path.abspath(fdir)] + console._sibling_dirs(fdir) if _coop(d)['enabled']]
+
+
+def _run_tailscale(args, timeout):
+    """-> (returncode or None on timeout, output)."""
+    import subprocess
+    try:
+        p = subprocess.run(args, capture_output=True, text=True, timeout=timeout,
+                           creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        return p.returncode, (p.stdout or '') + (p.stderr or '')
+    except subprocess.TimeoutExpired as e:
+        out = ''.join(x.decode('utf-8', 'replace') if isinstance(x, bytes) else (x or '') for x in (e.stdout, e.stderr))
+        return None, out
+    except (OSError, subprocess.SubprocessError) as e:
+        return -1, f'{type(e).__name__}: {e}'
+
+
+def _https443(data, port):
+    """-> ('ours' | 'other' | 'none', funnel on?) for the https:443 web handler in `tailscale funnel status --json`."""
+    key = next((k for k in (data.get('Web') or {}) if str(k).endswith(':443')), None)
+    if key is None:
+        return 'none', False
+    targets = [str(h.get('Proxy') or '') for h in ((data['Web'][key] or {}).get('Handlers') or {}).values()
+               if isinstance(h, dict)]
+    ours = bool(targets) and all(re.search(rf':{port}(/|$)', t) for t in targets)
+    return ('ours' if ours else 'other'), bool((data.get('AllowFunnel') or {}).get(key))
+
+
+def funnel_sync(fdir, run=_run_tailscale, now=None):
+    """R10169: make Funnel match "some family on this machine shares". -> {'action': none|on|off|skip, 'ok',
+    'message', 'url'?, 'want', 't'}; written to funnel_auto.json unless nothing had to be done."""
+    if os.environ.get('AB_FUNNEL_AUTO') == 'off':
+        return {'action': 'skip', 'ok': True, 'message': 'AB_FUNNEL_AUTO=off'}
+    home, rec = _console_home(fdir)
+    sharing = sharing_families(fdir)
+    want = bool(sharing)
+    port = (rec or {}).get('port')
+    res = {'want': want, 'sharing': [os.path.basename(d) for d in sharing], 't': now or time.time()}
+    exe = _tailscale_exe()
+    os.makedirs(_runtime(home), exist_ok=True)
+    with FileLock(os.path.join(_runtime(home), 'funnel.lock'), timeout=FUNNEL_RUN_TIMEOUT * 3):
+        if not exe:
+            res.update(action='skip', ok=not want, message='这台电脑没装 Tailscale，没法打开 Funnel' if want else '')
+        elif not port:
+            res.update(action='skip', ok=not want,
+                       message='没找到控制台的端口（控制台没启动过），没法打开 Funnel' if want else '')
+        else:
+            rc, out = run([exe, 'funnel', 'status', '--json'], 8)
+            try:
+                data = json.loads(out) if rc == 0 else None
+            except ValueError:
+                data = None
+            if not isinstance(data, dict):
+                res.update(action='skip', ok=False, message='读不到 Funnel 状态：' + out.strip()[-300:])
+            else:
+                who, on = _https443(data, port)
+                if want and who == 'ours' and on or not want and not (who == 'ours' and on):
+                    res.update(action='none', ok=True, message='')     # written too: clears an old failure
+                elif want and who == 'other':
+                    res.update(action='skip', ok=False, message=f'Tailscale 的 443 端口已经转发给别的服务，没有改动它；'
+                               f'要让别人连上看板，先关掉那个设置，再运行 tailscale funnel --bg {port}')
+                else:
+                    cmd = [exe, 'funnel', '--bg', '--yes', str(port)] if want else \
+                        [exe, 'funnel', '--yes', '--https=443', 'off']
+                    rc, out = run(cmd, FUNNEL_RUN_TIMEOUT)
+                    url = re.search(r'https://login\.tailscale\.com/\S+', out or '')
+                    ok = rc == 0
+                    what = '打开' if want else '关闭'
+                    if ok:
+                        msg = f'已自动{what} Funnel（' + ('有族在共享：' + '、'.join(res['sharing']) if want
+                                                         else '本机没有族在共享') + '）'
+                    elif rc is None:
+                        msg = (f'自动{what} Funnel 卡住了：Tailscale 在等你在它的网页上允许 Funnel（HTTPS 证书和 '
+                               'funnel 节点权限），打开下面的链接允许后，下次切换共享或守护进程重启时会再试')
+                    else:
+                        msg = f'自动{what} Funnel 失败：' + (out or '').strip()[-300:]
+                    res.update(action='on' if want else 'off', ok=ok, message=msg,
+                               **({'url': url.group(0).rstrip('.,;)')} if url else {}))
+        _funnel_cache.clear()
+        _write(os.path.join(_runtime(home), 'funnel_auto.json'), res)
+    return res
+
+
 def cooperate_status(fdir):
     """The owner's view: switch, code, address, pending / approved-not-claimed requests and members (no hashes,
     no tokens), Funnel state."""
@@ -423,7 +537,8 @@ def cooperate_status(fdir):
             'switching': switch_pending(fdir), 'last_switch': c.get('last_switch'),      # R9104-1
             'pending': [row(r) for r in c['requests'] if r.get('state') == 'pending'],
             'approved': [row(r) for r in c['requests'] if r.get('state') == 'approved'],
-            'members': listing(fdir), 'funnel': funnel_status(), 'max_pending': MAX_PENDING}
+            'members': listing(fdir), 'funnel': funnel_status(), 'max_pending': MAX_PENDING,
+            'funnel_auto': _read(funnel_auto_path(fdir), None)}                 # R10169: the daemons' last try
 
 
 def cooperate_brief(fdir):
@@ -455,11 +570,13 @@ def cooperate_op(fdir, op, rid=None, name=None, now=None):
 # The applicant's side of Cooperate, run by the applicant's own console (owner-only there: never remote). The
 # console makes a credential, sends code + name + credential to the host's public address (/api/join/apply),
 # keeps the credential, and asks /api/join/claim now and then until the host decides. On approval the token
-# goes into this family's coordinator record (join() above), and the page shows an "Open shared board" link.
+# goes into this family's coordinator record (join() above), and the family picker lists "<host family> · shared"
+# (R10564-1/-6; the token stays in this process, never in a link).
 #   coordinator.json "joining": {"url", "name", "credential", "family" (on the host), "id", "created",
 #                                "state": pending|joined|rejected|unknown|lost, "error"?}
 # The credential is the applicant's own secret on its own disk (_runtime, never in git); the host keeps only its
-# hash. The token is kept here in plain text (members.join, as `coordinator join` always did): the page needs it.
+# hash. The token is kept here in plain text (members.join, as `coordinator join` always did): the runner and the
+# shared-board forwarding send it to the host.
 JOIN_TIMEOUT = 10.0
 
 
@@ -571,15 +688,31 @@ def join_check(fdir, now=None, post=None):
     return joining_status(fdir)
 
 
-def join_link(fdir):
-    """-> the address that opens the host's board as this member (its token in the #fragment: app.js keeps it in
-    that browser and never sends the fragment to a server)."""
-    j, c = _joining(fdir), coordinator(fdir)
-    if not j or j.get('state') != 'joined' or not c['token']:
-        raise MemberError('not a member of a shared board yet', 409)
-    from urllib.parse import quote
-    fam = f'/?family={quote(j["family"])}' if j.get('family') else '/'
-    return f'{c["url"]}{fam}#token={quote(c["token"])}'
+# R10564-1: a joined family's shared board is one more item in its console's family picker. Its key (the `?family=`
+# value the page sends) is SHARED_PREFIX + the LOCAL family's name: ':' is not allowed in a family name
+# (famadmin.check_name), so it never equals a local family, and it names the coordinator.json that holds the url and
+# token (R10564-2 forwards with them). The label is the HOST family's name + ' · shared'.
+SHARED_PREFIX = 'shared:'
+
+
+def shared_key(local_name):
+    return SHARED_PREFIX + local_name
+
+
+def shared_local(key):
+    """-> the local family name a shared-board key belongs to, or None when `key` is not one."""
+    if isinstance(key, str) and key.startswith(SHARED_PREFIX) and len(key) > len(SHARED_PREFIX):
+        return key[len(SHARED_PREFIX):]
+    return None
+
+
+def shared_board(fdir):
+    """-> {'family' (on the host), 'url', 'name' (member name)} while family `fdir` is a member of a shared board
+    (joined and its token stored), else None. No token in it: it goes to the page."""
+    j = _joining(fdir)
+    if not j or j.get('state') != 'joined' or not coordinator(fdir).get('token'):
+        return None
+    return {'family': j.get('family') or '', 'url': j.get('url') or '', 'name': j.get('name') or ''}
 
 
 def join_forget(fdir):
@@ -595,17 +728,16 @@ def join_forget(fdir):
 
 
 def joining_op(fdir, op, code=None, name=None, url=None, now=None):
-    """POST /api/joining (the applicant's console, owner only): apply | check | open | forget."""
+    """POST /api/joining (the applicant's console, owner only): apply | check | forget. (R10564-6: no 'open': the
+    shared board is an item in this console's family picker; the token never goes into a link.)"""
     if op == 'apply':
         return {'joining': join_apply(fdir, code, name if isinstance(name, str) else '', url, now)}
     if op == 'check':
         return {'joining': join_check(fdir, now)}
-    if op == 'open':
-        return {'link': join_link(fdir)}
     if op == 'forget':
         join_forget(fdir)
         return {'joining': joining_status(fdir)}
-    raise MemberError('op must be apply, check, open or forget')
+    raise MemberError('op must be apply, check or forget')
 
 
 def main(argv=None):

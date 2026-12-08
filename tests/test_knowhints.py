@@ -216,13 +216,16 @@ ETA = {
         'threshold, policy `eta_default` (30m): short Q&A / small edits finish well inside it and never draw a flag.\n'
         '- Grades: `over` = past the estimate; `slow`; `stuck` = past 2x and silent.\n'),
     'stale-tool': (
-        'title: ETA claim estimate habits, old\nanchor: tool:ab\nstale: "x"\n', 'claim eta estimate stuck small\n'),
+        'title: ETA claim estimate habits, old\nanchor: tool:ab\n', 'claim eta estimate stuck small\n'),
 }
 
 
 def test_cross_pairs_finds_the_code_entry_contradicting_a_user_entry(tmp_path):
     # R1491 / R1476: eta-sizing (user:habits, never stale) contradicted eta-unified-threshold unseen
+    from brickyard import knowledge as kn
     plan = _plan(tmp_path, {**ENTRIES, **ETA})
+    kn.write_marks(plan, {'stale': {'stale-tool.md': {'why': 'x', 'since': '2026-11-21', 'as_of': ''}},
+                          'stamp': {}})      # R11095-3: reconcile's mark is runtime state
     pairs = {e['name']: [c['name'] for c, _s, _sh in hits] for e, hits in knowhints.cross_pairs(plan)}
     assert pairs['eta-sizing.md'][0] == 'eta-unified-threshold.md'
     assert 'stale-tool.md' not in pairs                       # a stale entry is under review already

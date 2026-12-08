@@ -16,6 +16,10 @@ STATE_KEYS = ('family', 'now', 'tasks', 'waiting', 'power', 'families', 'console
 CLAIM_KEYS = ('by', 'instance', 'instance_name', 'since', 'lease_until', 'eta')
 # /api/workloads: the names a member may address a card to (routing), not the spec's notes / owns
 TARGET_KEYS = ('name', 'kind', 'executor')
+# R10228: of sessions.daemon only what the New task / Quote Model and Effort pickers read (app.js modelOptions /
+# effortOptions): model names and effort level names from adapter.json, the account's default model -- no _runtime
+# text. The member's runner honours the pick (R10226); its sessions column stays memberSessions (st.member).
+PICKER_KEYS = ('models', 'model', 'efforts', 'effort_default')
 
 
 def task(card):
@@ -34,12 +38,16 @@ def tasks(reply):
     return dict(reply, tasks=[task(c) for c in reply.get('tasks') or []])
 
 
-def waiting(reply):
+def waiting(reply, notices=None):
     """GET /api/waiting and /api/state's `waiting`: only what is a card of the board -- questions no task hosts and
     notices to the user (orphan_notices, they carry `card`). Proposals, held starts, daemon / eta / rewind alerts
-    are the daemon's _runtime text."""
-    items = [x for x in (reply or {}).get('items') or []
-             if x.get('type') == 'question' or (x.get('type') == 'alert' and x.get('card'))]
+    are the daemon's _runtime text. R10192: `notices` = the member's own unread ones (views.orphan_notices for
+    their reader), in place of the owner's."""
+    rows = (reply or {}).get('items') or []
+    if notices is None:
+        items = [x for x in rows if x.get('type') == 'question' or (x.get('type') == 'alert' and x.get('card'))]
+    else:
+        items = [x for x in rows if x.get('type') == 'question'] + [dict(a, type='alert') for a in notices]
     return {'count': sum(1 for x in items if x.get('type') == 'question'), 'items': items}
 
 
@@ -50,14 +58,22 @@ def workloads(reply):
             'known': list(reply.get('known') or []), 'spec_found': bool(reply.get('spec_found'))}
 
 
-def state(st, member):
-    """/api/state (without `now` too): the family the token is for only (no dir), STATE_KEYS, the member's name."""
+def state(st, member, own=None):
+    """/api/state (without `now` too): the family the token is for only (no dir), STATE_KEYS, the member's name.
+    R10192: `own` = {tasks, notices} built for the member's own reads (server App.member_own): their Tasks
+    (unread / Done, and the family's needs_you count) and notice rows replace the owner's."""
     out = {k: st[k] for k in STATE_KEYS if k in st}
     out['families'] = [dict(f, dir=None, home=False) for f in st.get('families') or [] if f.get('current')]
+    if own is not None:
+        out['tasks'] = own['tasks']
+        ny = (own['tasks'].get('counts') or {}).get('needs_you', 0)
+        out['families'] = [dict(f, needs_you=ny) for f in out['families']]
     if 'tasks' in out:
         out['tasks'] = tasks(out['tasks'])
     if 'waiting' in out:
-        out['waiting'] = waiting(out['waiting'])
+        out['waiting'] = waiting(out['waiting'], None if own is None else own['notices'])
+    d = (st.get('sessions') or {}).get('daemon') or {}
+    out['sessions'] = {'daemon': {k: d[k] for k in PICKER_KEYS if k in d}}
     out.update(family_dir=None, member=member)
     return out
 

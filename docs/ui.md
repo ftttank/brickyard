@@ -38,7 +38,7 @@ of a session that went stale. No process is started: the demo's processes are a 
 
 ## Layout
 Header: family name, buttons (Playbooks menu: Reflect, ...; theme system / light / dark), and `offline` when the console server is
-unreachable. Daemon heartbeat, spend, plan usage, turns in flight, merges and restart reasons are in the Daemon card
+unreachable. Daemon status, spend, plan usage, merges and restart reasons are in the Daemon card
 of the Sessions column only (R2105). With one workload the Sessions column has no `Workloads` heading and its card
 is titled `Workload` (the name stays in the card's meta line). Two columns at laptop width (Tasks, Sessions &
 processes; R9064: the Waiting on you column is gone, see 2.); stacked below 1000 px.
@@ -63,6 +63,8 @@ registered in the brickyard config (`$AB_CONFIG`, else `~/.config/brickyard/conf
 dir (one that has a `_board`) or a parent folder whose child families are scanned, so the picker can reach
 families in other projects' `.planning` folders. Home is always first; the rest are deduped by path and name
 and sorted by name. Each switched-to family loads its own runtime from its `families.<name>` section of the policy file.
+A family that joined someone else's shared board has one more row right under it, **&lt;host family&gt; · shared**
+(R10564; key `shared:<local family>`, which no family name can be): see "A member's own console" under Cooperate.
 
 ### 1. Tasks
 - **+ New task** opens an input box; several can be open at once. Drafts stay in this browser only
@@ -140,8 +142,12 @@ daemon actions**, then the workload's orphaned processes → MCP → Monitors �
 expiries and unread decisions). A workload row only comes
 from the spec, a status file, a process or live (open / claimed) items: cancelled or done items to a retired
 name (multisession-arch, R1859) leave no "not in spec" row.
-- **Daemon**: `last_tick` (late if > 3× interval), whether a `run` loop holds `_runtime/run.lock`, spend
-  today, plan usage, turns in flight, caps from `policy.json`, and this console's own pid / uptime.
+- **Daemon** (R11444): the head is the title, the running / stopped badge and the power buttons only. Line 1 is the
+  summary from `/api/state` `overview`: instances running; the merge (stage and expected end, or `no merge running ·
+  next: … · a train takes about …`); cards waiting; may the machine be shut down (green / warn). Line 2: what the run
+  loop does (`idle · next check <time> (starts sooner on a new card)` or `working: <step> · for <age>`; `last tick`
+  only when late, > 3× interval), spend today, plan usage. Then alarms, the train's branches, restarts, and this
+  console's own pid / uptime. Interval, run loop on/off, turns in flight and policy caps are not shown.
 - **Per workload** (from a read-only reconcile, `write=False`): line 1 is sessions (desired, live / max, last
   activity), line 2 is cards (with one workload: the family's open / working / waiting / done / cancelled, this
   workload's ready / blocked inside open, lease expiries, unread decisions; with several: ready / blocked /
@@ -300,18 +306,19 @@ the owner's own page, never on one opened with a member token):
 - **Tailscale Funnel**: on / off / unknown, read from `tailscale funnel status` (the console never turns it on).
   When it is not on, the section shows the command to type on this machine, e.g. `tailscale funnel --bg 8765`.
 
-Where things live (R9045). Code, knowledge and family skills live in each code repository, all of it on GitHub in a
-**private** repo (knowledge and skills are its `.brickyard/` folder; the public mirror `ab publish brickyard-public`
-leaves `.brickyard/` out). Only the board (cards, claims, heartbeats) stays on the owner's machine. A member reaches
-the board only through the public Funnel address with their token, to take and hand in cards; they read code and
-knowledge from their own clone.
+Where things live (R9045, R11095-1). Code lives in each code repository, knowledge and family skills in a separate
+knowledge repository (the plan folder's `.brickyard/`), each on GitHub as a **private** repo. Only the board (cards,
+claims, heartbeats) stays on the owner's machine. A member reaches the board only through the public Funnel address
+with their token, to take and hand in cards; they read code and knowledge from their own two clones.
 
 Before turning sharing on (owner):
 - Every code repository of this family needs an `origin` remote. The ⚙ drawer's **Code** section shows a
   **Remote** line under each repo: red "No remote" means sharing cannot be turned on; it shows the command to make a
   private GitHub repo, or add your own with `git remote add origin <url>`. Git is the only record of the remote.
-- Add each member as a collaborator on the private GitHub repo(s). They can then read everything in it, knowledge
-  included, and GitHub gives them write access (a personal repo has no narrower role).
+- Add each member as a collaborator on two kinds of private GitHub repo: the code repository(ies), and the
+  family's knowledge repository (the `origin` of the plan folder's `.brickyard/`, where knowledge and family skills
+  live, R11095-1). Give the member both clone URLs. GitHub gives a collaborator read and write access (a personal
+  repo has no narrower role); without access to the knowledge repo their cards run without the family's knowledge.
 - Turn Tailscale Funnel on (above) and keep this machine on and awake: when it sleeps, members cannot take or hand
   in cards and nothing merges.
 
@@ -321,11 +328,22 @@ records the wish and shows the outcome under the switch):
   never touch GitHub. A merge is live at once; the public repo is pushed only when you run `ab publish` by hand.
 - **On**: this machine's master wins. It is pushed over GitHub's; commits that were only on GitHub are kept under
   `refs/brickyard/overwritten/<time>` (the switch line says how many) before a lease-guarded force push.
-- **While on**, every merge round first fetches GitHub's base and joins it into local base (fast-forward, or a merge
-  commit when both moved; never a rebase), then pushes base after the merge (no force). If GitHub cannot be reached
-  or the fetch/join fails, the **whole** round waits and is tried next round (`merge_sync` in the daemon log); a
-  push refused is retried next round. A join that conflicts asks you once (a `[merge]` request): merge it by hand in
-  the main checkout; until then nothing merges.
+- **While on**, a push thread of the daemon (not the merge train) talks to GitHub: it fetches every 5 minutes,
+  fast-forwards local base when GitHub is only newer, and pushes base (no force) whenever base is newer, after a
+  merge or a direct commit (several landings go up in one push). A failed push is retried after 1, 2, 4 ... minutes,
+  at most 30 (`cloud_sync` in the daemon log). When both sides have new commits the next merge round joins them by a
+  merge commit (never a rebase) and runs the full suite on it; with no branch waiting, a round runs only for that
+  join, in a checkout beside the repo, and base moves only when the suite passes. The train itself never goes online;
+  offline, it lands locally and the push follows once GitHub is back. A join that conflicts or fails the suite asks
+  you once (a `[merge]` request): merge it by hand in the main checkout; until then nothing merges.
+- **Privacy scan before every push** (R11349; the push thread and both switch directions): the commits GitHub does
+  not have yet are scanned (added lines, added or changed paths, commit messages; author and committer for the words only) for your
+  home folder, your git `user.email` and the words in the plan folder's `push_guard.json`
+  (`{"forbid": ["word", ...], "allow": ["file", ...]}`, case-insensitive; `allow` files' content is not checked
+  for the words). A hit pushes nothing (`push: blocked` in `cloud_sync`) and asks you once per repo and set of
+  hits (a `[push]` request naming each commit, file and word); merging goes on locally. Rewrite the unpushed
+  commits, or take the word out of `push_guard.json`; the next pass scans again. The knowledge repository is not
+  scanned (it is private and names paths and families on purpose).
 - **Turning off** is refused while a member still has a card in hand (it names them). Otherwise branches already
   waiting in the merge queue land, then one last full sync of every repo runs. A repo with no `origin` makes that
   sync fail, so put the remote back before turning off.
@@ -342,8 +360,11 @@ branch protection is not available on a free private repo, so "members never pus
 Setting up a member's machine (the member does this):
 1. Get the join code from the owner, click the join icon next to the family buttons in your own console, apply with
    the code and a name, and wait for the owner to approve (your console checks every 15 s while open). After
-   approval it shows **Open shared board**.
-2. Accept the GitHub collaborator invite, clone the code repository, and install brickyard from that clone:
+   approval the family list (top left) has one more item, **&lt;host family&gt; · shared**: pick it to work on the
+   shared board in your own console (the token stays in your console's process, never in a link). To leave, click
+   the join icon again and confirm; the owner still has to Revoke you on their side.
+2. Accept both GitHub collaborator invites (the code repository and the knowledge repository), clone the code
+   repository, and install brickyard from that clone (the runner clones the knowledge repository itself):
 
    ```
    git clone <private repo url> brickyard
@@ -351,22 +372,42 @@ Setting up a member's machine (the member does this):
    ```
 3. Log in to Claude Code on this machine (the runner starts it with your login and quota).
 4. Write `~/.brickyard/runner.json`. `family_dir` is the family folder on this machine you joined from (it gives
-   the address, token and family name); `repo` is the clone URL:
+   the address, token and family name); `repo` is the code repository's clone URL, `knowledge_repo` the knowledge
+   repository's:
 
    ```
    {"family_dir": "C:/path/to/your/family", "repo": "<private repo url>",
-    "usd_per_day": 5, "max_concurrent_turns": 1}
+    "knowledge_repo": "<private knowledge repo url>", "usd_per_day": 5, "max_concurrent_turns": 1}
    ```
    Without a joined family folder, give `url`, `family` and `token` instead. Other keys (`base`, `home`,
    `poll_s`, `agent`, ...) have defaults; an unknown key is refused with the list of known ones.
+   `base` (R11349) is left out normally: the runner then works from the code repository's default branch (what
+   `origin/HEAD` names, `main` on the public repository). An old config still saying `"base": "master"` on a
+   repository that has no `master` stops with a message saying so: delete that line. When `repo` names another
+   repository than the clone's (the private dev repository gave way to the public one), the runner points its clone
+   at the new URL and switches the clone's checkout to the new base by itself.
 5. Run it, and leave it running while you want your cards worked on:
 
    ```
    python -m brickyard.runner run       # or: once (one poll), status (last state)
    ```
-   It keeps its own clone and per-card worktrees under `~/.brickyard/runner`, and prints when the board cannot be
+   It keeps its own clones (code and knowledge; both are pulled when a card starts) and per-card worktrees under
+   `~/.brickyard/runner`, and prints when the knowledge clone cannot be updated (the card goes on with what it has) or
+   `knowledge_repo` is not set, when the board cannot be
    reached, the owner turned sharing off, the host's merge queue is stopped or blocked, or today's spend cap is
    reached.
+
+A member's own console (R10564, `ui/sharedproxy.py`). Picking **&lt;host family&gt; · shared** loads the page with
+`?family=shared:<local family>`. Those requests never touch a board on the member's machine: the console sends each
+one to the host with the member token stored at approval (`_runtime/coordinator.json`) and hands back the host's
+reply unchanged, so the page is the host's member view (cards only, as above), the browser talks only to its own
+console, the token never reaches the page, and no copy of the board is kept. Only the member routes are sent on; any
+other route with a shared key is refused here with 403 before anything goes out, and 409 means this family has not
+joined (or has left). When the host cannot be reached the reply is 502 with one plain sentence naming the likely
+cause (sharing / Funnel turned off, the host's console not running, no answer in time, other network trouble),
+shown in the header status and a toast. The shared row's Needs-you number and power dot are the host's, cached for
+30 s; on the shared page the picker still lists this console's own families, so you can switch back. There is no
+"Open shared board" button and no link carrying the token any more (R10564-6).
 
 There is no address box and no "add member by hand" button: the command line keeps those.
 
@@ -375,8 +416,9 @@ python -m brickyard.members --family-dir <family> add alice        # prints alic
 python -m brickyard.members --family-dir <family> list | revoke alice
 ```
 
-A member's browser opens `https://<public address>/?family=<name>#token=<token>` (the page keeps the token in
-that browser). On a member's own terminal, `coordinator join <url> <token>` records the address and token without
+Someone given a token this way (not through the join flow, so with no console of their own) can open the host's page
+in a browser at `https://<public address>/?family=<name>#token=<token>`, typed by hand (the page keeps the token in
+that browser; nothing generates such links). On a member's own terminal, `coordinator join <url> <token>` records the address and token without
 the console's join flow; `coordinator local` drops it. Tokens and join credentials are stored as SHA-256 in
 `_runtime/members.json` and `_runtime/cooperate.json`.
 

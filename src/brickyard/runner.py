@@ -5,14 +5,19 @@ Runs on a member's own machine, for one shared board served by its owner's conso
 agents it starts use this machine's own login. The agent command is the config's `agent`, else the
 `runner_agent` of the adapter adapters/default_runtime.json names, read from the runner's clone.
 
-Loop (`run`, every poll_s): ask the host for this member's cards; claim the ready ones up to
+Loop (`run`): ask the host for this member's cards (R10318: held by the host up to hold_s until one is ready,
+asked again at once; a host that does not hold, or a runner with no free slot, cooperate off or over budget:
+every poll_s, early when a card's thread ends); claim the ready ones up to
 max_concurrent_turns and while today's spend is under usd_per_day (both from this machine's config, never the
 host's); work each in a thread:
-  1. pull the runner's own clone of the code repository (knowledge and family skills come with it, R9083);
+  1. pull the runner's own clone of the code repository, and its clone of the family's knowledge repository
+     (config knowledge_repo, R11202: knowledge/ and skills/ live there, not in the code repository; home/
+     knowledge-repo; a pull that fails is shown and the card goes on with the knowledge it has; without
+     knowledge_repo the runner says so and its agents have no family knowledge or skills);
   2. open a worktree on branch ab/<id> (from origin/ab/<id> when an earlier run pushed one, else origin/<base>);
-  3. write the card's AB_REMOTE file (home/remote/<id>.json: url, family, token, instance, clone, worktree,
-     base; brickyard.remote) and start the agent there with AB_REMOTE pointing at it, so its `ab show / post /
-     done` reach the host's API; the brief on stdin is the daemon's start brief (daemon.briefs.start_brief)
+  3. write the card's AB_REMOTE file (home/remote/<id>.json: url, family, token, instance, clone, knowledge,
+     worktree, base; brickyard.remote) and start the agent there with AB_REMOTE pointing at it, so its `ab show /
+     post / done` reach the host's API; the brief on stdin is the daemon's start brief (daemon.briefs.start_brief)
      fed by remote.preclaim (the host's text of the card, knowledge hints matched on the clone) plus setup
      steps for a member's machine; heartbeats keep the claim alive meanwhile;
   4. the agent hands the card in itself (R9707): its `ab done` runs the checks, pushes ab/<id> when the
@@ -27,6 +32,17 @@ protection, which a free private GitHub repository cannot have (R9061).
 What the member sees (printed when it changes, and in home/status.json for `status`): the host board cannot
 be reached (retried every poll), the owner switched cooperate off (no new claims; cards in hand finish), the
 merge queue is stopped or blocked (the host's reason), today's spend reached usd_per_day, a card that failed.
+
+Self-update (R10306-1): `run` is a small launcher (supervise) that pulls the clone and starts the runner proper as a
+child process on the clone's brickyard (PYTHONPATH=<clone>/src, when the clone is brickyard's own repository; else
+on the copy the launcher runs from, without self-update). The agents' `ab` runs from the clone too. The child checks
+the clone every update_s while no card is in hand (a card's start pulls it as well); on a new HEAD it exits with
+RESTART and the launcher starts it again on the new code. The child installs the clone's pyproject dependencies
+only when they differ from the ones it last installed (home/deps.json). No version is announced by the host: the
+clone is the source. R10306-3: when the host refuses the runner's api number (409, memberwork.check_api) and speaks
+a newer one, the runner pulls the clone at once and restarts on a new HEAD (when no card is in hand), instead of
+only printing the refusal; no newer master yet, a host older than the runner, or a runner not started from its
+clone: it says which, and asks again every poll.
 
 Config: a JSON file (default ~/.brickyard/runner.json, --config), keys in DEFAULTS. url + token + family may
 instead come from `family_dir`, a family folder on this machine that joined the board (members.coordinator).
@@ -46,7 +62,7 @@ import time
 import urllib.error
 import urllib.request
 
-from . import members, memberwork, remote
+from . import launcher, members, memberwork, remote
 from .lock import FileLock
 from .winproc import quiet_kw
 
@@ -57,17 +73,22 @@ DEFAULTS = {
     'token': None,                 # this member's token (abm_...)
     'family_dir': None,            # or: a family folder here that joined the board (url, token, family)
     'repo': None,                  # clone URL of the code repository (GitHub)
-    'base': 'master',
+    'knowledge_repo': None,        # R11202: clone URL of the family's knowledge repository (knowledge/, skills/)
+    'base': None,                  # R11349: null = the code repository's default branch (origin/HEAD); or a name
     'home': os.path.join('~', '.brickyard', 'runner'),   # clone, worktrees, results, pending, status, spend
     'name': None,                  # this runner's name in instance ids (default: the host name)
     'max_concurrent_turns': 1,
     'usd_per_day': None,           # null: no cap
     'poll_s': 30,
+    'hold_s': memberwork.HOLD_MAX_S,   # R10318: ask the host to hold the cards call this long (0: plain polling)
     'heartbeat_s': 120,
     'lease_s': memberwork.MEMBER_LEASE_S,
     'turn_timeout_s': 3600,
     'agent': None,                 # the agent command (brief on stdin); null: Repo.default_agent
+    'update_s': 300,               # R10306-1: check the clone for a new master this often when idle (0: never)
 }
+RESTART = launcher.RESTART         # the child's exit code asking the launcher to start it again on the new code
+CHILD_ENV = launcher.ENV
 PRE_PUSH = """#!/bin/sh
 # brickyard runner (R9179): this clone pushes only card branches ab/<id>, never master or another branch
 while read local_ref local_sha remote_ref remote_sha; do
@@ -79,6 +100,7 @@ done
 exit 0
 """
 ID_RE = re.compile(r'[A-Z]\d+')
+API_REFUSED_RE = re.compile(r'this host speaks api (\d+)')    # memberwork.check_api's 409 (R10306-3)
 
 
 class RunnerError(Exception):
@@ -129,7 +151,7 @@ class Host:
     def __init__(self, url, family, token, timeout=20):
         self.url, self.family, self.token, self.timeout = url.rstrip('/'), family, token, timeout
 
-    def call(self, path, body=None):
+    def call(self, path, body=None, timeout=None):
         from urllib.parse import quote
         data = dict(body or {}, api=memberwork.API_VERSION, family=self.family)
         req = urllib.request.Request(
@@ -137,7 +159,7 @@ class Host:
             headers={'Content-Type': 'application/json', 'X-AB-UI': '1', 'X-AB-Member': '1',
                      'Authorization': f'Bearer {self.token}'})
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as r:
+            with urllib.request.urlopen(req, timeout=timeout or self.timeout) as r:
                 return json.loads(r.read().decode('utf-8') or '{}')
         except urllib.error.HTTPError as e:
             with e:
@@ -165,8 +187,9 @@ def git(args, cwd, timeout=600):
 class Repo:
     """The runner's own clone (home/repo) and one worktree per card (home/wt/<id>, branch ab/<id>)."""
 
-    def __init__(self, url, home, base='master'):
-        self.url, self.home, self.base = url, home, base
+    def __init__(self, url, home, base=None):
+        self.url, self.home, self.want = url, home, base
+        self.base = base or None         # R11349: the branch in use; None until pull() read origin's default
         self.path = os.path.join(home, 'repo')
         self.lock = threading.Lock()     # clone-wide git (fetch, worktree add/remove) one at a time
 
@@ -174,19 +197,57 @@ class Repo:
         if not os.path.isdir(os.path.join(self.path, '.git')):
             os.makedirs(self.home, exist_ok=True)
             git(['clone', '--no-tags', self.url, self.path], cwd=self.home, timeout=1800)
+        elif self.url and git(['remote', 'get-url', 'origin'], cwd=self.path) != self.url:
+            # R11349: the config names another repository (the private dev one gave way to the public one):
+            # follow it; the branch is resolved again after the fetch
+            git(['remote', 'set-url', 'origin', self.url], cwd=self.path)
+            try:                         # the old default: resolve() asks the new remote after the fetch
+                git(['remote', 'set-head', 'origin', '--delete'], cwd=self.path)
+            except RunnerError:
+                pass
         hooks = os.path.join(self.path, '.git', 'hooks')
         os.makedirs(hooks, exist_ok=True)
         with open(os.path.join(hooks, 'pre-push'), 'w', encoding='utf-8', newline='\n') as fh:
             fh.write(PRE_PUSH)
         git(['config', 'core.hooksPath', hooks.replace('\\', '/')], cwd=self.path)   # over a global hooksPath
 
+    def resolve(self):
+        """R11349 -> the base branch: the config's `base` when it names one (it must exist on origin: else a clear
+        error, e.g. an old base=master after the repository moved to main), else origin's default branch
+        (refs/remotes/origin/HEAD, asked of the remote once when the clone has none)."""
+        if self.want:
+            if not self._has(f'refs/remotes/origin/{self.want}'):
+                raise RunnerError(
+                    f'runner.json says base={self.want}, but {self.url} has no branch {self.want}'
+                    f'{" (its default branch is " + self._default() + ")" if self._default() else ""}: '
+                    f'delete the "base" line (the runner then follows the remote\'s default branch) or name a branch it has')
+            return self.want
+        name = self._default()
+        if not name:
+            git(['remote', 'set-head', 'origin', '--auto'], cwd=self.path, timeout=1800)
+            name = self._default()
+        if not name:
+            raise RunnerError(f'{self.url}: cannot tell its default branch; set "base" in runner.json')
+        return name
+
+    def _default(self):
+        try:
+            ref = git(['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD'], cwd=self.path)
+        except RunnerError:
+            return ''
+        name = ref[len('refs/remotes/origin/'):] if ref.startswith('refs/remotes/origin/') else ''
+        return name if name and self._has(ref) else ''
+
     def pull(self):
-        """Fetch origin and move the clone's checkout to origin/<base> (fast-forward only)."""
+        """Fetch origin and move the clone's checkout to origin/<base> (fast-forward only; R11349: a checkout on
+        another branch, e.g. master after base became main, is switched to base first)."""
         with self.lock:
             self.ensure()
             git(['fetch', '--prune', 'origin'], cwd=self.path, timeout=1800)
-            if git(['rev-parse', '--abbrev-ref', 'HEAD'], cwd=self.path) == self.base:
-                git(['merge', '--ff-only', f'origin/{self.base}'], cwd=self.path)
+            self.base = self.resolve()
+            if git(['rev-parse', '--abbrev-ref', 'HEAD'], cwd=self.path) != self.base:
+                git(['checkout', '-q', '-B', self.base, '--track', f'origin/{self.base}'], cwd=self.path)
+            git(['merge', '--ff-only', f'origin/{self.base}'], cwd=self.path)
 
     def _has(self, ref):
         try:
@@ -211,18 +272,39 @@ class Repo:
                 git(['worktree', 'add', '--no-track', '-b', branch, path, start], cwd=self.path)
         return path
 
+    def adapter(self):
+        """-> adapter.json of the adapter adapters/default_runtime.json names, from this clone."""
+        with open(os.path.join(self.path, 'adapters', 'default_runtime.json'), encoding='utf-8') as fh:
+            folder = os.path.dirname(json.load(fh)['adapter'].split(':')[0])
+        with open(os.path.join(self.path, folder, 'adapter.json'), encoding='utf-8') as fh:
+            return json.load(fh)
+
+    def pick_args(self):
+        """R10226: -> the adapter's `runner_pick` ({'model'|'effort': [arg, ...] with '{}' for the value,
+        'refused': {'model'|'effort': regex of the agent's output when this machine cannot take it}}), else {}."""
+        try:
+            spec = self.adapter().get('runner_pick')
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return {}
+        return spec if isinstance(spec, dict) else {}
+
     def default_agent(self):
         """-> the `runner_agent` command of the adapter adapters/default_runtime.json names, from this clone."""
         try:
-            with open(os.path.join(self.path, 'adapters', 'default_runtime.json'), encoding='utf-8') as fh:
-                folder = os.path.dirname(json.load(fh)['adapter'].split(':')[0])
-            with open(os.path.join(self.path, folder, 'adapter.json'), encoding='utf-8') as fh:
-                cmd = json.load(fh)['runner_agent']
+            cmd = self.adapter()['runner_agent']
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
             raise RunnerError(f'no agent command: set "agent" in the config (the clone names none: {e!r})') from None
         if not (isinstance(cmd, list) and cmd and all(isinstance(x, str) for x in cmd)):
             raise RunnerError('the adapter\'s runner_agent is not a list of strings: set "agent" in the config')
         return cmd
+
+    def head(self):
+        return git(['rev-parse', 'HEAD'], cwd=self.path)
+
+    def code_root(self):
+        """R10306-1: -> <clone>/src when the clone is brickyard's own repository (the runner can run from it)."""
+        src = os.path.join(self.path, 'src')
+        return src if os.path.isfile(os.path.join(src, 'brickyard', 'runner.py')) else None
 
     def drop(self, item_id):
         path = os.path.join(self.home, 'wt', item_id)
@@ -237,6 +319,27 @@ class Repo:
                 pass
 
 
+class KnowledgeRepo:
+    """R11202 (R11095-1b): the runner's clone of the family's knowledge repository (home/knowledge-repo), the
+    knowledge home (knowledge/, skills/) of its agents: remote.remote_home returns it. Read here; how a member's
+    new entries go back is a knowledge branch (R11131-1), not this class."""
+
+    def __init__(self, url, home):
+        self.url, self.home = url, home
+        self.path = os.path.join(home, 'knowledge-repo')
+        self.lock = threading.Lock()
+
+    def pull(self):
+        """Clone it when missing, else fetch origin and fast-forward the checked-out branch to its upstream."""
+        with self.lock:
+            if not os.path.isdir(os.path.join(self.path, '.git')):
+                os.makedirs(self.home, exist_ok=True)
+                git(['clone', '--no-tags', self.url, self.path], cwd=self.home, timeout=1800)
+                return
+            git(['fetch', '--prune', 'origin'], cwd=self.path, timeout=1800)
+            git(['merge', '--ff-only', '@{u}'], cwd=self.path)
+
+
 # ------------------------------------------------------------------ the agent
 PKG_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # the folder brickyard is imported from
 
@@ -247,10 +350,15 @@ def ab_cmd():
     return (f'"{exe}"' if ' ' in exe else exe) + ' -m brickyard'
 
 
-def remote_cfg(cfg, inst, clone, worktree=None):
-    """-> the AB_REMOTE settings (brickyard.remote) for runner instance `inst`; `worktree` on a card's file."""
+def remote_cfg(cfg, inst, clone, worktree=None, knowledge=None, base=None):
+    """-> the AB_REMOTE settings (brickyard.remote) for runner instance `inst`; `worktree` on a card's file,
+    `knowledge` = the knowledge clone (R11202) when the config names a knowledge_repo; `base` the branch the
+    clone resolved (Repo.base; R11349: none yet -> origin/HEAD, the remote's default branch)."""
+    b = base or cfg.get('base')
     out = {'url': cfg['url'], 'family': cfg['family'], 'token': cfg['token'], 'instance': inst,
-           'clone': clone, 'base': f'origin/{cfg["base"]}'}
+           'clone': clone, 'base': f'origin/{b}' if b else 'origin/HEAD'}
+    if knowledge:
+        out['knowledge'] = knowledge
     if worktree:
         out['worktree'] = worktree
     return out
@@ -268,7 +376,8 @@ def setup_steps(cid, wt, base, scratch):
     """The start brief's setup steps on a member's machine (in place of a runtime's)."""
     return [f'You work on a board member\'s own machine, in the git worktree {wt} (branch ab/{cid}, from {base}). '
             'The board is on its owner\'s machine: `ab show`, `ab post` and `ab done` reach it over its API '
-            '(AB_REMOTE is set for you) and `ab plan knowledge` reads this clone; other board commands (`ab wait`, '
+            '(AB_REMOTE is set for you) and `ab plan knowledge` reads this machine\'s clone of the knowledge '
+            'repository; other board commands (`ab wait`, '
             f'claim, ...) are not available here: post what is left as a card (`ab post --parent {cid}`) or say it '
             'in your `ab done` explain. Temp files go in ' + scratch + ', never in the worktree.',
             f'Commit on ab/{cid} in that worktree, message starting `{cid}: `. Never push, switch branch or touch '
@@ -283,12 +392,30 @@ def start_brief(card, cfg, rcfg, scratch):
     pre = remote.preclaim(rcfg, card['id'])
     ab = ab_cmd()
     clone = rcfg['clone'].replace('\\', '/')
-    # the family as a folder inside the clone: its own skills are found under the clone's .brickyard (knowledge.home
-    # goes to the AB_REMOTE clone), and its name is the board's family name
+    # the family as a folder inside the clone: its own skills are found in the knowledge clone (knowledge.home goes
+    # to the AB_REMOTE file's knowledge, R11202), and its name is the board's family name
     return briefs.start_brief({}, {'ab': ab, 'handoff': ab, 'rules': None, 'lint': None},
                               setup_steps(card['id'], rcfg['worktree'], rcfg['base'], scratch),
                               os.path.join(rcfg['clone'], cfg['family']), card.get('to') or cfg['family'],
                               cfg['url'], clone, False, preclaim=pre)
+
+
+def refused_pick(spec, key, output):
+    """R10226: whether the agent's output says this machine cannot take the card's `key` (model / effort)."""
+    pat = (spec.get('refused') or {}).get(key) if isinstance(spec.get('refused'), dict) else None
+    try:
+        return bool(pat) and re.search(pat, output or '', re.I) is not None
+    except re.error:
+        return False
+
+
+def pick_note(dropped):
+    """R10226: the brief's first lines when the card's model / effort could not be used on this machine."""
+    if not dropped:
+        return ''
+    what = '; '.join(f'{k} {v} ({why})' for k, v, why in dropped)
+    return (f'Note from the runner: this card asked for {what}, so you run on this machine\'s own default '
+            'instead. Say so in one sentence in your `ab done` explain, so the owner knows.\n\n')
 
 
 def run_agent(cmd, prompt, cwd, env, timeout):
@@ -314,20 +441,47 @@ class Runner:
         self.cfg, self.agent, self.clock = cfg, agent, clock
         self.host = host or Host(cfg['url'], cfg['family'], cfg['token'])
         self.repo = repo or Repo(cfg['repo'], cfg['home'], cfg['base'])
+        self.knowledge = KnowledgeRepo(cfg['knowledge_repo'], cfg['home']) if cfg.get('knowledge_repo') else None
         self.out = out or (lambda s: print(s, flush=True))
         self.home = cfg['home']
         self.problems = {}      # key -> message shown to the member
         self.working = {}       # card id -> thread
         self.lock = threading.RLock()
+        self.wake = threading.Event()   # R10318: a card's thread ended: a slot is free, ask the host now
+        self.next_wait = cfg['poll_s']  # set by tick: 0 = ask again at once (the host held the call)
+        self.started = clock()          # R10582: shown in the member's console (status.json)
+        self.contact = None             # R10582: the last call to the host: {t, ok, msg}
+        self.stopped = False            # R10582: set when `run` ends, so the console says "stopped" at once
         for d in ('remote', 'scratch'):
             os.makedirs(os.path.join(self.home, d), exist_ok=True)
 
     def use_clone_knowledge(self):
         """Point this process's AB_REMOTE at a runner-wide file, so the briefs' knowledge hints and skills
-        (knowledge.home) are read from the runner's clone (main calls it; the agents get their card's own file)."""
+        (knowledge.home) are read from the runner's knowledge clone (main calls it; the agents get their card's
+        own file)."""
+        self.pull_knowledge()
         path = os.path.join(self.home, 'remote', 'runner.json')
-        write_json(path, remote_cfg(self.cfg, self.cfg['name'], self.repo.path))
+        write_json(path, remote_cfg(self.cfg, self.cfg['name'], self.repo.path, knowledge=self.knowledge_path(),
+                                    base=self.repo.base))
         os.environ[remote.ENV] = path
+
+    def knowledge_path(self):
+        return self.knowledge.path if self.knowledge else None
+
+    def pull_knowledge(self):
+        """R11202: clone / update the knowledge clone. Failing (offline, no access yet) is shown, never stops a
+        card: its agent reads the knowledge the clone already has."""
+        if not self.knowledge:
+            self.say('knowledge', 'knowledge_repo is not set in the config: your cards run without the family\'s '
+                                  'knowledge and skills (the owner gives you its clone URL with the code repo\'s)')
+            return
+        try:
+            self.knowledge.pull()
+        except (RunnerError, OSError, subprocess.SubprocessError) as e:
+            self.say('knowledge', f'could not update the knowledge clone {self.knowledge.path}: {e} (cards go on '
+                                  'with what it has; are you a collaborator on the knowledge repository?)')
+            return
+        self.clear('knowledge', 'the knowledge clone is up to date again')
 
     # ---- what the member sees
     def say(self, key, msg):
@@ -348,10 +502,15 @@ class Runner:
         self.save_status()
 
     def save_status(self):
+        """home/status.json, for `status` and the member's console (console_status). Rewritten at every poll, so
+        its `t` says the runner is alive; every_s is the longest a poll takes, the console's staleness yardstick."""
+        every = int(self.cfg['poll_s']) + max(0, int(self.cfg.get('hold_s') or 0)) + int(self.host.timeout or 0)
         with self.lock:
             st = {'t': self.clock(), 'url': self.cfg['url'], 'family': self.cfg['family'],
                   'problems': dict(self.problems), 'working': sorted(self.working),
-                  'spent_today': self.spent_today(), 'usd_per_day': self.cfg['usd_per_day']}
+                  'spent_today': self.spent_today(), 'usd_per_day': self.cfg['usd_per_day'],
+                  'name': self.cfg['name'], 'pid': os.getpid(), 'started': self.started, 'every_s': every,
+                  'contact': self.contact, 'stopped': self.stopped}
         tmp = os.path.join(self.home, 'status.json.tmp')
         with open(tmp, 'w', encoding='utf-8') as fh:
             json.dump(st, fh, ensure_ascii=False, indent=1)
@@ -392,19 +551,41 @@ class Runner:
         return cap is not None and self.spent_today() >= float(cap)
 
     # ---- one poll
+    def contacted(self, ok, msg):
+        """R10582: remember how the last call to the host went and rewrite status.json (also the alive signal)."""
+        with self.lock:
+            self.contact = {'t': self.clock(), 'ok': bool(ok), 'msg': msg}
+        self.save_status()
+
     def inst(self, item_id):
         return f'{self.cfg["name"]}-{item_id}'[:32]
 
-    def tick(self):
-        """Ask the host for this member's cards, show why nothing moves, start ready ones. -> the cards started."""
+    def _busy(self):
+        with self.lock:
+            busy = {i for i, th in self.working.items() if th.is_alive()}
+            self.working = {i: th for i, th in self.working.items() if i in busy}
+        return busy
+
+    def tick(self, hold=False):
+        """Ask the host for this member's cards, show why nothing moves, start ready ones. -> the cards started.
+        hold (R10318, `run`): with a free slot and under budget, ask the host to hold the call up to hold_s until
+        a card is ready; sets next_wait: 0 when the host held it and nothing ready was left behind, else poll_s."""
+        self.next_wait = int(self.cfg['poll_s'])
+        free = int(self.cfg['max_concurrent_turns']) > len(self._busy()) and not self.over_budget()
+        hold_s = max(0, int(self.cfg.get('hold_s') or 0)) if hold and free else 0
         try:
-            res = self.host.call('/api/member/cards')
+            res = (self.host.call('/api/member/cards', {'hold_s': hold_s}, timeout=hold_s + self.host.timeout)
+                   if hold_s else self.host.call('/api/member/cards'))
         except Unreachable as e:
+            self.contacted(False, str(e))
             self.say('host', f'{e}; retrying every {self.cfg["poll_s"]} s (cards in hand go on)')
             return []
         except HostError as e:
-            self.say('host', f'the host board refused this runner ({e.http}): {e.msg}')
+            self.contacted(False, f'refused ({e.http}): {e.msg}')
+            if not self.api_refused(e):
+                self.say('host', f'the host board refused this runner ({e.http}): {e.msg}')
             return []
+        self.contacted(True, 'answered')
         self.clear('host', f'the host board at {self.cfg["url"]} answers again')
         host = res.get('host') or {}
         if not host.get('cooperate', True):
@@ -426,36 +607,128 @@ class Runner:
         self.clear('budget')
         if not host.get('cooperate', True):
             return []
-        with self.lock:
-            busy = {i for i, th in self.working.items() if th.is_alive()}
-            self.working = {i: th for i, th in self.working.items() if i in busy}
+        busy = self._busy()
         slots = int(self.cfg['max_concurrent_turns']) - len(busy)
-        started = []
+        started, left = [], False
         for card in res.get('ready') or ():
-            if slots <= 0:
-                break
             if card['id'] in busy or not ID_RE.fullmatch(str(card.get('id'))):
                 continue
-            if self.start(card):
-                started.append(card['id'])
-                slots -= 1
+            if slots <= 0 or not self.start(card):
+                left = True       # a ready card not taken: asking again at once would only spin
+                continue
+            started.append(card['id'])
+            slots -= 1
+        if hold_s and res.get('hold_s') and not left:
+            self.next_wait = 0    # the host holds (an older one answers without hold_s: keep polling)
         return started
 
     def start(self, card):
-        inst = self.inst(card['id'])
-        try:
-            got = self.host.call('/api/member/claim', {'id': card['id'], 'instance': inst,
-                                                       'lease_s': int(self.cfg['lease_s'])})
-        except RunnerError as e:
-            self.say(f'card {card["id"]}', f'could not claim {card["id"]}: {e}')
-            return False
-        card = dict(card, **(got.get('card') or {}))
-        th = threading.Thread(target=self.work, args=(card, inst), name=f'card-{card["id"]}', daemon=True)
         with self.lock:
-            self.working[card['id']] = th
-        self.out(f'[{time.strftime("%H:%M:%S")}] claimed {card["id"]}: {card.get("title") or ""}')
-        th.start()
+            if self.restarting:      # R10306-1: about to restart on a new master: no new claim
+                return False
+            self.claiming += 1
+        try:
+            inst = self.inst(card['id'])
+            try:
+                got = self.host.call('/api/member/claim', {'id': card['id'], 'instance': inst,
+                                                           'lease_s': int(self.cfg['lease_s'])})
+            except RunnerError as e:
+                self.say(f'card {card["id"]}', f'could not claim {card["id"]}: {e}')
+                return False
+            card = dict(card, **(got.get('card') or {}))
+            th = threading.Thread(target=self.work, args=(card, inst), name=f'card-{card["id"]}', daemon=True)
+            with self.lock:
+                self.working[card['id']] = th
+            self.out(f'[{time.strftime("%H:%M:%S")}] claimed {card["id"]}: {card.get("title") or ""}')
+            th.start()
+            return True
+        finally:
+            with self.lock:
+                self.claiming -= 1
+
+    # ---- self-update (R10306-1): this child process runs the clone's brickyard; a new HEAD there -> restart
+    restarting = False      # set once, under self.lock, when no card is in hand: start() claims nothing more
+    claiming = 0            # start() calls between their check and the card's thread in self.working
+    started_head = None     # the clone's HEAD this process started on; None: no self-update
+
+    @staticmethod
+    def exit_process(code):
+        sys.stdout.flush()
+        os._exit(code)       # from the updater thread; no card is in hand, so nothing is cut off
+
+    def enable_self_update(self):
+        """Only when this process runs from the clone (the launcher started it so): -> whether it is on."""
+        root = self.repo.code_root()
+        if not root or os.path.normcase(os.path.abspath(root)) != os.path.normcase(PKG_ROOT):
+            return False
+        self.started_head = self.repo.head()
         return True
+
+    def check_update(self):
+        """With no card in hand: pull the clone; on a HEAD other than the one this process started on, restart
+        (exit RESTART: the launcher starts the runner again on the new code). -> whether it restarts."""
+        def idle():
+            return not self.claiming and not any(th.is_alive() for th in self.working.values())
+        if not self.started_head or self.restarting:
+            return False
+        with self.lock:
+            if not idle():
+                return False
+        try:
+            self.repo.pull()
+            head = self.repo.head()
+        except RunnerError as e:
+            self.say('update', f'could not check the clone for a new master: {e} (retried in '
+                               f'{self.cfg["update_s"]} s)')
+            return False
+        self.clear('update')
+        if head == self.started_head:
+            return False
+        with self.lock:
+            if not idle():      # a card came in meanwhile: after it
+                return False
+            self.restarting = True
+        self.out(f'[{time.strftime("%H:%M:%S")}] new master {head[:8]} in the clone and no card in hand: '
+                 'restarting on it')
+        self.save_status()
+        self.exit_process(RESTART)
+        return True
+
+    def api_refused(self, e):
+        """R10306-3: the host refused this runner's api number (409): a newer host -> pull the clone now and restart
+        on a new master (check_update, no card in hand); else say why it cannot. -> whether `e` was that refusal."""
+        m = e.http == 409 and API_REFUSED_RE.search(e.msg or '')
+        if not m:
+            return False
+        host_api, ours = int(m.group(1)), memberwork.API_VERSION
+        head = f'the host board speaks api {host_api}, this runner api {ours}'
+        if host_api < ours:
+            self.say('host', f'{head}: the owner\'s brickyard is older than this runner; asked again every '
+                             f'{self.cfg["poll_s"]} s until they update')
+        elif not self.started_head:
+            self.say('host', f'{head}: this runner does not run from its clone ({PKG_ROOT}), so it cannot update '
+                             'itself: update brickyard on this machine and start the runner again')
+        elif not self.check_update():      # True: it restarts on the new master
+            self.say('host', f'{head}: pulled the clone, but no newer master there yet (or a card in hand); '
+                             f'checked again every {self.cfg["poll_s"]} s and restarted on it')
+        return True
+
+    def start_updater(self):
+        """The thread that runs check_update every update_s (main starts it in the launcher's child)."""
+        every = int(self.cfg.get('update_s') or 0)
+        if not self.started_head or every <= 0:
+            return None
+
+        def loop():
+            while not self.restarting:
+                time.sleep(every)
+                try:
+                    self.check_update()
+                except Exception as e:     # never stops the runner
+                    self.say('update', f'checking the clone for a new master failed: {e}')
+        th = threading.Thread(target=loop, name='self-update', daemon=True)
+        th.start()
+        return th
 
     def _heartbeat(self, inst, stop):
         while not stop.wait(int(self.cfg['heartbeat_s'])):
@@ -474,20 +747,43 @@ class Runner:
         hb.start()
         rpath = os.path.join(self.home, 'remote', f'{cid}.json')
         try:
+            t0 = time.monotonic()
             self.repo.pull()
+            self.pull_knowledge()
             wt = self.repo.worktree(cid)
-            rcfg = remote_cfg(self.cfg, inst, self.repo.path, wt)
+            # R10241-4: the segments the remote `ab done` hands in with the card (memberwork.TIMING)
+            rcfg = dict(remote_cfg(self.cfg, inst, self.repo.path, wt, self.knowledge_path(), base=self.repo.base),
+                        pull_s=round(time.monotonic() - t0, 1))
             write_json(rpath, rcfg)
             scratch = os.path.join(self.home, 'scratch', cid)
             os.makedirs(scratch, exist_ok=True)
-            pypath = os.pathsep.join(p for p in (PKG_ROOT, os.environ.get('PYTHONPATH')) if p)
+            pypath = os.pathsep.join(p for p in (self.repo.code_root() or PKG_ROOT,      # R10306-1: the clone's ab
+                                                 os.environ.get('PYTHONPATH')) if p)
             env = dict(os.environ, BRICKYARD_CARD=cid, PYTHONPATH=pypath, **{remote.ENV: rpath})
             cmd = list(self.cfg['agent'] or self.repo.default_agent())
             prompt = start_brief(card, self.cfg, rcfg, scratch.replace('\\', '/'))
-            rc, cost, tail = self.agent(cmd, prompt, wt, env, int(self.cfg['turn_timeout_s']))
-            self.add_spend(cost)
+            picks = {k: card[k] for k in ('model', 'effort') if card.get(k)}
+            spec = self.repo.pick_args() if picks else {}
+            dropped = []      # (model|effort, value, why): the agent runs on this machine's default instead
+            for k in list(picks):
+                if not (isinstance(spec.get(k), list) and all(isinstance(a, str) for a in spec[k])):
+                    dropped.append((k, picks.pop(k), "this machine's adapter has no way to pass it"))
+            while True:
+                args = [a.replace('{}', v) for k, v in picks.items() for a in spec[k]]
+                write_json(rpath, dict(rcfg, agent_t=time.time()))    # R10241-4: agent_s = its `ab done` - this
+                rc, cost, tail = self.agent(cmd + args, pick_note(dropped) + prompt, wt, env,
+                                            int(self.cfg['turn_timeout_s']))
+                self.add_spend(cost)
+                it = self.host.call('/api/member/show', {'id': cid}).get('item') or {}
+                held = it.get('state') == 'claimed' and str(it.get('instance') or '').endswith('.' + inst)
+                refused = [k for k in picks if held and refused_pick(spec, k, tail)]
+                if not refused:
+                    break
+                for k in refused:     # this machine's own login cannot use it: again on its default (R10226)
+                    dropped.append((k, picks.pop(k), "this machine's agent refused it"))
+                    self.out(f'[{time.strftime("%H:%M:%S")}] {cid}: {k} {dropped[-1][1]} refused here; '
+                             f'again on this machine\'s default {k}')
             stop.set()
-            it = self.host.call('/api/member/show', {'id': cid}).get('item') or {}
             if it.get('state') == 'claimed' and str(it.get('instance') or '').endswith('.' + inst):
                 raise RunnerError(f'the agent ended (exit {rc}) without handing it in (`ab done {cid}`); its '
                                   f'output ends: {tail.strip()[-300:]}')
@@ -508,17 +804,22 @@ class Runner:
             stop.set()
             if os.path.exists(rpath):
                 os.remove(rpath)      # it holds the token
+            self.wake.set()           # R10318: a slot is free
 
     def wait_all(self, timeout=None):
         for th in list(self.working.values()):
             th.join(timeout)
 
-    def run(self, sleep=time.sleep):
+    def run(self, rounds=None):
+        """Tick until stopped (rounds: how many, for tests)."""
         self.out(f'brickyard runner {self.cfg["name"]}: board {self.cfg["family"]} at {self.cfg["url"]}, '
                  f'home {self.home}; up to {self.cfg["max_concurrent_turns"]} card(s) at a time')
-        while True:
-            self.tick()
-            sleep(int(self.cfg['poll_s']))
+        while rounds is None or rounds > 0:
+            self.wake.clear()
+            self.tick(hold=True)
+            if self.next_wait:
+                self.wake.wait(self.next_wait)
+            rounds = None if rounds is None else rounds - 1
 
 
 def show_status(home, out=print):
@@ -530,11 +831,99 @@ def show_status(home, out=print):
         return 1
     out(f'board {st["family"]} at {st["url"]} (as of {time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(st["t"]))})')
     out('working on: ' + (', '.join(st['working']) or 'nothing'))
+    c = st.get('contact')
+    if c:
+        out(f'last call to the host ({time.strftime("%H:%M:%S", time.localtime(c["t"]))}): '
+            + ('ok' if c['ok'] else 'failed: ' + c['msg']))
     cap = st.get('usd_per_day')
     out(f'spent today: ${st["spent_today"]:.2f}' + (f' of ${float(cap):.2f}' if cap is not None else ''))
     for msg in st['problems'].values():
         out('! ' + msg)
     return 0
+
+
+def console_status(config=None, clock=time.time):
+    """R10582 (R10564-5): this machine's runner as the member's console shows it beside a shared board: the config
+    it would run with (only its `home` is read: the console must not fail on a half-written config), the runner's
+    status.json and whether it still runs (the file is rewritten at every poll: not older than two polls)."""
+    path = os.path.expanduser(config or CONFIG)
+    home, configured = DEFAULTS['home'], os.path.exists(path)
+    try:
+        with open(path, encoding='utf-8-sig') as fh:
+            home = (json.load(fh) or {}).get('home') or home
+    except (OSError, ValueError, AttributeError):
+        pass
+    home = os.path.abspath(os.path.expanduser(home))
+    try:
+        with open(os.path.join(home, 'status.json'), encoding='utf-8') as fh:
+            st = json.load(fh)
+    except (OSError, ValueError):
+        st = None
+    if not isinstance(st, dict) or not isinstance(st.get('t'), (int, float)):
+        return {'config': path, 'configured': configured, 'home': home, 'status': None, 'running': False}
+    age = max(0.0, clock() - st['t'])
+    every = st.get('every_s') if isinstance(st.get('every_s'), (int, float)) else DEFAULTS['poll_s']
+    running = not st.get('stopped') and age <= 2 * every + 30
+    return {'config': path, 'configured': configured, 'home': home, 'status': st, 'running': running,
+            'age_s': round(age)}
+
+
+def clone_deps(clone):
+    """-> the [project] dependencies of the clone's pyproject.toml, sorted."""
+    import tomllib
+    with open(os.path.join(clone, 'pyproject.toml'), 'rb') as fh:
+        deps = (tomllib.load(fh).get('project') or {}).get('dependencies') or []
+    return sorted(str(d) for d in deps)
+
+
+def pip_install(deps):
+    return subprocess.call([sys.executable, '-m', 'pip', 'install', *deps], **quiet_kw())
+
+
+def sync_deps(clone, home, install=pip_install, out=print):
+    """R10306-1: install the clone's dependencies only when they differ from the ones installed last
+    (home/deps.json). -> True installed / recorded, False unchanged, None failed or no pyproject."""
+    try:
+        deps = clone_deps(clone)
+    except (OSError, ValueError):
+        return None
+    path = os.path.join(home, 'deps.json')
+    try:
+        with open(path, encoding='utf-8') as fh:
+            if json.load(fh) == deps:
+                return False
+    except (OSError, ValueError):
+        pass
+    if deps:
+        out(f'runner: the clone\'s dependencies changed: pip install {" ".join(deps)}')
+        rc = install(deps)
+        if rc:
+            out(f'runner: installing them failed (exit {rc}); going on, tried again at the next start')
+            return None
+    write_json(path, deps)
+    return True
+
+
+def supervise(cfg, argv, call=subprocess.call, out=print):
+    """R10306-1, `run`: the launcher. Pull the clone and start the runner proper as a child on the clone's brickyard
+    (else on this copy); its exit RESTART (a new master, no card in hand) starts it again (brickyard/launcher.py, the
+    same launcher as the daemon's and the console's, R10306-4). -> the child's exit code."""
+    repo = Repo(cfg['repo'], cfg['home'], cfg['base'])
+
+    def command(n):
+        try:
+            repo.pull()
+        except RunnerError as e:
+            out(f'runner: could not update the clone ({e}); starting on what it has')
+        root = repo.code_root() or PKG_ROOT
+        if n:
+            out(f'runner: restarting on the clone\'s new master ({root})')
+        env = dict(os.environ, PYTHONPATH=os.pathsep.join(p for p in (root, os.environ.get('PYTHONPATH')) if p))
+        os.makedirs(cfg['home'], exist_ok=True)
+        # cwd = home: a brickyard folder in the member's current directory would come before PYTHONPATH
+        return [sys.executable, '-m', 'brickyard.runner', *argv], env, cfg['home']
+    return launcher.supervise(command, os.path.join(cfg['home'], 'launcher.lock'), call=call, out=out,
+                              name='runner launcher')
 
 
 def main(argv=None):
@@ -551,15 +940,24 @@ def main(argv=None):
     cfg['config_path'] = os.path.expanduser(a.config or CONFIG)
     if a.cmd == 'status':
         return show_status(cfg['home'])
+    child = launcher.child_of() is not None      # removed from the environment: the agents must not inherit it
+    if a.cmd == 'run' and not child:
+        return supervise(cfg, list(sys.argv[1:] if argv is None else argv))
     r = Runner(cfg)
     r.use_clone_knowledge()
     if a.cmd == 'once':
         r.tick()
         r.wait_all()
         return 0
+    if child and r.enable_self_update():
+        sync_deps(r.repo.path, cfg['home'])
+        from .daemon import briefs  # noqa: F401 -- loaded now: card starts pull new files under this process
+        r.start_updater()
     try:
         r.run()
     except KeyboardInterrupt:
+        r.stopped = True      # R10582: the console shows "stopped" now, not after the status goes stale
+        r.save_status()
         return 0
 
 

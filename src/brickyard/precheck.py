@@ -193,15 +193,37 @@ def run_pytest(repo, targets, timeout=600):
 
 
 def fingerprint(repo):
-    """HEAD plus the uncommitted state: a precheck that passed on the same fingerprint need not run again (R240:
-    `ab done` runs it, and an instance that already ran it by hand pays only once)."""
-    import hashlib
-    rc, head = _git(repo, 'rev-parse', 'HEAD')
-    if rc != 0:
+    """The content of the working tree (tracked + untracked, not ignored) as a git tree id: a precheck or a pytest
+    run that passed on the same fingerprint need not run again (R240, R9588). R10301: by content, not by commit
+    (it was HEAD + status + diff), so tests run before `git commit` still count after it. Built in a copy of the
+    worktree's index (its stat cache spares hashing every file again) under GIT_INDEX_FILE, so the real index is
+    not touched. None when it cannot be computed (then nothing is skipped)."""
+    import shutil as _sh
+    rc, gd = _git(repo, 'rev-parse', '--absolute-git-dir')
+    gd = gd.strip()
+    if rc != 0 or not gd:
         return None
-    _, st = _git(repo, 'status', '--porcelain', '--untracked-files=all')
-    _, diff = _git(repo, 'diff', 'HEAD')
-    return hashlib.sha1((head + st + diff).encode('utf-8', 'replace')).hexdigest()
+    tmp = os.path.join(gd, f'ab-fp-index-{os.getpid()}')
+    env = dict(os.environ, GIT_INDEX_FILE=tmp)
+    try:
+        if os.path.isfile(os.path.join(gd, 'index')):
+            # R11113: copy2 keeps the index's mtime; with copyfile the copy is newer than a file edited in the same
+            # second as the last index write, so git trusts the stale stat cache (racy git) and misses the edit
+            _sh.copy2(os.path.join(gd, 'index'), tmp)
+        kw = dict(capture_output=True, text=True, encoding='utf-8', errors='replace', stdin=subprocess.DEVNULL,
+                  env=env, **quiet_kw())
+        if subprocess.run(['git', '-C', repo, 'add', '-A'], **kw).returncode != 0:
+            return None
+        p = subprocess.run(['git', '-C', repo, 'write-tree'], **kw)
+        return (p.stdout.strip() or None) if p.returncode == 0 else None
+    except OSError:
+        return None
+    finally:
+        for f in (tmp, tmp + '.lock'):
+            try:
+                os.remove(f)
+            except OSError:
+                pass
 
 
 def _ok_file(repo):

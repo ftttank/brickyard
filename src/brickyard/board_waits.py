@@ -93,16 +93,30 @@ def merges_after(actions, t, inst=None, instances=None):
     worktree, released with nothing to land, instance unknown / old record): every merge after `t` counts.
     `actions`: the daemon action log; `instances`: registry instance records by id. Registry-only, no git."""
     merged = [a for a in actions if a.get('action') == 'merged' and (a.get('t') or 0) > (t or 0)]
+    start, branch = own_merge_start(merged, t, inst, instances)
+    if branch:
+        return 0, branch
+    return sum(1 for a in merged if (a.get('t') or 0) >= start), None
+
+
+def own_merge_start(actions, t, inst=None, instances=None):
+    """R2577/R10675: where a recheck gate of the waiting instance `inst` starts counting -> (start t, branch still
+    to land or None). Its own worktree branch merged after `t`: that 'merged' record's time; not landed yet (worktree
+    not released): (t, branch) -- the gate counts nothing until it lands; no own branch / unknown instance: (t, None).
+    merges: counts merges from it (merges_after); count: counts records after it, so a count:actions recheck is
+    not met by old code's records while its change sits in the merge queue (R10671: R10652 counted the watchdog's
+    old-code kills)."""
     rec = (instances or {}).get(inst) if inst else None
     if not rec:
-        return len(merged), None
-    own = [a.get('t') or 0 for a in merged if a.get('instance') == inst]
+        return t, None
+    own = [a.get('t') or 0 for a in actions
+           if a.get('action') == 'merged' and a.get('instance') == inst and (a.get('t') or 0) > (t or 0)]
     if own:
-        return sum(1 for a in merged if (a.get('t') or 0) >= own[0]), None
+        return min(own), None
     wt = rec.get('worktree') or {}
     if wt and not rec.get('worktree_released'):
-        return 0, wt.get('branch') or '?'
-    return len(merged), None
+        return t, wt.get('branch') or '?'
+    return t, None
 
 
 ECHO_CONTEXT = 30      # R9295: chars of same-line context around a match compared with the card's own result
@@ -171,11 +185,15 @@ class WaitFacts:
     - count_since(source, pattern, t, card) -> matching records not echoing the waiting `card`'s own result
       (R9295); may raise on a bad pattern (shown as `error`)
     - merge_status(it) -> where a restart wait's commit stands: merged | merging | queued | missing | None
-    - default_deadline_s: policy wait_deadline_default (only for a wait with a merges: gate)"""
+    - default_deadline_s: policy wait_deadline_default (only for a wait with a merges: gate)
+    - own_start(t, inst) -> (t a count: gate counts from, own branch still to land | None) (own_merge_start);
+      None counts from the wait's own time"""
 
-    def __init__(self, merges_since=None, count_since=None, merge_status=None, default_deadline_s=None):
+    def __init__(self, merges_since=None, count_since=None, merge_status=None, default_deadline_s=None,
+                 own_start=None):
         self.merges_since, self.count_since = merges_since, count_since
         self.merge_status, self.default_deadline_s = merge_status, default_deadline_s
+        self.own_start = own_start
 
     def merges(self, t, inst):
         if self.merges_since is None:
@@ -351,9 +369,13 @@ def wait_gate(items, it, on, w, facts=None):
             source, _, need = ref.partition(':')
             need = int(need)
             g['total'] = need
-            if facts.count_since is not None:
+            t0, branch = facts.own_start(w.get('t'), w.get('instance')) if facts.own_start else (w.get('t'), None)
+            if branch and facts.count_since is not None:    # R10675: like merges: (R2577), once the change is live
+                g.update(branch=branch, text=f'verifying: 0/{need} {source} records match '
+                                             f'(waiting for own branch {branch} to merge)')
+            elif facts.count_since is not None:
                 try:
-                    have = facts.count_since(source, w.get('count_pattern'), w.get('t'), it.get('id'))
+                    have = facts.count_since(source, w.get('count_pattern'), t0, it.get('id'))
                 except Exception as e:
                     g.update(error=repr(e)[:200], text=f'verifying: {source} count unreadable (bad pattern?)')
                 else:
@@ -368,7 +390,9 @@ def wait_gate(items, it, on, w, facts=None):
                    'queued': 'commit queued to merge', 'missing': 'commit not on master',
                    None: 'waiting for the commit to merge'}.get(m, str(m))
             g.update(done=1 if m == 'merged' else 0, text=f'restart {ref}: {lbl}')
-        else:                      # `user` (or an unknown form): only a person meets it
+        elif kind == 'proc':       # R11199: met by the daemon once the pid is gone (Board.resolve_proc)
+            g.update(done=int(resolved), text=f'process {ref} {"exited" if resolved else "running"}')
+        else:                     # `user` (or an unknown form): only a person meets it
             g.update(total=0)
     return g
 
@@ -412,7 +436,7 @@ def card_waits(items, it, facts=None):
 def waits_for(on, own=None):
     """R2541: one plain 'waits for …' phrase per condition, the same wording whether the card is paused
     (`ab wait`) or not started yet (posted with --after). The console's Monitors and dashboard.md (R2668) show it
-    as their first column. R2575: `own` = the card's own branch a `merges:` gate waits on before it counts."""
+    as their first column. R2575: `own` = the card's own branch a `merges:`/`count:` gate waits on before it counts."""
     kind, _, ref = on.partition(':')
     if kind == 'merges' and own:
         return f'its branch {own} to merge' + ('' if ref == '1' else f', then {int(ref) - 1} more merges')
@@ -426,8 +450,10 @@ def waits_for(on, own=None):
         return 'one more merge' if ref == '1' else f'{ref} more merges'
     if kind == 'restart':
         return f'{ref} restart'
-    if kind == 'count':
-        return 'enough matching records'
+    if kind == 'count':      # R10675: count: also waits for its own branch first
+        return f'its branch {own} to merge, then matching records' if own else 'enough matching records'
+    if kind == 'proc':
+        return f'process {ref} to exit'
     if on == 'keep':
         return 'process exit'
     return on
@@ -493,7 +519,7 @@ def check_undelivered(items, qids, to, retake=False):
 
 def _holds_card(on):
     """R2388: a wait condition that means the card's own work is not finished (other items, or the user)."""
-    return on in ('children', 'user') or on.startswith(('child:', 'after:'))
+    return on in ('children', 'user') or on.startswith(('child:', 'after:', 'proc:'))
 
 
 def _still_waiting(items, item_id):
@@ -515,10 +541,16 @@ def _children_only(w):
     return bool(w['on']) and all(o == 'children' or o.startswith('child:') for o in w['on'])
 
 
-def children_all_read(items, it):
-    """R412: `it` has children, all finished, and the user has read every one's result."""
+def children_all_read(items, it, reader=None):
+    """R412: `it` has children, all finished, and the user has read every one's result. R10192: `reader` =
+    'member:<name>': that member has (their own mark, or a question to the user they cannot read for)."""
     kids = [items[c] for c in it.get('children') or [] if c in items]
-    return bool(kids) and all(c['state'] in ('done', 'cancelled') and user_has_read(c) for c in kids)
+
+    def seen(c):
+        if reader is None:
+            return user_has_read(c)
+        return reader in (c.get('readers') or []) or c.get('to') in HUMAN
+    return bool(kids) and all(c['state'] in ('done', 'cancelled') and seen(c) for c in kids)
 
 
 def settled_result(it, items=None):

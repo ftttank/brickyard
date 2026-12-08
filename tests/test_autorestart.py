@@ -410,24 +410,19 @@ class AutoDaemonTest(unittest.TestCase):
         self.board = Board(os.path.join(self.fdir, '_board'))
         self.rec = selfrestart.write_record(self.fdir, ['run'], log=os.path.join(self.tmp.name, 'out.txt'))
 
-    def self_restart(self, due, ok=True):
+    def self_restart(self, due):
         logged = []
 
-        def hand_over(fdir, rec, release, reacquire):
-            self.calls.append(rec['pid'])
-            return ok, 'daemon restarted: test' if ok else 'it failed'
         def log(e):
             logged.append(e)
             return dict(e, t=time.time())
-        took = dcli.self_restart(self.fdir, self.rec, lambda: None, lambda: True, log,
-                                 hand_over=hand_over, auto_due=lambda *a, **k: due)
+        took = dcli.self_restart(self.fdir, self.rec, log, auto_due=lambda *a, **k: due)
         return took, logged
 
-    def test_hands_over_without_asking(self):
+    def test_restarts_without_asking(self):
         self.family()
         took, logged = self.self_restart([('daemon/core.py', 5000.0)])
-        self.assertTrue(took)
-        self.assertEqual(self.calls, [self.rec['pid']])
+        self.assertTrue(took)                              # R10306-4: the caller exits for its launcher
         self.assertEqual([(e['action'], e['id']) for e in logged], [('daemon_restart', 'auto')])
         items = self.board.fold().values()
         self.assertFalse([i for i in items if i.get('type') == selfrestart.TYPE])            # no request
@@ -435,13 +430,11 @@ class AutoDaemonTest(unittest.TestCase):
         self.assertIn('auto-restarted the daemon', n['title'])
         self.assertEqual(selfrestart._load_state(self.fdir)['auto_for'], 5000.0)
 
-    def test_failure_tells_the_user_and_is_not_retried(self):
+    def test_a_change_is_restarted_for_once(self):
         self.family(merge_cadence=0)
         now = time.time()
-        took, _ = self.self_restart([('daemon/core.py', now - 400)], ok=False)
-        self.assertFalse(took)
-        (n,) = [i for i in self.board.fold().values() if i['kind'] == 'notice']
-        self.assertIn('failed', n['title'])
+        took, _ = self.self_restart([('daemon/core.py', now - 400)])
+        self.assertTrue(took)
         pol = load_policy(self.fdir)                       # auto_due itself: the same change is not tried again
         ch = [('daemon/core.py', now - 400)]
         self.assertIsNone(selfrestart.auto_due(self.fdir, self.rec, pol, now, 0, changed_fn=lambda r: ch,
@@ -565,10 +558,11 @@ class AutoDaemonTest(unittest.TestCase):
         r, go = Runner(), threading.Event()
         fdir = os.path.abspath(self.tmp.name)
         self.assertIsNone(r.train_started(fdir))
-        r.start(fdir, ['i1'], [{'branch': 'b'}], fn=lambda infos: (go.wait(10), [{'status': 'merged'}])[1])
+        r.start(fdir, ['i1'], [{'branch': 'b'}], fn=lambda infos: (go.wait(), [{'status': 'merged'}])[1])
+        self.addCleanup(go.set)                                      # a failed assert never leaves the train parked
         self.assertIsNotNone(r.train_started(fdir))
         go.set()
-        r.jobs[fdir]['thread'].join(10)
+        r.jobs[fdir]['thread'].join()                                # R11189: no deadline
         self.assertIsNone(r.train_started(fdir))                     # done, not yet polled: nothing to lose
         res = r.poll(fdir)
         self.assertEqual([(i, x['status']) for i, x in res], [('i1', 'merged')])

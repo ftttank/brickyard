@@ -61,26 +61,85 @@ def code_home(plan_dir):
     return ''
 
 
-def home(plan_dir):
-    """R9083-2: the one place that says where a family's knowledge/ and skills/ are: code_home, else the plan
+def knowledge_repo(plan_dir):
+    """R11095-1 -> `<plan folder>/.brickyard` (posix) when it is a git repository of its own (has `.git`), else ''.
+    The family's knowledge repository: only knowledge/ and skills/, with a private remote, never a branch of the
+    Code repo (which is to go public, R11120). The plan folder's own git ignores it; the push thread (cloudsync)
+    pulls and pushes it whenever it has a remote, Cooperate on or off."""
+    if not plan_dir:
+        return ''
+    h = os.path.join(plan_dir, HOME_DIR)
+    return os.path.normpath(h).replace('\\', '/') if os.path.exists(os.path.join(h, '.git')) else ''
+
+
+def repo_branch(repo):
+    """-> the branch the checkout `repo` is on (read from .git/HEAD, no git process), else 'master'."""
+    try:
+        with open(os.path.join(repo, '.git', 'HEAD'), encoding='utf-8') as fh:
+            head = fh.read().strip()
+    except OSError:
+        return 'master'
+    return head[len('ref: refs/heads/'):] if head.startswith('ref: refs/heads/') else 'master'
+
+
+CARD_HOME_ENV = 'AB_KNOWLEDGE_HOME'     # R11131-1: the instance's card knowledge worktree (daemon sets it)
+CARD_DIR = ('_runtime', 'kwt')          # <plan folder>/_runtime/kwt/<card id>: one checkout per card
+CARD_BRANCH = 'card/'                   # its branch in the knowledge repository: card/<card id>
+
+
+def card_path(plan_dir, iid):
+    """R11131-1 -> `<plan folder>/_runtime/kwt/<iid>` (posix): where card `iid`'s knowledge worktree is."""
+    return os.path.normpath(os.path.join(plan_dir, *CARD_DIR, iid)).replace('\\', '/')
+
+
+def card_home(plan_dir, iid):
+    """R11131-1 -> card_path when it is a checkout (has `.git`), else ''."""
+    if not plan_dir or not iid:
+        return ''
+    p = card_path(plan_dir, iid)
+    return p if os.path.exists(os.path.join(p, '.git')) else ''
+
+
+def _env_card_home(plan_dir):
+    """R11131-1: AB_KNOWLEDGE_HOME when it is a card knowledge worktree of THIS plan folder (an instance reading
+    another family's knowledge gets that family's home, not its own card's)."""
+    h = os.environ.get(CARD_HOME_ENV)
+    if not h or not plan_dir or not os.path.exists(os.path.join(h, '.git')):
+        return ''
+    root = os.path.normcase(os.path.normpath(os.path.join(plan_dir, *CARD_DIR)))
+    if os.path.normcase(os.path.dirname(os.path.normpath(h))) != root:
+        return ''
+    return os.path.normpath(h).replace('\\', '/')
+
+
+def home(plan_dir, card=None):
+    """R9083-2: the one place that says where a family's knowledge/ and skills/ are. R11095-1: the knowledge
+    repository `<plan folder>/.brickyard` first (knowledge_repo); a family not moved yet: code_home, else the plan
     folder (a family without Code: it cannot cooperate, R9104-1). task_plan.md, _board and _runtime stay in the
     plan folder either way. Git commands on knowledge run in this folder (`git -C <home> commit -- knowledge/<f>`).
-    R9045-4: on a member's machine (AB_REMOTE, brickyard.remote) it is the member's clone's .brickyard, whatever
-    plan_dir says: the owner's plan folder is not on that disk."""
+    R9045-4: on a member's machine (AB_REMOTE, brickyard.remote) it is the member's clone of the knowledge
+    repository (R11202), whatever plan_dir says: the owner's plan folder is not on that disk.
+    R11131-1: a worker writes knowledge in its card's own knowledge worktree (card_home: `card` given, or the
+    instance's AB_KNOWLEDGE_HOME), never in the knowledge repository's main checkout: the daemon is its one
+    writer and merges the card's branch when the card takes effect (daemon/knowtrees.py)."""
     if os.environ.get('AB_REMOTE'):
         from .remote import remote_home
         r = remote_home()
         if r:
             return r
-    return code_home(plan_dir) or plan_dir
+    c = card_home(plan_dir, card) if card else _env_card_home(plan_dir)
+    return c or knowledge_repo(plan_dir) or code_home(plan_dir) or plan_dir
 
 
 def commit_lock(kh):
-    """R9083-3: the lock a commit in the knowledge home `kh` takes: the Code repo's base lock (the merge train's)
-    when kh is `<main checkout>/.brickyard`, else none (a plan folder is its own git repo, no train touches it)."""
+    """R9083-3: the lock a commit in the knowledge home `kh` takes. R11095-1: a knowledge repository (kh has its own
+    `.git`) takes its own base lock, the one the push thread fast-forwards and merges it in; `<main checkout>/
+    .brickyard` the Code repo's base lock (the merge train's); a plan folder none (no train or thread moves it)."""
     import contextlib
     from .lock import base_lock
     kh = os.path.normpath(kh or '')
+    if os.path.basename(kh) == HOME_DIR and os.path.exists(os.path.join(kh, '.git')):
+        return base_lock(kh)
     if os.path.basename(kh) == HOME_DIR:
         return base_lock(os.path.dirname(kh))
     return contextlib.nullcontext()
@@ -133,9 +192,6 @@ def _unquote(s):
     return s.strip()
 
 
-_STALE_RE = re.compile(r'^stale\s*:\s*\S', re.M)
-
-
 def _header(path):
     try:
         with open(path, encoding='utf-8', errors='replace') as fh:
@@ -154,20 +210,99 @@ def entry_title(path):
     return _unquote(m.group(1)) if m else ''
 
 
-def entry_stale(path):
-    """R2155: True when reconcile marked the entry `stale:` (its code moved / it expired) and nobody re-stamped it."""
-    return bool(_STALE_RE.search(_header(path)))
+_AS_OF_RE = re.compile(r'^as_of\s*:\s*(.*?)\s*$', re.M)
+
+
+def entry_as_of(path):
+    """-> the front-matter `as_of:` of a knowledge file, or ''."""
+    m = _AS_OF_RE.search(_header(path))
+    return _unquote(m.group(1)) if m else ''
+
+
+# R11095-3: what reconcile computes about an entry (stale and why, since when; the as_of it re-stamped to) is
+# runtime state, not knowledge: it lives in <plan>/_runtime/knowledge-marks.json, never in the entry file, so the
+# staleness pass makes no knowledge commit (168 of 285 knowledge-only master commits since 12-06 were such marks).
+#   {"stale": {"<file>.md": {"why", "since": YYYY-MM-DD, "as_of": the file's as_of when marked}},
+#    "stamp": {"<file>.md": {"from": the file's as_of, "to": the as_of reconcile re-stamped it to}}}
+# Both hold only while the file's own as_of is the one they were made against: `ab plan knowledge stamp` writes a
+# new as_of into the file, which ends them without touching this file (no race with the daemon's write).
+MARKS_FILE = 'knowledge-marks.json'
+
+
+def marks_path(plan_dir):
+    return os.path.join(os.path.abspath(plan_dir), '_runtime', MARKS_FILE)
+
+
+def read_marks(plan_dir):
+    """-> {'stale': {...}, 'stamp': {...}} (see MARKS_FILE); empty parts when the file is missing or unreadable."""
+    try:
+        with open(marks_path(plan_dir), encoding='utf-8') as fh:
+            m = json.load(fh)
+    except (OSError, ValueError):
+        m = {}
+    m = m if isinstance(m, dict) else {}
+    return {k: m[k] if isinstance(m.get(k), dict) else {} for k in ('stale', 'stamp')}
+
+
+def write_marks(plan_dir, marks):
+    p = marks_path(plan_dir)
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    tmp = p + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as fh:
+        json.dump(marks, fh, ensure_ascii=False, indent=1, sort_keys=True)
+    os.replace(tmp, p)
+
+
+def stale_mark(marks, name, file_as_of):
+    """-> the entry's stale mark {'why', 'since', 'as_of'} while it still holds (the file's as_of unchanged), else
+    None."""
+    m = (marks.get('stale') or {}).get(name)
+    return m if isinstance(m, dict) and m.get('why') and (m.get('as_of') or '') == (file_as_of or '') else None
+
+
+def effective_as_of(marks, name, file_as_of):
+    """-> the as_of the staleness check counts from: reconcile's re-stamp while the file's as_of is the one it
+    re-stamped, else the file's own."""
+    s = (marks.get('stamp') or {}).get(name)
+    if isinstance(s, dict) and s.get('to') and (s.get('from') or '') == (file_as_of or ''):
+        return s['to']
+    return file_as_of or ''
+
+
+def with_marks(fm, name, marks):
+    """-> a copy of the entry's front matter as the staleness rules see it: as_of = effective_as_of, plus `stale` /
+    `stale_since` from a mark that still holds."""
+    raw = fm.get('as_of') if isinstance(fm.get('as_of'), str) else ''
+    out = {k: v for k, v in fm.items() if k not in ('stale', 'stale_since')}
+    eff = effective_as_of(marks, name, raw.strip())
+    if eff:
+        out['as_of'] = eff
+    m = stale_mark(marks, name, raw.strip())
+    if m:
+        out['stale'], out['stale_since'] = m['why'], m.get('since') or ''
+    return out
+
+
+def stale_names(plan_dir):
+    """-> the entry file names under knowledge/ that carry a stale mark that still holds."""
+    kd = knowledge_dir(plan_dir)
+    marks = read_marks(plan_dir)
+    if not kd or not marks['stale']:
+        return set()
+    return {n for n in marks['stale'] if os.path.isfile(os.path.join(kd, n))
+            and stale_mark(marks, n, entry_as_of(os.path.join(kd, n)))}
 
 
 def names(plan_dir):
     """-> the set of names a 'knowledge: <x>' line may cite: every entry's slug (file name without .md) and its
     title when the plan has knowledge/, plus every `###` heading of findings.md (both are accepted so a result
-    written before or after the switch is not refused). R2155: entries marked `stale:` are left out until
-    re-checked (`ab plan knowledge stamp` clears the mark). R6638: archived entries (knowledge/archive/) count too."""
+    written before or after the switch is not refused). R2155: entries reconcile marked stale are left out until
+    re-checked (`ab plan knowledge stamp` ends the mark). R6638: archived entries (knowledge/archive/) count too."""
     out = set()
     kd, ad = knowledge_dir(plan_dir), archive_dir(plan_dir)
+    stale = stale_names(plan_dir)
     for p in (entry_files(kd) if kd else []) + (entry_files(ad) if ad else []):
-        if entry_stale(p):
+        if os.path.dirname(p) == kd and os.path.basename(p) in stale:
             continue
         out.add(os.path.basename(p)[:-3])
         t = entry_title(p)
@@ -201,15 +336,6 @@ def cites_known(cited, known):
     return c in ks or any(k.startswith(c) for k in ks if len(c) >= 8)
 
 
-_STALE_LINE_RE = re.compile(rb'^stale(?:_since)?\s*:[^\n]*\n?', re.M)
-
-
-def entry_size(raw):
-    """R474: the bytes of an entry that count against FILE_BUDGET: without reconcile's `stale:` / `stale_since:`
-    lines (~200B), which the writer did not write: a mark on an entry near the cap made the lint fail for everyone."""
-    return len(_STALE_LINE_RE.sub(b'', raw))
-
-
 def usage(plan_dir):
     """-> (total bytes of knowledge/*.md, [(name, bytes) of files over FILE_BUDGET]) or None without knowledge/."""
     kd = knowledge_dir(plan_dir)
@@ -219,7 +345,7 @@ def usage(plan_dir):
     for p in entry_files(kd):
         try:
             with open(p, 'rb') as fh:
-                n = entry_size(fh.read())
+                n = len(fh.read())
         except OSError:
             continue
         total += n
@@ -388,7 +514,7 @@ def lint_then(plan_dir, lint_cmd=None):
     return f'`{lint_cmd} "{plan_dir}"` until clean, then ' if lint_cmd else ''
 
 
-def write_pointer(plan_dir, lint_cmd=None):
+def write_pointer(plan_dir, lint_cmd=None, card=None):
     """R531: what the start brief, the knowledge refusal of `ab done` and the flush step say about recording
     knowledge: what to record, where it goes and where the rules are (the skill `value-knowledge`, in this
     plan's layout: knowledge/ or findings.md). R7219: the one short text; the steps themselves (find, rewrite,
@@ -397,7 +523,7 @@ def write_pointer(plan_dir, lint_cmd=None):
     from . import actionrules
     know = bool(knowledge_dir(plan_dir))
     return actionrules.render('value-knowledge', {'knowledge': know, 'findings': not know},
-                              {'plan': plan_dir, 'khome': home(plan_dir),
+                              {'plan': plan_dir, 'khome': home(plan_dir, card),
                                'knowledge-cmd': find_cmd(lint_cmd),
                                'knowledge-brief': actionrules.RULES['knowledge']['brief']})[0]
 

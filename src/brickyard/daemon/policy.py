@@ -16,7 +16,7 @@ Always enforced (they are the policy; only the user's own approval of that one a
 import json
 import os
 
-from .. import legacy
+from .. import confdir
 from ..control.common import UsageError, dur, read_json
 
 # Action classes. A proposal or daemon action maps to one class; violations add more.
@@ -73,7 +73,8 @@ DEFAULT_POLICY = {
     # R7214 (user answer R7181): stop_handoff is gone. A paused / stopped instance gets no hand-off turn: the cards
     # it holds go back to the queue; a key left in a policy file is ignored.
     'turn_usd_cap': 'remaining',     # per-turn spend cap passed to the runtime: "remaining" (of today's budget; none without one), a number, or null
-    'interval': '60s',               # `run` tick period (the resync safety net; R2424)
+    'interval': '5m',                # `run`: the safety-net tick where every step runs (R10651; R2424). Between
+                                     # them a tick runs only on an event or a due moment, and only its steps
     'poke_poll': '0.5s',             # R2424: between ticks the run loop also watches the board's poke token and
                                      # ticks early when a new item is posted (dispatch latency ~this, not ~interval);
                                      # this is how often it checks the token. 0/null = off (plain sleep(interval))
@@ -84,8 +85,8 @@ DEFAULT_POLICY = {
                                      # next train waits for them). 0/null: trains start whenever branches are ready
     'restart_quiet': '3m',           # (merge_cadence off only) auto restart once no brickyard .py changed for this long
     'restart_max_defer': '30m',      # ... and no instance turn runs, unless the change is older than this
-    'watchdog_stale': '3m',          # `daemon watchdog` (scheduled every 5m) restarts a daemon with no tick for this long;
-                                     # the console marks the tick age red past it (R464)
+    'watchdog_stale': '30m',         # `daemon watchdog` (scheduled every 5m) restarts a daemon whose current run-loop step
+                                     # has run this long (stuck); a gone one at once (R464, R10370-1)
     'wait_deadline_default': None,   # R2885: default deadline for a `merges:` wait gate when `ab wait --deadline`
                                      # is not given (e.g. '24h'); null = no default (waits never lapse unless an
                                      # explicit --deadline is set). Only `merges:` gates take this fallback.
@@ -93,7 +94,6 @@ DEFAULT_POLICY = {
                                      # ok/over/slow/stuck (R6530: no longer a checkpoint time)
     'eta_overrun': 2.0,              # past this many times its estimate a claimed item is slow or stuck ...
     'eta_quiet': '10m',              # ... stuck when its instance did nothing for this long (red + Waiting on you)
-    'eta_check': True,               # R329/R8249: stuck -> one check card per claim to the same workload (slow: none)
     'plan_archive_cmd': None,        # R727: argv reconcile runs on the family dir when progress.md / task_plan.md is
                                      # over budget; null = the runtime adapter's default (Runtime.plan_archive_cmd),
                                      # false or "" = never archive
@@ -178,18 +178,20 @@ POLICY_PANEL = {
     'quote_resume_hot': _p('Rotation', 'bool', 'A Quote of a card a worker just finished goes to that worker\'s '
                            'session while it is warm (idle under cold_wake_idle_s, context under cold_wake_tokens) '
                            'instead of a fresh instance.'),
-    'interval': _p('Timing', 'duration', 'Tick period of the daemon (the resync safety net).', applies='restart'),
+    'interval': _p('Timing', 'duration', 'Safety-net tick of the daemon: every step runs this often; between them '
+                   'a tick runs only when something happened (a board change, a turn end, a commit, a due moment).',
+                   applies='restart'),
     'poke_poll': _p('Timing', 'duration', 'How often the daemon checks for a newly posted item between ticks; '
                     '0 or empty = off.', nullable=True, applies='restart'),
-    'watchdog_stale': _p('Timing', 'duration', 'The watchdog restarts a daemon with no tick for this long.',
-                         doc='At least 3 intervals; the console shows the tick age red past it (R464).'),
+    'watchdog_stale': _p('Timing', 'duration', 'The watchdog restarts a daemon stuck in one step for this long.',
+                         doc='At least 3 intervals. A daemon whose process is gone is restarted at once; a long step '
+                             'under this only shows in the console (R10370-1).'),
     'wait_deadline_default': _p('Timing', 'duration', 'Default deadline of a `merges:` wait; empty = none.',
                                 nullable=True),
     'eta_default': _p('Timing', 'duration', 'Expected time of an item claimed without an estimate.'),
     'eta_overrun': _p('Timing', 'number', 'Past this many times its estimate a claimed item is slow or stuck.',
                       min=1),
     'eta_quiet': _p('Timing', 'duration', 'Stuck = slow and its instance did nothing for this long.'),
-    'eta_check': _p('Timing', 'bool', 'A stuck item gets one check card per claim (a slow one only a console hint).'),
     'merge_queue': _p('Merge and restart', 'bool', 'The daemon lands worktree branches (rebase, full suite, '
                       'fast-forward); instances only commit.'),
     'merge_cadence': _p('Merge and restart', 'duration', 'One merge round at most this often; 0 or empty = whenever '
@@ -266,6 +268,9 @@ REMOVED_DOC = {
     'preclaim': 'R7216 (user answer R7182): a fresh instance always starts with an item the daemon claimed for it '
                 'and is not started when none can be claimed; the `false` mode (the instance looks in the inbox and '
                 'claims by itself) is gone, and so are the start skills that told it to.',
+    'eta_check': 'R11095-6: no check card and no "stop it?" question for a stuck item any more (they were mostly '
+                 'false alarms under load and loaded the machine further); a stuck item is only red in the console, '
+                 'with Attach / Stop.',
 }
 
 
@@ -303,7 +308,7 @@ TEMPLATE = {
     'require_approval': ['spend_over_budget', 'over_cap', 'irreversible', 'direction', 'install'],
     'autostart_handoff': True,
     'rotate_at_tokens': 150000,
-    'interval': '60s',
+    'interval': '5m',
     'workdirs': {},
     'runtime': {
         'adapter': None,
@@ -346,7 +351,7 @@ def global_policy_path():
     p = os.environ.get('AB_GLOBAL_POLICY')
     if p is not None:
         return None if p.strip().lower() in GLOBAL_OFF else p
-    return legacy.config_path('policy.json')
+    return confdir.config_path('policy.json')
 
 
 def _read_layer(path):
@@ -774,7 +779,7 @@ def _normalize(raw, overrides=None):
     pol['merge_cadence'] = dur(pol['merge_cadence']) if pol['merge_cadence'] else 0.0
     pol['restart_quiet'] = dur(pol['restart_quiet']) if pol['restart_quiet'] else 0.0
     pol['restart_max_defer'] = dur(pol['restart_max_defer']) if pol['restart_max_defer'] else None
-    pol['watchdog_stale'] = dur(pol['watchdog_stale']) if pol['watchdog_stale'] else 180.0
+    pol['watchdog_stale'] = dur(pol['watchdog_stale']) if pol['watchdog_stale'] else 1800.0
     pol['approval_ttl'] = dur(pol['approval_ttl']) if pol['approval_ttl'] else None
     pol['wait_deadline_default'] = dur(pol['wait_deadline_default']) if pol['wait_deadline_default'] else None
     pol['eta_default'] = dur(pol['eta_default']) if pol['eta_default'] else 600.0

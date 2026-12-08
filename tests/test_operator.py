@@ -324,6 +324,52 @@ class GoneTests(OperatorBase):
         self.assertEqual(self.rec(a)['state'], 'failed')                  # the record stays
         self.assertIn('cleared', [e['action'] for e in self.log() if e.get('instance') == a])
 
+    def _kept_worktree(self, a, released=False, **extra):
+        """R10291: give instance `a` a worktree the daemon kept (worktree_released False)."""
+        from brickyard.daemon.registry import Registry
+        path = os.path.join(self.fam, 'wt-' + a[:8])
+        os.makedirs(path, exist_ok=True)
+        reg = Registry(self.fam)
+        reg.instances[a].update(worktree={'path': path, 'repo': self.fam, 'branch': 'brickyard/' + a[:8],
+                                          'base': 'master'}, worktree_released=released, **extra)
+        reg.save()
+        return path
+
+    def test_cleanup_worktree_removes_a_kept_worktree_and_branch(self):
+        a = self.started_idle()
+        calls = []
+
+        def run(args, timeout=None):
+            calls.append(args)
+            return 0, ''
+        self._kept_worktree(a)
+        with self.assertRaises(operator.Conflict):     # a live instance's worktree is in use
+            operator.cleanup_worktree(self.fam, a, now=self.now, run=run)
+        self.assertEqual(calls, [])
+        operator.stop(self.fam, a, now=self.now)
+        self.tick()
+        self.assertEqual(self.rec(a)['state'], 'stopped')
+        path = self._kept_worktree(a)
+        r = operator.cleanup_worktree(self.fam, a, now=self.now, run=run)
+        self.assertIn('discarded worktree', r['message'])
+        self.assertEqual([c[2:4] for c in calls], [['worktree', 'remove'], ['branch', '-D']])
+        self.assertIs(self.rec(a)['worktree_released'], True)
+        ev = [e for e in self.log() if e.get('instance') == a and e['action'] == 'worktree']
+        self.assertEqual(ev[-1]['by'], 'user')
+        self.assertEqual(calls[0][-1], path)
+        self.assertTrue(operator.cleanup_worktree(self.fam, a, now=self.now, run=run)['already'])
+
+    def test_cleanup_worktree_refuses_what_the_merge_queue_may_land(self):
+        a = self.started_idle()
+        operator.stop(self.fam, a, now=self.now)
+        self.tick()
+        self._kept_worktree(a, released=None)
+        with self.assertRaises(operator.Conflict):
+            operator.cleanup_worktree(self.fam, a, now=self.now, run=lambda *a, **k: (0, ''))
+        self._kept_worktree(a, worktree_to='someone')
+        with self.assertRaises(operator.Conflict):
+            operator.cleanup_worktree(self.fam, a, now=self.now, run=lambda *a, **k: (0, ''))
+
 
 if __name__ == '__main__':
     unittest.main()

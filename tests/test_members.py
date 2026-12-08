@@ -1,6 +1,7 @@
 """R8369: members of a shared board (brickyard.members) and the console's remote-request guard."""
 import json
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -113,13 +114,27 @@ class RemoteConsoleTest(ServerBase):
         code, card, _ = self.c.get('/api/card?id=' + res['id'])
         self.assertEqual((code, card.get('member')), (200, 'alice'))
 
+    def test_member_state_has_model_pickers_only(self):
+        # R10228: the Model / Effort pickers' lists reach the member; nothing else of sessions does
+        from brickyard.ui import memberview
+        st = {'sessions': {'daemon': {'models': ['m1', 'm2'], 'model': 'm1', 'efforts': {'*': ['low', 'high']},
+                                      'effort_default': 'low', 'last_tick': 1, 'plan_limit': {'until': 2}},
+                           'workloads': [{'name': 'w'}]}}
+        self.assertEqual(memberview.state(st, 'alice')['sessions'],
+                         {'daemon': {'models': ['m1', 'm2'], 'model': 'm1', 'efforts': {'*': ['low', 'high']},
+                                     'effort_default': 'low'}})
+        code, live, _ = self.c.get('/api/state', headers=self.auth)
+        self.assertEqual(code, 200)
+        self.assertLessEqual(set(live['sessions']), {'daemon'})
+        self.assertLessEqual(set(live['sessions']['daemon']), set(memberview.PICKER_KEYS))
+
     def _member_state(self, etag=None):
         import urllib.error
         import urllib.request
         h = dict(self.auth, **({'If-None-Match': etag} if etag else {}))
         req = urllib.request.Request(self.c.base + '/api/state', headers=h)
         try:
-            with urllib.request.urlopen(req, timeout=20) as r:
+            with urllib.request.urlopen(req) as r:          # R11189: no deadline
                 return r.status, r.headers.get('ETag'), r.read().decode('utf-8')
         except urllib.error.HTTPError as e:
             with e:
@@ -149,6 +164,62 @@ class RemoteConsoleTest(ServerBase):
         self.assertNotEqual(owner_tag, tag)             # the member's own ETag, not the owner's
         self.assertEqual(self._member_state(owner_tag)[0], 200)
         self.assertEqual(len(builds), 1)
+
+    def test_read_is_per_person(self):
+        # R10192: a member's Mark read moves the card into their own Done only, never the owner's (or the reverse)
+        def unread(headers=None):
+            st = self.c.get('/api/state', headers=headers)[1]
+            return {t['id']: t['unread'] for t in st['tasks']['tasks']}
+
+        res = self.c.post('/api/submit', {'text': '@scripts check it'})[1]
+        tid = res['id']
+        self.board.claim(tid, 'scripts', 's1')
+        self.board.done(tid, 's1', 'ok')
+        self.assertTrue(unread()[tid])
+        self.assertTrue(unread(self.auth)[tid])
+        code, out, _ = self.c.post('/api/read', {'id': tid, 'trigger': {'member': 'bob'}}, headers=self.auth)
+        self.assertEqual(code, 200, out)
+        self.assertEqual(self.items()[tid]['readers'], ['member:alice'])   # the server names the member
+        self.assertTrue(unread()[tid])                     # the owner's card is still unread
+        self.assertFalse(unread(self.auth)[tid])           # the member's is in their Done
+        code, page, _ = self.c.get('/api/tasks?page=done', headers=self.auth)
+        self.assertEqual((code, [t['id'] for t in page['tasks']]), (200, [tid]))
+        self.assertEqual(self.c.get('/api/tasks?page=done')[1]['tasks'], [])
+        self.assertTrue(self.c.post('/api/read', {'id': tid}, headers=self.auth)[1]['already'])
+        self.c.post('/api/read', {'id': tid})
+        self.assertFalse(unread()[tid])
+        # something new on it: unread again for everyone
+        self.board.note(tid, 'a late child result', by='scripts')
+        self.assertEqual(self.items()[tid]['readers'], [])
+        self.assertTrue(unread()[tid])
+        self.assertTrue(unread(self.auth)[tid])
+        # a member who joins later does not get the older results as unread
+        bob = dict(FWD, Authorization='Bearer ' + members.add(self.fdir, 'bob'))
+        self.assertFalse(unread(bob)[tid])
+        self.assertTrue(unread(self.auth)[tid])
+
+    def test_mine_all_people(self):   # R10270 (R10238-3): whose thread each task is, for the Mine / All switch
+        a = self.c.post('/api/submit', {'text': '@scripts owner task'})[1]['id']
+        b = self.c.post('/api/submit', {'text': '@scripts alice task'}, headers=self.auth)[1]['id']
+        self.board.claim(b, 'scripts', 's1', extra={'member': 'alice'})   # her runner
+        self.board.done(b, 's1', 'done b')
+        q = self.c.post('/api/quote', {'id': b, 'text': 'owner follows up'})[1]['id']   # the owner Quotes alice's card
+        self.board.claim(a, 'scripts', 's2')
+        self.board.done(a, 's2', 'done a')     # unread: Needs you for both
+        ts = self.c.get('/api/tasks')[1]
+        people = {t['id']: t['people'] for t in ts['tasks']}
+        self.assertEqual(people, {a: [''], b: ['alice'], q: ['', 'alice']})
+        bucket = {t['id']: t['bucket'] for t in ts['tasks']}
+        self.assertEqual(bucket[a], 'needs_you')
+        pc = ts['people_counts']
+        mine_alice = sum(pc['alice'].values())
+        self.assertEqual(mine_alice, len({b, q, a}))   # her two threads + the owner's Needs-you card
+        self.assertEqual(sum(pc[''].values()), len({a, q}) + (bucket[b] == 'needs_you'))
+        self.assertIn('people_counts', self.c.get('/api/state', headers=self.auth)[1]['tasks'])   # a member's page too
+        with open(os.path.join(os.path.dirname(HERE), 'src', 'brickyard', 'ui', 'static', 'app.js'), encoding='utf-8') as fh:
+            js = fh.read()
+        self.assertIn("function sharedBoard(st) { return !!(st.member || (st.cooperate && st.cooperate.enabled)); }", js)
+        self.assertIn("S.scope = store('scope') === 'mine' ? 'mine' : 'everyone';", js)
 
     def test_owner_cannot_forge_member(self):
         code, res, _ = self.c.post('/api/submit', {'text': '@scripts x', 'trigger': {'member': 'bob', 'how': 'enter'}})
@@ -304,6 +375,88 @@ class CooperateTest(ServerBase):
             self.assertEqual(members.funnel_status(now=200)['state'], 'unknown')
 
 
+class FunnelSyncTest(unittest.TestCase):
+    """R10169: Funnel is on while ANY family on this machine shares, off when none does; only the https:443
+    handler proxying to the console's port is touched; nothing runs when it already matches."""
+
+    def setUp(self):
+        from brickyard.daemon import console
+        self.root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.a, self.b = (os.path.join(self.root, n) for n in ('a', 'b'))
+        for d in (self.a, self.b):
+            os.makedirs(os.path.join(d, '_board'))
+        console.write_record(self.a, [], '127.0.0.1', 8765)       # the one console, home family a (this process)
+        self.status, self.calls = {}, []
+        p = mock.patch.object(members, '_tailscale_exe', return_value='ts')
+        p.start()
+        self.addCleanup(p.stop)
+        p = mock.patch.dict(os.environ, {'AB_FUNNEL_AUTO': ''})
+        p.start()
+        self.addCleanup(p.stop)
+
+    def run_ts(self, args, timeout):
+        self.calls.append(args[1:])
+        if args[1:3] == ['funnel', 'status']:
+            return 0, json.dumps(self.status)
+        return 0, ''
+
+    def served(self, target='http://127.0.0.1:8765', on=True):
+        self.status = {'Web': {'h.ts.net:443': {'Handlers': {'/': {'Proxy': target}}}},
+                       'AllowFunnel': {'h.ts.net:443': on}}
+
+    def sync(self, fdir):
+        return members.funnel_sync(fdir, run=self.run_ts)
+
+    def test_any_family_sharing_turns_it_on(self):
+        self.assertEqual(self.sync(self.b)['action'], 'none')     # nobody shares, Funnel off: nothing runs
+        self.assertEqual(self.calls, [['funnel', 'status', '--json']])
+        members.enable(self.b)                                      # b shares (a sibling: same console port)
+        res = self.sync(self.b)
+        self.assertEqual((res['action'], res['ok'], res['sharing']), ('on', True, ['b']))
+        self.assertEqual(self.calls[-1], ['funnel', '--bg', '--yes', '8765'])
+        with open(members.funnel_auto_path(self.b), encoding='utf-8') as fh:
+            self.assertEqual(json.load(fh)['action'], 'on')
+        self.assertTrue(os.path.isfile(os.path.join(self.a, '_runtime', 'funnel_auto.json')))  # console's home
+        self.served()
+        n = len(self.calls)
+        self.assertEqual(self.sync(self.a)['action'], 'none')     # already on: only the status read
+        self.assertEqual(len(self.calls), n + 1)
+
+    def test_off_only_when_none_shares_and_only_our_port(self):
+        members.enable(self.a)
+        members.enable(self.b)
+        self.served()
+        members.disable(self.a)
+        self.assertEqual(self.sync(self.a)['action'], 'none')     # b still shares: stays on
+        members.disable(self.b)
+        res = self.sync(self.b)
+        self.assertEqual((res['action'], self.calls[-1]), ('off', ['funnel', '--yes', '--https=443', 'off']))
+        self.served('http://127.0.0.1:3000')                       # 443 serves something else of the user's
+        self.assertEqual(self.sync(self.b)['action'], 'none')     # left alone
+        members.enable(self.b)
+        res = self.sync(self.b)
+        self.assertEqual((res['action'], res['ok']), ('skip', False))
+        self.assertIn('443', res['message'])
+
+    def test_stuck_on_tailnet_permission_keeps_the_link(self):
+        members.enable(self.a)
+
+        def run(args, timeout):
+            if args[1:3] == ['funnel', 'status']:
+                return 0, '{}'
+            return None, 'Funnel is not enabled on your tailnet.\nTo enable, visit:\n\n  https://login.tailscale.com/f/funnel?node=abc\n'
+        res = members.funnel_sync(self.a, run=run)
+        self.assertEqual((res['action'], res['ok'], res['url']), ('on', False, 'https://login.tailscale.com/f/funnel?node=abc'))
+        self.assertEqual(members.cooperate_status(self.a)['funnel_auto']['url'], res['url'])
+
+    def test_off_switch(self):
+        with mock.patch.dict(os.environ, {'AB_FUNNEL_AUTO': 'off'}):
+            members.enable(self.a)
+            self.assertEqual(self.sync(self.a)['action'], 'skip')
+        self.assertEqual(self.calls, [])
+
+
 class JoinTwoConsolesTest(ServerBase):
     """R8635-3: two consoles on this machine: the host (self.c, ServerBase) and an applicant's console (self.j),
     whose /api/joining forwards to the host's port instead of the public address."""
@@ -345,7 +498,7 @@ class JoinTwoConsolesTest(ServerBase):
         self.assertEqual(st['joining']['state'], 'pending')
         self.assertNotIn('credential', json.dumps(st['joining']))
         self.assertEqual(self.joining(op='check')[1]['joining']['state'], 'pending')
-        self.assertEqual(self.joining(op='open')[0], 409)                 # no link before approval
+        self.assertEqual(self.joining(op='open')[0], 400)                 # R10564-6: no token link at all
         self.assertEqual(self.joining(op='apply', code=code, name='bob2', url=self.host)[0], 409)   # one at a time
         pend = self.c.get('/api/cooperate')[1]['pending']
         self.assertEqual([p['name'] for p in pend], ['bob'])
@@ -355,10 +508,32 @@ class JoinTwoConsolesTest(ServerBase):
         co = members.coordinator(self.jdir)
         self.assertEqual((co['mode'], co['url']), ('remote', self.host))
         self.assertEqual(self.joining(op='check')[1]['joining']['state'], 'joined')   # asking again is harmless
-        link = self.joining(op='open')[1]['link']
-        self.assertTrue(link.startswith(self.host + '/?family=fam#token=abm_'), link)
-        tok = link.split('#token=', 1)[1]
-        # the link's token opens the host's board as bob, through the tunnel
+        # R10564-1: the joined family's picker now lists the shared board right after it, under a key no local
+        # family can have, labelled with the host's family name; no token in it
+        st = self.j.get('/api/state')[1]
+        mine = st['family']
+        shared = [f for f in st['families'] if f.get('shared')]
+        self.assertEqual([(f['name'], f['label'], f['dir'], f['current']) for f in shared],
+                         [('shared:' + mine, 'fam · shared', None, False)])
+        names = [f['name'] for f in st['families']]
+        self.assertEqual(names.index('shared:' + mine), names.index(mine) + 1)
+        self.assertEqual(shared[0]['shared']['name'], 'bob')
+        self.assertNotIn('abm_', json.dumps(st['families']))
+        self.assertEqual(members.shared_local('shared:' + mine), mine)
+        from brickyard.ui import famadmin
+        from brickyard.control.common import UsageError
+        with self.assertRaises(UsageError):
+            famadmin.check_name('shared:' + mine)
+        self.assertEqual(self.joining(op='open')[0], 400)                 # R10564-6: no token link at all
+        # R10564-7: the page has no button or link left for it; the approval toast points to the picker row
+        self.assertFalse(hasattr(members, 'join_link'))
+        js = self.j.get('/app.js')[1]
+        for gone in ('join-open', 'Open shared board'):              # (#token= reading stays: CLI-made tokens)
+            self.assertNotIn(gone, js)
+        self.assertIn('· shared" in the family list', js)
+        tok = members.coordinator(self.jdir)['token']
+        self.assertTrue(tok.startswith('abm_'), tok)
+        # the stored token opens the host's board as bob, through the tunnel
         auth = dict(FWD, Authorization='Bearer ' + tok)
         c, st, _ = self.c.get('/api/state?family=fam', headers=auth)
         self.assertEqual((c, st['member']), (200, 'bob'))
@@ -367,6 +542,93 @@ class JoinTwoConsolesTest(ServerBase):
         # leaving: back to local here; the host still lists bob until its owner revokes him
         self.assertEqual(self.joining(op='forget')[1]['joining']['state'], 'none')
         self.assertEqual(members.coordinator(self.jdir)['mode'], 'local')
+        self.assertFalse([f for f in self.j.get('/api/state')[1]['families'] if f.get('shared')])   # R10564-1
+
+    def test_shared_board_through_own_console(self):
+        # R10564-2: after joining, the member's own console forwards the board routes to the host with the token
+        from brickyard.control.common import paths
+        from brickyard.ui import sharedproxy
+        key = sharedproxy.shared_key(paths(self.jdir)['name'])
+        q = '?family=' + key
+        self.assertEqual(self.j.get('/api/state' + q)[0], 409)              # not joined yet: nothing goes out
+        code = self.code()
+        self.joining(op='apply', code=code, name='bob', url=self.host)
+        self.c.post('/api/cooperate', {'op': 'approve', 'id': self.c.get('/api/cooperate')[1]['pending'][0]['id']})
+        self.assertEqual(self.joining(op='check')[1]['joining']['state'], 'joined')
+        c, st, _ = self.j.get('/api/state' + q)
+        self.assertEqual((c, st.get('member')), (200, 'bob'), st)
+        self.assertNotIn('abm_', json.dumps(st))                           # the token never reaches the page
+        c, res, _ = self.j.post('/api/submit' + q, {'text': '@scripts from bob at home', 'family': key})
+        self.assertEqual(c, 200, res)
+        ev = [e for e in self.board.events() if e.get('id') == res['id']][0]
+        self.assertEqual(ev['trigger']['member'], 'bob')                    # on the host's board, as bob
+        self.assertEqual(self.j.get('/api/card?id=' + res['id'] + '&family=' + key)[0], 200)
+        jb = os.path.join(paths(self.jdir)['board'], 'board.jsonl')
+        self.assertNotIn('from bob at home', open(jb, encoding='utf-8').read() if os.path.exists(jb) else '')
+        # R10564-3: the shared item carries the host's count and dot (what bob sees there), in the local picker
+        # and on the shared page, whose picker is this console's own list with the shared item current
+        fams = self.jsrv.families
+        fams.sync = True
+        auth = dict(FWD, Authorization='Bearer ' + members.coordinator(self.jdir)['token'])
+        hrow = self.c.get('/api/state?family=fam', headers=auth)[1]['families'][0]
+        want = (hrow['needs_you'], hrow['power'])
+        self.assertIsNotNone(want[0])
+        row = lambda st: [(f['needs_you'], f['power']) for f in st['families'] if f['name'] == key]
+        self.assertEqual(row(self.j.get('/api/state')[1]), [want])
+        st = self.j.get('/api/state' + q)[1]
+        self.assertEqual((st['member'], row(st)), ('bob', [want]))
+        self.assertEqual([(f['name'], f['current']) for f in st['families']],
+                         [(paths(self.jdir)['name'], False), (key, True)])
+        # ETag: the host's + the list's; a 304 while both hold, a full reply once the local list moved
+        c, body, tag = fams.shared_state(key, self.jdir, 'family=' + key)
+        self.assertEqual(c, 200)
+        self.assertIn('~', tag)
+        self.assertEqual(fams.shared_state(key, self.jdir, 'family=' + key, tag)[0], 304)
+        fams.shared_counts[key] = (fams.shared_counts[key][0], 99, 'paused')
+        self.assertEqual(fams.shared_state(key, self.jdir, 'family=' + key, tag)[0], 200)
+        # owner routes are refused here, before anything is sent
+        self.assertEqual(self.j.get('/api/settings' + q)[0], 403)
+        self.assertEqual(self.j.post('/api/pause' + q, {})[0], 403)
+        self.assertEqual(self.j.post('/api/cooperate' + q, {'op': 'regen'})[0], 403)
+        # host gone: 502 with one plain sentence (R10564-4): nothing listens there = its console is not running
+        members.join(self.jdir, 'http://127.0.0.1:9', members.coordinator(self.jdir)['token'])
+        c, res, _ = self.j.get('/api/state' + q)
+        self.assertEqual((c, res['reason']), (502, 'refused'), res)
+        self.assertEqual(res['error'], sharedproxy.MESSAGES['refused'])
+        self.assertNotIn('abm_', json.dumps(res))
+        # left the board: refused again
+        self.joining(op='forget')
+        self.assertEqual(self.j.get('/api/state' + q)[0], 409)
+
+    def test_shared_board_unreachable_reasons(self):
+        # R10564-4: each way the host can be unreachable gets its own plain sentence
+        import io
+        import socket
+        import urllib.error
+        from brickyard.ui import sharedproxy
+        members.join(self.jdir, 'https://host.example.ts.net', 'abm_x')
+        members._save_joining(self.jdir, dict(members._joining(self.jdir) or {}, state='joined', family='fam'))
+
+        def opener_raising(exc):
+            def op(req, timeout=None):
+                raise exc
+            return op
+        cases = [
+            (urllib.error.URLError(socket.gaierror(11001, 'getaddrinfo failed')), 'funnel_off'),
+            (urllib.error.URLError(ConnectionRefusedError(10061, 'refused')), 'refused'),
+            (urllib.error.URLError(socket.timeout('timed out')), 'timeout'),
+            (TimeoutError('timed out'), 'timeout'),
+            (urllib.error.HTTPError('u', 502, 'Bad Gateway', {}, io.BytesIO(b'')), 'console_off'),
+        ]
+        for exc, want in cases:
+            c, raw, _ = sharedproxy.forward(self.jdir, 'GET', '/api/state', '', opener=opener_raising(exc))
+            res = json.loads(raw)
+            self.assertEqual((c, res['reason'], res['error']), (502, want, sharedproxy.MESSAGES[want]), exc)
+            self.assertNotIn('abm_', raw.decode())
+        # the host console's own 503 ({"error": ...}) is passed on as is
+        own = urllib.error.HTTPError('u', 503, 'x', {}, io.BytesIO(b'{"error": "busy"}'))
+        c, raw, _ = sharedproxy.forward(self.jdir, 'GET', '/api/state', '', opener=opener_raising(own))
+        self.assertEqual((c, json.loads(raw)), (503, {'error': 'busy'}))
 
     def test_rejected_and_bad_code(self):
         code = self.code()

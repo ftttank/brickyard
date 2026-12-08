@@ -11,11 +11,9 @@ the board's history), and claim events / `eta` events of older boards are read p
   stuck  past `eta_overrun` x the expected time and nothing from the instance for `eta_quiet` or longer:
          red on the card, and an alert in Waiting on you (look at it / stop it)
 
-On slow or stuck the daemon also posts one check card per claim to the same workload (R329,
-daemon/core.py Tick.eta_checks; policy eta_check: false turns it off): a fresh instance looks at the
-claimant's output and worktree and asks the user to stop it only when it is really stuck. R6127: when the
-user picks `stop` there, the daemon stops that instance itself (Tick.stuck_stops) and its item goes back to
-the queue; no second Stop on the console alert.
+R11095-6: that is all. The daemon posts no check card and no "stop it?" question (the R329 check card and the
+R6127 stop-on-answer are gone): they judged by wall-clock time, which stretches under load, so a busy machine
+made more of them, and each started one more instance on it.
 
 "Something" is the newest of: its board writes (any `ab` call), its status file, its turn start/end and
 the runtime's newest turn output.
@@ -27,9 +25,8 @@ took a median ~2.5m to their first done/wait, the longest ~10m), so 10m, not the
 
 R7217 (R7183): a claim whose instance's account is held by the plan usage limit (registry `plan_limit` of that
 account, or the instance still `limit_cut`, waiting for its resume turn) is not graded at all: no time counts,
-no check card, no alert. Once it runs again its time counts from that moment: the daemon records the last held
-moment per claim in registry `eta_held` (Tick.eta_checks) and grading starts there (start_t). In 11-22..11-30
-6 of 12 check cards were such holds, not stuck instances.
+no alert. Once it runs again its time counts from that moment: the daemon records the last held
+moment per claim in registry `eta_held` (Tick.eta_holds) and grading starts there (start_t).
 """
 
 DEFAULT_ETA_S = 10 * 60.0

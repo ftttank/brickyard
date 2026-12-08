@@ -117,6 +117,27 @@ class PowerTest(ServerBase):
             self.assertEqual(self.c.post(path, {}, headers={'X-AB-UI': None})[0], 403, path)
         self.assertFalse(power.is_shutdown(self.fdir))
 
+    def test_daemon_card_summary_line(self):
+        # R11444: the shutdown sentence is in the Daemon card's summary line, not in the title row with the power
+        # buttons (it squeezed the title to one letter a line); the title never wraps; the internal numbers are gone.
+        js = self.c.get('/app.js')[1]
+        power = js[js.index('function renderPower('):js.index('function render(force)')]
+        self.assertNotIn('overview.shutdown', power)
+        self.assertNotIn('class="shutdown', power)
+        summ = js[js.index('function daemonSummary('):js.index('function daemonNow(')]
+        for bit in ('o.shutdown', 'instance(s) running', 'no merge running', 'next: ', 'a train takes about', 'card(s) waiting'):
+            self.assertIn(bit, summ)
+        sess = js[js.index('function renderSessions('):]
+        sess = sess[:sess.index('daemonExtras(st) +')]
+        self.assertIn('<span class="title nowrap">Daemon</span>', sess)
+        self.assertIn('daemonSummary(st)', sess)
+        for gone in ('interval <b>', 'run loop <b>', 'turns in flight', 'cap <b>', 'idle until'):
+            self.assertNotIn(gone, js)
+        self.assertIn('(starts sooner on a new card)', js)
+        css = self.c.get('/app.css')[1]
+        self.assertIn('.daemon-sum .shutdown.safe', css)
+        self.assertIn('.card .title.nowrap', css)
+
     def test_power_buttons_render_as_icons_with_labels(self):
         # R2345/R2359: the three power controls are compact inline-SVG icons (pause / stop / play),
         # not text/unicode buttons; still carry the data-* hooks, still toggle enabled/disabled,

@@ -1,7 +1,7 @@
 """R5289 (the user, R5281 A): standing coverage for board_text.host_tasks / answer_taken.
 
 Every kind of record the console shows the user -- a question, a follow-up question, a notice, a report, another
-family's result, a recheck card, the daemon's eta check card, a sub-card's result -- must show on at least one task
+family's result, a recheck card, a sub-card's result -- must show on at least one task
 card or in Waiting on you. And the daemon (core Tick.acted_on, orphan_replies) and the console
 (views_tasks.awaiting_followup) must agree on whether the user's answer was taken. A new kind of record that is
 not wired into host_tasks fails here instead of quietly showing nowhere (seven patches before: R4463, R4183,
@@ -87,8 +87,6 @@ class HostTests(unittest.TestCase):
         recs['report'] = b.post('report', 'user', 'w', 'halfway report', refs=[sub], instance='i2')['id']; tick()
         recs['orphan notice'] = b.post('notice', 'user', 'w', 'something unrelated', instance='i2')['id']; tick()
         recs['orphan question'] = b.post('request', 'user', 'w', 'a plan-wide doubt?', instance='i2')['id']; tick()
-        recs['eta check card'] = chk = b.post('request', 'w', 'daemon', f'look at {sub} (slow)', 'is it stuck?',
-                                              refs=[sub])['id']; tick()
         b.note(sub, 'other family: done X', by='fx', child='fx:R9')
         tick()
         kid = b.post('request', 'w', 'w', 'part two', parent=t)['id']; tick()
@@ -104,16 +102,12 @@ class HostTests(unittest.TestCase):
         xr = [x for x in card['thread'] if x.get('kind') == 'xresult']
         self.assertEqual([(x['family'], x['id'], x.get('on')) for x in xr], [('fx', 'R9', sub)])
         # hosted ones hang on the user's task, the orphans only in Waiting
-        for kind in ('question', 'follow-up question', 'notice', 'report', 'eta check card', 'recheck card'):
+        for kind in ('question', 'follow-up question', 'notice', 'report', 'recheck card'):
             self.assertIn(('task', t), self.where(recs[kind]), kind)
         for kind in ('orphan notice', 'orphan question'):
             self.assertEqual(self.where(recs[kind]), [('waiting', None)], kind)
         # the recheck card's conclusion is copied once onto the user's card (R4296), not shown twice
         self.assertEqual(sum('达到' in s for s in _strings(card['thread'])), 1)
-        # the eta check is found by its ref, whatever its title (R4975)
-        from brickyard.ui import views
-        snap = self.snap()
-        self.assertEqual(views.eta_check(snap, dict(snap.items[sub], claim_t=0))['id'], chk)
 
     def test_question_never_hangs_by_text_but_a_notice_does(self):
         # R2146/R2524: a question with no links stays out of the cards its text names; a notice falls back to them

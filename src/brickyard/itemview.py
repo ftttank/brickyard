@@ -12,6 +12,15 @@ from .board import HUMAN, ITEM_ID_RE, conclusions, late_user_notes
 from .thread_context import old_quote, thread_lines
 
 CTX_CHARS = 400
+# R10241-4: memberwork.TIMING's keys as `ab show` and the console's task view name them, in that order
+TIMING_LABELS = (('claim_wait_s', 'waited to be claimed'), ('pull_s', 'pull + worktree'),
+                 ('agent_s', 'agent until its ab done'), ('checks_s', 'done checks'), ('push_s', 'push'))
+
+
+def timing_text(t):
+    """-> 'waited to be claimed 5.0 s · pull + worktree 3.1 s · …' for a member card's `timing`, '' without one."""
+    t = t if isinstance(t, dict) else {}
+    return ' · '.join(f'{label} {t[k]:g} s' for k, label in TIMING_LABELS if isinstance(t.get(k), (int, float)))
 
 
 def _short(s, n=CTX_CHARS):
@@ -64,6 +73,8 @@ def item_lines(it, items=None):
         if isinstance(tr, dict) and tr:
             out.append(f'{k}: ' + ' '.join([str(tr.get('how') or '?')]
                                            + [f'{a}={b}' for a, b in tr.items() if a != 'how']))
+    if timing_text(it.get('timing')):       # R10241-4: a member's card, segment by segment
+        out.append(f'member timing: {timing_text(it["timing"])}')
     w = it.get('waiting')
     if w:
         out.append(f'waiting: on {", ".join(w["on"])}; pending {", ".join(w["pending"]) or "nothing"}'

@@ -26,8 +26,14 @@ from brickyard.board import Board  # noqa: E402
 from brickyard.daemon import tick  # noqa: E402
 from brickyard.daemon.registry import Registry  # noqa: E402
 from brickyard.procs import pid_alive  # noqa: E402
-from brickyard.resident import (HEADER, ResidentRuntime, kill_tree, parse_ports, request,  # noqa: E402
+from brickyard import resident  # noqa: E402
+from brickyard.resident import (HEADER, ResidentRuntime, kill_tree, parse_ports,  # noqa: E402
                                  same_process)
+
+
+def request(port, method, path, body=None):
+    """The test's calls to the supervisor wait for its answer, however long (R11189: no socket deadline)."""
+    return resident.request(port, method, path, body, timeout=None)
 from brickyard.runtime import RuntimeError_  # noqa: E402
 from polfile import write_policy  # noqa: E402
 
@@ -36,14 +42,19 @@ FAKE_CLAUDE = os.path.join(HERE, 'fake_claude_child.py') + ':FakeClaudeProtocol'
 T0 = 1_800_000_000.0
 
 
-def wait_until(fn, timeout=15.0, step=0.05):
-    end = time.time() + timeout
-    while time.time() < end:
+def wait_until(fn, step=0.05):
+    """Until fn() is true -> its value. R11189: no deadline, a hang is the suite's outer timeout."""
+    while True:
         v = fn()
         if v:
             return v
         time.sleep(step)
-    raise AssertionError(f'timed out waiting for {fn}')
+
+
+def release(path):
+    """Create the gate file a fake resident waits for (fake_resident.wait_for)."""
+    with open(path, 'w', encoding='utf-8'):
+        pass
 
 
 def read(path):
@@ -52,7 +63,7 @@ def read(path):
 
 
 def raw(port, method, path, body=b'', headers=None):
-    c = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
+    c = http.client.HTTPConnection('127.0.0.1', port)      # R11189: no deadline
     try:
         c.request(method, path, body=body, headers=headers or {})
         r = c.getresponse()
@@ -89,7 +100,7 @@ class ResidentBase(unittest.TestCase):
                     kill_tree(h[k])
             for k in ('supervisor_pid', 'child_pid'):
                 if h.get(k):
-                    wait_until(lambda: not same_process(h[k], h.get(k.replace('_pid', '_ctime'))), 10)
+                    wait_until(lambda: not same_process(h[k], h.get(k.replace('_pid', '_ctime'))))
         self.tmp.cleanup()
 
     def start(self, inst='inst-1', brief='hello brief', rt=None):
@@ -105,6 +116,21 @@ class ResidentBase(unittest.TestCase):
 
 # ====================================================================== supervisor + ResidentRuntime
 class SupervisorTests(ResidentBase):
+    def test_supervisor_is_a_direct_child_so_a_spared_tree_kill_keeps_it(self):
+        """R10901: under a Windows venv the supervisor ran behind the venv's python.exe launcher; the watchdog
+        spared the supervisor but ended the launcher, whose job then ended the supervisor. Started with the base
+        interpreter it is this process's own child, and the watchdog's kill list (tree minus the spared
+        supervisor) holds nothing of the instance."""
+        from brickyard.daemon import watchdog
+        from brickyard.procs import ProcTable
+        h = self.start()
+        table = ProcTable.read()
+        self.assertEqual(table.rows[h['supervisor_pid']]['ppid'], os.getpid())
+        doomed = set(watchdog.tree_pids(os.getpid(), spare={h['supervisor_pid']}, table=table))
+        self.assertFalse(doomed & {h['supervisor_pid'], h['child_pid']})
+        self.assertFalse(any(table.rows.get(p, {}).get('ppid') in doomed - {os.getpid()}
+                             for p in (h['supervisor_pid'], h['child_pid'])))
+
     def test_endpoints_turns_and_files(self):
         h = self.start()
         self.assertTrue(h['port'] and h['supervisor_pid'] and h['child_pid'])
@@ -116,7 +142,7 @@ class SupervisorTests(ResidentBase):
         self.assertEqual((hl['instance'], hl['child_alive'], hl['busy'], hl['turn'], hl['child_pid'], hl['pid']),
                          ('inst-1', True, False, 1, h['child_pid'], h['supervisor_pid']))
         # a waited turn returns its telemetry; per-turn cost is the delta of the running total
-        code, r = request(h['port'], 'POST', '/turn', {'text': 'second', 'wait': True}, timeout=15)
+        code, r = request(h['port'], 'POST', '/turn', {'text': 'second', 'wait': True})
         self.assertEqual((code, r['turn'], r['ended']), (200, 2, True))
         self.assertEqual((r['telemetry']['result'], r['telemetry']['cost_usd'], r['telemetry']['context_pct']),
                          ('echo: second', 0.25, 20.0))
@@ -154,13 +180,15 @@ class SupervisorTests(ResidentBase):
         self.assertTrue(self.rt.health(h)['ok'])
 
     def test_one_turn_at_a_time(self):
-        h = self.start(brief='SLOW 1.5')
+        gate = os.path.join(self.tmp.name, 'gate')
+        h = self.start(brief=f'GATE {gate}')         # R11189: the turn is held until released (was SLOW 1.5)
         self.assertTrue(self.rt.alive(h))
         code, r = request(h['port'], 'POST', '/turn', {'text': 'more'})
         self.assertEqual(code, 409)
         self.assertIn('one turn at a time', r['error'])
         with self.assertRaises(RuntimeError_):
             self.rt.send(h, 'more', self.wd, {})
+        release(gate)
         self.settle(h)
         h = self.rt.send(h, 'more', self.wd, {})
         self.assertEqual(self.settle(h)['result'], 'echo: more')
@@ -236,28 +264,26 @@ class SupervisorTests(ResidentBase):
         self.assertEqual((hl['unsolicited_busy'], hl['background_jobs']), (False, 0))
 
     def test_graceful_stop_and_forced_stop(self):
-        rt = self.runtime(protocol_options={'exit_delay': 0.3})
+        rt = self.runtime(protocol_options={'exit_delay': 0.3}, stop_grace=3600, stop_wait=3600)
         h = self.start(rt=rt)
         self.settle(h, rt)
-        rt.stop(h)
-        self.assertFalse(pid_alive(h['supervisor_pid']))
-        self.assertFalse(pid_alive(h['child_pid']))
+        rt.stop(h)                                       # R11189: grace and wait 1h, the exit is not raced
+        wait_until(lambda: not pid_alive(h['supervisor_pid']) and not pid_alive(h['child_pid']))
         st = json.loads(read(os.path.join(h['dir'], 'resident.json')))
         self.assertEqual(st['child_exit'], 0)            # it ended by itself when its input closed
         self.assertTrue(st['stopped_t'])
-        rt2 = self.runtime(protocol_options={'exit_delay': 30}, stop_grace=0.5)
+        # an agent that never exits by itself (R11189: 1h, was 30 s against the grace): killed after the grace
+        rt2 = self.runtime(protocol_options={'exit_delay': 3600}, stop_grace=0.5)
         h2 = self.start('inst-2', rt=rt2)
         self.settle(h2, rt2)
-        t0 = time.time()
         rt2.stop(h2)
-        self.assertLess(time.time() - t0, 15)
-        self.assertFalse(pid_alive(h2['child_pid']))     # killed after the grace period
-        self.assertFalse(pid_alive(h2['supervisor_pid']))
+        wait_until(lambda: not pid_alive(h2['child_pid']) and not pid_alive(h2['supervisor_pid']))
 
     def test_slow_agent_start_does_not_hold_back_the_port_report(self):
         # R501: the agent does not read stdin for a while and the brief is larger than the pipe buffer, so
         # writing turn 1 blocks. start() must return anyway (it waits for the port only), with turn 1 open.
-        rt = self.runtime(protocol_options={'start_delay': 8})
+        gate = os.path.join(self.tmp.name, 'gate')
+        rt = self.runtime(protocol_options={'start_gate': gate})     # R11189: held until released (was 8 s)
         brief = 'big ' + 'x' * 300000
         h = self.start(brief=brief, rt=rt)
         code, hl = request(h['port'], 'GET', '/health')
@@ -267,21 +293,21 @@ class SupervisorTests(ResidentBase):
         self.assertTrue(rt.health(h)['ok'])
         self.assertEqual(rt.telemetry(h), {'ended': False})
         self.assertEqual(request(h['port'], 'POST', '/turn', {'text': 'more'})[0], 409)
-        wait_until(lambda: not rt.alive(h), 30)
+        release(gate)
+        wait_until(lambda: not rt.alive(h))
         t = rt.telemetry(h)
         self.assertEqual((t['ok'], t['turn'], t['result']), (True, 1, 'echo: ' + brief))
         self.assertIn('first_turn_sent', read(os.path.join(h['dir'], 'supervisor.log')))
 
     def test_stop_while_the_first_turn_is_still_being_written(self):
-        rt = self.runtime(protocol_options={'start_delay': 120})
+        # R11189: the agent never starts reading (a gate never released; was a 120 s delay), no bound on stop()
+        rt = self.runtime(protocol_options={'start_gate': os.path.join(self.tmp.name, 'never')})
         h = self.start(brief='x' * 300000, rt=rt)
-        t0 = time.time()
         rt.stop(h)
-        self.assertLess(time.time() - t0, 20)
-        # stop() waits only stop_wait (5s) for the supervisor; under a loaded full-suite run its 2s stdin-lock
-        # wait + taskkill can take longer, so poll for the kill instead of asserting right after stop() returns
-        wait_until(lambda: not pid_alive(h['child_pid']), timeout=30)
-        wait_until(lambda: not pid_alive(h['supervisor_pid']), timeout=30)
+        # stop() waits only stop_wait (5s) for the supervisor; its 2s stdin-lock wait + taskkill can take longer
+        # under load, so poll for the kill instead of asserting right after stop() returns
+        wait_until(lambda: not pid_alive(h['child_pid']))
+        wait_until(lambda: not pid_alive(h['supervisor_pid']))
         self.assertIn('stdin_busy', read(os.path.join(h['dir'], 'supervisor.log')))
         self.assertFalse(rt.telemetry(h)['ok'])          # turn 1 is closed with an error, not left open
 

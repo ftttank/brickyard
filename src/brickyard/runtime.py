@@ -161,8 +161,13 @@ class Runtime:
         return None
 
     def output_path(self, handle):
-        """-> path of the file the instance's current turn output is appended to, or None (R329: the
-        daemon's eta check card points the checker at it)."""
+        """-> path of the file the instance's current turn output is appended to, or None."""
+        return None
+
+    def last_tool(self, handle):
+        """R11071: -> {tool, text, pending, t} of the current turn's newest tool call (pending: no result yet, and
+        then the newest such call; t: the newest output, = when a pending call started), or None (no call yet, or
+        this runtime can't tell). The console's overview names an instance's step (tests, ab done …) from it."""
         return None
 
 

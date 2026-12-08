@@ -16,7 +16,7 @@ from ..control.reconcile import decide
 from ..lock import FileLock, LockTimeout
 from ..resident import TURN_POKE_FILE, read_turn_poke
 from ..runtime import RuntimeError_, load_runtime
-from . import selfrestart
+from . import clocks, progress, selfrestart
 from .core import LAST_PHASES, Busy, slowest, summary, tick
 from .policy import load_policy, read_policy_raw, write_template
 from .registry import Registry, plan_usage_current, plan_windows_text, runtime_dir
@@ -132,7 +132,35 @@ def mark_live(fdir, proc, started_t=None):
         print(f'{proc}: could not settle restart waits ({e!r})', file=sys.stderr, flush=True)
 
 
+def launcher_lock(fdir):
+    return os.path.join(runtime_dir(fdir), 'daemon.launcher.lock')
+
+
+def launch(fdir, raw_argv, call=None):
+    """R10306-4, `run`: the launcher (brickyard/launcher.py). The daemon proper runs as its child on the run copy; a
+    child that exits with RESTART (its code changed, a restart was approved) is started again on the new code. The
+    lock keeps one launcher -- so one daemon -- per family. `AB_DAEMON_TAKEOVER` tells a child it follows another
+    daemon (its first tick is then no cold `startup`): a restarted child gets the previous child's pid; the first
+    child only what this launcher was given (a daemon from before launchers handing over). -> the last exit code."""
+    from .. import launcher
+    took_over = os.environ.pop(selfrestart.TAKEOVER_ENV, None)
+
+    def command(n):
+        argv, env, cwd = launcher.module_command('brickyard.daemon', raw_argv)
+        prev = took_over if n == 0 else str((selfrestart.read_record(fdir) or {}).get('pid') or '')
+        if prev:
+            env[selfrestart.TAKEOVER_ENV] = prev
+        return argv, env, cwd
+    kw = {'call': call} if call else {}
+    return launcher.supervise(command, launcher_lock(fdir), name='daemon launcher',
+                              out=lambda m: print(f'{iso(_now())} {m}', flush=True), **kw)
+
+
 def cmd_run(a, fdir):
+    from .. import launcher
+    under = launcher.child_of()                 # the launcher's pid, None when this process is not its child
+    if under is None and not (a.once or a.cmd == 'tick' or a.dry_run):
+        return launch(fdir, getattr(a, 'raw_argv', None) or sys.argv[1:])
     pol = load_policy(fdir)
     rt = make_runtime(a, pol)
     if a.once or a.cmd == 'tick':
@@ -153,22 +181,16 @@ def cmd_run(a, fdir):
     except LockTimeout:
         print(f'daemon: another `run` is active for {fdir}', file=sys.stderr)
         return 3
-    rec = None if a.dry_run else selfrestart.write_record(fdir, getattr(a, 'raw_argv', None) or sys.argv[1:])
+    rec = None if a.dry_run else selfrestart.write_record(fdir, getattr(a, 'raw_argv', None) or sys.argv[1:],
+                                                          launcher=under or None)
     print(f'daemon: {fdir} every {interval:.0f}s with runtime {getattr(rt, "name", "?")}'
-          + (' (dry run)' if a.dry_run else '') + (f' (took over from pid {took_over})' if took_over else ''),
-          flush=True)
+          + (' (dry run)' if a.dry_run else '') + (f' (took over from pid {took_over})' if took_over else '')
+          + (f' (launcher pid {under})' if under else ''), flush=True)
     if not a.dry_run:
         mark_live(fdir, 'daemon')
 
     def release():
         held.pop('lock').__exit__(None, None, None)
-
-    def reacquire():
-        try:
-            held['lock'] = FileLock(lock_path, timeout=5.0).__enter__()
-            return True
-        except LockTimeout:
-            return False
 
     def log(e):
         e.setdefault('t', _now())
@@ -177,11 +199,13 @@ def cmd_run(a, fdir):
         return e
 
     first = True
-    to_run_copy = rec is not None    # R8698-2: tried once, after the first tick (that one keeps its `startup`)
     turn_poke = os.path.join(runtime_dir(fdir), TURN_POKE_FILE)
     chained = False
+    if not a.dry_run:
+        progress.enable(fdir)     # R10370-1: each step's name and start, for the watchdog and the console
     try:
         while True:
+            progress.mark(fdir, 'tick')
             # R2955: tokens before the tick. A poke written during the tick -- by another process (a post the
             # tick's observe may have missed) or by the tick itself (an orphan reply posted, a waiter released
             # with its answer, an instance stopped) -- gets one immediate follow-up tick, so that work is
@@ -195,7 +219,7 @@ def cmd_run(a, fdir):
             t0 = time.monotonic()
             n_acts = 0
             try:
-                acts = tick(fdir, rt, dry_run=a.dry_run, startup=first and not took_over)
+                acts = tick(fdir, rt, dry_run=a.dry_run, startup=first and not took_over, gated=not a.dry_run)
                 first = False
                 n_acts = len(acts)
                 for e in acts:
@@ -210,17 +234,22 @@ def cmd_run(a, fdir):
                 top = slowest(LAST_PHASES.get('phases'))     # R3342: which steps took the time
                 print(f'{iso(_now())} daemon: slow tick {took:.1f}s ({n_acts} actions'
                       + (', follow-up' if chained else '') + ')' + (f': {top}' if top else ''), flush=True)
-            if to_run_copy:
-                to_run_copy = False
-                if _to_run_copy(fdir, rec, release, reacquire, log):
-                    return 0
-            if rec is not None and self_restart(fdir, rec, release, reacquire, log, rt=rt):
-                return 0
+            if under and rec is not None:
+                progress.mark(fdir, 'self_restart')
+                if self_restart(fdir, rec, log, rt=rt):
+                    return launcher.RESTART     # run.lock is released below; the launcher starts the new code
+
+            # R10651: also woken by what the gated tick's other clocks watch (console/operator files, code HEADs),
+            # compared with their values after this tick, so its own writes do not wake it again
+            wake = (lambda: (_train_token(), clocks.wake_token(fdir))) if not a.dry_run else _train_token
+            base = (trains, clocks.wake_base(fdir)) if not a.dry_run else trains
             chained = _between_ticks(interval, board_root, poke_poll, turn_poke, pre, chained,
-                                     token=_train_token, token_base=trains, due=lambda: _due_in(fdir, since))
+                                     token=wake, token_base=base, due=lambda: _due_in(fdir, since),
+                                     idle=lambda s: progress.mark(fdir, 'idle', until=_now() + s))
     except KeyboardInterrupt:
         return 0
     finally:
+        progress.disable(fdir)
         if 'lock' in held:
             release()
 
@@ -229,8 +258,9 @@ SLOW_TICK = 5.0   # R3138: seconds; a tick longer than this is logged with its d
 
 
 def _between_ticks(interval, board_root, poke_poll, turn_poke, pre, chained, token=None, token_base=None,
-                   due=None):
-    """R2955/R3138: wait between two ticks. `pre` = the (poke, turn_poke) tokens read before the tick
+                   due=None, idle=None):
+    """R2955/R3138: wait between two ticks. `idle(seconds)` (R10370-1) is told how long it means to wait before it
+    waits (0 = the next tick follows at once). `pre` = the (poke, turn_poke) tokens read before the tick
     that just ran; `chained` = that tick was itself an immediate follow-up. -> `chained` for the next tick.
     - nothing poked during the tick: wait up to `interval`, woken by any change from `pre` (so a poke
       landing between the tick's end and the wait's start is not lost either);
@@ -242,15 +272,20 @@ def _between_ticks(interval, board_root, poke_poll, turn_poke, pre, chained, tok
     R3127, the merge queue's wake-ups, for the first case only: `token` / `token_base` (see _wait_next_tick:
     a merge train finished) and `due()` -> seconds until the next moment the tick waits for (_due_in), which
     caps the wait below `interval`."""
+    idle = idle or (lambda s: None)
     if poke_poll <= 0:
+        idle(interval)
         time.sleep(interval)
         return False
     if _poked_since(board_root, turn_poke, pre):
+        idle(2 * poke_poll if chained else 0)
         if chained:
             time.sleep(2 * poke_poll)
         return True
     d = due() if due else None
-    _wait_next_tick(interval if d is None else min(interval, d), board_root, poke_poll, turn_poke=turn_poke,
+    wait = interval if d is None else min(interval, d)
+    idle(wait)
+    _wait_next_tick(wait, board_root, poke_poll, turn_poke=turn_poke,
                     base=pre, token=token, token_base=token_base)
     return False
 
@@ -263,9 +298,10 @@ def _poked_since(board_root, turn_poke, pre):
 
 def _train_token():
     """R3127: how many merge trains finished in this process (mergequeue.Runner.ended). A train's results are
-    applied by a tick (merged row, worktree cleanup, then the restart), so its end must wake one."""
-    from . import mergequeue
-    return getattr(mergequeue.RUNNER, 'ended', 0)
+    applied by a tick (merged row, worktree cleanup, then the restart), so its end must wake one. R10653: so does
+    the push thread when base and the cloud diverged (a train joins them) or it pulled the cloud into base."""
+    from . import cloudsync, mergequeue
+    return getattr(mergequeue.RUNNER, 'ended', 0), cloudsync.PUSHER.changes
 
 
 DUE_MARGIN = 0.1    # s past a due moment, so the tick that wakes for it has `now` behind it
@@ -289,6 +325,7 @@ def _due_in(fdir, since, now=None):
               (selfrestart.restart_hold(fdir) or {}).get('eta')]
         if rnd.get('wait') == 'cadence' and not mergequeue.RUNNER.busy(os.path.abspath(fdir)):
             ts.append(rnd.get('next'))
+        ts.append(clocks.next_due(fdir, since))   # R10651: wait deadlines, plan-limit resets, retries (clocks)
     except Exception:       # a wake-up hint only: the fixed interval still ticks
         return None
     ts = [t for t in ts if isinstance(t, (int, float)) and not isinstance(t, bool) and t > since]
@@ -332,33 +369,12 @@ def _wait_next_tick(interval, board_root, poke_poll, turn_poke=None, base=None, 
             return
 
 
-def _to_run_copy(fdir, rec, release, reacquire, log, hand_over=None):
-    """R8698-2: a daemon started from any checkout other than the configured run copy ([release] in the machine
-    config, brickyard/release.py) hands over to it after its first tick: the daemon always runs the run copy,
-    whoever started it (the old record, a manual `python -m`). If the run copy's daemon does not come up, this
-    one keeps running and says so on the board. -> True when the run copy took over (the caller exits)."""
-    from .. import release as runcopy
-    if not runcopy.elsewhere():
-        return False
-    ok, msg = (hand_over or selfrestart.hand_over)(fdir, rec, release, reacquire)
-    log({'action': 'daemon_restart', 'id': 'run-copy', 'ok': ok, 'reason': msg})
-    if not ok:
-        print(f'{iso(_now())} daemon: could not hand over to the run copy: {msg}', flush=True)
-        try:
-            Board(paths(fdir)['board']).post('notice', 'user', 'daemon',
-                                             f'daemon did not move to the run copy: {msg}'[:200],
-                                             f'{msg}\n\nIt keeps running from {selfrestart.SRC_DIR}.')
-        except Exception as e:
-            log({'action': 'tick_error', 'error': f'run-copy notice: {e!r}'})
-    return ok
-
-
-def self_restart(fdir, rec, release, reacquire, log, hand_over=None, auto_due=None, rt=None):
+def self_restart(fdir, rec, log, auto_due=None, rt=None):
     """Between ticks: answered restart-daemon requests; then either the automatic restart (policy auto_restart,
     R397) or the proposal when the code is newer (R195). `rt` = the runtime: turns of one that survives a
     restart (resident) do not defer it (R281).
-    -> True when a successor took over (the caller exits without printing anything more)."""
-    hand_over = hand_over or selfrestart.hand_over
+    -> True when this daemon restarts now: the caller exits with launcher.RESTART and its launcher starts the new
+    code, on the run copy (R10306-4). Nothing can half-fail here: the launcher, not this process, starts the next."""
     auto_due = auto_due or selfrestart.auto_due
     try:
         raw = read_policy_raw(fdir)   # read here: the loader keeps known keys only
@@ -384,43 +400,33 @@ def self_restart(fdir, rec, release, reacquire, log, hand_over=None, auto_due=No
         e = log(e)
         print(f'{iso(e["t"])} ' + fmt_action(e), flush=True)
     if due:
-        return _auto_self_restart(fdir, rec, due, release, reacquire, log, hand_over)
+        return _auto_self_restart(fdir, rec, due, log)
     if not hit:
         return False
-    ok, msg = hand_over(fdir, rec, release, reacquire)
-    log({'action': 'daemon_restart', 'id': hit['id'], 'ok': ok, 'reason': msg})
-    if not ok:
-        print(f'{iso(_now())} daemon_restart {hit["id"]}: {msg}', flush=True)
+    msg = selfrestart.restart_message(rec)
+    log({'action': 'daemon_restart', 'id': hit['id'], 'ok': True, 'reason': msg})
+    print(f'{iso(_now())} daemon_restart {hit["id"]}: {msg}', flush=True)
     asker = hit.get('from')
-    to = asker if asker and asker not in ('user', 'daemon') else (None if ok else 'user')
-    if to:   # an agent that asked always hears back; the user only when it failed
+    if asker and asker not in ('user', 'daemon'):   # an agent that asked hears back
         try:
-            Board(paths(fdir)['board']).post('notice', to, 'daemon', f'{hit["id"]}: {msg}'[:200], msg, refs=[hit['id']])
+            Board(paths(fdir)['board']).post('notice', asker, 'daemon', f'{hit["id"]}: {msg}'[:200], msg, refs=[hit['id']])
         except Exception as e:
             log({'action': 'tick_error', 'error': f'restart-daemon notice: {e!r}'})
-    return ok
+    return True
 
 
-def _auto_self_restart(fdir, rec, changed, release, reacquire, log, hand_over):
+def _auto_self_restart(fdir, rec, changed, log):
     from .autorestart import describe
-    selfrestart.mark_auto(fdir, changed[0][1])   # once per change, whatever happens
+    selfrestart.mark_auto(fdir, changed[0][1])   # once per change
     title, body = describe('daemon', rec, changed)
-    t0 = time.monotonic()
-    ok, msg = hand_over(fdir, rec, release, reacquire)
-    # R3127: `secs` = how long the hand-over itself took (merged -> daemon_restart minus this = waiting for a tick)
-    log({'action': 'daemon_restart', 'id': 'auto', 'ok': ok, 'reason': msg, 'secs': round(time.monotonic() - t0, 1)})
-    if not ok:
-        print(f'{iso(_now())} daemon_restart auto: {msg}', flush=True)
+    msg = selfrestart.restart_message(rec)
+    log({'action': 'daemon_restart', 'id': 'auto', 'ok': True, 'reason': msg})
+    print(f'{iso(_now())} daemon_restart auto: {msg}', flush=True)
     try:
-        b = Board(paths(fdir)['board'])
-        if ok:
-            b.post('notice', 'user', 'daemon', title, f'{body}\n\n{msg}')
-        else:
-            b.post('notice', 'user', 'daemon', f'automatic daemon restart failed: {msg}'[:200],
-                   f'{body}\n\nIt failed: {msg}. Not retried until the code changes again.')
+        Board(paths(fdir)['board']).post('notice', 'user', 'daemon', title, f'{body}\n\n{msg}')
     except Exception as e:
         log({'action': 'tick_error', 'error': f'restart-daemon notice: {e!r}'})
-    return ok
+    return True
 
 
 def cmd_status(a, fdir):
@@ -529,8 +535,9 @@ def _parser():
                                      'and job of whoever runs this (R464), unless they already run')
     s.add_argument('--console-port', type=int, help='first console start (no _runtime/console.json yet): its port')
     s.add_argument('--no-console', action='store_true', help='only the daemon')
-    sub.add_parser('watchdog', help='the scheduled check: restart the daemon when it has not ticked for '
-                                    'watchdog_stale (3m) and the console when it is gone; notify the user')
+    sub.add_parser('watchdog', help='the scheduled check: restart the daemon when its process is gone or one '
+                                    'step has run for watchdog_stale (30m), and the console when it is gone; '
+                                    'notify the user')
     s = sub.add_parser('install-watchdog', help='register the watchdog as a scheduled task of the current user '
                                                 '(at logon and every 5 minutes); an install: ask the user first')
     s.add_argument('--every', type=int, default=5, help='minutes between checks (default 5)')

@@ -76,10 +76,14 @@ POST /api/joining     {op: apply, code, name, url?} -> send a join request to th
                       members.PUBLIC_URL) with a credential made here; {op: check} -> ask the host, store the
                       token on approval; {op: open} -> {link} to the host's board with the token; {op: forget}
 /api/state's `joining` = members.joining_status (none | pending | joined | rejected | unknown | lost; no secrets)
+R10564-2 (ui/sharedproxy.py): ?family=shared:<local family> (owner only) = the board that local family joined: a
+                      MEMBER_GET / MEMBER_POST route is forwarded to the host with the member token kept here and
+                      its reply returned as is (502 when the host cannot be reached); any other route: 403
 
 R9163 (R9045-1, brickyard.memberwork; member token only, every body carries `api` = memberwork.API_VERSION):
 POST /api/member/version   {}                         -> {api, version} (no api check)
-POST /api/member/cards     {api}                      -> {ready, held}: the cards assigned to this member
+POST /api/member/cards     {api, hold_s?}             -> {ready, held}: the cards assigned to this member
+                           (R10318: with hold_s, held until one is ready or hold_s ran out; reply echoes hold_s)
 POST /api/member/claim     {api, id, instance, lease_s?} -> claim one (refused 403 while cooperate is off)
 POST /api/member/heartbeat {api, instance}            -> renew that runner instance's claims; {held}
 POST /api/member/release   {api, id, instance}
@@ -88,6 +92,9 @@ POST /api/member/done      {api, id, instance, conclusion, basis, result, source
 POST /api/member/show      {api, id}                  -> {id, text (`ab show`, no local paths), item} (R9045-4)
 POST /api/member/post      {api, instance, kind, to, title, body, parent?, refs?, after?, options?, recommend?}
 POST /api/assign           {id, member|null}          owner only: whose runner works a card (null: the daemon)
+
+R10582 (R10564-5): GET /api/runner, owner only, no family: this machine's member runner (runner.console_status:
+running?, cards in hand, the last call to the host), shown in the Sessions column beside a shared board.
 """
 import hashlib
 import json
@@ -98,11 +105,11 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-from .. import identity, members, memberwork
-from ..board import ITEM_ID_RE, Board, BoardError
+from .. import identity, members, memberwork, runner
+from ..board import ITEM_ID_RE, Board, BoardError, reader_of
 from ..control.common import paths
 from ..control.status import mark_keepers, retire_marks
-from . import actions, famadmin, memberview, router, views
+from . import actions, famadmin, memberview, router, sharedproxy, views
 
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'static')
 STATIC_FILES = {'/': 'index.html', '/index.html': 'index.html', '/app.js': 'app.js', '/app.css': 'app.css',
@@ -130,7 +137,7 @@ MEMBER_RUNNER = set(memberwork.ROUTES) | {memberwork.VERSION_PATH}
 # and the owner's Cooperate controls, refused to any remote caller (403) even with a member token
 JOIN_PUBLIC = {'/api/join/apply', '/api/join/claim'}
 JOIN_MAX_BODY = 4096
-OWNER_ONLY = {'/api/cooperate'}
+OWNER_ONLY = {'/api/cooperate', '/api/runner'}
 MAX_BODY = 48 << 20   # headroom for base64 image attachments on /api/submit & /api/quote (R2820, R2855); plain actions are tiny
 CODE_HTTP = {2: 400, 3: 409, 4: 404}
 CTYPES = {'.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css'}   # not the OS registry
@@ -196,7 +203,16 @@ class App:
         self.state_lock = threading.Lock()   # R1220: one rebuild at a time for the conditional polls
         self.state_cache = None       # (files signature, built at (monotonic), build seconds, etag,
         #                               state json without `now`, its `now`, build start (monotonic))
-        self.member_cache = {}        # R8540: member -> (owner etag it was cut from, member etag, member json)
+        self.member_cache = {}        # R8540: member -> ((owner etag, board_sig) it was built at, member etag, member json)
+
+    def board_sig(self):
+        """R10192: (mtime, size) of board.jsonl: a member's own read changes it even when the owner's state
+        stays the same (the card is on a later Done page of the owner's)."""
+        try:
+            st = os.stat(os.path.join(paths(self.fdir)['board'], 'board.jsonl'))
+        except OSError:
+            return None
+        return st.st_mtime_ns, st.st_size
 
     def state_sig(self):
         """R1220: a cheap signature of the files a state is built from: name, mtime and size of what sits
@@ -270,9 +286,22 @@ class App:
         return {'family': paths(self.fdir)['name'], 'family_dir': self.fdir, 'now': snap.now,
                 'tasks': views.tasks(snap), 'waiting': views.waiting(snap),
                 'sessions': views.sessions(snap, self.runtime), 'workloads': self.workloads(snap),
+                'overview': views.overview(snap, self.runtime),      # R11071: the "now" block at the top
                 'attach': dict(self.attach_status(), instances=views.attachable(snap, self.runtime)),
                 'reflect': views.reflect(snap), 'manual': views.manual(snap), 'power': views.power_state(snap), 'gateway': views.gateway(),
                 'mcp': views.mcp_servers(snap.dpol), 'cooperate': members.cooperate_brief(self.fdir)}   # R8635-2
+
+    def reader(self, member):
+        """R10192: (readers entry, joined time) of who is looking: the owner (member None) or a member."""
+        return reader_of(member), (members.joined(self.fdir, member) if member else None)
+
+    def member_own(self, member, snap=None):
+        """R10192: the parts of a member's /api/state that are their own: Tasks with unread / Done by their own
+        reads, and the notices to the user they have not read (memberview.state puts them in)."""
+        snap = snap or self.snap()
+        reader, joined = self.reader(member)
+        return {'tasks': views.tasks(snap, reader=reader, joined=joined),
+                'notices': views.orphan_notices(snap, reader, joined)}
 
     def cache_reply(self, inst, n, text):
         try:
@@ -359,6 +388,7 @@ class Families:
         self.counts = {}        # normcase(dir) -> (board files signature, count or None)
         self.counting = set()
         self.sync = False       # tests: count in the request thread
+        self.shared_counts = {}   # R10564-3: shared key -> (monotonic time, count or None, power or None)
 
     @staticmethod
     def _sig(d):
@@ -409,6 +439,86 @@ class Families:
                 return self.counts[key][1:]
             threading.Thread(target=self._count, args=(d, key, sig), daemon=True).start()
         return have[1:] if have else (None, None)
+
+    # R10564-3: a shared board's count and dot come from the host (its member /api/state), so no local file
+    # signature says when they change: the pair is kept SHARED_TTL seconds, and refreshed from every /api/state
+    # the page forwards while it shows that board.
+    SHARED_TTL = 30.0
+
+    @staticmethod
+    def shared_pair(st):
+        """(needs-you count, power state) of the host's member /api/state `st`: its current family's row (the
+        member's own count, R10192), else the state's own tasks counts / power."""
+        f = next((f for f in st.get('families') or [] if f.get('current')), None) or {}
+        ny = f.get('needs_you')
+        if ny is None:
+            ny = ((st.get('tasks') or {}).get('counts') or {}).get('needs_you')
+        return ny, f.get('power') or (st.get('power') or {}).get('state')
+
+    def _count_shared(self, key, fdir):
+        n = pw = None
+        try:
+            status, data, _ = sharedproxy.forward(fdir, 'GET', '/api/state', '')
+            if status == 200:
+                n, pw = self.shared_pair(json.loads(data))
+        except Exception as e:   # not joined any more, a bad reply: no count, the console goes on
+            print(f'ui: shared board count for {key}: {e!r}', file=sys.stderr)
+        with self.lock:
+            self.shared_counts[key] = (time.monotonic(), n, pw)
+            self.counting.discard(key)
+
+    def shared_summary(self, key, fdir, known=None):
+        """R10564-3: (needs-you count, power) of shared board `key` (joined by local family `fdir`), like summary:
+        `known` is stored as is; else the cached pair while younger than SHARED_TTL, else a background ask to
+        the host (sync: in this thread). (None, None) while never asked or when the host cannot be reached."""
+        with self.lock:
+            if known is not None:
+                self.shared_counts[key] = (time.monotonic(),) + tuple(known)
+                return tuple(known)
+            have = self.shared_counts.get(key)
+            if have and time.monotonic() - have[0] < self.SHARED_TTL:
+                return have[1:]
+            start = key not in self.counting
+            if start:
+                self.counting.add(key)
+        if start:
+            if self.sync:
+                self._count_shared(key, fdir)
+                return self.shared_counts[key][1:]
+            threading.Thread(target=self._count_shared, args=(key, fdir), daemon=True).start()
+        return have[1:] if have else (None, None)
+
+    @staticmethod
+    def _list_tag(fl):
+        return hashlib.sha1(json.dumps(fl, sort_keys=True, ensure_ascii=False).encode('utf-8')).hexdigest()[:16]
+
+    def shared_state(self, key, fdir, query, etag=None):
+        """R10564-3: GET /api/state of shared board `key`: the host's member state (forwarded with the stored
+        token, sharedproxy.forward) with `families` swapped for this console's own list, the shared item current
+        and its count / dot taken from this reply, so the picker shows the local families too and can go back.
+        -> (status, bytes, etag). ETag = the host's + '~' + a hash of that list: a 304 only when both still hold
+        (a 304 from the host while the list moved asks again without the etag)."""
+        htag, ltag = etag, None
+        if etag and '~' in etag:
+            inner, ltag = etag.strip('"').rsplit('~', 1)
+            htag = '"' + inner + '"'
+        status, data, tag = sharedproxy.forward(fdir, 'GET', '/api/state', query, etag=htag)
+        if status == 304:
+            with self.lock:
+                have = self.shared_counts.get(key)
+            if have and ltag and self._list_tag(self.info(None, shared=(key, have[1:]))) == ltag:
+                return 304, b'', etag
+            status, data, tag = sharedproxy.forward(fdir, 'GET', '/api/state', query)
+        if status != 200:
+            return status, data, tag
+        try:
+            st = json.loads(data)
+        except ValueError:
+            return status, data, tag
+        fl = self.info(None, shared=(key, self.shared_pair(st)))
+        st['families'] = fl
+        body = json.dumps(st, ensure_ascii=False).encode('utf-8')
+        return 200, body, ('"' + tag.strip('"') + '~' + self._list_tag(fl) + '"') if tag else None
 
     def listing(self):
         return board_families(self.home.fdir)
@@ -475,18 +585,34 @@ class Families:
         cls._LAST_USED[f] = (sig, t)
         return t
 
-    def info(self, current, current_known=None):
+    def info(self, current, current_known=None, shared=None):
         """Each family for the picker: name, dir, home, current, needs_you and (R3277) power =
         running / paused / terminated / never_ticked (views.power_state; None while not counted yet).
         `current_known` = (needs_you, power) of the current family, from its own fresh state.
-        R4731: most recently used first (last_used); ties keep the listing order (home, then by name)."""
+        R4731: most recently used first (last_used); ties keep the listing order (home, then by name).
+        R10564-1: a family that has joined a shared board is followed by that board's item: name =
+        members.shared_key(<local family>), label = '<host family> · shared', shared = {family, url, name},
+        no dir; it is gone once the family leaves (members.shared_board is None).
+        R10564-3: its needs_you / power = shared_summary (from the host, cached). `shared` = (key, known pair)
+        when the page shows that shared board (current None then): that item is the current one."""
         out = []
+        skey, sknown = shared or (None, None)
         for i, (n, d) in enumerate(self.listing()):
-            cur = os.path.normcase(d) == os.path.normcase(current.fdir)
+            cur = current is not None and os.path.normcase(d) == os.path.normcase(current.fdir)
             ny, pw = self.summary(d, current_known if cur else None)
             out.append({'name': n, 'dir': d, 'home': i == 0, 'current': cur, 'needs_you': ny, 'power': pw})
         out.sort(key=lambda f: -self.last_used(f['dir']))   # stable: ties keep the listing order
-        return out
+        res = []
+        for f in out:
+            res.append(f)
+            sb = members.shared_board(f['dir'])
+            if sb:
+                key = members.shared_key(f['name'])
+                ny, pw = self.shared_summary(key, f['dir'], sknown if key == skey else None)
+                res.append({'name': key, 'label': f"{sb['family'] or f['name']} · shared",
+                            'shared': sb, 'dir': None, 'home': False, 'current': key == skey,
+                            'needs_you': ny, 'power': pw})
+        return res
 
     def state(self, app):
         st = app.state()
@@ -496,27 +622,33 @@ class Families:
                     console={'boot': BOOT, 'ui': ui_version(), 'stale': console_stale(self.home.fdir)})
 
     @staticmethod
-    def member_view(st, member):
+    def member_view(st, member, own=None):
         """R8369: what a member may see of the owner's state `st` (without `now`): only the family the token
         is for (the current one), no local paths, and the member's own name. R8635-3: not the owner's own
         join requests to other boards. R9539: a whitelist of board fields (memberview.state): nothing read
-        from or worked out of the plan folder (spec, policy, skills, _runtime)."""
-        return memberview.state(st, member)
+        from or worked out of the plan folder (spec, policy, skills, _runtime). R10192: `own` = App.member_own,
+        their own Tasks and notices in place of the owner's."""
+        return memberview.state(st, member, own)
 
     def member_state_reply(self, app, member, etag=None):
         """R8540: /api/state for a member, cut from the owner's cached state (state_core: same cache, same
         rules) instead of a rebuild per poll. The cut is cached per member under the owner's ETag, so a poll on
-        an unchanged board costs one signature check and is a 304 when the member's own ETag still matches."""
+        an unchanged board costs one signature check and is a 304 when the member's own ETag still matches.
+        R10192: the member's Tasks and notices are built for them (App.member_own: read / Done are their own),
+        under the owner's ETag plus board.jsonl's signature (a member's read may leave the owner's state as is)."""
         otag, ocore, now = self.state_core(app, etag)
+        key = (otag, app.board_sig())
         with app.state_lock:
             hit = app.member_cache.get(member)
-        if hit and hit[0] == otag:
+        if hit and hit[0] == key:
             tag, core = hit[1], hit[2]
         else:
-            core = json.dumps(self.member_view(json.loads(ocore), member), ensure_ascii=False).encode('utf-8')
+            own = app.member_own(member)
+            core = json.dumps(self.member_view(json.loads(ocore), member, own),
+                              ensure_ascii=False).encode('utf-8')
             tag = '"' + hashlib.sha1(core).hexdigest() + '"'
             with app.state_lock:
-                app.member_cache[member] = (otag, tag, core)
+                app.member_cache[member] = (key, tag, core)
         if tag == etag:
             return tag, None
         return tag, b'{"now": ' + json.dumps(now).encode('ascii') + b', ' + core[1:]
@@ -650,6 +782,8 @@ def make_handler(fams):
                 return self._err(403, 'bad Host header')
             if u.path in STATIC_FILES:
                 return self._static(STATIC_FILES[u.path])
+            if not member and sharedproxy.local_of(q.get('family')):   # R10564-2: the joined host's board
+                return self._shared('GET', u, q.get('family'), MEMBER_GET)
             if u.path == '/api/state':   # R1220: ETag / 304, cached for conditional polls
 
                 def state():
@@ -660,10 +794,12 @@ def make_handler(fams):
                     tag, body = fams.state_reply(fams.get(q.get('family')), self.headers.get('If-None-Match'))
                     self._send(304 if body is None else 200, body or b'', etag=tag)
                 return self._guard(state)
+            if u.path == '/api/runner':   # R10582: this machine's runner, whatever family the page shows
+                return self._guard(lambda: self._send(200, runner.console_status()))
             routes = {
                 '/api/families': lambda app: {'families': fams.info(app)},
-                '/api/tasks': lambda app: self._tasks(app, q),
-                '/api/waiting': lambda app: views.waiting(app.snap()),
+                '/api/tasks': lambda app: self._tasks(app, q, member),
+                '/api/waiting': lambda app: self._waiting(app, member),
                 '/api/sessions': lambda app: views.sessions(app.snap(), app.runtime),
                 '/api/workloads': lambda app: app.workloads(app.snap()),
                 '/api/route': lambda app: self._route_preview(app, q),
@@ -684,6 +820,23 @@ def make_handler(fams):
 
         do_HEAD = do_GET
 
+        def _shared(self, method, u, key, allowed, body=None):
+            """R10564-2: the owner of this console looks at the board it joined (key = sharedproxy shared key):
+            forward a member route to the host with the member token kept here (sharedproxy.forward), hand the
+            reply back as it came; any other route is refused here and nothing goes out."""
+            if u.path not in allowed:
+                return self._err(403, 'not open on a shared board (a member may use the board routes only)')
+
+            def go():
+                fdir = fams.get(sharedproxy.local_of(key)).fdir
+                if method == 'GET' and u.path == '/api/state':   # R10564-3: this console's picker list in it
+                    status, data, etag = fams.shared_state(key, fdir, u.query, self.headers.get('If-None-Match'))
+                else:
+                    status, data, etag = sharedproxy.forward(fdir, method, u.path, u.query, body,
+                                                             self.headers.get('If-None-Match'))
+                self._send(status, data, etag=etag)
+            self._guard(go)
+
         def _static(self, name):
             path = os.path.join(STATIC, name)
             try:
@@ -694,9 +847,17 @@ def make_handler(fams):
             ctype = CTYPES.get(os.path.splitext(name)[1], 'application/octet-stream')
             self._send(200, data, f'{ctype}; charset=utf-8')
 
-        def _tasks(self, app, q):
+        def _waiting(self, app, member=None):
+            """GET /api/waiting; R10192: a member's notice rows are the ones they have not read."""
+            snap = app.snap()
+            if not member:
+                return views.waiting(snap)
+            return memberview.waiting(views.waiting(snap), views.orphan_notices(snap, *app.reader(member)))
+
+        def _tasks(self, app, q, member=None):
             """R1036: no page= -> live cards + the first page of Done; page=done (R2064: old 'cancelled' = done)
-            with offset= / limit= -> one more page of that bucket (the console's 'more' button)."""
+            with offset= / limit= -> one more page of that bucket (the console's 'more' button).
+            R10192: a member's Done is theirs (App.reader)."""
             page = q.get('page') or None
             page = views.OLD_PAGES.get(page, page)
             if page is not None and page not in views.FINISHED_READ:
@@ -707,7 +868,8 @@ def make_handler(fams):
                     if not q[k].isdigit():
                         raise actions.UsageError(f'{k}= must be a whole number')
                     nums[k] = int(q[k])
-            return views.tasks(app.snap(), page=page, **nums)
+            reader, joined = app.reader(member)
+            return views.tasks(app.snap(), page=page, reader=reader, joined=joined, **nums)
 
         def _route_preview(self, app, q):
             snap = app.snap()
@@ -795,6 +957,7 @@ def make_handler(fams):
 
         def do_POST(self):
             remote = self._is_remote()   # R8369
+            member = None
             u = urlsplit(self.path)
             if u.path in JOIN_PUBLIC:   # R8635-1: no token, owner or not; small bodies only
                 if not remote and not self._host_ok():
@@ -843,14 +1006,21 @@ def make_handler(fams):
                     def runner():
                         mapp = fams.get(body.get('family') or
                                         {k: v[0] for k, v in parse_qs(u.query).items()}.get('family'))
-                        with mapp.lock:
-                            res = memberwork.handle(u.path, mapp.fdir, member, body)
+                        if u.path == '/api/member/cards':   # R10318: may hold; takes the lock per look
+                            res = memberwork.held_cards(mapp.fdir, member, body, mapp.lock)
+                        else:
+                            with mapp.lock:
+                                res = memberwork.handle(u.path, mapp.fdir, member, body)
                         self._send(200, dict(res, ok=True))
                     return self._guard(runner)
                 tr = body.get('trigger')   # R8369: who sent it, kept on the board event (actions.TRIGGER_KEYS)
                 body['trigger'] = dict(tr if isinstance(tr, dict) else {}, member=member)
-            elif isinstance(body.get('trigger'), dict):
-                body['trigger'].pop('member', None)   # only the server names a member
+            else:
+                if isinstance(body.get('trigger'), dict):
+                    body['trigger'].pop('member', None)   # only the server names a member
+                key = body.get('family') or {k: v[0] for k, v in parse_qs(u.query).items()}.get('family')
+                if sharedproxy.local_of(key):   # R10564-2: the joined host's board; the host names the member
+                    return self._shared('POST', u, key, MEMBER_POST, body)
             g = body.get
             if u.path == '/api/family':   # R563: acts on the set of families, not inside one (`name` = which)
                 def admin():
@@ -878,7 +1048,7 @@ def make_handler(fams):
                 '/api/route': lambda: actions.route_task(f, g('id', ''), g('to', ''), app.now),
                 '/api/answer': lambda: actions.answer(f, g('id', ''), g('text', ''), app.now, g('option') or None,
                                                             g('trigger'), g('modify')),
-                '/api/read': lambda: actions.mark_read(f, g('id', ''), app.now),
+                '/api/read': lambda: actions.mark_read(f, g('id', ''), app.now, member=member),   # R10192
                 '/api/quote': lambda: actions.quote(f, g('id', ''), g('text', ''), app.now,
                                                     g('images') or None, g('model') or None, g('trigger'),
                                                     g('modify'), g('effort') or None),
@@ -891,6 +1061,7 @@ def make_handler(fams):
                                                       trigger=g('trigger')),
                 '/api/stop': lambda: actions.stop_instance(f, g('instance', ''), app.now),
                 '/api/clear': lambda: actions.clear_instance(f, g('instance', ''), app.now),
+                '/api/cleanup_worktree': lambda: actions.cleanup_worktree(f, g('instance', ''), app.now),
                 '/api/manual': lambda: actions.request_manual(f, g('topic', ''), g('text', '')),
                 '/api/reflect': lambda: actions.request_reflect(f),
                 '/api/reveal': lambda: actions.reveal(f, g('path', ''), app.now),

@@ -27,6 +27,7 @@ the proposal moves to `cleared`; if it comes back later it is a new proposal wit
 """
 import json
 import os
+import threading
 import time
 
 from ..board import BROADCAST, CLAIMABLE, Board, atomic_write, deps_done as _deps_done
@@ -64,9 +65,9 @@ DEFAULT_POLICY = {
     'plan_knowledge_every': 300.0,        # seconds between two staleness checks (git log per entry, cached)
     'knowledge_review_cooldown': 21600.0, # no new knowledge-review request this soon after the last one closed
     'knowledge_stale_delete': 604800.0,   # a stale entry nobody reviewed this long is git rm'ed (0 = never)
-    # R6643: while idle, one small knowledge-condense card per topic (entries on one code file): merge / delete /
-    # move / archive, incrementally (knowcondense.py). 3 a day, 2 h apart: the ~9 topics of 3+ entries are swept in
-    # about 3 days, each card is one short turn, and user work never waits (it needs an empty ready queue).
+    # R6643: while idle, one small knowledge-condense card per group of overlapping entries (R10259): merge / delete /
+    # move / archive, incrementally (knowcondense.py). 3 a day, 2 h apart: the ~17 groups (12-07) are swept in about
+    # 6 days, each card is one short turn, and user work never waits (it needs an empty ready queue).
     'knowledge_condense': 1,              # 1: post condense cards; 0: never
     'knowledge_condense_cooldown': 7200.0,  # no new condense card this soon after the last one was posted
     'knowledge_condense_per_day': 3,      # at most this many condense cards in 24 h
@@ -397,8 +398,7 @@ def _lock(p):
     return FileLock(p['lock'])
 
 
-def _run(family_dir, now, policy, write):
-    from .dashboard import render
+def _run(family_dir, now, policy, write, background=False):
     p = paths(family_dir)
     view = analyze(family_dir, now, policy)
     cands = candidates(view)
@@ -409,30 +409,130 @@ def _run(family_dir, now, policy, write):
     rt = read_json(os.path.join(os.path.abspath(family_dir), '_runtime', 'instances.json'), {}) or {}
     view['actuated'], view['daemon_held'] = rt.get('actuated') or {}, rt.get('held') or {}   # R470
     view['not_started'] = rt.get('not_started') or {}     # R2668: the daemon's own "why no session" per workload
-    md = render(doc, view)
-    if write:
+    if not write:
+        return doc, view, _render(doc, view)
+    if not background:
         write_json(p['proposals'], doc)
+        md = _render(doc, view)
         atomic_write(p['dashboard'], md)
-        if policy.get('plan_state', 1):     # R1129: the block moved to dashboard.md; strip a leftover one
-            from .planstate import strip_plan
-            view['plan_state'] = strip_plan(p['plan'])
-        if any(policy.get(k, 1) for k in ('plan_log', 'plan_budget', 'plan_knowledge_stale')):   # R727/R2155
-            from .planupkeep import upkeep
+        _upkeep(p, view, policy, now)
+        return doc, view, md
+    # R10660: the daemon. The proposals (its start / scale read them) and the live-instance view stay here; the
+    # file is written only when a proposal changed. The dashboard and the plan upkeep (knowledge check: git log
+    # per entry, 5-30 s) go to one background worker per family, so dispatch never waits for them.
+    if {k: prev.get(k) for k in ('proposals', 'cleared', 'gens')} != {k: doc[k] for k in ('proposals', 'cleared', 'gens')}:
+        write_json(p['proposals'], doc)
+    _submit(p, doc, dict(view), policy, now)
+    return doc, view, None
+
+
+def _render(doc, view):
+    from .dashboard import render
+    return render(doc, view)
+
+
+def _upkeep(p, view, policy, now):
+    """The plan chores of one reconcile write, under their own lock (the daemon's background worker and an
+    `ab reconcile` / console one must not run them at once; R10660)."""
+    if policy.get('plan_state', 1):     # R1129: the block moved to dashboard.md; strip a leftover one
+        from .planstate import strip_plan
+        view['plan_state'] = strip_plan(p['plan'])
+    if any(policy.get(k, 1) for k in ('plan_log', 'plan_budget', 'plan_knowledge_stale')):   # R727/R2155
+        from .planupkeep import upkeep
+        with FileLock(os.path.join(p['board'], 'upkeep.lock'), timeout=120.0):
             t, secs = time.monotonic(), {}
             view['plan_upkeep'] = upkeep(p, view, policy, now, secs=secs)
             secs['upkeep'] = time.monotonic() - t - secs.get('knowledge', 0.0)
             view['upkeep_secs'] = secs     # R3501: the daemon splits these out of its 'reconcile' phase
-    return doc, view, md
 
 
-def reconcile(family_dir, now=None, policy=None, write=True):
-    """-> (proposals doc, analysis view, dashboard markdown). Writes proposals.json and dashboard.md."""
+# ---------------------------------------------------------------- background (R10660)
+DASHBOARD_REFRESH = 300.0   # re-render an unchanged board this often anyway: the dashboard shows ages
+_BG = {}                    # family dir -> {'job', 'thread', 'fp', 'fp_t', 'last'}
+_BG_LOCK = threading.Lock()
+INLINE = False              # True (the test suite, conftest): the background job runs inside reconcile, in order
+
+
+def _dash_fp(doc, view):
+    """What the dashboard shows that is not just an age: board events, proposals, instance states, daemon notes."""
+    ev = view['events']
+    key = [len(ev), ev[-1].get('seq') if ev else None, ev[-1].get('t') if ev else None,
+           [(x['id'], x['state']) for x in doc['proposals']], len(doc['cleared']),
+           sorted((s['instance'], s['state'], s['live'], s['stale']) for s in view['statuses']),
+           view.get('actuated'), view.get('daemon_held'), view.get('not_started'), view.get('held')]
+    return json.dumps(key, sort_keys=True, default=str)
+
+
+def _background_job(p, doc, view, policy, now, slot):
+    t = time.monotonic()
+    fp = _dash_fp(doc, view)
+    if fp != slot.get('fp') or now - slot.get('fp_t', 0) >= DASHBOARD_REFRESH:
+        atomic_write(p['dashboard'], _render(doc, view))
+        slot['fp'], slot['fp_t'] = fp, now
+    _upkeep(p, view, policy, now)
+    slot['last'] = {'t': now, 'secs': round(time.monotonic() - t, 2), 'upkeep': view.get('plan_upkeep'),
+                    'upkeep_secs': view.get('upkeep_secs')}
+
+
+def _worker(fam):
+    slot = _BG[fam]
+    while True:
+        with _BG_LOCK:
+            job = slot.pop('job', None)
+            if job is None:
+                slot['thread'] = None
+                return
+        try:
+            _background_job(*job, slot)
+        except Exception as e:    # never kills the worker; the next reconcile submits again
+            slot['last'] = {'t': job[4], 'error': repr(e)[:300]}
+            try:
+                from .planupkeep import _log
+                _log(job[0]['family'], job[4], f'background reconcile job failed: {e!r}'[:400])
+            except Exception:
+                pass
+            if INLINE:
+                with _BG_LOCK:
+                    slot['thread'] = None
+                raise
+
+
+def _submit(p, doc, view, policy, now):
+    """Queue the dashboard + upkeep of this reconcile; a job still waiting is replaced (the newest view wins), one
+    running finishes first. Not a daemon thread: a process exiting lets the chores (git commits) finish."""
+    fam = os.path.normcase(p['family'])
+    with _BG_LOCK:
+        slot = _BG.setdefault(fam, {})
+        slot['job'] = (p, doc, view, policy, now)
+        start = slot.get('thread') is None
+        if start:
+            slot['thread'] = True if INLINE else threading.Thread(target=_worker, args=(fam,), name='reconcile-upkeep')
+    if start and INLINE:    # tests: the same job, run before reconcile returns (no thread outliving a temp dir)
+        _worker(fam)
+    elif start:
+        slot['thread'].start()
+
+
+def background_wait(family_dir, timeout=None):
+    """Wait for the family's background worker (tests, shutdown). -> its last run ({} if none)."""
+    fam = os.path.normcase(paths(family_dir)['family'])
+    with _BG_LOCK:
+        th = (_BG.get(fam) or {}).get('thread')
+    if isinstance(th, threading.Thread):
+        th.join(timeout)
+    return dict((_BG.get(fam) or {}).get('last') or {})
+
+
+def reconcile(family_dir, now=None, policy=None, write=True, background=False):
+    """-> (proposals doc, analysis view, dashboard markdown). Writes proposals.json and dashboard.md.
+    background (R10660, the daemon): proposals.json only when a proposal changed, the dashboard and plan upkeep in a
+    background thread (see _submit); the markdown returned is None."""
     now = _now() if now is None else float(now)
     policy = policy or load_policy(family_dir)
     if not write:
         return _run(family_dir, now, policy, False)
     with _lock(paths(family_dir)):
-        return _run(family_dir, now, policy, True)
+        return _run(family_dir, now, policy, True, background)
 
 
 def decide(family_dir, proposal_id, decision, by='user', note=None, now=None, policy=None, refresh=True):

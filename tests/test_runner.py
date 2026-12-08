@@ -6,6 +6,7 @@ import subprocess
 import sys
 import time
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), 'src'))
@@ -80,9 +81,18 @@ class RunnerTest(ServerBase):
         commit_file(seed, '.brickyard/knowledge/k.md', 'knowledge\n', 'init')
         git(seed, 'push', '-q', 'origin', 'master')
         self.master0 = git(self.origin, 'rev-parse', 'master')
+        # R11202: the family's knowledge repository, a second "GitHub" repository
+        self.korigin = os.path.join(root, 'knowledge.git')
+        git(root, 'init', '-q', '--bare', '-b', 'master', self.korigin)
+        self.kseed = os.path.join(root, 'kseed')
+        git(root, 'clone', '-q', self.korigin, self.kseed)
+        git(self.kseed, 'checkout', '-q', '-b', 'master')
+        commit_file(self.kseed, 'knowledge/k1.md', 'one\n', 'k1')
+        git(self.kseed, 'push', '-q', 'origin', 'master')
         self.home = os.path.join(root, 'member-machine', 'runner')   # the member's machine: another folder
         self.cfg = runner.load_config(os.path.join(root, 'none.json'), {
             'url': self.c.base, 'family': 'fam', 'token': self.tok, 'repo': self.origin, 'home': self.home,
+            'knowledge_repo': self.korigin,
             'name': 'alice-pc', 'poll_s': 1, 'heartbeat_s': 1, 'agent': ['fake-agent']})
         self.out = []
 
@@ -102,7 +112,7 @@ class RunnerTest(ServerBase):
 
     def run_once(self, r):
         started = r.tick()
-        r.wait_all(60)
+        r.wait_all()
         return started
 
     def test_code_card_pushes_its_branch_and_hands_in(self):
@@ -118,10 +128,17 @@ class RunnerTest(ServerBase):
         self.assertEqual(git(self.origin, 'rev-parse', 'master'), self.master0)     # master untouched
         self.assertFalse(os.path.exists(os.path.join(self.home, 'wt', cid)))         # worktree removed
         self.assertEqual(it['instance'], f'm.alice.alice-pc-{cid}')
+        # R10241-4: every segment reaches the host, in order
+        self.assertEqual(list(it['timing']), list(memberwork.TIMING))
+        self.assertTrue(all(isinstance(v, float) and v >= 0 for v in it['timing'].values()), it['timing'])
         # R9707: the agent got an AB_REMOTE file naming the host, its claim, the clone and its worktree
         path, rcfg, env = agent.remotes[0]
+        rcfg = dict(rcfg)
+        self.assertIsInstance(rcfg.pop('pull_s'), float)       # R10241-4: the runner's part of the timing
+        self.assertLessEqual(rcfg.pop('agent_t'), time.time())
         self.assertEqual(rcfg, {'url': self.c.base, 'family': 'fam', 'token': self.tok, 'instance': f'alice-pc-{cid}',
                                 'clone': os.path.join(self.home, 'repo'), 'base': 'origin/master',
+                                'knowledge': os.path.join(self.home, 'knowledge-repo'),
                                 'worktree': os.path.join(self.home, 'wt', cid)})
         self.assertNotIn(self.tok, json.dumps(env))                                  # the token is in the file only
         self.assertFalse(os.path.exists(path))                                       # and the file is gone
@@ -133,6 +150,40 @@ class RunnerTest(ServerBase):
         self.assertIn(f'ab done {cid} --fields-file', brief)
         self.assertIn(os.path.join(self.home, 'wt', cid), brief)
         self.assertIn('Handing in the result', brief)
+
+    def test_knowledge_clone_is_pulled_at_each_card_and_read_by_ab(self):
+        """R11202: the runner clones the knowledge repository, pulls it when a card starts, and the agent's
+        knowledge home (remote_home) is that clone."""
+        seen = []
+
+        def act(wt, c):
+            with mock.patch.dict(os.environ, {remote.ENV: agent.remotes[-1][0]}):
+                remote._CFG_MEMO.clear()
+                seen.append((remote.remote_home(), sorted(os.listdir(os.path.join(remote.remote_home(), 'knowledge')))))
+        agent = FakeAgent(act)
+        r = self.runner(agent)
+        with mock.patch.dict(os.environ):              # it points this process's AB_REMOTE at the runner's file
+            r.use_clone_knowledge()
+        remote._CFG_MEMO.clear()
+        self.assertNotIn('knowledge', r.problems)
+        commit_file(self.kseed, 'knowledge/k2.md', 'two\n', 'k2')       # the owner's push after the first clone
+        git(self.kseed, 'push', '-q', 'origin', 'master')
+        cid = self.card()
+        self.run_once(r)
+        self.assertEqual(self.items()[cid]['state'], 'done', self.out)
+        kclone = os.path.join(self.home, 'knowledge-repo').replace('\\', '/')
+        self.assertEqual(seen, [(kclone, ['k1.md', 'k2.md'])])
+
+    def test_knowledge_pull_failure_is_shown_and_the_card_goes_on(self):
+        r = self.runner(FakeAgent())
+        r.knowledge = runner.KnowledgeRepo(os.path.join(self.tmp.name, 'no-such.git'), self.home)
+        cid = self.card()
+        self.run_once(r)
+        self.assertIn('could not update the knowledge clone', r.problems['knowledge'])
+        self.assertEqual(self.items()[cid]['state'], 'done', self.out)
+        r.knowledge = None
+        r.pull_knowledge()
+        self.assertIn('knowledge_repo is not set', r.problems['knowledge'])
 
     def test_question_card_hands_in_the_answer_alone(self):
         cid = self.card('a question')
@@ -179,6 +230,38 @@ class RunnerTest(ServerBase):
         self.assertNotIn('host', r.problems)
         self.assertTrue(any('answers again' in s for s in self.out))
 
+    def test_console_shows_this_machines_runner(self):
+        """R10582: the member's console reads the runner's status.json via GET /api/runner (owner only):
+        running or not, the cards in hand, how the last call to the host went."""
+        cfgfile = os.path.join(self.tmp.name, 'runner.json')
+        old = runner.CONFIG
+        runner.CONFIG = cfgfile
+        self.addCleanup(setattr, runner, 'CONFIG', old)
+        # no config: the default home, kept off this machine's real runner home (its live status.json)
+        mock.patch.dict(runner.DEFAULTS, home=os.path.join(self.tmp.name, 'no-runner-home')).start()
+        self.addCleanup(mock.patch.stopall)
+        code, none, _ = self.c.get('/api/runner')
+        self.assertEqual(code, 200, none)
+        self.assertEqual((none['configured'], none['status'], none['running']), (False, None, False))
+        with open(cfgfile, 'w', encoding='utf-8') as fh:
+            json.dump({'home': self.home}, fh)
+        r = self.runner(FakeAgent(), host=runner.Host('http://127.0.0.1:9', 'fam', self.tok, timeout=2))
+        r.tick()
+        code, res, _ = self.c.get('/api/runner')
+        self.assertEqual(code, 200, res)
+        self.assertTrue(res['running'])
+        self.assertFalse(res['status']['contact']['ok'])
+        self.assertIn('cannot reach', res['status']['contact']['msg'])
+        r.host = runner.Host(self.c.base, 'fam', self.tok)
+        r.tick()
+        self.assertTrue(self.c.get('/api/runner')[1]['status']['contact']['ok'])
+        later = runner.console_status(clock=lambda: time.time() + 3600)    # no poll for an hour: not running
+        self.assertFalse(later['running'])
+        r.stopped = True
+        r.save_status()
+        self.assertFalse(runner.console_status()['running'])
+        self.assertEqual(self.c.get('/api/runner', headers={'X-Forwarded-For': '203.0.113.9'})[0], 403)
+
     def test_cooperate_off_and_merge_queue_stopped_are_shown(self):
         cid = self.card()
         members.disable(self.fdir)
@@ -217,6 +300,63 @@ class RunnerTest(ServerBase):
         self.assertIn('usd_per_day', r.problems['budget'])
         self.assertEqual(self.items()[b]['state'], 'open')
 
+    def test_held_call_claims_a_new_card_within_a_second(self):
+        """R10318 (R10241-1): the host holds the cards call and answers when the poke token says a card came."""
+        import threading
+        # R11189: hold 1h and no time bound -- only the new card can end the call (it is not the hold running out)
+        self.cfg['hold_s'] = 3600
+        r = self.runner(FakeAgent())
+        got = {}
+
+        def go():
+            got['started'] = r.tick(hold=True)
+        th = threading.Thread(target=go)
+        th.start()
+        time.sleep(1.0)                      # the call is held: nothing ready yet
+        self.assertTrue(th.is_alive())
+        cid = self.card()
+        th.join()
+        self.assertEqual(got['started'], [cid])
+        self.assertEqual(r.next_wait, 0)     # held host: ask again at once
+        r.wait_all()
+        self.assertEqual(self.items()[cid]['state'], 'done', self.out)
+
+    def test_held_call_ends_after_hold_s_with_nothing(self):
+        self.cfg['hold_s'] = 1
+        r = self.runner(FakeAgent())
+        t0 = time.monotonic()
+        self.assertEqual(r.tick(hold=True), [])
+        self.assertGreaterEqual(time.monotonic() - t0, 0.9)
+        self.assertEqual(r.next_wait, 0)
+
+    def test_host_that_does_not_hold_keeps_polling(self):
+        real = runner.Host(self.c.base, 'fam', self.tok)
+
+        class OldHost:      # an older host: ignores hold_s, answers at once without it
+            timeout = 20
+
+            def call(self, path, body=None, timeout=None):
+                res = real.call(path, {k: v for k, v in (body or {}).items() if k != 'hold_s'})
+                res.pop('hold_s', None)
+                return res
+        r = self.runner(FakeAgent(), host=OldHost())
+        self.assertEqual(r.tick(hold=True), [])
+        self.assertEqual(r.next_wait, self.cfg['poll_s'])
+
+    def test_no_free_slot_does_not_hold(self):
+        a, b = self.card('one'), self.card('two')
+        r = self.runner(FakeAgent())
+        self.cfg['hold_s'] = 3600                          # R11189: returning at all shows it did not hold
+        self.assertEqual(r.tick(hold=True), [a])           # one slot: b is left behind
+        self.assertEqual(r.next_wait, self.cfg['poll_s'])  # so no spinning re-ask
+        r.wait_all()
+        self.assertEqual(self.items()[b]['state'], 'open')
+
+    def test_hold_s_must_be_a_number(self):
+        with self.assertRaises(runner.HostError) as e:
+            runner.Host(self.c.base, 'fam', self.tok).call('/api/member/cards', {'hold_s': 'x'})
+        self.assertEqual(e.exception.http, 400)
+
     def test_agent_without_result_releases_the_card(self):
         cid = self.card()
         r = self.runner(lambda cmd, prompt, cwd, env, timeout: (1, 0.0, 'boom'))
@@ -224,6 +364,63 @@ class RunnerTest(ServerBase):
         self.assertEqual(self.items()[cid]['state'], 'open')
         self.assertIn('without handing it in', r.problems[f'card {cid}'])
         self.assertIn('boom', r.problems[f'card {cid}'])
+
+    def picked_card(self, **pick):
+        parent = self.board.post('request', 'scripts', 'user', 'the task', 'x', **pick)['id']
+        cid = self.board.post('request', 'scripts', 'scripts', 'a part', 'do the thing', parent=parent)['id']
+        code, res = self.c.post('/api/assign', {'id': cid, 'member': 'alice'})[:2]
+        self.assertEqual(code, 200, res)
+        return cid
+
+    def use_clone_adapter(self, r):
+        here = os.path.dirname(HERE)       # this checkout's adapters/ stand for the clone's
+        r.repo.pick_args = lambda: runner.Repo.pick_args(type('R', (), {'path': here, 'adapter': runner.Repo.adapter})())
+        return r
+
+    def test_card_model_and_effort_go_to_the_agent(self):
+        """R10226: the model / effort picked on the card (or its parent) start the member's agent."""
+        cid = self.picked_card(model='claude-opus-5-5', effort='high')
+        cmds = []
+        agent = FakeAgent()
+        r = self.use_clone_adapter(self.runner(lambda cmd, *a: (cmds.append(cmd), agent(cmd, *a))[1]))
+        self.run_once(r)
+        self.assertEqual(self.items()[cid]['state'], 'done', self.out)
+        self.assertEqual(cmds, [['fake-agent', '--model', 'claude-opus-5-5', '--effort', 'high']])
+        self.assertNotIn('Note from the runner', agent.briefs[0])
+
+    def test_no_pick_runs_on_the_machine_default(self):
+        cid = self.card()
+        cmds = []
+        agent = FakeAgent()
+        self.run_once(self.use_clone_adapter(self.runner(lambda cmd, *a: (cmds.append(cmd), agent(cmd, *a))[1])))
+        self.assertEqual(self.items()[cid]['state'], 'done', self.out)
+        self.assertEqual(cmds, [['fake-agent']])
+
+    def test_refused_model_falls_back_to_the_machine_default_and_says_so(self):
+        cid = self.picked_card(model='claude-opus-5-5', effort='high')
+        cmds, briefs = [], []
+        agent = FakeAgent()
+
+        def fake(cmd, prompt, *a):
+            cmds.append(cmd)
+            if '--model' in cmd:
+                return 1, 0.0, "There's an issue with the selected model (claude-opus-5-5)."
+            briefs.append(prompt)
+            return agent(cmd, prompt, *a)
+        self.run_once(self.use_clone_adapter(self.runner(fake)))
+        self.assertEqual(self.items()[cid]['state'], 'done', self.out)
+        self.assertEqual(cmds, [['fake-agent', '--model', 'claude-opus-5-5', '--effort', 'high'],
+                                ['fake-agent', '--effort', 'high']])
+        self.assertIn('model claude-opus-5-5', briefs[0])
+        self.assertIn('ab done', briefs[0].split('\n\n')[0])
+
+    def test_failure_that_is_no_refusal_does_not_retry(self):
+        cid = self.picked_card(model='claude-opus-5-5')
+        cmds = []
+        r = self.use_clone_adapter(self.runner(lambda cmd, *a: (cmds.append(cmd), (1, 0.0, 'boom'))[1]))
+        self.run_once(r)
+        self.assertEqual(len(cmds), 1)
+        self.assertEqual(self.items()[cid]['state'], 'open')
 
     def test_run_agent_reads_brief_on_stdin_and_cost(self):
         code = ('import sys, json; p = sys.stdin.read(); '
@@ -245,6 +442,157 @@ class DefaultAgentTest(unittest.TestCase):
             repo.default_agent()
 
 
+class SelfUpdateTest(unittest.TestCase):
+    """R10306-1: the runner runs the clone's brickyard and restarts itself on a new master when no card is in hand."""
+
+    @classmethod
+    def setUpClass(cls):       # one origin and clone for the class: git is slow on Windows
+        import tempfile
+        cls.tmp = tempfile.TemporaryDirectory()
+        root = cls.tmp.name
+        cls.origin = os.path.join(root, 'github.git')
+        git(root, 'init', '-q', '--bare', '-b', 'master', cls.origin)
+        cls.seed = os.path.join(root, 'seed')
+        git(root, 'clone', '-q', cls.origin, cls.seed)
+        git(cls.seed, 'checkout', '-q', '-b', 'master')
+        os.makedirs(os.path.join(cls.seed, 'src', 'brickyard'))
+        for rel, text in (('src/brickyard/runner.py', '# v1\n'),
+                          ('pyproject.toml', '[project]\nname = "brickyard"\ndependencies = []\n')):
+            with open(os.path.join(cls.seed, rel), 'w', encoding='utf-8') as fh:
+                fh.write(text)
+        git(cls.seed, 'add', '-A')
+        git(cls.seed, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'v1')
+        git(cls.seed, 'push', '-q', 'origin', 'master')
+        cls.home = os.path.join(root, 'runner')
+        cls.cfg = runner.load_config(os.path.join(root, 'none.json'), {
+            'url': 'http://127.0.0.1:9', 'family': 'fam', 'token': 'abm_x', 'repo': cls.origin, 'home': cls.home})
+        runner.Repo(cls.origin, cls.home).pull()
+        cls.src = os.path.join(cls.home, 'repo', 'src')
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def setUp(self):
+        self.out = []
+        self.r = runner.Runner(self.cfg, agent=lambda *a: (0, 0.0, ''), out=self.out.append)
+        self.exits = []
+        self.r.exit_process = self.exits.append
+        self.pkg = runner.PKG_ROOT
+
+    def tearDown(self):
+        runner.PKG_ROOT = self.pkg
+
+    def push_new_master(self):       # the seed is shared by the class: each push needs new content
+        n = int(git(self.seed, 'rev-list', '--count', 'HEAD')) + 1
+        commit_file(self.seed, 'src/brickyard/runner.py', f'# v{n}\n', f'v{n}')
+        git(self.seed, 'push', '-q', 'origin', 'master')
+
+    def test_code_root_is_the_clone_when_it_is_brickyard(self):
+        self.assertEqual(self.r.repo.code_root(), self.src)
+        self.assertFalse(self.r.enable_self_update())       # this process runs from another copy: no self-update
+        runner.PKG_ROOT = self.src
+        self.assertTrue(self.r.enable_self_update())
+
+    def test_restarts_on_a_new_master_only_when_idle(self):
+        runner.PKG_ROOT = self.src
+        self.assertTrue(self.r.enable_self_update())
+        self.assertFalse(self.r.check_update())              # same master: nothing
+        self.push_new_master()
+        import threading
+        hold = threading.Event()
+        th = threading.Thread(target=hold.wait, daemon=True)
+        th.start()
+        self.r.working['R1'] = th                            # a card in hand: no restart
+        self.assertFalse(self.r.check_update())
+        self.assertEqual(self.exits, [])
+        hold.set()
+        th.join()                                            # R11189: no deadline
+        self.assertTrue(self.r.check_update())
+        self.assertEqual(self.exits, [runner.RESTART])
+        self.assertFalse(self.r.start({'id': 'R2'}))         # restarting: no new claim
+
+    def test_api_refused_pulls_and_restarts(self):
+        """R10306-3: the host's 409 for another api number -> pull the clone and restart, not only print it."""
+        ours = memberwork.API_VERSION
+
+        class Host:
+            timeout = 5
+            api = ours + 1
+
+            def call(self, path, body=None, timeout=None):
+                raise runner.HostError(409, f'client api {ours}, this host speaks api {self.api}: update brickyard')
+        self.r.host = Host()
+        self.r.tick()                                         # no self-update (not run from the clone): says so
+        self.assertIn('update brickyard on this machine', self.r.problems['host'])
+        runner.PKG_ROOT = self.src
+        self.assertTrue(self.r.enable_self_update())
+        self.r.tick()                                         # same master in the clone: waits for one
+        self.assertIn('no newer master there yet', self.r.problems['host'])
+        self.assertEqual(self.exits, [])
+        self.push_new_master()
+        self.r.tick()
+        self.assertEqual(self.exits, [runner.RESTART])
+        Host.api = ours - 1                                   # an older host: pulling cannot help
+        self.r.restarting = False
+        self.r.tick()
+        self.assertIn('older than this runner', self.r.problems['host'])
+        self.assertEqual(self.exits, [runner.RESTART])
+        self.r.host.call = lambda *a, **k: (_ for _ in ()).throw(runner.HostError(409, 'name taken'))
+        self.r.tick()                                         # another 409: printed as before
+        self.assertIn('refused this runner (409): name taken', self.r.problems['host'])
+
+    def test_agent_ab_runs_from_the_clone(self):
+        seen = {}
+
+        class Host:
+            timeout = 5
+
+            def call(self, path, body=None, timeout=None):
+                return {'item': {'state': 'done'}} if path == '/api/member/show' else {}
+
+        def agent(cmd, prompt, cwd, env, timeout):
+            seen['pp'] = env['PYTHONPATH'].split(os.pathsep)[0]
+            return 0, 0.0, ''
+        r = runner.Runner(dict(self.cfg, agent=['x']), host=Host(), agent=agent, out=self.out.append)
+        orig = runner.start_brief
+        runner.start_brief = lambda *a: 'brief'
+        try:
+            r.work({'id': 'R5'}, 'inst')
+        finally:
+            runner.start_brief = orig
+        self.assertEqual(seen['pp'], self.src)
+
+    def test_supervise_starts_the_child_on_the_clone_and_again_on_restart(self):
+        calls = []
+
+        def call(cmd, env, cwd):
+            calls.append((cmd, env['PYTHONPATH'].split(os.pathsep)[0], env[runner.CHILD_ENV], cwd))
+            return runner.RESTART if len(calls) == 1 else 3
+        self.assertEqual(runner.supervise(self.cfg, ['run'], call=call, out=self.out.append), 3)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0][0][-3:], ['-m', 'brickyard.runner', 'run'])
+        self.assertEqual({c[1] for c in calls}, {self.src})
+        self.assertEqual(calls[0][2:], (str(os.getpid()), self.home))     # R10306-4: the launcher's pid
+
+    def test_deps_installed_only_when_they_change(self):
+        clone = os.path.join(self.home, 'repo')
+        got = []
+
+        def install(deps):
+            got.append(deps)
+            return 0
+        self.assertTrue(runner.sync_deps(clone, self.home, install, self.out.append))   # first: recorded, none
+        self.assertFalse(runner.sync_deps(clone, self.home, install, self.out.append))
+        self.assertEqual(got, [])
+        with open(os.path.join(clone, 'pyproject.toml'), 'w', encoding='utf-8') as fh:
+            fh.write('[project]\nname = "brickyard"\ndependencies = ["requests>=2"]\n')
+        self.assertTrue(runner.sync_deps(clone, self.home, install, self.out.append))
+        self.assertFalse(runner.sync_deps(clone, self.home, install, self.out.append))
+        self.assertEqual(got, [['requests>=2']])
+        self.assertIsNone(runner.sync_deps(clone, os.path.join(self.home, 'x'), lambda d: 1, self.out.append))
+
+
 class MergeStateTest(ServerBase):
     runtime = False
 
@@ -260,6 +608,60 @@ class MergeStateTest(ServerBase):
         st = memberwork.merge_state(self.fdir, self.board.fold())
         self.assertEqual(st['state'], 'blocked')
         self.assertIn(cid, st['why'])
+
+
+class RunnerBaseTest(unittest.TestCase):
+    """R11349: no `base` -> the remote's default branch; an old base=master on a main-only repository is a clear
+    error; a config naming another repository moves the clone over (URL and checkout)."""
+
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = self.tmp.name
+        self.old = self.origin('dev.git', 'master')
+        self.new = self.origin('public.git', 'main')
+        self.home = os.path.join(self.root, 'runner')
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def origin(self, name, branch):
+        path = os.path.join(self.root, name)
+        git(self.root, 'init', '-q', '--bare', '-b', branch, path)
+        seed = os.path.join(self.root, 'seed-' + branch)
+        git(self.root, 'clone', '-q', path, seed)
+        git(seed, 'checkout', '-q', '-b', branch)
+        commit_file(seed, 'a.txt', branch + '\n', branch)
+        git(seed, 'push', '-q', 'origin', branch)
+        return path
+
+    def test_default_is_the_remote_default_branch(self):
+        self.assertIsNone(runner.DEFAULTS['base'])
+        repo = runner.Repo(self.new, self.home)
+        repo.pull()
+        self.assertEqual(repo.base, 'main')
+        self.assertEqual(git(repo.path, 'rev-parse', '--abbrev-ref', 'HEAD'), 'main')
+        wt = repo.worktree('R1')
+        self.assertEqual(git(wt, 'rev-parse', 'HEAD'), git(self.new, 'rev-parse', 'main'))
+        self.assertEqual(runner.remote_cfg({'url': 'u', 'family': 'f', 'token': 't', 'base': None}, 'i', repo.path,
+                                           base=repo.base)['base'], 'origin/main')
+        self.assertEqual(runner.remote_cfg({'url': 'u', 'family': 'f', 'token': 't', 'base': None}, 'i',
+                                           repo.path)['base'], 'origin/HEAD')
+
+    def test_old_base_master_is_a_clear_error(self):
+        with self.assertRaises(runner.RunnerError) as e:
+            runner.Repo(self.new, self.home, 'master').pull()
+        self.assertIn('base=master', str(e.exception))
+        self.assertIn('default branch is main', str(e.exception))
+        self.assertIn('"base" line', str(e.exception))
+
+    def test_a_new_repository_url_moves_the_clone(self):
+        runner.Repo(self.old, self.home).pull()
+        repo = runner.Repo(self.new, self.home)
+        repo.pull()
+        self.assertEqual(git(repo.path, 'remote', 'get-url', 'origin'), self.new)
+        self.assertEqual((repo.base, git(repo.path, 'rev-parse', '--abbrev-ref', 'HEAD')), ('main', 'main'))
+        self.assertEqual(git(repo.path, 'rev-parse', 'HEAD'), git(self.new, 'rev-parse', 'main'))
 
 
 if __name__ == '__main__':

@@ -5,6 +5,7 @@
   "options": {"mode": "resident", "ports": "47200-47299"},
   "credentials": "A logged-in `claude` CLI on PATH (Anthropic account). More accounts (R478): run `claude setup-token` while signed in to the other account and add the token it prints under Account in the console settings.",
   "runner_agent": ["claude", "-p", "--output-format", "json", "--permission-mode", "acceptEdits", "--allowedTools", "Bash(git status:*)", "Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)", "Bash(git add:*)", "Bash(git commit:*)", "Bash(python -m pytest:*)"],
+  "runner_pick": {"_about": "R10226: how a member's runner passes the card's model / effort to runner_agent ('{}' = the value), and the output that means this machine's login cannot take it (the runner then starts again without it, on the member's own default). Same wording as runtime_claude.py _MODEL_REFUSED / _EFFORT_REFUSED, plus an older CLI's unknown option.", "model": ["--model", "{}"], "effort": ["--effort", "{}"], "refused": {"model": "issue with the selected model|unknown option '--model'", "effort": "\\beffort\\b[^.\\n]{0,80}\\b(invalid|unsupported|not supported|not available|does not support|doesn't support|must be one of|not allowed)|(invalid|unsupported|not supported|not available|does not support|doesn't support)[^.\\n]{0,80}\\beffort\\b|unknown option '--effort'"}},
   "accounts": true,
   "models": ["claude-opus-5-5", "claude-opus-4-8", "claude-opus-4-6", "claude-fable-5-2"],
   "efforts": ["low", "medium", "high", "xhigh", "max"],

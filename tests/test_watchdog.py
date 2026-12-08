@@ -15,7 +15,7 @@ SRC = os.path.join(os.path.dirname(HERE), 'src')
 sys.path.insert(0, SRC)
 sys.path.insert(0, HERE)
 
-from brickyard import detach, legacy  # noqa: E402
+from brickyard import detach  # noqa: E402
 from brickyard.board import Board  # noqa: E402
 from brickyard.daemon import console, selfrestart, watchdog  # noqa: E402
 from brickyard.daemon.core import ENDED_WITH_HOST  # noqa: E402
@@ -87,13 +87,12 @@ class DetachTests(unittest.TestCase):
         log = os.path.join(self.tmp.name, 'logs', 'out.txt')
         code = ('import os,sys;sys.path.insert(0,os.environ["ABT_SRC"]);from brickyard.detach import adopt_log;'
                 'adopt_log();print("hello", os.environ.get("ABT_X"), os.environ.get("AB_STDIO_LOG"), flush=True);'
-                'import time;time.sleep(20)')
+                'import time;time.sleep(3600)')     # R11189: lives until _kill below, not a race with a sleep
         env = dict(os.environ, ABT_X='from-parent', ABT_SRC=SRC)
         pid, how = detach.spawn([sys.executable, '-c', code], log, cwd=self.tmp.name, env=env)
         try:
-            end = time.time() + 30
             text = ''
-            while time.time() < end:
+            while True:                                 # R11189: no deadline
                 if os.path.exists(log):
                     with open(log, encoding='utf-8') as fh:
                         text = fh.read()
@@ -106,12 +105,12 @@ class DetachTests(unittest.TestCase):
                 self.assertTrue(how.startswith('WMI'), how)
                 r = subprocess.run(['powershell', '-NoProfile', '-NonInteractive', '-Command',
                                     f'(Get-CimInstance Win32_Process -Filter "ProcessId={pid}").ParentProcessId'],
-                                   capture_output=True, text=True, timeout=60)
+                                   capture_output=True, text=True)      # R11189: no deadline
                 ppid = int(r.stdout.strip())
                 self.assertNotEqual(ppid, os.getpid())
                 r = subprocess.run(['powershell', '-NoProfile', '-NonInteractive', '-Command',
                                     f'(Get-Process -Id {ppid} -ErrorAction SilentlyContinue).ProcessName'],
-                                   capture_output=True, text=True, timeout=60)
+                                   capture_output=True, text=True)      # R11189: no deadline
                 self.assertEqual(r.stdout.strip().lower(), 'wmiprvse')
         finally:
             _kill(pid)
@@ -171,19 +170,126 @@ class WatchdogTests(unittest.TestCase):
         self.assertEqual(self.spawned, [])
         self.assertIsNone(watchdog.report(self.fdir, res, toaster=lambda t, b: self.fail('toast')))
 
+    def mark(self, step, since, until=None):
+        from brickyard.daemon import progress
+        progress.enable(self.fdir)
+        try:
+            progress.mark(self.fdir, step, until=until, now=since)
+        finally:
+            progress.disable(self.fdir)
+
     def test_stuck_daemon_holding_the_lock_is_stopped_then_started(self):
+        # R10370-1: stuck = one step of its run loop has run past watchdog_stale (30m)
         self.write_daemon_rec(os.getpid())
-        self.set_tick(time.time() - 600)
+        self.set_tick(time.time() - 3600)
+        self.mark('wait_commits', time.time() - 31 * 60)
         killed = []
         from brickyard.lock import FileLock
         with FileLock(os.path.join(self.fdir, '_runtime', 'run.lock'), timeout=1):
             st = watchdog.daemon_state(self.fdir)
             self.assertFalse(st['ok'])
-            self.assertIn('no tick for', st['why'])
+            self.assertIn('stuck: wait_commits has run for 31m', st['why'])
             res = watchdog.ensure(self.fdir, spawn=self.spawn, kill=lambda r: killed.append(r['pid']) or True)
         self.assertEqual(killed, [os.getpid()])
         self.assertEqual(res[0]['action'], 'start')
         self.assertIn('stopped pid', res[0]['message'])
+
+    def test_tree_kill_spares_resident_subtrees(self):
+        """R10370-4: the stuck daemon's tree goes (git, test runs) but a resident instance and the agent under it stay."""
+        from brickyard.procs import ProcTable
+        rows = [{'pid': 10, 'ppid': 1, 'exe': 'python.exe', 'ctime': 100.0},     # daemon
+                {'pid': 11, 'ppid': 10, 'exe': 'git.exe', 'ctime': 200.0},       # its git call
+                {'pid': 12, 'ppid': 11, 'exe': 'git.exe', 'ctime': 201.0},
+                {'pid': 20, 'ppid': 10, 'exe': 'python.exe', 'ctime': 150.0},    # resident supervisor
+                {'pid': 21, 'ppid': 20, 'exe': 'claude.exe', 'ctime': 151.0}]    # its agent
+        pids = watchdog.tree_pids(10, spare={20}, table=ProcTable(rows))
+        self.assertEqual(pids, [12, 11, 10])
+        self.assertEqual(sorted(watchdog.tree_pids(10, table=ProcTable(rows))), [10, 11, 12, 20, 21])
+
+    def test_tree_kill_spares_the_venv_redirector_above_a_resident(self):
+        """R10671: from a venv, the supervisor (30) runs under the venv's python.exe redirector (25), whose job ends
+        the supervisor when the redirector is killed: 2026-12-07 20:16 three working instances went that way."""
+        from brickyard.procs import ProcTable
+        rows = [{'pid': 10, 'ppid': 1, 'exe': 'python.exe', 'ctime': 100.0},     # daemon
+                {'pid': 11, 'ppid': 10, 'exe': 'git.exe', 'ctime': 200.0},
+                {'pid': 25, 'ppid': 10, 'exe': 'python.exe', 'ctime': 150.0},    # venv redirector
+                {'pid': 30, 'ppid': 25, 'exe': 'python.exe', 'ctime': 150.5},    # resident supervisor
+                {'pid': 31, 'ppid': 30, 'exe': 'claude.exe', 'ctime': 151.0},
+                {'pid': 5, 'ppid': 1, 'exe': 'python.exe', 'ctime': 90.0}]       # (launcher case: root above)
+        rows[0]['ppid'] = 5
+        self.assertEqual(watchdog.tree_pids(10, spare={30}, table=ProcTable(rows)), [11, 10])
+        # killing the launcher first: the daemon is between it and the resident, so it is left for its own kill
+        self.assertEqual(watchdog.tree_pids(5, spare={30}, table=ProcTable(rows)), [11, 5])
+
+    def test_resident_pids_are_live_supervisors_of_active_instances(self):
+        r = Registry(self.fdir)
+        me = os.getpid()
+        r.data['instances'] = {
+            'a': {'id': 'a', 'state': 'active', 'workload': 'w', 'handle': {
+                'supervisor_pid': me, 'supervisor_ctime': proc_ctime(me)}},
+            'b': {'id': 'b', 'state': 'stopped', 'workload': 'w', 'handle': {'supervisor_pid': me}},
+            'c': {'id': 'c', 'state': 'active', 'workload': 'w', 'handle': {
+                'supervisor_pid': me, 'supervisor_ctime': (proc_ctime(me) or 0) + 999}},   # pid reused
+            'd': {'id': 'd', 'state': 'active', 'workload': 'w', 'handle': {}}}
+        r.save()
+        self.assertEqual(watchdog.resident_pids(self.fdir), {me})
+        r.data['instances'].pop('a')
+        r.save()
+        self.assertEqual(watchdog.resident_pids(self.fdir), set())
+
+    def test_slow_step_under_30m_is_left_running(self):
+        """R10370-1 (R10354): a tick slow for minutes used to count as down after 3m and the watchdog killed the live
+        daemon; now only the current step's age counts, and under 30m it is left alone."""
+        self.write_daemon_rec(os.getpid())
+        self.set_tick(time.time() - 600)                 # last tick began 10 minutes ago
+        self.mark('restart_waits', time.time() - 8 * 60)
+        from brickyard.lock import FileLock
+        with FileLock(os.path.join(self.fdir, '_runtime', 'run.lock'), timeout=1):
+            st = watchdog.daemon_state(self.fdir)
+            self.assertTrue(st['ok'], st)
+            self.assertEqual(st['step'], 'restart_waits')
+            self.assertIn('restart_waits for 8m', st['why'])
+            res = watchdog.ensure(self.fdir, spawn=self.spawn, kill=lambda r: self.fail('killed'))
+        self.assertEqual([r['action'] for r in res if r['proc'] == 'daemon'], ['ok'])
+
+    def test_step_left_by_a_predecessor_counts_from_the_new_process_start(self):
+        self.write_daemon_rec(os.getpid(), started=time.time() - 60)
+        self.mark('reconcile', time.time() - 3 * 3600)    # written by the daemon before this one
+        from brickyard.lock import FileLock
+        with FileLock(os.path.join(self.fdir, '_runtime', 'run.lock'), timeout=1):
+            self.assertTrue(watchdog.daemon_state(self.fdir)['ok'])
+
+    def test_record_written_only_by_an_enabled_run_loop(self):
+        from brickyard.daemon import progress
+        progress.mark(self.fdir, 'tick')
+        self.assertIsNone(progress.read(self.fdir))
+        self.mark('idle', 100.0, until=160.0)
+        self.assertEqual({k: progress.read(self.fdir)[k] for k in ('step', 'since', 'until')},
+                         {'step': 'idle', 'since': 100.0, 'until': 160.0})
+
+    def test_between_two_children_of_a_live_launcher_nothing_is_started(self):
+        """R10306-4: the child exited to restart, its launcher (here: this process) starts the next one; the watchdog
+        waits for run.lock instead of starting a second daemon or console."""
+        from brickyard import launcher
+        rec = {'pid': 999999, 'ctime': None, 'started_t': 1.0, 'argv': ['py', '-m', 'brickyard.daemon', 'run'],
+               'cwd': self.tmp.name, 'launcher': launcher.info(os.getpid())}
+        selfrestart.save_record(self.fdir, rec)
+        console.save_record(self.fdir, dict(rec, argv=['py', '-m', 'brickyard.ui'], url='http://x/'))
+        st = watchdog.daemon_state(self.fdir)
+        self.assertTrue(st['alive'])
+        waited = []
+        res = watchdog.ensure(self.fdir, spawn=self.spawn, kill=lambda r: self.fail('killed'), handover_wait=5,
+                              sleep=lambda s: (waited.append(s), self._take_lock()))
+        self.assertEqual([r['action'] for r in res], ['ok', 'ok'])
+        self.assertTrue(waited)
+        self.assertEqual(self.spawned, [])
+        self.lock.__exit__(None, None, None)
+
+    def _take_lock(self):
+        from brickyard.lock import FileLock
+        if not getattr(self, 'lock', None):
+            self.lock = FileLock(os.path.join(self.fdir, '_runtime', 'run.lock'), timeout=1).__enter__()
+            self.set_tick(time.time())
 
     def test_no_record_and_no_arguments_says_how_to_start(self):
         res = watchdog.ensure(self.fdir, spawn=self.spawn, handover_wait=0)
@@ -223,9 +329,6 @@ class WatchdogTests(unittest.TestCase):
         self.assertIn('logon trigger was refused', msg)
         self.assertEqual(len(calls), 2)
         self.assertIn('RepetitionInterval (New-TimeSpan -Minutes 5)', calls[1])
-        # R8721: registering the task removes the one under the pre-rename name (no two watchdogs)
-        old = f"Unregister-ScheduledTask -TaskName '{legacy.LEGACY_TASK_PREFIX} ("
-        self.assertTrue(all(old in c and c.index(old) < c.index(';Register-ScheduledTask -TaskName') for c in calls))
 
     def test_ensure_task_installs_only_when_missing(self):
         # board R10: Start's watchdog step is idempotent
@@ -264,8 +367,6 @@ class WatchdogTests(unittest.TestCase):
         self.assertIn('not installed', msg)
         new = f"Unregister-ScheduledTask -TaskName '{watchdog.task_name(self.fdir)}'"
         self.assertFalse(any(new in c for c in calls))
-        # R8721: the task under the pre-rename name goes too, so Terminate leaves no old watchdog running
-        self.assertTrue(any(f"-TaskName '{legacy.LEGACY_TASK_PREFIX} (" in c for c in calls))
         calls.clear()
 
         def ps_present(script, timeout=60):

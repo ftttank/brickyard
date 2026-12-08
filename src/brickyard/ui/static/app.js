@@ -475,14 +475,13 @@ const FAM_ICONS = {
   join: '<svg class="pi" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8.5 2H13a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H8.5v-1.5h4v-9h-4z"/><path d="M6.2 4.2 10 8l-3.8 3.8-1.1-1.1 1.9-1.9H1.5V7.2h5.5L5.1 5.3z"/></svg>',
 };
 // R8635-3: the applicant's side of Cooperate. st.joining (members.joining_status) = this family's request to join a
-// board hosted elsewhere: none | pending (the page asks the host every JOIN_POLL_MS) | joined (an "Open shared
-// board" button: the link carries the member token) | rejected | unknown | lost (a chip with the reason).
+// board hosted elsewhere: none | pending (the page asks the host every JOIN_POLL_MS) | joined (no chip: the family
+// picker lists "<host family> · shared", R10564-1/-6) | rejected | unknown | lost (a chip with the reason).
 const JOIN_POLL_MS = 15000;
 const JOIN_CHIP = { pending: ['Join: waiting for approval', 'waiting'], rejected: ['Join refused', 'error'],
   unknown: ['Join request gone', 'error'], lost: ['Join token lost', 'error'] };
 function joinChip(j) {
-  if (!j || j.state === 'none') return '';
-  if (j.state === 'joined') return `<button class="fam-btn" id="join-open" title="Open ${esc(j.url || '')}${j.family ? ' (' + esc(j.family) + ')' : ''} as ${esc(j.name || '')}">Open shared board</button>`;
+  if (!j || j.state === 'none' || j.state === 'joined') return '';
   const [word, cls] = JOIN_CHIP[j.state] || [j.state, 'idle'];
   const tip = `${j.name || ''} → ${j.url || ''}${j.error ? '\n' + j.error : ''}\nClick to ${j.state === 'pending' ? 'cancel the request' : 'dismiss'}`;
   return `<button class="badge b-${cls} join-chip" id="join-chip" title="${esc(tip)}">${esc(word)}</button>`;
@@ -498,7 +497,7 @@ async function joinPoll(st) {
     const r = await api('/api/joining', { op: 'check' });
     const s = r && r.joining && r.joining.state;
     if (s && s !== 'pending') {
-      toast(s === 'joined' ? `Approved: you are a member as ${r.joining.name}. Use "Open shared board".` : (r.joining.error || 'Join: ' + s), s !== 'joined');
+      toast(s === 'joined' ? `Approved: you are a member as ${r.joining.name}. Pick "${r.joining.family || 'the host family'} · shared" in the family list (top left).` :(r.joining.error || 'Join: ' + s), s !== 'joined');
       refresh(true);
     }
   } catch (e) { /* the host may be offline: the chip's tooltip shows the error after the next check */ }
@@ -518,11 +517,12 @@ async function joinClick(st) {
 }
 function famRow(f) {
   const pw = f.power || 'unknown';
-  const ny = f.needs_you == null ? '<span class="fam-ny muted" title="Counting…">…</span>'
+  // R10564-3: a shared board's count comes from its host; null = not asked yet or the host is not reachable
+  const ny = f.needs_you == null ? (f.shared ? '' : '<span class="fam-ny muted" title="Counting…">…</span>')
     : `<span class="fam-ny${f.needs_you ? ' hot' : ''}" title="Needs you">${f.needs_you}</span>`;
   const word = FAM_POWER[f.power] || '';
   return `<span class="fam-dot ${esc(pw)}"${word ? ` title="${esc(word)}" aria-label="${esc(word)}"` : ''}></span>` +
-    `<span class="fam-name">${esc(f.name)}</span>${ny}`;
+    `<span class="fam-name">${esc(f.label || f.name)}</span>${ny}`;
 }
 function famMenusClose(except) {
   ['#family-menu'].forEach(s => { const m = $(s); if (m && m !== except) m.hidden = true; });
@@ -530,19 +530,21 @@ function famMenusClose(except) {
 function renderFamilies(st) {
   const fams = st.families || [];
   const el = $('#family');
-  const sig = JSON.stringify([st.family, fams.map(f => [f.name, f.home, f.current, f.needs_you, f.power]), st.joining, !!st.member]);
+  const sig = JSON.stringify([st.family, fams.map(f => [f.name, f.label, f.home, f.current, f.needs_you, f.power]), st.joining, !!st.member]);
   if (el.dataset.sig === sig) return;
   el.dataset.sig = sig;
   if (!fams.length) { el.textContent = st.family; return; }
   const cur = fams.find(f => f.current) || fams[0];
   const open = $('#family-menu') && !$('#family-menu').hidden;   // a poll redraw keeps an open list open
   // R563: manage = new family, rename / delete the one shown (not the console's home)
-  const lock = cur.home ? ' disabled title="This console runs from this family; it cannot be renamed or deleted here"' : '';
+  const lock = cur.home ? ' disabled title="This console runs from this family; it cannot be renamed or deleted here"'
+    : cur.shared ? ' disabled title="A shared board lives on its host; leave it with the Join button of the family that joined"' : '';
   el.innerHTML =
     `<button id="family-pick" class="fam-btn" aria-haspopup="listbox" title="Board family: ${esc(FAM_POWER[cur.power] || '')}">` +
     `${famRow(cur)}<span class="fam-caret">▾</span></button>` +
     `<div id="family-menu" class="fam-menu" role="listbox"${open ? '' : ' hidden'}>` + fams.map(f =>
-      `<button class="fam-item${f.current ? ' current' : ''}" role="option" data-fam="${esc(f.home ? '' : f.name)}"` +
+      `<button class="fam-item${f.current ? ' current' : ''}${f.shared ? ' shared' : ''}" role="option" data-fam="${esc(f.home ? '' : f.name)}"` +
+      `${f.shared ? ` title="${esc(f.shared.url)} as ${esc(f.shared.name)}"` : ''}` +
       `${f.current ? ' aria-selected="true"' : ''}>${famRow(f)}</button>`).join('') + `</div>` +
     `<span id="family-manage" class="fam-ops">` +
     `<button class="power-btn fam-op" data-famop="add" aria-label="New family" title="New family…">${FAM_ICONS.add}</button>` +
@@ -564,10 +566,6 @@ function renderFamilies(st) {
     const j = S.state.joining || {};
     if (j.state === 'pending') return joinClick(S.state);
     if (confirm(`${j.error || 'Join: ' + j.state}\nDismiss it?`)) { await joinPost({ op: 'forget' }); refresh(true); }
-  });
-  const jo = $('#join-open'); if (jo) jo.addEventListener('click', async () => {
-    const r = await joinPost({ op: 'open' });
-    if (r && r.link) window.open(r.link, '_blank', 'noopener');
   });
 }
 document.addEventListener('click', e => { if (!e.target.closest || !e.target.closest('#family')) famMenusClose(); });
@@ -610,6 +608,8 @@ function renderPower(st) {
   const p = st.power || {};
   const el = $('#power');
   if (!el) return;
+  // R11444: the "may I shut down?" sentence is no longer here (R11163 put it here and squeezed the card title to
+  // one letter per line); it is in the Daemon card's summary line (daemonSummary), right under these buttons.
   const sig = JSON.stringify([p.state, p.can_pause, p.can_terminate, p.can_start, p.start_label]);
   if (el.dataset.sig === sig) return;
   el.dataset.sig = sig;
@@ -629,10 +629,11 @@ function render(force) {
   if (!st.member) joinPoll(st);   // R8635-3: a waiting join request is asked about every JOIN_POLL_MS
   header(st);
   const parts = {
-    tasks: () => renderTasks(st), waiting: () => renderWaiting(st), sessions: () => renderSessions(st),
+    tasks:() => renderTasks(st), waiting: () => renderWaiting(st), sessions: () => renderSessions(st),
   };
   for (const [k, fn] of Object.entries(parts)) {
-    const sig = JSON.stringify(k === 'tasks' ? [st.tasks, S.filter] : k === 'waiting' ? st.waiting : [st.sessions, st.gateway, st.mcp]);
+    // R11161/R11164: the sessions column shows overview.train (Daemon card) and overview.instances (each row's step); the whole overview is in its sig
+    const sig = JSON.stringify(k === 'tasks' ? [st.tasks, S.filter, S.scope, sharedBoard(st)] : k === 'waiting' ? st.waiting : [st.sessions, st.gateway, st.mcp, st.overview || null]);
     if (!force && composingIn($('#' + k))) continue;   // R1431: not under an open IME composition
     if (force || sig !== S.sig[k]) { S.sig[k] = sig; fn(); }
   }
@@ -646,25 +647,75 @@ function render(force) {
   if (S.flash) { const c = document.getElementById('task-' + S.flash); if (c) { c.classList.add('flash'); c.scrollIntoView({ block: 'nearest' }); } S.flash = null; }
 }
 
+// R11071 data (/api/state `overview`, views_now.overview), drawn in the sessions column since R11167 removed the
+// "Now" block above the columns: the instance rows' step badges (R11164), the Daemon card's train (R11161) and
+// shutdown line (R11163). These two helpers are what those cards share.
+const NOW_STEP_CLS = { work: 'running', tests: 'running', precheck: 'running', deliver: 'waiting', park: 'waiting',
+  merge: 'waiting', restart: 'waiting', wait: 'waiting', starting: 'running', stopping: 'stopping', idle: 'idle' };
+function nowCard(c) {
+  if (!c || !c.id) return '<span class="muted">no card</span>';
+  return `<a class="cardref" href="#${esc(c.id)}" data-card="${esc(c.id)}">${esc(c.id)}</a>${c.title ? ' ' + esc(refClip(c.title)) : ''}`;
+}
+
 // R2105: the daemon status that used to be the top line lives in the Daemon card only (it repeated it);
 // the header keeps the family name, the buttons, and an 'offline' note when the console cannot reach its server
 function header(st) {
   $('#hstat').innerHTML = '';
 }
+// R11444 (the user: the Daemon card read worse than the removed Now block): its first line is that block's
+// one-line summary again: how many instances run; the merge (stage + expected end, or when the next one is and how
+// long one takes); how many cards wait; may I shut down (green / warn colour).
+function daemonSummary(st) {
+  const o = st.overview;
+  if (!o) return '';
+  const insts = o.instances || [], tr = o.train || {}, w = o.waits || {}, sd = o.shutdown || {};
+  const hm = t => new Date(t * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const sum = [insts.length ? `<b>${insts.length}</b> instance(s) running` : 'no instance running'];
+  if (tr.running) sum.push(`${badge('merging', 'running')} ${tr.stage_label ? `<b>${esc(tr.stage_label)}</b>, ` : ''}` +
+    (tr.eta_at ? (tr.eta_at > S.now ? `expected to end <b>${hm(tr.eta_at)}</b> (${tk('due', tr.eta_at)})` : 'running longer than usual')
+      : `started ${tk('for', tr.since)} ago`));
+  else sum.push('no merge running' + (tr.next ? ` · next: ${esc(tr.next)}` : '') +
+    (tr.typical_s ? ` · a train takes about ${esc(dur(tr.typical_s))}` : ''));
+  if (w.total) sum.push(`<b>${w.total}</b> card(s) waiting`);
+  if (sd.text) sum.push(`<span class="shutdown ${sd.safe ? 'safe' : 'unsafe'}" title="Can this machine be shut down safely now?">${esc(sd.text)}</span>`);
+  return `<div class="kv daemon-sum">${sum.map(b => `<span>${b}</span>`).join('')}</div>`;
+}
+// R11444: what the run loop does, in words: "idle · next check 01:50:30 (starts sooner on a new card)" or
+// "working: <step> · for 3m"; last tick only when it is late (the card then also says daemon down)
+function daemonNow(d) {
+  const bits = [];
+  if (d.late) bits.push(`<span class="tick-late">last tick <b>${d.last_tick ? age(d.last_tick) + ' ago' : 'never'}</b></span>`);
+  if (d.step && !d.late) bits.push(d.step.name === 'idle'
+    ? `<span>idle${d.step.until ? ` · next check <b>${new Date(d.step.until * 1000).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', second: '2-digit'})}</b> (starts sooner on a new card)` : ''}</span>`
+    : `<span>working: <b>${esc(d.step.name)}</b> · for ${age(d.step.since)}</span>`);
+  return bits.join('');
+}
 // the Daemon card's status lines that are not in its key/value row: alarms, merges, restarts
 function daemonExtras(st) {
   const d = st.sessions.daemon;
   const bits = [];
-  // R464: no tick for more than stale_s (3m) = the daemon is down or stuck
+  // R10370-1: down (red) only when no process holds run.lock; a long step is shown, not called down
+  // (the watchdog restarts it only when one step runs past stuck_s, 30m)
   // R46: terminated on purpose is not an error: a plain badge, no red
   if (d.terminated) bits.push(badge('terminated', 'idle'));
-  else if (!d.last_tick) bits.push(badge('never ticked', 'error'));
-  else if (d.late) bits.push(badge('daemon down?', 'error'));
+  else if (d.late) bits.push(badge(d.last_tick ? 'daemon down' : 'never ticked', 'error'));
+  else if (d.step && (d.step.slow || d.step.stuck))
+    bits.push(`${badge(d.step.stuck ? 'stuck' : 'slow step', d.step.stuck ? 'error' : 'warn')} <b>${esc(d.step.name)}</b> running for ${age(d.step.since)}`);
   // R1575: a turn hit the plan usage limit: no start or turn until the window resets
   if (d.plan_limit) bits.push(`${badge('plan limit', 'error')} resumes <b>${new Date(d.plan_limit.until * 1000).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'})}</b>`);
   // R610: a merge in flight / why a stale console or daemon has not restarted yet (else it looks stuck)
-  const mg = d.merging || [];
-  if (mg.length) bits.push(`${badge('merging', 'running')} <b>${esc(mg[0].branch || '')}</b>${mg.length > 1 ? ` +${mg.length - 1} more` : ''} ${mg[0].since ? tk('for', mg[0].since) : ''}`);
+  // R11161: the whole train from /api/state overview.train (start, stage and how long in it, expected end, each
+  // branch's card), not just the first branch "+N more" of sessions.daemon.merging
+  const o = st.overview || {}, tr = o.train || {};
+  // R11444: the stage and expected end are in the summary line (daemonSummary); here the rest of the train
+  if (tr.running) {
+    const hm = t => new Date(t * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const brs = (tr.branches || []).map(b => `<code>${esc(b.branch)}</code> ${nowCard(b.card)}`).join(' · ');
+    bits.push(`merge started <b>${hm(tr.since)}</b> (${tk('for', tr.since)} ago)` +
+      (tr.stage_label ? ` · in <b>${esc(tr.stage_label)}</b> for ${tk('for', tr.stage_since)}` : '') +
+      (tr.typical_s ? ` · a train takes about ${esc(dur(tr.typical_s))}` : ' · no recent train to estimate the end from') +
+      (brs ? `<br>${(tr.branches || []).length} branch(es): ${brs}` : ''));
+  }
   for (const [p, why] of Object.entries(d.restart_why || {})) if (why) bits.push(`${p} restart: ${esc(why)}`);
   if (d.merge_round) bits.push(`merge round: ${esc(d.merge_round)}`);   // R837: merge_cadence rounds
   // R747: of the tasks waiting with a commit, how many are on master already and how many still wait for the merge
@@ -701,6 +752,7 @@ function loadFilter() {
   const want = (Array.isArray(v) ? v : [v]).map(b => OLD_BUCKETS[b] || b)
     .filter((b, i, a) => b in TASK_BUCKETS && a.indexOf(b) === i);   // an old single value still works
   S.filter = want.length ? want : ['needs_you'];
+  S.scope = store('scope') === 'mine' ? 'mine' : 'everyone';   // R10270: default All
 }
 function renderFilter(counts) {
   const sel = Object.keys(TASK_BUCKETS).filter(b => S.filter.includes(b));   // keep bucket order
@@ -715,13 +767,23 @@ function setFilter(list) {
   S.filter = list.length ? list : ['needs_you'];   // never empty: an empty column looks broken
   store('filter', S.filter); render(true);
 }
+// R10270 (R10238-3): the Mine / All switch beside New task, only on a shared board (the owner with Cooperate on, or a
+// member's page); default All, the choice kept in this browser. Mine = the threads this person started (the server's
+// task.people: every sender up the Quote / parent chain; '' = the host's owner) plus every Needs-you card.
+function sharedBoard(st) { return !!(st.member || (st.cooperate && st.cooperate.enabled)); }
+function scopeMine(st) { return sharedBoard(st) && S.scope === 'mine'; }
+function inScope(st, t) { return !scopeMine(st) || t.bucket === 'needs_you' || (t.people || []).includes(st.member || ''); }
 function renderTasks(st) {
   // R596 / R611: disjoint buckets the server assigns (views.task_bucket)
   // R1036: the server sends Done / Cancelled one page at a time; older pages the user loaded live in S.more
   const base = st.tasks.tasks, seen = new Set(base.map(t => t.id));
   const extra = FOLDED_BUCKETS.flatMap(b => S.more[b].filter(t => !seen.has(t.id) && t.bucket === b));
-  const list = base.concat(extra).filter(t => S.filter.includes(t.bucket));
-  const counts = st.tasks.counts || {};
+  const scope = $('#task-scope');
+  scope.hidden = !sharedBoard(st); scope.value = S.scope;
+  const list = base.concat(extra).filter(t => S.filter.includes(t.bucket) && inScope(st, t));
+  const all = st.tasks.counts || {};
+  const counts = !scopeMine(st) ? all :
+    ((st.tasks.people_counts || {})[st.member || ''] || { needs_you: all.needs_you || 0 });
   renderFilter(counts);
   const empty = S.filter.length === 1 ? (TASK_BUCKETS[S.filter[0]] || [])[1] || '' : 'Nothing in the picked groups.';
   const more = FOLDED_BUCKETS.filter(b => S.filter.includes(b)).map(b => {
@@ -979,7 +1041,7 @@ function followUp(t) {
   const rst = t.rewind ? `<div class="meta">${badge(t.rewind, busy ? 'claimed' : t.rewind === 'merged' ? 'done' : 'cancelled')} ${esc(REWIND_STATE[t.rewind] || t.rewind)}</div>` : '';
   // R2855: a Quote can carry images too (📎 button / paste into its box / drag onto it), like a New task. The
   // files live in quoteImages[id] (JS, not the DOM) so the poll re-render doesn't eat them; chips redraw after.
-  return rst + `<details class="followup"${fold(`d-${k}`)} data-qi="${id}"><summary>quote</summary>` +
+  return rst + `<details class="followup"${fold(`d-${k}`)} data-qi="${id}"><summary>quote</summary>` + quoteDupNote(t) +
     `<textarea rows="2" data-k="${esc(k)}" data-enter="1" data-qi="${id}" placeholder="Quote: what to do next with this result (Enter sends; empty + Allow changes = make what it proposed)."></textarea>` +
     `<div class="imgchips" data-qi="${id}" hidden></div>` +
     `<input type="file" class="imgfile" data-qi="${id}" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden>` +
@@ -991,6 +1053,16 @@ function followUp(t) {
     `<select class="effort small" data-k="${esc(k)}-effort" aria-label="Effort" title="Reasoning effort for the new task"${eo.ls.length ? '' : ' hidden'}>${eo.html}</select>` +
     `<span class="grow"></span><button class="small primary" data-quote="${id}" data-src="${esc(k)}" data-enter-btn="1" title="Send this as a new task that quotes the result">Quote</button></div></details>` +
     (t.unread || rw ? `<div class="row"><span class="grow"></span>${rw}${t.unread ? `<button class="small ok" data-read="${esc(t.id)}">Mark read</button>` : ''}</div>` : '');
+}
+// R10271 (R10238-2, the user in R10266): a card already Quoted with Allow changes warns as soon as its Quote box is
+// open, before the user sends another authorized Quote (two authorized Quotes split the same checklist twice,
+// R10205). Only a warning, never a block: sometimes the user does want it redone another way.
+function quoteDupNote(t) {
+  const aq = t.authorized_quotes || [];
+  if (!aq.length) return '';
+  const st = q => q.state === 'done' ? 'done' : 'in progress';
+  return `<div class="qline stuck" title="Another Quote with Allow changes makes the same items again; send it only if you want them redone.">` +
+    `Already authorized by your Quote ${aq.map(q => `${esc(q.id)} (${st(q)})`).join(', ')}: it is making what this result proposes.</div>`;
 }
 function optionButtons(q, k) {
   return `<div class="options">${q.options.map(o => `<button class="opt${o.key === q.recommend ? ' rec' : ''}" data-pick="${esc(q.id)}" data-key="${esc(o.key)}" data-src="ans-${esc(k)}">` +
@@ -1214,15 +1286,6 @@ function renderWaiting(st) {
 }
 function waitCard(w) {
   if (w.type === 'question') return `<div class="card">${questionBox(w, 'wq')}${w.refs && w.refs.length ? `<div class="meta">about ${w.refs.map(esc).join(', ')}</div>` : ''}</div>`;
-  // R4975: an item past its estimate whose daemon check says it is progressing: one grey line, its check card
-  // (and the item) open the card drawer; the full alert comes back if it goes silent again after the verdict
-  if (w.type === 'alert' && w.checked) {
-    return `<div class="card w-alert info w-checked muted small" title="${esc(w.reason)}">${ticks(w.title)} · ` +
-      `<a class="cardref" href="#${esc(w.check.id)}" data-card="${esc(w.check.id)}">${esc(w.check.id)}</a></div>`;
-  }
-  const chk = w.type === 'alert' && w.check
-    ? `<div class="row"><span class="muted small">check <a class="cardref" href="#${esc(w.check.id)}" data-card="${esc(w.check.id)}">${esc(w.check.id)}</a>: ${esc(w.check.state)}` +
-      (w.check.question ? ` · <a class="cardref" href="#${esc(w.check.question)}" data-card="${esc(w.check.question)}">${esc(w.check.question)}</a>` : '') + `</span></div>` : '';
   if (w.type === 'alert') {
     return `<div class="card w-alert ${esc(w.level)}"><div class="head"><span class="title">${ticks(w.title)}</span>${badge(w.level, w.level === 'error' ? 'error' : w.level === 'info' ? 'info' : 'warn')}</div>` +
       `<div class="w-reason"${w.rewind ? ' style="white-space:pre-wrap"' : ''}>${ticks(w.reason)}</div>` +
@@ -1233,7 +1296,7 @@ function waitCard(w) {
       ((w.actions || []).includes('read') ? `<div class="row"><span class="muted small">${[w.card, ...(w.names || [])].map(i =>
         `<a class="cardref" href="#${esc(i)}" data-card="${esc(i)}">${esc(i)}</a>`).join(' · ')}</span><span class="grow"></span>` +
         `<button class="small ok" data-read="${esc(w.id)}">Mark read</button></div>` : '') +
-      ((w.actions || []).includes('reconcile') ? `<div class="row"><button class="small" data-reconcile="1">Reconcile now</button></div>` : '') + chk +
+      ((w.actions || []).includes('reconcile') ? `<div class="row"><button class="small" data-reconcile="1">Reconcile now</button></div>` : '') +
       // R652: an item far past its estimate: look at its instance, or stop it
       (w.instance && (w.attachable || w.stoppable) ? `<div class="row"><span class="grow"></span>` +
         (w.attachable ? `<button class="small" data-attach="${esc(w.instance)}">Attach</button>` : '') +
@@ -1263,21 +1326,57 @@ const HOW = {
   discovered: 'found in the OS process table below a process this session owns',
 };
 // R9539: a member's /api/state has no sessions / workloads / attach / manual (memberview.py: they come from the
-// owner's plan folder and _runtime); the column says so instead
+// owner's plan folder and _runtime); the column says so instead.
+// R10582 (R10564-5): above that, the member's own runner on this machine: GET /api/runner, answered by the console
+// the page came from, never forwarded (no ?family=); the host's console answers a member 403, so a page opened on
+// the host shows no runner card. Asked every RUNNER_POLL_MS while a member view is shown.
+const RUNNER_POLL_MS = 10000;
+async function runnerPoll() {
+  let r = null;
+  try { const res = await fetch('/api/runner'); r = res.ok ? await res.json() : null; } catch (e) { r = null; }
+  const sig = JSON.stringify(r);
+  if (sig === S.runnerSig) return;
+  S.runner = r; S.runnerSig = sig;
+  if (S.state && S.state.member) memberSessions();
+}
+function runnerCard(r) {
+  if (!r) return '';
+  const st = r.status, head = `<div class="card"><div class="head"><span class="title">Your runner</span>`;
+  if (!st) {
+    return head + badge('not started', 'stopped') + '</div><div class="muted small">' +
+      (r.configured ? `It has not run yet on this machine (${esc(r.config)}).`
+        : `No runner on this machine: your cards wait until one runs here (config ${esc(r.config)}).`) +
+      '</div><div class="muted small"><code>python -m brickyard.runner run</code></div></div>';
+  }
+  const c = st.contact, probs = Object.values(st.problems || {});
+  const work = (st.working || []).map(id => cardLinks(esc(id))).join(', ');
+  return head + (r.running ? badge('running') : badge('stopped')) + '</div>' +
+    `<div class="kv"><span>working on <b>${work || 'nothing'}</b></span>` +
+    `<span title="${esc(st.url || '')}">last call to the host ${c ? `<b>${c.ok ? 'ok' : 'failed'}</b> ${tk('ago', c.t)} ago` : '<b>none yet</b>'}</span>` +
+    `<span>status written <b>${tk('ago', st.t)}</b> ago</span>` +
+    (st.usd_per_day != null ? `<span>spent today <b>${usd(st.spent_today)}</b> / ${usd(st.usd_per_day)}</span>` : '') + '</div>' +
+    (c && !c.ok ? `<div class="small">${esc(c.msg)}</div>` : '') +
+    probs.map(m => `<div class="small">! ${esc(m)}</div>`).join('') +
+    (r.running ? '' : `<div class="muted small">${st.stopped ? 'It was stopped.' : 'Its status file is stale: it is not running.'} Start it with <code>python -m brickyard.runner run</code></div>`) +
+    '</div>';
+}
 function memberSessions() {
-  rerender($('#sessions'), `<div class="card"><div class="head"><span class="title">Daemon</span></div>` +
+  if (S.runner === undefined) { S.runner = null; runnerPoll(); }
+  rerender($('#sessions'), runnerCard(S.runner) + `<div class="card"><div class="head"><span class="title">Daemon</span></div>` +
     `<div class="muted small">Sessions, workloads and the daemon are the board owner's; a member sees the board only.</div></div>`);
 }
 function renderSessions(st) {
   if (st.member) return memberSessions();
   const s = st.sessions, d = s.daemon, out = [];
-  out.push(`<div class="card"><div class="head"><span class="title">Daemon</span>${d.running === true ? badge('running') : d.running === false ? badge('stopped') : ''}` +
+  // R11444: the head holds only the title (never wraps), the running badge and the power buttons; then the
+  // summary line (daemonSummary), then what the loop does in words, spend and plan usage. No interval / run loop /
+  // in-flight turn count / caps: internal numbers the badge and the session rows already say.
+  out.push(`<div class="card"><div class="head"><span class="title nowrap">Daemon</span>${d.running === true ? badge('running') : d.running === false ? badge('stopped') : ''}` +
     `<span id="power" class="power" data-keep="1" aria-label="Family power"></span></div>` +
-    `<div class="kv"><span${d.late ? ' class="tick-late"' : ''}>last tick <b>${d.last_tick ? age(d.last_tick) + ' ago' : 'never'}</b></span><span>interval <b>${Math.round(d.interval)}s</b></span>` +
-    `<span>run loop <b>${d.running === true ? 'on' : d.running === false ? 'off' : 'never started'}</b></span>` +
+    daemonSummary(st) +
+    `<div class="kv">${daemonNow(d)}` +
     (d.usd_per_day != null ? `<span>spent today <b>${usd(d.spent_today)}</b> / ${usd(d.usd_per_day)}</span>` : '') +
-    `<span title="Plan usage of the selected worker account, each limit the CLI reports: 5h = five-hour window, week = the whole account's weekly limit, week … = a separate weekly limit (e.g. one model's)">plan${d.account ? ' (' + esc(d.account) + ')' : ''} ${(d.plan_windows || []).length ? d.plan_windows.map(w => `${esc(w[0])} <b>${pct(w[1])}</b>`).join(' · ') : `<b>${d.plan_usage ? pct(d.plan_usage.pct) : '—'}</b>`}</span><span>turns in flight <b>${d.turns_in_flight}</b></span>` +
-    `<span>cap <b>${d.policy.max_total ?? '—'}</b> total, <b>${d.policy.max_concurrent_turns ?? '—'}</b> turns</span></div>` +
+    `<span title="Plan usage of the selected worker account, each limit the CLI reports: 5h = five-hour window, week = the whole account's weekly limit, week … = a separate weekly limit (e.g. one model's)">plan${d.account ? ' (' + esc(d.account) + ')' : ''} ${(d.plan_windows || []).length ? d.plan_windows.map(w => `${esc(w[0])} <b>${pct(w[1])}</b>`).join(' · ') : `<b>${d.plan_usage ? pct(d.plan_usage.pct) : '—'}</b>`}</span></div>` +
     daemonExtras(st) +
     `<div class="kv"><span>this console <b>pid ${esc(d.console.pid)}</b>${d.console.since ? ', up ' + age(d.console.since) : ''}</span></div>` +
     (d.proc_table_error ? `<div class="w-held">process table unavailable (${esc(d.proc_table_error)}): child processes are not discovered</div>` : '') +
@@ -1348,9 +1447,9 @@ function monitorsCard(s) {
     `<table class="mini mon"><tr><th>waits for</th><th>card · progress</th></tr>${rows}</table></div>`;
 }
 // R2928: long-residual instance worktrees the daemon kept but could not auto-remove (a merge redone elsewhere,
-// so `git cherry` patch-id no longer matches master; see docs/daemon.md on worktree cleanup). Read-only — cleanup
-// is manual by the interactive session. Lists only ones older than 24h whose instance ended; active worktrees
-// and ones a successor inherited are excluded, so the list drives to zero as they are cleaned up.
+// so `git cherry` patch-id no longer matches master; see docs/daemon.md on worktree cleanup). R10291: each row has
+// a Cleanup button (operator.cleanup_worktree: worktree + branch removed). Lists only ones older than 24h whose
+// instance ended; active worktrees and ones a successor inherited are excluded, so the list drives to zero.
 function residualWorktreesCard(s) {
   const ws = s.residual_worktrees || [];
   if (!ws.length) return '';
@@ -1361,11 +1460,12 @@ function residualWorktreesCard(s) {
     const unm = w.unmerged == null ? '?' : w.unmerged;
     return `<tr><td><code>${esc(w.name)}</code></td><td>${who}<br>` +
       `<span class="small">branch <code>${esc(w.branch || '?')}</code> · ${unm} unmerged · idle ${w.stopped_t ? age(w.stopped_t) : '?'} · ${esc(w.workload || '')}</span><br>` +
-      `<span class="small muted">${esc(w.path)}</span></td></tr>`;
+      `<span class="small muted">${esc(w.path)}</span></td>` +
+      `<td><button class="small no" data-wtclean="${esc(w.instance)}" data-name="${esc(w.name)}" ` +
+      `data-branch="${esc(w.branch || '?')}" data-unm="${unm}" title="Delete this worktree and its branch">Cleanup</button></td></tr>`;
   }).join('');
-  // R435: English only, no explanatory paragraph (why they are kept / how to clean is in docs/daemon.md).
-  return `<div class="card"><div class="head"><span class="title">Leftover worktrees</span><span class="pill">${ws.length}</span>` +
-    `<span class="muted small">manual cleanup</span></div>` +
+  // R435: English only, no explanatory paragraph (why they are kept is in docs/daemon.md).
+  return `<div class="card"><div class="head"><span class="title">Leftover worktrees</span><span class="pill">${ws.length}</span></div>` +
     `<table class="mini">${rows}</table></div>`;
 }
 // R2625 (user chose B in R2616): a read-only box for the lazy MCP gateway — process state + loaded backends,
@@ -1442,7 +1542,8 @@ function wlCard(w, st, oneWl, fam, claimInfo) {
   `<div class="kv">${cards}</div>`];
   const kept = w.kept || [];   // R1688: `ab proc add --keep`: long-running on purpose, never orphaned
   if (!w.instances.length && !w.orphans.length && !kept.length) out.push(`<div class="inst muted">no sessions</div>`);
-  for (const i of w.instances) out.push(instBlock(i, claimInfo || {}));
+  const steps = Object.fromEntries(((st.overview || {}).instances || []).map(x => [x.id, x]));
+  for (const i of w.instances) out.push(instBlock(i, claimInfo || {}, steps[i.id]));
   if (kept.length) {
     out.push(`<div class="inst kept"><div class="head">${badge('long-running')}<span class="small">registered with ab proc add --keep · when one is gone the daemon posts a card</span></div>` +
       `<ul class="procs">${kept.map(p => procRow(p)).join('')}</ul></div>`);
@@ -1467,8 +1568,19 @@ function actBadge(a) {
   const text = a.detail ? `${a.state} · ${a.detail}` : a.state;
   return badge(text, a.detail === 'failed' ? 'failed' : { working: 'running', background: 'running', ended: 'stopped' }[a.state] || a.state);
 }
-function instBlock(i, claimInfo) {
+// R11164: the step an instance is on (overview.instances row `s`, views_now._instance: working / running tests /
+// precheck / handing in / waiting for the merge or a restart …) and how long it has been on it, for its head line;
+// `detail` (the pending command, or what the parked card waits on) goes on a line of its own under the head
+function instStep(s) {
+  if (!s || !s.step) return { head: '', detail: '' };
+  return {
+    head: `${badge(s.label || s.step, NOW_STEP_CLS[s.step] || 'idle')}<span class="small muted" title="how long it has been on this step">for ${tk('for', s.since)}</span>`,
+    detail: s.detail ? `<div class="istep muted small" title="${esc(s.detail)}">${esc(s.detail)}</div>` : '',
+  };
+}
+function instBlock(i, claimInfo, step) {
   claimInfo = claimInfo || {};
+  const stp = instStep(step);
   // R2612: a running claim shows its title + lease left here (was only in the Queue card); a claim with no
   // info (parked by ab wait: listed in Monitors) stays a bare id in the kv line
   const claims = i.claims || [], bare = claims.filter(c => !claimInfo[c]), rich = claims.filter(c => claimInfo[c]);
@@ -1481,7 +1593,7 @@ function instBlock(i, claimInfo) {
   const head = i.source === 'daemon' ? (act ? actBadge(act) : badge(i.state)) : badge(i.stale ? 'stale' : i.state, i.stale ? 'warn' : i.state);
   const ctx = i.context_pct;
   const src = { daemon: 'started by the daemon', status: 'reports through a status file', procs: 'known from its process registrations and board activity' }[i.source] || '';
-  const out = [`<div class="inst"><div class="head"><span class="iname">${esc(i.name || i.id)}</span>${head}` +
+  const out = [`<div class="inst"><div class="head"><span class="iname">${esc(i.name || i.id)}</span>${head}${stp.head}` +
     `<span class="grow"></span>${i.attachable ? `<button class="small" data-attach="${esc(i.id)}" title="Its turn history, and talk to it">Attach</button>`
       : i.history && i.source === 'daemon' ? `<button class="small ghost" data-attach="${esc(i.id)}" title="Read its turn history">History</button>` : ''}` +
     (i.stoppable ? `<button class="small no" data-stop="${esc(i.id)}" data-name="${esc(i.name || i.id)}" title="Stop this session: the cards it holds go back to the queue, then it ends as stopped (not failed)">Stop</button>` : '') +
@@ -1499,7 +1611,7 @@ function instBlock(i, claimInfo) {
   // R3480: one cost figure (an instance rarely outlives a day, so today and total were the same number);
   // the today part shows in the tooltip only when it differs
   (i.cost_usd != null || i.usd_today != null ? `<span title="API spend of this instance since it started${i.usd_today != null && i.cost_usd != null && Math.abs(i.usd_today - i.cost_usd) > 0.005 ? '; ' + usd(i.usd_today) + ' of it today' : ''}">cost <b>${usd(i.cost_usd ?? i.usd_today)}</b></span>` : '') +
-  (bare.length ? `<span>claims <b>${bare.map(esc).join(', ')}</b></span>` : '') + `</div>`];
+  (bare.length ? `<span>claims <b>${bare.map(esc).join(', ')}</b></span>` : '') + `</div>` + stp.detail];
   if (ctx != null) out.push(`<div class="bar${ctx >= 85 ? ' hi' : ''}"><i style="width:${Math.min(100, ctx)}%"></i></div>`);
   for (const id of rich) {
     const c = claimInfo[id];
@@ -1792,8 +1904,8 @@ async function accountOp(op) {
 }
 // R8635-2 (plan R8524): the Cooperate section — the owner shares this board. A switch, the 8-character code
 // (Copy / New code), join requests waiting (Approve / Reject), approved ones that have not collected their token
-// yet, the members (Revoke, after a confirm) and Tailscale Funnel's state (read only; when it is not on, the
-// command to type). Data: GET / POST /api/cooperate (owner only: a page opened with a member token never shows
+// yet, the members (Revoke, after a confirm) and Tailscale Funnel's state (the daemons turn it, R10169; when it is
+// not on, the command to type). Data: GET / POST /api/cooperate (owner only: a page opened with a member token never shows
 // it, and the server answers such a caller 403 anyway). No address box and no hand-made member (R8514): the
 // command line keeps those.
 async function loadCoop(c) {
@@ -1832,7 +1944,14 @@ function coopHtml(c) {
     ${mem.length ? mem.map(m => row(m, `<button class="small ghost coop-op" data-op="revoke" data-name="${esc(m.name)}" title="The member's token stops working at once">Revoke</button>`)).join('') : '<div class="muted small">none</div>'}
     ${gone ? `<div class="muted small">${gone} revoked</div>` : ''}
     <div class="adapter-row"><span class="muted small">Tailscale Funnel</span>${fState}<span class="muted small">${esc(f.detail || '')}</span></div>
-    ${f.state === 'on' ? '' : `<div class="setrow-what muted small">Others reach this board only while Funnel is on; the console does not turn it on. Type in a terminal on this machine:</div><div class="setrow-path mono">${esc(cmd)}</div>`}`;
+    ${coopFunnelAuto(c.funnel_auto)}
+    ${f.state === 'on' ? '' : `<div class="setrow-what muted small">Others reach this board only while Funnel is on. The daemons turn it on while any board on this machine is shared and off when none is; to turn it on by hand, type in a terminal on this machine:</div><div class="setrow-path mono">${esc(cmd)}</div>`}`;
+}
+// R10169: the daemons' last automatic Funnel on / off (members.funnel_sync): what it did, or where it got stuck,
+// with the Tailscale page to open when the tailnet has not allowed Funnel yet
+function coopFunnelAuto(a) {
+  if (!a || !a.message) return '';
+  return `<div class="setrow-what small${a.ok ? ' muted' : ' msg sys'}">${esc(a.message)} <span class="muted">(${age(a.t)} ago)</span>${a.url ? ` <a href="${esc(a.url)}" target="_blank" rel="noopener">${esc(a.url)}</a>` : ''}</div>`;
 }
 // R9095-1: the parts of the daemon's answer (members.last_switch) the page acts on: repos without a remote (a link
 // to their Code rows, where the command to fix it is), members' cards not delivered, cloud commits overwritten
@@ -2289,6 +2408,10 @@ document.addEventListener('click', async e => {
     b.disabled = true; await act('/api/stop', { instance: d.stop }, r => r.message); return;
   }
   if (d.clear) { b.disabled = true; await act('/api/clear', { instance: d.clear }, r => r.message); return; }
+  if (d.wtclean) {   // R10291
+    if (!confirm(`Delete worktree ${d.name} and branch ${d.branch}?\n${d.unm} unmerged commit(s) and any uncommitted changes in it are lost.`)) return;
+    b.disabled = true; await act('/api/cleanup_worktree', { instance: d.wtclean }, r => r.message); return;
+  }
   if (d.pause) {
     if (!confirm('Pause this family? Every workload is set to paused and running instances are stopped.')) return;
     b.disabled = true; await act('/api/pause', {}, r => r.message); return;
@@ -2392,6 +2515,10 @@ $('#task-filter').addEventListener('change', e => {
   if (e.target.type !== 'checkbox') return;
   setFilter([...$('#task-filter').querySelectorAll('input:checked')].map(i => i.value));
 });
+$('#task-scope').addEventListener('change', e => {   // R10270
+  S.scope = e.target.value === 'mine' ? 'mine' : 'everyone';
+  store('scope', S.scope); render(true);
+});
 document.addEventListener('click', e => { const d = $('#task-filter'); if (d.open && e.target.isConnected && !d.contains(e.target)) d.open = false; });
 $('#attach-close').addEventListener('click', closeAttach);
 $('#attach-inst').addEventListener('change', e => { S.attachInst = e.target.value; S.attachSig = ''; loadAttach(); });
@@ -2420,5 +2547,6 @@ loadFilter();
   const hc = /^#([RDCPNI]\d+)$/i.exec(location.hash); if (hc) openCard(hc[1]);   // R4160: a link to one card
   setInterval(() => { if (!document.hidden) refresh(false); }, POLL_MS);
   setInterval(() => { if (!document.hidden) tick(); }, 1000);   // R1236: the clock numbers, apart from the poll
+  setInterval(() => { if (!document.hidden && S.state && S.state.member) runnerPoll(); }, RUNNER_POLL_MS);   // R10582
   setInterval(() => { if (!document.hidden && S.attachInst && !$('#attach').hidden) loadAttach(); }, ATTACH_POLL_MS);
 })();

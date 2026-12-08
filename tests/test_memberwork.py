@@ -65,10 +65,15 @@ class MemberRunnerApiTest(ServerBase):
         write_policy(self.fdir, dict(read_policy_raw(self.fdir), worktrees={'scripts': {'repo': repo}}))
         code, res = self.call('/api/member/done', {
             'id': cid, 'instance': 'run1', 'conclusion': 'did it', 'basis': 'none (test)', 'result': 'all fine',
-            'changes': 'one file', 'knowledge': 'none', 'branch': f'ab/{cid}', 'commit': SHA.upper()})
+            'changes': 'one file', 'knowledge': 'none', 'branch': f'ab/{cid}', 'commit': SHA.upper(),
+            'timing': {'push_s': 2, 'agent_s': -1, 'pull_s': 'x', 'claim_wait_s': 999, 'other': 1}})
         self.assertEqual(code, 200, res)
         it = self.items()[cid]
         self.assertEqual(it['state'], 'done')
+        # R10241-4: a bad measurement is dropped, never refuses; the claim wait is the host's own
+        self.assertEqual(list(it['timing']), ['claim_wait_s', 'push_s'])
+        self.assertEqual(it['timing']['push_s'], 2.0)
+        self.assertLess(it['timing']['claim_wait_s'], 999)
         self.assertEqual(it['delivery'], {'member': 'alice', 'branch': f'ab/{cid}', 'commit': SHA})
         m = it['merge']                              # R9045-2: delivered, awaiting merge; the merge queue fetches it
         self.assertEqual((m['state'], m['repo'], m['base'], m['branch'], m['shas']),

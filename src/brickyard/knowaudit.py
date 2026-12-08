@@ -32,7 +32,6 @@ import re
 import time
 from datetime import datetime, timezone
 
-from . import legacy
 
 HEAD = 'Knowledge entries that may bear on it'
 NEW_HEAD = 'best first'            # R3403's heading; older briefs lack it
@@ -120,7 +119,7 @@ def _is_daemon_instance(first, plan, path):
     the item: it counts when the item heading is there and either the plan path is in it or the daemon wrote
     a hook score file for this session (<plan>/_runtime/knowledge-hook/<session>.scores.json, R4423)."""
     text = first.replace('\\', '/')
-    if legacy.is_daemon_brief(first):
+    if 'started by the brickyard daemon' in first:
         return plan in text
     if PRECLAIM_MARK not in first:
         return False

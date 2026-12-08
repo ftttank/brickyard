@@ -496,25 +496,25 @@ class SettingsTest(ServerBase):
         gpath, name = self._global_policy({'_note': 'keep me', 'max_total': 9, 'families': {'other': {'x': 1}}})
         own = {'usd_per_day': 10, 'scale_by_backlog': False}   # ServerBase's, kept
         code, res, _ = self.c.post('/api/policy', {'changes': {
-            'merge_cadence': '10m', 'eta_check': False, 'max_total': 3, 'interval': '30s', 'cold_wake_tokens': None}})
+            'merge_cadence': '10m', 'auto_restart': False, 'max_total': 3, 'interval': '30s', 'cold_wake_tokens': None}})
         self.assertEqual(code, 200, res)
         self.assertEqual(sorted(res['changed']),
-                         ['cold_wake_tokens', 'eta_check', 'interval', 'max_total', 'merge_cadence'])
+                         ['auto_restart', 'cold_wake_tokens', 'interval', 'max_total', 'merge_cadence'])
         self.assertTrue(res['restart'])           # interval is read once at daemon start
         g = json.load(open(gpath, encoding='utf-8'))
-        self.assertEqual(g['families'][name], {**own, 'max_total': 3, 'merge_cadence': '10m', 'eta_check': False,
+        self.assertEqual(g['families'][name], {**own, 'max_total': 3, 'merge_cadence': '10m', 'auto_restart': False,
                                                'interval': '30s', 'cold_wake_tokens': None})
         self.assertEqual((g['_note'], g['max_total'], g['families']['other']), ('keep me', 9, {'x': 1}))
         self.assertFalse(os.path.exists(os.path.join(self.fdir, 'policy.json')))   # R4805: never a family file
         rows = {r['key']: r for r in res['policy']['rows']}
-        self.assertEqual((rows['max_total']['value'], rows['eta_check']['value'], rows['eta_check']['source']),
+        self.assertEqual((rows['max_total']['value'], rows['auto_restart']['value'], rows['auto_restart']['source']),
                          (3, False, 'family'))
         self.assertEqual((rows['cold_wake_tokens']['value'], rows['cold_wake_tokens']['source']), (None, 'family'))
         from brickyard.daemon.policy import load_policy
-        self.assertEqual((load_policy(self.fdir)['merge_cadence'], load_policy(self.fdir)['eta_check']), (600.0, False))
+        self.assertEqual((load_policy(self.fdir)['merge_cadence'], load_policy(self.fdir)['auto_restart']), (600.0, False))
         # reset: the key leaves the family's section and the value is inherited again
         code, res, _ = self.c.post('/api/policy', {'scope': 'family', 'changes': {
-            'merge_cadence': {'reset': True}, 'max_total': {'reset': True}, 'eta_check': {'reset': True}}})
+            'merge_cadence': {'reset': True}, 'max_total': {'reset': True}, 'auto_restart': {'reset': True}}})
         self.assertEqual((code, res['restart']), (200, False))
         g = json.load(open(gpath, encoding='utf-8'))
         self.assertEqual(g['families'][name], {**own, 'interval': '30s', 'cold_wake_tokens': None})
@@ -529,21 +529,21 @@ class SettingsTest(ServerBase):
         gpath, name = self._global_policy({'_note': 'n', 'families': {name_: {'eta_quiet': '7m'} for name_ in
                                                                       [os.path.basename(os.path.normpath(self.fdir))]}})
         code, res, _ = self.c.post('/api/policy', {'scope': 'global', 'changes': {
-            'eta_default': '45m', 'eta_check': False, 'usd_per_day': 4}})
+            'eta_default': '45m', 'auto_restart': False, 'usd_per_day': 4}})
         self.assertEqual(code, 200, res)
         g = json.load(open(gpath, encoding='utf-8'))
-        self.assertEqual((g['eta_default'], g['eta_check'], g['usd_per_day'], g['_note']),
+        self.assertEqual((g['eta_default'], g['auto_restart'], g['usd_per_day'], g['_note']),
                          ('45m', False, 4, 'n'))
         self.assertEqual(g['families'][name], {**self._own_section, 'eta_quiet': '7m'})
         rows = {r['key']: r for r in res['policy']['rows']}
         self.assertEqual((rows['eta_default']['value'], rows['eta_default']['source']), ('45m', 'global'))
         self.assertEqual((rows['usd_per_day']['value'], rows['usd_per_day']['ceiling']), (4, 4))
         code, res, _ = self.c.post('/api/policy', {'scope': 'global', 'changes': {
-            'eta_default': {'reset': True}, 'eta_check': {'reset': True}}})
+            'eta_default': {'reset': True}, 'auto_restart': {'reset': True}}})
         self.assertEqual(code, 200, res)
         g = json.load(open(gpath, encoding='utf-8'))
         self.assertNotIn('eta_default', g)
-        self.assertNotIn('eta_check', g)
+        self.assertNotIn('auto_restart', g)
 
     def test_policy_save_refuses_bad_values_and_writes_nothing(self):
         gpath, name = self._global_policy({'usd_per_day': 5, 'max_concurrent_turns': 2})
@@ -553,7 +553,8 @@ class SettingsTest(ServerBase):
                ({'rotate_at_pct': 85}, 'rotate_at_pct'),          # R4530: removed, refused by name
                ({'interval': 0}, 'above 0'), ({'interval': None}, 'cannot be empty'),
                ({'stop_handoff': 'claims'}, 'stop_handoff'),        # R7214: removed
-               ({'eta_check': 'yes'}, 'true or false'),
+               ({'eta_check': False}, 'eta_check'),                 # R11095-6: removed
+               ({'auto_restart': 'yes'}, 'true or false'),
                ({'turn_usd_cap': 'all'}, 'remaining'), ({'merge_cadence': {'drop': 1}}, 'reset'),
                # not editable: the permission surface and keys with their own editor
                ({'require_approval': []}, 'read-only'), ({'runtime': {'adapter': 'x'}}, 'runtime is not'),

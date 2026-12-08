@@ -7,8 +7,9 @@ tree); for 3.5 hours nothing ran and nothing noticed. Three parts:
               (_runtime/daemon.json, console.json), unless they already run. The first start, before any record
               exists, takes the arguments: `start --runtime … [--console-port N]`.
   `watchdog`  the same check, run by a scheduled task every 5 minutes (and at logon): the daemon counts as down
-              when nobody holds _runtime/run.lock, or when its last tick is older than policy watchdog_stale
-              (3m; at least 3 intervals), then it is (stopped and) started again, and the user gets a board
+              when nobody holds _runtime/run.lock (started again at once), or stuck when the step its run loop
+              is in (_runtime/daemon_step.json, daemon/progress.py) has run longer than policy watchdog_stale
+              (30m; at least 3 intervals; R10370-1), then it is stopped and started again, and the user gets a board
               notice and a Windows notification. The console is started again when its process is gone.
   `install-watchdog` / `uninstall-watchdog`  register / remove that scheduled task for the current user
               (an install-class change: only on the user's approval).
@@ -21,13 +22,13 @@ import subprocess
 import sys
 import time
 
-from .. import detach, legacy, release
+from .. import detach, launcher, release
 from ..board import Board
 from ..control.common import iso, now as _now, paths
 from ..lock import FileLock, LockTimeout
-from ..procs import pid_alive
+from ..procs import ProcTable, pid_alive, same_process
 from ..winproc import quiet_kw
-from . import console, selfrestart
+from . import console, progress, selfrestart
 from .policy import load_policy
 from .registry import Registry, runtime_dir
 
@@ -52,30 +53,48 @@ def lock_held(fdir):
         return True
 
 
-def stale_after(pol):
-    return max(float(pol.get('watchdog_stale') or 180.0), 3 * float(pol.get('interval') or 60))
+def stuck_after(pol):
+    """R10370-1: one step of the run loop running longer than this = stuck (policy watchdog_stale, 30m)."""
+    return max(float(pol.get('watchdog_stale') or STUCK_DEFAULT), 3 * float(pol.get('interval') or 60))
+
+
+STUCK_DEFAULT = 1800.0
+
+
+def current_step(fdir, now, rec=None, last_tick=None):
+    """R10370-1: -> {step, since, until, age}: the run loop's current step (progress.read) and how long it has run.
+    `since` is never before the running process started (a record left by its predecessor counts from the start);
+    no record yet (a daemon from before R10370-1): the last tick's start stands in."""
+    cur = progress.read(fdir) or {'step': None, 'since': last_tick or 0, 'until': None}
+    since = max(cur['since'] or 0, (rec or {}).get('started_t') or 0)
+    return {'step': cur['step'], 'since': since or None, 'until': cur.get('until'),
+            'age': (now - since) if since else None}
 
 
 def daemon_state(fdir, now=None, pol=None, held=None):
-    """-> {running, pid, last_tick, age, stale_s, ok, why}. ok False = the watchdog would restart it."""
+    """-> {running, pid, last_tick, step, step_since, step_age, stuck_s, ok, why}. ok False = the watchdog would
+    restart it. R10370-1: down only when no process holds run.lock; holding it, stuck only when its current step
+    has run longer than stuck_after (no longer: no tick for 3 minutes, which killed live daemons in slow ticks)."""
     now = _now() if now is None else now
     pol = pol or load_policy(fdir)
     rec = selfrestart.read_record(fdir)
     held = lock_held(fdir) if held is None else held
     last = Registry(fdir).data.get('last_tick')
-    st = {'running': held, 'pid': (rec or {}).get('pid'), 'last_tick': last,
-          'age': (now - last) if last else None, 'stale_s': stale_after(pol)}
+    st = {'running': held, 'pid': (rec or {}).get('pid'), 'last_tick': last, 'stuck_s': stuck_after(pol)}
     if not held:
-        alive = bool(rec and console.is_running(rec))
-        st.update(ok=False, alive=alive, why='its process is still there but holds no run.lock' if alive
+        # R10306-4: its launcher still running = a restart between two children: the next one takes run.lock soon
+        alive = bool(rec and (console.is_running(rec) or launcher.running(rec)))
+        st.update(ok=False, alive=alive, why='its process (or launcher) is still there but holds no run.lock' if alive
                   else 'not running (no process holds run.lock)')
         return st
-    started = (rec or {}).get('started_t') or 0
-    if last and now - last <= st['stale_s'] or now - started <= st['stale_s']:
-        st.update(ok=True, why='ticking')
+    cur = current_step(fdir, now, rec, last)
+    st.update(step=cur['step'], step_since=cur['since'], step_age=cur['age'], step_until=cur['until'])
+    name = cur['step'] or 'its tick'
+    if cur['age'] is None or cur['age'] <= st['stuck_s']:
+        st.update(ok=True, why='running' + (f' ({name} for {_fmt(cur["age"])})' if cur['age'] is not None else ''))
     else:
-        st.update(ok=False, alive=True, why=f'no tick for {_fmt(now - last) if last else "ever"} '
-                                           f'(more than {_fmt(st["stale_s"])})')
+        st.update(ok=False, alive=True, why=f'stuck: {name} has run for {_fmt(cur["age"])} '
+                                           f'(more than {_fmt(st["stuck_s"])})')
     return st
 
 
@@ -84,14 +103,63 @@ def _fmt(s):
     return f'{s // 3600}h{s % 3600 // 60:02d}m' if s >= 3600 else f'{s // 60}m{s % 60:02d}s' if s >= 60 else f'{s}s'
 
 
-def _kill(rec, wait_s=15.0):
-    """Stop the recorded process (pid + creation time must match), its tree too. -> True when it is gone."""
+def resident_pids(fdir):
+    """R10370-4: -> the supervisor pids of this family's live resident instances (pid + creation time + exe match the
+    registry). They run as children of the daemon (Windows keeps the parent pid), so a tree kill of a stuck daemon
+    ended them too: 2026-12-07 17:01 seven working instances went with it (R10354). They are detached and the next
+    daemon takes them over, so stopping the daemon leaves them (and the agent under each) alone."""
+    try:
+        recs = Registry(fdir).active()
+    except Exception:   # an unreadable registry must not stop the restart; nothing is spared then
+        return set()
+    out = set()
+    for r in recs:
+        h = r.get('handle') or {}
+        if h.get('supervisor_pid') and same_process(h['supervisor_pid'], h.get('supervisor_ctime'),
+                                                    h.get('supervisor_exe')):
+            out.add(int(h['supervisor_pid']))
+    return out
+
+
+def _kill(rec, wait_s=15.0, spare=()):
+    """Stop the recorded process (pid + creation time must match), its tree too, and first its launcher (R10306-4:
+    else the launcher would hold its lock and refuse the new one). -> True when both are gone. `spare`: pids left
+    running with their subtrees (resident instances, R10370-4)."""
+    la = (rec or {}).get('launcher')
+    if launcher.running(rec) and not _kill_one(la, wait_s, spare):
+        return False
+    return _kill_one(rec, wait_s, spare)
+
+
+def tree_pids(pid, spare=(), table=None):
+    """-> [pid, its descendants...] minus the `spare` pids and their subtrees, and minus the processes between
+    `pid` and a spared one (deepest first, the root last). R10671: the daemon runs from a venv, so each resident
+    supervisor is started through the venv's python.exe redirector, which holds the real python in a job that
+    kills it when the redirector ends; killing that redirector took the instance along (2026-12-07 20:16)."""
+    table = table or ProcTable.read()
+    spare = {int(p) for p in spare}
+    parent = {p: pp for p, pp, _d in table.descendants(pid)}
+    keep = set()
+    for s in spare:
+        p = parent.get(s)
+        while p is not None and p != int(pid) and p not in keep:
+            keep.add(p)
+            p = parent.get(p)
+    below = [x for x in table.descendants(pid, stop=spare) if x[0] not in keep]
+    return [p for p, _pp, _d in sorted(below, key=lambda x: -x[2])] + [int(pid)]
+
+
+def _kill_one(rec, wait_s, spare=()):
     if not console.is_running(rec):
         return True
     pid = rec['pid']
     if os.name == 'nt':
-        subprocess.run(['taskkill', '/PID', str(pid), '/T', '/F'], capture_output=True, **quiet_kw())
-    else:
+        # not `taskkill /T`: that walks parent pids and took the resident instances with it (R10370-4)
+        pids = tree_pids(pid, spare)
+        for i in range(0, len(pids), 50):
+            args = [a for p in pids[i:i + 50] for a in ('/PID', str(p))]
+            subprocess.run(['taskkill', *args, '/F'], capture_output=True, **quiet_kw())
+    else:   # residents run in their own session (start_new_session): a signal to the daemon does not reach them
         import signal
         try:
             os.kill(pid, signal.SIGTERM)
@@ -115,10 +183,12 @@ def _env(rec):
 
 
 def _wait_record(read, new, wait_s):
+    """Until the record names `new` as its process, or as its launcher (R10306-4: `new` is a launcher whose child
+    writes the record)."""
     end = time.time() + wait_s
     while time.time() < end:
         cur = read()
-        if cur and cur.get('pid') == new:
+        if cur and new in (cur.get('pid'), (cur.get('launcher') or {}).get('pid')):
             return True
         if not pid_alive(new):
             return False
@@ -155,11 +225,14 @@ def start_console(fdir, rec, spawn=detach.spawn, wait_s=REPORT_WAIT):
 
 
 def ensure(fdir, now=None, first_argv=None, console_argv=None, handover_wait=HANDOVER_WAIT, spawn=detach.spawn,
-           kill=_kill, sleep=time.sleep, with_console=True):
+           kill=None, sleep=time.sleep, with_console=True):
     """Start what is down. -> list of {proc, action, ok, message, why}. `first_argv` / `console_argv`: argv to use
     when there is no record yet (`start` with arguments); without a record and without them, it says so."""
     from . import power
     fdir = os.path.abspath(fdir)
+    if kill is None:
+        def kill(r):
+            return _kill(r, spare=resident_pids(fdir))
     now = _now() if now is None else now
     pol = load_policy(fdir)
     out = []
@@ -212,6 +285,9 @@ def ensure(fdir, now=None, first_argv=None, console_argv=None, handover_wait=HAN
     if running:
         out.append({'proc': 'console', 'action': 'ok', 'ok': True,
                     'message': f'console pid {crec["pid"]} runs at {crec.get("url")}'})
+    elif crec and launcher.running(crec):    # R10306-4: between two children of its launcher
+        out.append({'proc': 'console', 'action': 'ok', 'ok': True,
+                    'message': f'console restarting under its launcher (pid {crec["launcher"]["pid"]})'})
     elif crec and crec.get('argv'):
         ok, msg = start_console(fdir, crec, spawn=spawn)
         out.append({'proc': 'console', 'action': 'start', 'ok': ok, 'why': 'its process is gone', 'message': msg})
@@ -332,13 +408,6 @@ def _q(s):
     return "'" + str(s).replace("'", "''") + "'"
 
 
-def _drop_legacy(fdir):
-    """PowerShell that removes this family's task under the pre-rename name, if any (R8721): installing or
-    removing the task then never leaves two watchdogs."""
-    old = f'{legacy.LEGACY_TASK_PREFIX} ({os.path.basename(os.path.abspath(fdir))})'
-    return f"Unregister-ScheduledTask -TaskName {_q(old)} -Confirm:$false -ErrorAction SilentlyContinue;"
-
-
 def install(fdir, every_min=5, ps=_ps):
     """Register the scheduled task (current user, only while logged on, no window): at logon (30s delay) and
     every `every_min` minutes; a failed run is retried 3 times a minute apart. -> (ok, message)."""
@@ -346,7 +415,7 @@ def install(fdir, every_min=5, ps=_ps):
         return False, 'only Windows is supported (use cron / a systemd user timer to run `watchdog` every 5 minutes)'
     exe, args = task_command(fdir)
     name = task_name(fdir)
-    common = (_drop_legacy(fdir) + f"$a = New-ScheduledTaskAction -Execute {_q(exe)} -Argument {_q(args)} -WorkingDirectory {_q(os.path.dirname(os.path.abspath(fdir)))};"
+    common = (f"$a = New-ScheduledTaskAction -Execute {_q(exe)} -Argument {_q(args)} -WorkingDirectory {_q(os.path.dirname(os.path.abspath(fdir)))};"
               f"$rep = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes {int(every_min)});"
               "$s = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries "
               "-ExecutionTimeLimit (New-TimeSpan -Minutes 10) -MultipleInstances IgnoreNew -RestartCount 3 "
@@ -373,7 +442,7 @@ def uninstall(fdir, ps=_ps):
     if os.name != 'nt':
         return False, 'only Windows is supported'
     name = task_name(fdir)
-    code, out = ps(_drop_legacy(fdir) + f"Unregister-ScheduledTask -TaskName {_q(name)} -Confirm:$false; 'OK'")
+    code, out = ps(f"Unregister-ScheduledTask -TaskName {_q(name)} -Confirm:$false; 'OK'")
     return (code == 0 and _said_ok(out)), (f'scheduled task "{name}" removed' if code == 0 else out.strip()[-300:])
 
 
@@ -394,7 +463,6 @@ def remove_task(fdir, ps=_ps):
     if os.name != 'nt':
         return True, 'watchdog task: not Windows, skipped'
     if task_info(fdir, ps=ps) is None:
-        ps(_drop_legacy(fdir) + "'OK'")
         return True, f'watchdog task "{task_name(fdir)}" not installed'
     return uninstall(fdir, ps=ps)
 

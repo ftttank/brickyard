@@ -72,7 +72,7 @@ class CrossProcessTests(unittest.TestCase):
         for p in self.procs:
             if p.poll() is None:
                 p.kill()
-            p.wait(10)
+            p.wait()                                     # R11189: no deadline
         self.tmp.cleanup()
 
     def holder(self, what, path):
@@ -85,7 +85,7 @@ class CrossProcessTests(unittest.TestCase):
     def end(self, p):
         p.stdin.write('\n')
         p.stdin.flush()
-        p.wait(10)
+        p.wait()                                         # R11189: no deadline
 
     def test_reservations_count_across_processes_until_the_holder_ends(self):
         ledger = os.path.join(self.tmp.name, 'l.jsonl')
@@ -121,7 +121,7 @@ class CrossProcessTests(unittest.TestCase):
         threading.Thread(target=take, daemon=True).start()
         self.assertFalse(got.wait(0.6))                  # the one slot is taken by the other process
         self.end(p)                                      # the OS frees it when the holder dies
-        self.assertTrue(got.wait(10))
+        self.assertTrue(got.wait())                      # R11189: no deadline
 
     def test_slots_fall_back_to_this_process_when_the_root_is_unusable(self):
         blocker = os.path.join(self.tmp.name, 'a-file')
@@ -136,7 +136,7 @@ class CrossProcessTests(unittest.TestCase):
                     got.set()
             threading.Thread(target=take, daemon=True).start()
             self.assertFalse(got.wait(0.3))              # the cap still holds inside this process
-        self.assertTrue(got.wait(5))
+        self.assertTrue(got.wait())                      # R11189: no deadline
 
     def peak(self, slots, threads=8, hold=0.15):
         """Most holders at one time when `threads` threads each take `slots` once."""
@@ -154,8 +154,7 @@ class CrossProcessTests(unittest.TestCase):
         for t in ts:
             t.start()
         for t in ts:
-            t.join(30)
-        self.assertFalse(any(t.is_alive() for t in ts), 'a holder never got a slot')
+            t.join()                                     # R11189: no deadline
         return top[0]
 
     def test_one_unusable_lock_file_does_not_raise_the_cap(self):

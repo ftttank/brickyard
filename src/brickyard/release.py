@@ -7,8 +7,8 @@ The machine-wide config (~/.config/brickyard/config.toml) may name a run copy in
     python = ".../brickyard-stable/.venv/Scripts/python.exe"   # its own venv: pip install -e ".[test]"
                                                      # (the merge queue runs the suite with this Python)
 
-Then every process brickyard starts on its own -- the daemon's successor on a self-restart, the watchdog's
-(re)starts, the console restart, the watchdog scheduled task -- runs that copy, not the checkout the starting
+Then every process brickyard starts on its own -- the child a launcher starts again on a restart (launcher.py), the
+watchdog's (re)starts, the watchdog scheduled task -- runs that copy, not the checkout the starting
 process happens to be loaded from (the private dev repo, where changes are made and merged). Without the
 section, or when its python is missing, everything stays as it was: the current interpreter and source.
 
@@ -26,7 +26,7 @@ import os
 import subprocess
 import sys
 
-from . import legacy
+from . import confdir
 
 try:
     import tomllib
@@ -41,7 +41,7 @@ def _section(path=None):
     env = os.environ.get(ENV)
     if path is None and env == 'off':
         return {}
-    p = path or env or legacy.config_path('config.toml')
+    p = path or env or confdir.config_path('config.toml')
     if not (tomllib and os.path.isfile(p)):
         return {}
     try:
@@ -77,12 +77,6 @@ def python(gui=False, path=None, isfile=os.path.isfile):
 def src_dir(path=None, isfile=os.path.isfile):
     t = target(path, isfile)
     return t['src'] if t else SRC_DIR
-
-
-def elsewhere(path=None, isfile=os.path.isfile, here=SRC_DIR):
-    """-> True when a run copy is configured and this code is not loaded from it."""
-    t = target(path, isfile)
-    return bool(t) and os.path.normcase(os.path.normpath(here)) != os.path.normcase(t['src'])
 
 
 def retarget(rec, path=None, isfile=os.path.isfile):

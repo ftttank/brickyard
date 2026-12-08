@@ -33,17 +33,15 @@ OFF_T = 1795228200.0
 KEY_VARS = ('DEEPSEEK_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'AB_GEMINI_SA_FILE', 'AB_GEMINI_SECRETS')
 
 
-def wait_done(rt, handle, timeout=30):
-    end = time.time() + timeout
-    while rt.alive(handle) and time.time() < end:
+def wait_done(rt, handle):
+    while rt.alive(handle):         # R11189: no deadline, a hang is the suite's outer timeout
         time.sleep(0.05)
     return rt.telemetry(handle)
 
 
-def wait_exit(rt, handle, timeout=15):
-    """Until the turn's worker process is gone (it may still exit after writing its turn file)."""
-    end = time.time() + timeout
-    while rt._process_ours(handle) and time.time() < end:
+def wait_exit(rt, handle):
+    """Until the turn's worker process is gone (it may still exit after writing its turn file). R11189: no deadline."""
+    while rt._process_ours(handle):
         time.sleep(0.05)
 
 
@@ -91,14 +89,17 @@ class DiscoveryTests(NoKeys):
 class FakeDeepSeek(http.server.BaseHTTPRequestHandler):
     replies = []        # (status, body) in order
     seen = []
-    delay = 0.0         # seconds before each reply
+    gate = None         # R11189: a threading.Event each reply waits for (the test releases it), instead of a delay
+    again = None        # the reply once `replies` is used up (None: a plain 'done')
 
     def do_POST(self):
         n = int(self.headers.get('Content-Length') or 0)
         type(self).seen.append({'path': self.path, 'auth': self.headers.get('Authorization'),
                                 'body': json.loads(self.rfile.read(n).decode('utf-8'))})
-        time.sleep(type(self).delay)
-        status, body = type(self).replies.pop(0) if type(self).replies else (200, reply_text('done'))
+        if type(self).gate is not None:
+            type(self).gate.wait()
+        status, body = (type(self).replies.pop(0) if type(self).replies
+                        else (200, type(self).again or reply_text('done')))
         data = json.dumps(body).encode('utf-8')
         self.send_response(status)
         self.send_header('Content-Type', 'application/json')
@@ -126,7 +127,8 @@ def call(cid, name, args):
 class DeepSeekTests(NoKeys):
     def setUp(self):
         super().setUp()
-        FakeDeepSeek.replies, FakeDeepSeek.seen, FakeDeepSeek.delay = [], [], 0.0
+        FakeDeepSeek.replies, FakeDeepSeek.seen, FakeDeepSeek.gate, FakeDeepSeek.again = [], [], None, None
+        self.gates = []
         self.srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), FakeDeepSeek)
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
         self.base = f'http://127.0.0.1:{self.srv.server_address[1]}'
@@ -134,7 +136,16 @@ class DeepSeekTests(NoKeys):
         os.makedirs(self.work)
         self.env = {'AB_RUNTIME_DIR': os.path.join(self.root, '_runtime'), 'AB_INSTANCE': 'i1'}
 
+    def gate(self):
+        """Hold every reply until the returned event is set (tearDown sets it, so no handler thread is left)."""
+        g = threading.Event()
+        self.gates.append(g)
+        FakeDeepSeek.gate = g
+        return g
+
     def tearDown(self):
+        for g in self.gates:
+            g.set()
         self.srv.shutdown()
         self.srv.server_close()
         super().tearDown()
@@ -200,12 +211,13 @@ class DeepSeekTests(NoKeys):
             (200, reply_text('', tool_calls=[call('c1', 'bash', {'command': 'echo from-deepseek'})])),
             (200, reply_text('', tool_calls=[call('c2', 'end_turn', {'note': 'echoed'})]))]
         rt = rds.DeepSeek(base_url=self.base, max_usd=1.0)
-        FakeDeepSeek.delay = 0.3
+        gate = self.gate()          # R11189: the turn cannot end (and remove its job file) before we read it
         with mock.patch.dict(os.environ, {'DEEPSEEK_API_KEY': 'sk-test'}):
             h = rt.start('i1', 'w', 'run the echo', self.work, self.env)
             job = os.path.join(h['dir'], 'turn-1.job.json')
             with open(job, encoding='utf-8') as fh:
                 self.assertNotIn('sk-test', fh.read())   # the key never goes into the job file
+            gate.set()
             tele = wait_done(rt, h)
         self.assertTrue(tele['ok'], tele)
         self.assertEqual(rt.mode, 'process')         # the turn ran in its own worker process
@@ -259,40 +271,42 @@ class DeepSeekTests(NoKeys):
                 self.assertNotIn('Zq9val', fh.read(), f)
 
     def test_stop_ends_the_turn_after_the_current_step(self):
+        # R9564 / R11189: no race between a sleeping step and the grace. The first step runs until the stop file
+        # is there; any later step is a no-op tool call, so the turn only ends when the worker's stop watcher (it
+        # polls the file) sees the stop. The grace is effectively infinite; the 'stopped' error (a killed worker
+        # leaves 'did not finish', see the next test) shows the stop file ended the turn.
+        rt = self.rt(max_steps=1_000_000)
+        rt.stop_grace = 3600.0
+        stop_file = os.path.join(rt._dir('i3', self.env), 'stop')
+        waiter = os.path.join(self.root, 'wait_stop.py')
+        with open(waiter, 'w', encoding='utf-8') as fh:
+            fh.write('import os, sys, time\nwhile not os.path.exists(sys.argv[1]):\n    time.sleep(0.05)\n')
         FakeDeepSeek.replies = [(200, reply_text('', tool_calls=[call('c1', 'bash', {
-            'command': f'"{sys.executable}" -c "import time; time.sleep(3)"'})]))]
-        rt = self.rt()
-        # R9564: under the loaded full suite the 3 s step plus its python start took over the 10 s grace and the
-        # worker was killed. A long grace here; the 'stopped' error (a killed worker leaves 'did not finish', see
-        # the next test) is what shows the stop file ended the turn, not the elapsed time.
-        rt.stop_grace = 60.0
+            'command': f'"{sys.executable}" "{waiter}" "{stop_file}"'})]))]
+        FakeDeepSeek.again = reply_text('', tool_calls=[call('c2', 'noop', {})])
         with mock.patch.dict(os.environ, {'DEEPSEEK_API_KEY': 'sk-test'}):
             h = rt.start('i3', 'w', 'sleep', self.work, self.env)
-            end = time.time() + 20                   # a loaded machine can take over a second to start the worker
-            while not FakeDeepSeek.seen and time.time() < end:
+            while not FakeDeepSeek.seen:             # R11189: no deadline
                 time.sleep(0.05)
-            self.assertEqual(len(FakeDeepSeek.seen), 1)   # the first step is under way
-            self.assertTrue(rt.alive(h))
+            self.assertTrue(rt.alive(h))             # the first step waits for the stop file
             rt.stop(h)
             self.assertFalse(rt.alive(h))
         t = rt.telemetry(h)
         self.assertEqual((t['ok'], t['error']), (False, 'stopped'))   # ended by the stop file, not killed
-        self.assertEqual(len(FakeDeepSeek.seen), 1)
 
     def test_stop_kills_a_worker_that_does_not_stop(self):
         rt = self.rt()
         with mock.patch.dict(os.environ, {'DEEPSEEK_API_KEY': 'sk-test'}):
-            # far longer than stop's 10 s grace: the worker hangs in its request. R5396: 12 s left a 2 s margin, and
-            # under the loaded full suite the reply came before the kill, the turn ended normally (error None)
-            FakeDeepSeek.delay = 60.0
+            # R5396 / R11189: the worker hangs in its request until tearDown releases the reply, so the tiny grace
+            # always runs out and stop kills it (taskkill /T /F or killpg); no race with a delayed reply.
+            self.gate()
+            rt.stop_grace = 0.5
             h = rt.start('i4', 'w', 'hang', self.work, self.env)
-            end = time.time() + 20
-            while not FakeDeepSeek.seen and time.time() < end:
+            while not FakeDeepSeek.seen:             # R11189: no deadline
                 time.sleep(0.05)
-            t0 = time.time()
             rt.stop(h)
-            self.assertFalse(rt.alive(h))
-            self.assertGreaterEqual(time.time() - t0, 9)   # waited the grace, then taskkill /T /F (or killpg)
+            while rt.alive(h):                       # the kill may land a moment after taskkill returns
+                time.sleep(0.05)
         self.assertIn('did not finish', rt.telemetry(h)['error'])
 
     def test_turn_numbers_never_reuse_a_failed_or_killed_turn(self):
@@ -308,18 +322,19 @@ class DeepSeekTests(NoKeys):
         self.assertEqual((h2['turn'], t2['ok']), (2, False))
         self.assertIn('DEEPSEEK_API_KEY', t2['error'])
         wait_exit(rt, h2)
-        FakeDeepSeek.delay = 2.0
+        gate = self.gate()          # R11189: turn three cannot end until released (was a 2 s reply delay)
         with mock.patch.dict(os.environ, key):
             h3 = rt.send(h2, 'turn three', self.work, env)
             self.assertEqual(h3['turn'], 3)
             self.assertTrue(rt.alive(h3))              # not ended by turn 2's file
             with self.assertRaisesRegex(Exception, 'one turn at a time'):
                 rt.send(h3, 'turn four', self.work, env)
+            gate.set()
+            FakeDeepSeek.gate = None
             self.assertTrue(wait_done(rt, h3)['ok'])
             wait_exit(rt, h3)
             with open(os.path.join(h3['dir'], 'turn-4.job.json'), 'w', encoding='utf-8') as fh:
                 fh.write('{}')                         # what a killed worker leaves
-            FakeDeepSeek.delay = 0.0
             h5 = rt.send(h3, 'turn five', self.work, env)
             self.assertEqual(h5['turn'], 5)
             self.assertTrue(wait_done(rt, h5)['ok'])
@@ -331,14 +346,12 @@ class DeepSeekTests(NoKeys):
         self.assertEqual([m['content'] for m in s['history'] if m['role'] == 'user'],
                          ['turn one', 'turn three', 'turn five'])
         self.assertEqual([x['n'] for x in rt.turn_history(h5)], [1, 2, 3, 5])   # each turn once, no job rows
-        end = time.time() + 5           # Windows may refuse the delete a moment after the worker exits
-        while True:
+        while True:                     # Windows may refuse the delete a moment after the worker exits; R11189: no deadline
             rt._tidy(h5['dir'])
             left = sorted(f for f in os.listdir(h5['dir']) if f.endswith(('.job.json', '.err.txt')))
-            if left == ['turn-4.job.json'] or time.time() > end:
+            if left == ['turn-4.job.json']:
                 break
             time.sleep(0.1)
-        self.assertEqual(left, ['turn-4.job.json'])
 
     def test_a_task_can_pick_another_priced_model(self):
         env = dict(self.env, AB_MODEL='deepseek-v4-pro')

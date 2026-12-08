@@ -484,6 +484,49 @@ class DashboardTests(unittest.TestCase):
         self.assertIn('| paused | restart daemon: waiting for the commit to merge |', md)
         self.assertIn('not started: all 2 turn slots busy', md)
 
+    def test_background_reconcile_moves_dashboard_and_upkeep_off_the_caller(self):
+        """R10660: the daemon's reconcile (background=True) returns the proposals and the live view at once; the
+        dashboard and the plan upkeep run on a worker thread that the call does not wait for. proposals.json is
+        rewritten only when a proposal changed; an unchanged board does not re-render the dashboard."""
+        import importlib
+        import threading
+        from unittest import mock
+        rc = importlib.import_module('brickyard.control.reconcile')
+        f = Family(self.tmp.name)
+        self._populate(f)
+        pol = load_policy(f.dir)
+        gate, entered = threading.Event(), threading.Event()
+        real = rc._upkeep
+
+        def slow_upkeep(*a):
+            entered.set()
+            gate.wait()                         # R11189: no deadline, released below or in cleanup
+            return real(*a)
+        self.addCleanup(gate.set)                   # a failed assert never leaves the worker parked
+        with mock.patch.object(rc, 'INLINE', False), mock.patch.object(rc, '_upkeep', slow_upkeep):
+            doc, view, md = rc.reconcile(f.dir, now=T0 + 600, policy=pol, background=True)
+            self.assertIsNone(md)
+            self.assertIn('scripts', {w['name'] for w in view['workloads']})
+            self.assertTrue(doc['proposals'])
+            self.assertTrue(entered.wait())             # R11189: no deadline; the worker is inside upkeep, the call already returned
+            self.assertTrue(os.path.isfile(os.path.join(f.dir, '_board', 'proposals.json')))
+            gate.set()
+            last = rc.background_wait(f.dir)
+            self.assertNotIn('error', last)
+            with open(os.path.join(f.dir, 'dashboard.md'), encoding='utf-8') as fh:
+                self.assertIn('## Workloads', fh.read())
+            dash, props = (os.path.join(f.dir, 'dashboard.md'), os.path.join(f.dir, '_board', 'proposals.json'))
+            os.utime(dash, (1, 1))
+            os.utime(props, (1, 1))
+            rc.reconcile(f.dir, now=T0 + 660, policy=pol, background=True)     # nothing on the board moved
+            rc.background_wait(f.dir)
+            self.assertEqual(os.stat(dash).st_mtime, 1)
+            self.assertEqual(os.stat(props).st_mtime, 1)
+            f.at(T0 + 700).post('request', 'scripts', 'bot', 'one more')
+            rc.reconcile(f.dir, now=T0 + 720, policy=pol, background=True)     # the board moved: rendered again
+            rc.background_wait(f.dir)
+            self.assertNotEqual(os.stat(dash).st_mtime, 1)
+
     def test_determinism(self):
         outs = []
         for name in ('a', 'b'):

@@ -24,7 +24,10 @@ def status_path(family_dir, workload, instance):
 
 
 def write_status(family_dir, workload, instance, state='running', context_pct=None, note=None,
-                 tokens=None, cost_usd=None, now=None):
+                 tokens=None, cost_usd=None, now=None, refresh_after=None):
+    """refresh_after (R10659, the daemon's per-tick report): leave the file alone (no write, mtime kept) when
+    everything but the report time would stay the same and the last report is under refresh_after seconds old.
+    `t` doubles as the heartbeat (`stale_after`), so an unchanged status is still re-reported that often."""
     if not workload or not instance:
         raise UsageError('status needs a workload and an instance id')
     if state not in STATES:
@@ -46,6 +49,10 @@ def write_status(family_dir, workload, instance, state='running', context_pct=No
             st[k] = v
         elif k in prev and k != 'note':
             st[k] = prev[k]   # telemetry persists until re-reported; a note is per report
+    if refresh_after is not None and isinstance(prev.get('t'), (int, float)) and 0 <= t - prev['t'] < refresh_after:
+        same = {k: v for k, v in st.items() if k not in ('t', 'ts')}
+        if same == {k: v for k, v in prev.items() if k not in ('t', 'ts')}:
+            return prev
     write_json(path, st)
     return st
 

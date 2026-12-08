@@ -111,6 +111,22 @@ class Base(unittest.TestCase):
         return [a['action'] for a in acts]
 
 
+class StaleGiveBackTests(Base):
+    def test_approved_stale_with_no_instance_gives_the_card_back(self):
+        # R11199 (R11148 fix A): R630 sat held 'no daemon instance to point at it' after the user approved
+        rid = self.hold('ghost')
+        write_status(self.fam, 'scripts', 'ghost', 'running', now=self.now)
+        self.now += 3600
+        self.tick()
+        self.assertIn('no daemon instance', self.reg().data['held'][f'stale:{rid}']['reason'])
+        self.assertEqual(self.board.fold()[rid]['instance'], 'ghost')
+        decide(self.fam, f'stale:{rid}', 'approve', by='user', now=self.now)
+        self.tick()
+        it = self.board.fold()[rid]
+        self.assertNotEqual(it.get('instance'), 'ghost')
+        self.assertTrue(any('ghost 失联' in n['text'] for n in it['notes']))
+
+
 class PolicyTests(Base):
     backlog = ('scripts',)
     def test_in_policy_start_is_auto_approved_and_actuated(self):
@@ -168,6 +184,27 @@ class PolicyTests(Base):
         # R465: notify kinds (unread, unowned) have nothing to approve: never a held action
         self.assertFalse(any(k.startswith('unread:') for k in self.reg().data['held']))
 
+
+    def test_unchanged_status_is_not_rewritten_until_refresh(self):   # R10659
+        from brickyard.control.status import status_path
+        self.tick()
+        inst = self.rt.started()[0]['instance']
+        path = status_path(self.fam, 'scripts', inst)
+        t1 = read_json(path)['t']
+        os.utime(path, (1_000_000, 1_000_000))   # a marker: any write moves it
+        self.tick()                               # nothing changed: neither write_statuses call writes
+        self.assertEqual(os.stat(path).st_mtime, 1_000_000)
+        self.assertEqual(read_json(path)['t'], t1)
+        self.tick(advance=11 * M)                 # past stale_after/3: the heartbeat is re-reported
+        self.assertNotEqual(os.stat(path).st_mtime, 1_000_000)
+        self.assertEqual(read_json(path)['t'], self.now)
+
+    def test_write_status_refresh_after_writes_a_change(self):   # R10659
+        st = write_status(self.fam, 'w', 'i', 'running', now=T0)
+        self.assertEqual(write_status(self.fam, 'w', 'i', 'running', now=T0 + 5, refresh_after=600)['t'], st['t'])
+        self.assertEqual(write_status(self.fam, 'w', 'i', 'idle', now=T0 + 6, refresh_after=600)['t'], T0 + 6)
+        self.assertEqual(write_status(self.fam, 'w', 'i', 'idle', context_pct=40, now=T0 + 7,
+                                      refresh_after=600)['t'], T0 + 7)
 
     def test_rejected_held_proposal_leaves_status_at_once(self):   # R440: not only at the next tick
         from brickyard.daemon.core import summary
@@ -1912,12 +1949,14 @@ class GlobalLimitTests(Base):   # R3143: usd_per_day / max_concurrent_turns coun
         self.assertEqual(self.rt.started(), [])
         self.assertEqual(self.reg().data['not_started'],
                          {'scripts': 'all 1 turn slots busy (0 here, 1 in other families)'})
-        why = views.queue_lines(views.Snapshot(self.fam, now=self.now))[rid]['why']
-        self.assertEqual(why, ['all 1 turn slots busy (0 here, 1 in other families)'])   # was: 'starts at its next tick'
-        self.other(last_tick=self.now + M, running=False, spend=1.5)   # the budget counts every family too
-        self.tick()
-        why = views.queue_lines(views.Snapshot(self.fam, now=self.now))[rid]['why']
-        self.assertIn('spend_over_budget: $1.50', why[0])
+        from brickyard.lock import FileLock   # R10370-1: the daemon runs = a process holds run.lock
+        with FileLock(os.path.join(self.fam, '_runtime', 'run.lock'), timeout=1):
+            why = views.queue_lines(views.Snapshot(self.fam, now=self.now))[rid]['why']
+            self.assertEqual(why, ['all 1 turn slots busy (0 here, 1 in other families)'])   # was: 'starts at its next tick'
+            self.other(last_tick=self.now + M, running=False, spend=1.5)   # the budget counts every family too
+            self.tick()
+            why = views.queue_lines(views.Snapshot(self.fam, now=self.now))[rid]['why']
+            self.assertIn('spend_over_budget: $1.50', why[0])
         self.other(last_tick=self.now + M, running=False)
         self.tick()
         self.assertEqual(len(self.rt.started()), 1)
@@ -3003,17 +3042,17 @@ class PokeTests(unittest.TestCase):
         done = {}
 
         def wait():
-            t0 = _t.monotonic()
-            _wait_next_tick(interval=10.0, board_root=self.dir, poke_poll=0.02)
-            done['elapsed'] = _t.monotonic() - t0
+            # R11189: interval 1h, no time bound -- only the poke can end it (a broken wake hangs the suite)
+            _wait_next_tick(interval=3600.0, board_root=self.dir, poke_poll=0.02)
+            done['woke'] = True
 
         th = threading.Thread(target=wait)
         th.start()
-        _t.sleep(0.1)
-        b.post('request', 'scripts', 'user', 'wake up')      # a new item lands -> poke advances
-        th.join(timeout=5.0)
-        self.assertIn('elapsed', done)                       # it returned, not blocked for the full 10s
-        self.assertLess(done['elapsed'], 5.0)
+        while th.is_alive():          # the thread reads its own baseline: post until it sees one past it
+            b.post('request', 'scripts', 'user', 'wake up')  # a new item lands -> poke advances
+            _t.sleep(0.05)
+        th.join()
+        self.assertTrue(done.get('woke'))
 
     def test_claim_ending_ops_advance_poke_token(self):
         # R2856: done/release free a slot a queued item waits for -> they poke too; note does not
@@ -3033,7 +3072,7 @@ class PokeTests(unittest.TestCase):
         # R2856: a resident supervisor rewriting the turn-end token wakes the daemon
         import threading
         import time as _t
-        from brickyard.daemon.cli import _wait_next_tick
+        from brickyard.daemon.cli import _poked_since, _wait_next_tick
         from brickyard.board import read_poke
         from brickyard.resident import read_turn_poke, write_turn_poke
         os.makedirs(self.dir, exist_ok=True)
@@ -3042,25 +3081,23 @@ class PokeTests(unittest.TestCase):
         # R9389: baselines read here, not in the thread -- under the full xdist suite the thread could
         # start after the second write below and take it as its baseline (never woken, join timed out)
         base = (read_poke(self.dir), read_turn_poke(tp))
+        self.assertFalse(_poked_since(self.dir, tp, base))   # the stale token does not count as a wake-up
         done = {}
 
         def wait():
-            t0 = _t.monotonic()
-            _wait_next_tick(interval=10.0, board_root=self.dir, poke_poll=0.02, turn_poke=tp, base=base)
-            done['elapsed'] = _t.monotonic() - t0
+            # R11189: interval 1h, no time bound -- only the turn-end token can end it
+            _wait_next_tick(interval=3600.0, board_root=self.dir, poke_poll=0.02, turn_poke=tp, base=base)
+            done['woke'] = True
 
         th = threading.Thread(target=wait)
         th.start()
-        _t.sleep(0.1)
-        self.assertNotIn('elapsed', done)                    # the stale token does not wake it
         # a turn ends; rewritten until it wakes: on Windows os.replace fails while the poller has the
         # file open and write_turn_poke drops that write (best effort; the daemon's interval covers it)
-        t_end = _t.monotonic() + 5.0
-        while th.is_alive() and _t.monotonic() < t_end:
+        while th.is_alive():
             write_turn_poke(tp)
-            th.join(timeout=0.2)
-        self.assertIn('elapsed', done)
-        self.assertLess(done['elapsed'], 5.0)
+            _t.sleep(0.2)
+        th.join()
+        self.assertTrue(done.get('woke'))
 
     def test_poked_since_sees_writes_during_the_tick(self):
         # R2955: tokens read before a tick; a post or a turn end during it -> one follow-up tick at once
@@ -3090,17 +3127,17 @@ class PokeTests(unittest.TestCase):
         tp = os.path.join(self.tmp.name, 'turn_poke')
         pre = (read_poke(self.dir), read_turn_poke(tp))          # read before the follow-up tick
         b.post('request', 'scripts', 'user', 'posted during the follow-up tick')
+        # R11189: interval 1h, so returning at all is "not the interval"; the planned wait is read from idle()
+        idle = []
         t0 = _t.monotonic()
-        chained = _between_ticks(10.0, self.dir, 0.02, tp, pre, chained=True)
+        chained = _between_ticks(3600.0, self.dir, 0.02, tp, pre, chained=True, idle=idle.append)
         took = _t.monotonic() - t0
         self.assertTrue(chained)                                 # next tick is due now
-        self.assertLess(took, 5.0)                               # not the 10s interval
-        self.assertGreaterEqual(took, 0.03)                      # but after the 2*poke_poll pause: no spin
-        t0 = _t.monotonic()
-        # after a normal tick: at once. poke_poll=1.0 so the chained pause would be 2s -- a wide gap from
-        # "at once" that survives full-suite load (R8969: a 0.03s bound flaked at 0.063s)
-        self.assertTrue(_between_ticks(10.0, self.dir, 1.0, tp, pre, chained=False))
-        self.assertLess(_t.monotonic() - t0, 1.0)
+        self.assertEqual(idle, [0.04])                           # after the 2*poke_poll pause: no spin
+        self.assertGreaterEqual(took, 0.03)
+        idle.clear()                                             # after a normal tick: at once (R8969)
+        self.assertTrue(_between_ticks(3600.0, self.dir, 1.0, tp, pre, chained=False, idle=idle.append))
+        self.assertEqual(idle, [0])
 
     def test_poke_between_tick_end_and_wait_is_not_lost(self):
         # R3138: the wait uses the pre-tick tokens, so a post right after the check still wakes it
@@ -3116,17 +3153,13 @@ class PokeTests(unittest.TestCase):
         done = {}
 
         def wait():
-            t0 = _t.monotonic()
-            done['chained'] = _between_ticks(10.0, self.dir, 0.02, tp, pre, chained=True)
-            done['elapsed'] = _t.monotonic() - t0
+            # R11189: interval 1h, no time bound -- only the post can end it
+            done['chained'] = _between_ticks(3600.0, self.dir, 0.02, tp, pre, chained=True)
 
         th = threading.Thread(target=wait)
         th.start()
-        _t.sleep(0.1)
-        b.post('request', 'scripts', 'user', 'late post')
-        th.join(timeout=5.0)
-        self.assertIn('elapsed', done)
-        self.assertLess(done['elapsed'], 5.0)
+        b.post('request', 'scripts', 'user', 'late post')       # before or after the wait starts: both wake it
+        th.join()
         self.assertFalse(done['chained'])
 
     def test_between_ticks_wait_is_cut_to_the_due_moment_and_a_finished_train(self):
@@ -3140,12 +3173,14 @@ class PokeTests(unittest.TestCase):
         tp = os.path.join(self.tmp.name, 'turn_poke')
         pre = (read_poke(self.dir), read_turn_poke(tp))
         t0 = _t.monotonic()
-        self.assertFalse(_between_ticks(10.0, self.dir, 0.02, tp, pre, chained=False, due=lambda: 0.1))
-        self.assertTrue(0.08 <= _t.monotonic() - t0 < 5.0)
-        t0 = _t.monotonic()
-        self.assertFalse(_between_ticks(10.0, self.dir, 0.02, tp, pre, chained=False,
+        idle = []      # R10370-1: told how long it means to sleep, before it sleeps
+        # R11189: interval 1h -- returning at all shows the wait was cut; no upper bound on the time taken
+        self.assertFalse(_between_ticks(3600.0, self.dir, 0.02, tp, pre, chained=False, due=lambda: 0.1,
+                                        idle=idle.append))
+        self.assertGreaterEqual(_t.monotonic() - t0, 0.08)
+        self.assertEqual(idle, [0.1])
+        self.assertFalse(_between_ticks(3600.0, self.dir, 0.02, tp, pre, chained=False,
                                         token=lambda: 1, token_base=0, due=lambda: None))
-        self.assertLess(_t.monotonic() - t0, 1.0)
 
     def test_wait_next_tick_returns_early_when_a_train_ends(self):
         # R3127: the merge runner's finished-train count is a wake-up token too
@@ -3158,28 +3193,27 @@ class PokeTests(unittest.TestCase):
         try:
             done = {}
 
+            base = _train_token()                           # read here, not in the thread (R9389)
+
             def wait():
-                t0 = _t.monotonic()
-                _wait_next_tick(interval=10.0, board_root=self.dir, poke_poll=0.02, token=_train_token)
-                done['elapsed'] = _t.monotonic() - t0
+                # R11189: interval 1h, no time bound -- only the finished train can end it
+                _wait_next_tick(interval=3600.0, board_root=self.dir, poke_poll=0.02, token=_train_token,
+                                token_base=base)
+                done['woke'] = True
 
             th = threading.Thread(target=wait)
             th.start()
-            _t.sleep(0.1)
-            self.assertNotIn('elapsed', done)
             fam = os.path.join(self.tmp.name, 'fam')
             mergequeue.RUNNER.start(fam, ['i1'], [{'branch': 'b'}], fn=lambda infos: [{'status': 'nothing'}])
-            th.join(timeout=5.0)
-            self.assertIn('elapsed', done)
-            self.assertLess(done['elapsed'], 5.0)
-            self.assertEqual(_train_token(), 1)
+            th.join()
+            self.assertTrue(done.get('woke'))
+            self.assertEqual(_train_token()[0], 1)          # [1]: the push thread's changes (R10653)
             res = mergequeue.RUNNER.poll(fam)                  # the tick it woke finds the result
             self.assertEqual([(i, r['status']) for i, r in res], [('i1', 'nothing')])
             self.assertIn('ended_t', res[0][1])
-            # a train that ended during the tick (token read before it): no wait at all
-            t0 = _t.monotonic()
-            _wait_next_tick(interval=10.0, board_root=self.dir, poke_poll=0.02, token=_train_token, token_base=0)
-            self.assertLess(_t.monotonic() - t0, 1.0)
+            # a train that ended during the tick (token read before it): returns (interval 1h, R11189)
+            _wait_next_tick(interval=3600.0, board_root=self.dir, poke_poll=0.02, token=_train_token,
+                            token_base=(0, base[1]))
         finally:
             mergequeue.RUNNER = old
 

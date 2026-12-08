@@ -21,10 +21,15 @@ class StdinHandleTests(unittest.TestCase):
         import importlib.util
         if importlib.util.find_spec('xdist') is None:
             self.skipTest('pytest-xdist not installed')
+        import brickyard
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        # R10926: the child imports the brickyard this run tests (conftest drops PYTHONPATH, so without this the
+        # child got the venv's installed checkout, whose code can lack what this checkout's conftest patches; an env
+        # var, not `-o pythonpath=`, as the xdist workers inherit the env and the interpreter reads it before conftest)
+        src = os.path.dirname(os.path.dirname(os.path.abspath(brickyard.__file__)))
         r = subprocess.run([sys.executable, '-m', 'pytest', '-n', '2', '-q', '-p', 'no:cacheprovider',
                             'tests/test_harness.py::StdinHandleTests::test_subprocess_without_stdin_argument'],
-                           cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                           text=True, encoding='utf-8', errors='replace', timeout=300)
+                           cwd=root, env={**os.environ, 'PYTHONPATH': src}, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           text=True, encoding='utf-8', errors='replace')   # R11189: no deadline
         self.assertEqual(r.returncode, 0, r.stdout[-3000:])
         self.assertIn('1 passed', r.stdout)

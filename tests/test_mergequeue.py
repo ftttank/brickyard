@@ -7,6 +7,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -27,6 +28,7 @@ print('3 passed in 0.10s')
 
 
 def write(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, 'w', encoding='utf-8', newline='\n') as fh:
         fh.write(text)
 
@@ -144,10 +146,9 @@ class MergeBranchTest(unittest.TestCase):
         res = mergequeue.merge_branch(self.info)
         self.assertEqual(res['status'], 'merged', res)
         self.assertEqual(self.master(), tip)                 # base had not moved: same sha, nothing rewritten
-        self.assertEqual(res['rewrites'], {})
         self.assertEqual(res['tests']['passed'], 3)
 
-    def test_success_after_base_moved_records_rewrites(self):
+    def test_success_after_base_moved_old_sha_counts_by_content(self):
         old = commit(self.wt, 'b.txt', 'b\n')
         commit(self.repo, 'c.txt', 'c\n')
         res = mergequeue.merge_branch(self.info)
@@ -155,8 +156,8 @@ class MergeBranchTest(unittest.TestCase):
         new = self.master()
         self.assertNotEqual(new, old)
         self.assertEqual(res['commit'], new)
-        self.assertEqual(res['rewrites'][old], new)
-        self.assertEqual(mergequeue.map_commits(old[:10], res['rewrites']), new)
+        self.assertNotIn('rewrites', res)                    # R11095-4b: no old -> new record
+        self.assertIs(worktrees.content_in(self.repo, 'master', old[:10]), True)
         self.assertTrue(os.path.exists(os.path.join(self.repo, 'b.txt')))
         self.assertTrue(os.path.exists(os.path.join(self.repo, 'c.txt')))
 
@@ -271,42 +272,32 @@ class MergeBranchTest(unittest.TestCase):
         self.assertEqual(res['status'], 'merge_failed', res)
         self.assertEqual(git('-C', self.repo, 'rev-parse', 'master'), git('-C', self.repo, 'rev-parse', 'other'))
 
-    def test_planned_rewrites_are_handed_over_before_the_merge(self):
-        """R579: the old -> new shas reach disk before the ff, so a restart between ff and merge_done loses none."""
-        old = commit(self.wt, 'b.txt', 'b\n')
-        commit(self.repo, 'c.txt', 'c\n')
-        before, seen = self.master(), []
-        res = mergequeue.merge_train([self.info], planned=lambda rw: seen.append((dict(rw), self.master())))[0]
-        self.assertEqual(res['status'], 'merged', res)
-        self.assertEqual(seen, [({old: res['commit']}, before)])               # called once, master not moved yet
-
-    def test_landed_finds_the_rebased_commits(self):
+    def test_content_in_is_the_one_merged_rule(self):
+        """R11095-4: merged = merging it into base would change nothing, under whatever sha it landed."""
         tip0 = commit(self.wt, 'b.txt', 'b\n')
-        self.assertEqual(mergequeue.landed(self.repo, 'master', tip0), {})     # not on base yet
+        self.assertIs(worktrees.content_in(self.repo, 'master', tip0), False)   # not on base yet
+        self.assertFalse(mergequeue.card_merged(self.repo, 'master', [tip0]))
         commit(self.repo, 'c.txt', 'c\n')
         git('-C', self.wt, 'rebase', '-q', 'master')
         new = git('-C', self.wt, 'rev-parse', 'HEAD')
-        self.assertEqual(mergequeue.landed(self.repo, 'master', tip0), {})     # rebased, but base has not got it
+        self.assertIs(worktrees.content_in(self.repo, 'master', tip0), False)   # rebased, but base has not got it
         git('-C', self.repo, 'merge', '--ff-only', '-q', new)
-        self.assertEqual(mergequeue.landed(self.repo, 'master', tip0), {tip0: new})
+        self.assertIs(worktrees.content_in(self.repo, 'master', tip0), True)    # the pre-rebase sha counts
+        self.assertTrue(mergequeue.card_merged(self.repo, 'master', [tip0, new]))
+        self.assertIsNone(worktrees.content_in(self.repo, 'master', 'deadbeef' * 5))   # unknown: can't tell
+        self.assertFalse(mergequeue.card_merged(self.repo, 'master', [new, 'deadbeef' * 5]))
+        self.assertFalse(mergequeue.card_merged(self.repo, 'master', []))
 
-    def test_twin_of_a_conflict_fixed_cherry_pick_and_by_item(self):
-        """R465's case: the waited-for commit conflicted and was redone in another branch with the conflict fixed
-        (another sha and another patch)."""
-        x = commit(self.wt, 'a.txt', 'branch side\n', msg='R465: change a')
-        commit(self.repo, 'a.txt', 'master side\n')
-        import subprocess
-        self.assertNotEqual(subprocess.run(['git', '-C', self.repo, 'cherry-pick', x], capture_output=True).returncode, 0)
-        write(os.path.join(self.repo, 'a.txt'), 'master side\nbranch side\n')
-        git('-C', self.repo, 'add', 'a.txt')
-        git('-C', self.repo, '-c', 'core.editor=true', 'cherry-pick', '--continue')
-        y = self.master()
-        self.assertTrue(git('-C', self.repo, 'cherry', 'master', x).startswith('+'))   # patch-id would miss it
-        self.assertEqual(mergequeue.twins(self.repo, 'master', [x[:7]]), {x: y})
-        self.assertEqual(mergequeue.twins(self.repo, 'master', [y, 'deadbee']), {})      # on base / unknown
-        self.assertEqual(mergequeue.by_item(self.repo, 'master', 'R465', 0), y)
-        self.assertIsNone(mergequeue.by_item(self.repo, 'master', 'R46', 0))
-        self.assertIsNone(mergequeue.by_item(self.repo, 'master', 'R465', 4e9))         # only after the wait
+    def test_release_drops_uncommitted_changes_only_when_told(self):
+        tip = commit(self.wt, 'b.txt', 'b\n')
+        git('-C', self.repo, 'merge', '--ff-only', '-q', tip)
+        write(os.path.join(self.wt, 'b.txt'), 'left by a crashed instance\n')
+        ok, msg = worktrees.release(self.info)
+        self.assertFalse(ok, msg)                                              # kept: nobody said its card merged
+        ok, msg = worktrees.release(self.info, dirty_ok=True)
+        self.assertTrue(ok, msg)
+        self.assertIn('uncommitted', msg)
+        self.assertFalse(os.path.exists(self.wt))
 
     def test_content_redone_elsewhere_counts_as_landed(self):
         tip = commit(self.wt, 'b.txt', 'b\n')
@@ -315,7 +306,7 @@ class MergeBranchTest(unittest.TestCase):
         self.assertEqual(mergequeue.precheck(self.info)[0], 'nothing')
         ok, msg = worktrees.release(self.info)
         self.assertTrue(ok, msg)
-        self.assertIn('already in', msg)
+        self.assertIn('content in', msg)
         self.assertFalse(os.path.exists(self.wt))
 
 
@@ -460,7 +451,7 @@ class Suite:
 
 
 class MergeTrainTest(unittest.TestCase):
-    """R532: several ready branches land with one full-suite run; failures are rerun, then bisected."""
+    """R532: several ready branches land with one full-suite run; failures are bisected (not rerun, R11189)."""
 
     @staticmethod
     def _build(root):
@@ -498,7 +489,6 @@ class MergeTrainTest(unittest.TestCase):
         self.assertEqual(res[0]['commit'], tips[0])                              # first one: base had not moved
         for n in range(3):
             self.assertTrue(os.path.exists(os.path.join(self.repo, f'f{n}.txt')))
-        self.assertEqual(res[2]['rewrites'][tips[2]], master)
         self.assertEqual((res[0]['train'], res[0]['suite_runs']), (3, 1))
         for r in res:                                                            # R3127: the train's phases
             self.assertEqual(sorted(r['secs']), ['ff', 'rebase', 'suite'])
@@ -512,7 +502,7 @@ class MergeTrainTest(unittest.TestCase):
         self.assertEqual(r.ended, 0)
         r.start('fam', ['i1', 'i2'], [{'branch': 'a'}, {'branch': 'b'}],
                 fn=lambda infos: [{'status': 'nothing'} for _ in infos])
-        r.jobs['fam']['thread'].join(5)
+        r.jobs['fam']['thread'].join()          # R11189: no deadline
         self.assertEqual(r.ended, 1)
         res = r.poll('fam')
         self.assertEqual([i for i, _ in res], ['i1', 'i2'])
@@ -528,12 +518,16 @@ class MergeTrainTest(unittest.TestCase):
         r.jobs['fam']['end'] = 5.0
         self.assertEqual(r.poll('fam')[0][1]['ended_t'], 5.0)
 
-    def test_flaky_failure_is_rerun_and_merged(self):
+    def test_failure_once_is_a_failure_no_rerun(self):
+        """R11189: a test failing the full run is not rerun (the tests hold no time limits, a failure is not load):
+        the next run is the base probe, then the branch is handed back."""
         commit(self.infos[0]['path'], 'FLAKY', 'x\n')
         res = self.train(1)
-        self.assertEqual(res[0]['status'], 'merged', res)
-        self.assertEqual(res[0]['flaky'], ['tests/test_f.py::test_net'])
-        self.assertEqual(self.suite.calls[1][0], ['pytest', '-q', 'tests/test_f.py::test_net'])
+        self.assertEqual(res[0]['status'], 'tests_failed', res)
+        self.assertEqual(res[0]['failed_names'], ['tests/test_f.py::test_net'])
+        on_branch = [c for c in self.suite.calls if c[1] == self.infos[0]['path']]
+        self.assertEqual(on_branch, [(['pytest', '-q'], self.infos[0]['path'])])     # the full run only
+        self.assertNotIn('flaky', res[0])
 
     def test_failure_bisected_by_failed_tests_rest_land_at_once(self):
         """R2219: the bisection runs only the failed tests; the branch after the bad one lands in the same
@@ -551,7 +545,9 @@ class MergeTrainTest(unittest.TestCase):
         self.assertEqual(len(self.suite.full_runs()), 2, self.suite.calls)
         probes = [c for c in self.suite.calls if c not in self.suite.full_runs()]
         self.assertTrue(probes and all(c[0][-1] == 'tests/test_x.py::test_y' for c in probes), probes)
-        self.assertEqual((res[0]['suite_runs'], res[0]['probe_runs']), (2, len(probes) - 1))
+        # probe runs: base, then the bisection's two steps, each once (R11189: no reruns)
+        self.assertEqual((res[0]['suite_runs'], res[0]['probe_runs']), (2, 3))
+        self.assertEqual(len(probes), 3, probes)
         # not merged: back on its own commits, nothing of the stack left in it
         self.assertEqual(git('-C', self.infos[1]['path'], 'rev-parse', 'HEAD'), tips[1])
         self.assertEqual(res[1]['tip'], tips[1])
@@ -596,7 +592,7 @@ class MergeTrainTest(unittest.TestCase):
         self.assertEqual(git('-C', self.repo, 'rev-parse', 'master'), before)
         self.assertEqual([git('-C', i['path'], 'rev-parse', 'HEAD') for i in self.infos], tips)
         base = mergequeue.base_path(self.repo)
-        self.assertEqual([c[1] for c in self.suite.calls], [self.infos[2]['path']] * 2 + [base])   # run, rerun, base
+        self.assertEqual([c[1] for c in self.suite.calls], [self.infos[2]['path'], base])     # run, base (R11189)
         self.assertFalse(os.path.exists(base))
         self.assertNotIn('basecheck', git('-C', self.repo, 'worktree', 'list'))
         title, body = mergequeue.base_item_text(self.infos[0], res[0], self.infos[0]['branch'])
@@ -623,7 +619,8 @@ class MergeTrainTest(unittest.TestCase):
         self.assertEqual(res[1]['failed_names'], ['tests/test_x.py::test_z'])
         self.assertEqual(res[0]['failed_names'], ['tests/test_x.py::test_y'])
         base = mergequeue.base_path(self.repo)
-        self.assertEqual(sum(1 for c in self.suite.calls if c[1] == base), 1)      # test_y is known bad: asked once
+        # test_y is known bad: asked in one probe, run once (R11189)
+        self.assertEqual(sum(1 for c in self.suite.calls if c[1] == base), 1)
 
     def with_tests(self, k):
         """Five test files on master and the first `k` worktrees moved onto it (the quick stage picks from them)."""
@@ -644,7 +641,7 @@ class MergeTrainTest(unittest.TestCase):
         self.assertEqual(res[0]['status'], 'tests_failed', res)
         self.assertTrue(res[0]['quick'])
         cmds = [c[0] for c in self.suite.calls if c[1] == self.infos[0]['path']]
-        self.assertEqual(cmds, [['pytest', '-q', 'tests/test_x.py'], ['pytest', '-q', 'tests/test_x.py::test_y']])
+        self.assertEqual(cmds, [['pytest', '-q', 'tests/test_x.py']])     # R11189: not rerun
         self.assertNotIn(['pytest', '-q'], [c[0] for c in self.suite.calls])              # no full suite anywhere
         self.assertEqual((res[0]['suite_runs'], res[0]['quick_runs']), (0, 1))
         self.assertEqual(precheck.merge_failed(self.infos[0]['path']), ['tests/test_x.py::test_y'])
@@ -777,8 +774,8 @@ class MergeTrainTest(unittest.TestCase):
                 done.append(commit(self.repo, '.brickyard/knowledge/k.md', 'k\n', msg='R1: knowledge'))
 
         t = threading.Thread(target=writer)
-        res = mergequeue.merge_train(self.infos[:1], tests=self.during_suite(lambda: (t.start(), held.wait(5))))
-        t.join(5)
+        res = mergequeue.merge_train(self.infos[:1], tests=self.during_suite(lambda: (t.start(), held.wait())))
+        t.join()                    # R11189: no deadline
         self.assertEqual(res[0]['status'], 'merged', res)
         self.assertEqual(res[0]['took_in'], done)
         self.assertTrue(os.path.exists(os.path.join(self.repo, '.brickyard', 'knowledge', 'k.md')))
@@ -881,63 +878,194 @@ class SyncTest(unittest.TestCase):
     def train(self, sync=True):
         return mergequeue.merge_train([self.info], sync=sync)[0]
 
-    def test_pulls_then_pushes(self):
-        self.theirs('c.txt', 'c\n')
-        commit(self.wt, 'b.txt', 'b\n')
-        res = self.train()
-        self.assertEqual(res['status'], 'merged', res)
-        s = res['sync']
-        self.assertEqual((s['status'], s['push'], s['remote'], s['ref']), ('pulled', 'pushed', 'origin', 'refs/heads/master'), s)
-        master = git('-C', self.repo, 'rev-parse', 'master')
-        self.assertEqual(self.remote_tip(), master)
-        self.assertTrue(os.path.exists(os.path.join(self.repo, 'c.txt')))        # their change, in the checkout
-        self.assertEqual(git('-C', self.repo, 'show', 'master:b.txt'), 'b')
+    def pusher(self, now=1000.0):
+        """R10653: the push thread's pass, run inline with a clock the test moves."""
+        from brickyard.daemon import cloudsync
+        self.clock = [now]
+        p = cloudsync.Pusher(clock=lambda: self.clock[0])
+        p.fams[self.tmp.name] = {'repos': [(self.repo, 'master')], 'on': True, 'state': {}, 'events': []}
+        return p
 
-    def test_diverged_base_is_joined_by_a_merge_commit(self):
-        own = commit(self.repo, 'd.txt', 'd\n', msg='a direct commit on master')      # e.g. a knowledge commit
-        self.theirs('c.txt', 'c\n')
-        commit(self.wt, 'b.txt', 'b\n')
-        res = self.train()
-        self.assertEqual((res['status'], res['sync']['status'], res['sync']['push']), ('merged', 'joined', 'pushed'), res)
-        self.assertEqual(self.remote_tip(), git('-C', self.repo, 'rev-parse', 'master'))
-        git('-C', self.repo, 'merge-base', '--is-ancestor', own, 'master')           # its sha kept: no rebase of base
+    def step(self, p, at=None):
+        if at is not None:
+            self.clock[0] = at
+        p.step(self.tmp.name)
+        return p.state(self.tmp.name)[self.repo], p.events(self.tmp.name)
 
-    def test_conflicting_join_is_aborted_and_nothing_lands_or_pushes(self):
-        """R9104-1: a join conflict stops the whole train (was: merge locally, only no push)."""
-        own = commit(self.repo, 'a.txt', 'ours\n')
-        self.theirs('a.txt', 'theirs\n')
+    def master(self):
+        return git('-C', self.repo, 'rev-parse', 'master')
+
+    def test_train_does_not_go_online(self):
+        """R10653: the train neither fetches nor pushes; it lands on the last fetch's view (the clone's: same)."""
+        seen = git('-C', self.repo, 'rev-parse', 'refs/remotes/origin/master')
+        self.theirs('c.txt', 'c\n')
         before = self.remote_tip()
         commit(self.wt, 'b.txt', 'b\n')
         res = self.train()
-        self.assertEqual(res['status'], 'requeued', res)
-        s = res['sync']
-        self.assertEqual((s['status'], s['files'], s['push']), ('conflict', ['a.txt'], 'skipped'), s)
+        self.assertEqual((res['status'], res['sync']['status'], res['sync']['remote_sha']), ('merged', 'same', seen), res)
+        self.assertNotIn('push', res['sync'])
         self.assertEqual(self.remote_tip(), before)
-        self.assertEqual(git('-C', self.repo, 'rev-parse', 'master'), own)            # base untouched
-        self.assertEqual(git('-C', self.repo, 'status', '--porcelain'), '')         # no merge left half done
-        self.assertEqual(git('-C', self.repo, 'show', 'master:a.txt'), 'ours')
+        self.assertFalse(os.path.exists(os.path.join(self.repo, 'c.txt')))
 
-    def test_knowledge_committed_during_the_train_is_pushed(self):
-        """R9083-3: a knowledge commit made straight on base while the train tests goes up with that train."""
-        commit(self.wt, 'b.txt', 'b\n')
-        os.makedirs(os.path.join(self.repo, '.brickyard', 'knowledge'))
-        suite = Suite()
-        kn = []
-
-        def tests(cmd, cwd, timeout=None):
-            if not suite.calls:
-                kn.append(commit(self.repo, '.brickyard/knowledge/k.md', 'k\n', msg='R1: knowledge'))
-            return suite(cmd, cwd, timeout)
-        res = mergequeue.merge_train([self.info], tests=tests, sync=True)[0]
-        self.assertEqual((res['status'], res['sync']['push']), ('merged', 'pushed'), res)
-        self.assertEqual(self.remote_tip(), git('-C', self.repo, 'rev-parse', 'master'))
-        git('-C', self.remote, 'merge-base', '--is-ancestor', kn[0], 'master')
-
-    def test_push_after_a_train_that_lands_nothing(self):
+    def test_pusher_pulls_a_newer_cloud_and_pushes_several_landings_at_once(self):
+        """R10653: cloud only newer -> base fast-forwarded (no train); base newer -> one push of the tip as it is."""
+        p = self.pusher()
+        self.theirs('c.txt', 'c\n')
+        st, ev = self.step(p)
+        self.assertEqual((st['status'], [e['status'] for e in ev]), ('same', ['pulled']), ev)
+        self.assertEqual(self.master(), self.remote_tip())
+        self.assertTrue(os.path.exists(os.path.join(self.repo, 'c.txt')))        # their change, in the checkout
+        changes = p.changes
         commit(self.repo, 'd.txt', 'd\n')
+        commit(self.wt, 'b.txt', 'b\n')
+        self.assertEqual(self.train()['status'], 'merged')
+        st, ev = self.step(p, at=1010.0)          # woken (fetch not due): two landings, one push
+        self.assertEqual([e.get('push') for e in ev], ['pushed'], ev)
+        self.assertEqual(self.remote_tip(), self.master())
+        self.assertEqual(st['status'], 'same')
+        self.assertEqual(self.step(p, at=1020.0)[1], [])                   # nothing to do: no event, no push
+        self.assertGreater(changes, 0)
+
+    def test_diverged_is_left_to_the_train_which_joins_it(self):
+        """R10653: both moved -> the pusher only reports it; the train joins the last fetch by a merge commit."""
+        p = self.pusher()
+        own = commit(self.repo, 'd.txt', 'd\n', msg='a direct commit on master')      # e.g. a knowledge commit
+        self.theirs('c.txt', 'c\n')
+        n0 = p.changes
+        st, ev = self.step(p)
+        self.assertEqual((st['status'], [e['status'] for e in ev]), ('diverged', ['diverged']), ev)
+        self.assertEqual(p.changes, n0 + 1)                                      # the daemon's loop wakes
+        self.assertEqual(self.master(), own)                                     # no merge commit made here
+        self.assertEqual(self.step(p, at=1010.0)[1], [])                         # said once per remote tip
+        commit(self.wt, 'b.txt', 'b\n')
         res = self.train()
-        self.assertEqual((res['status'], res['sync']['status'], res['sync']['push']), ('nothing', 'ahead', 'pushed'), res)
-        self.assertEqual(self.remote_tip(), git('-C', self.repo, 'rev-parse', 'master'))
+        self.assertEqual((res['status'], res['sync']['status']), ('merged', 'joined'), res)
+        git('-C', self.repo, 'merge-base', '--is-ancestor', own, 'master')     # its sha kept: no rebase of base
+        st, ev = self.step(p, at=1020.0)
+        self.assertEqual([e.get('push') for e in ev], ['pushed'], ev)
+        self.assertEqual(self.remote_tip(), self.master())
+
+    def test_knowledge_repo_syncs_with_cooperate_off_and_merges_both_sides_itself(self):
+        """R11095-1: a knowledge repository is synced whatever the switch says; both moved -> a merge commit made by
+        the push thread (no suite, no train), then pushed; a conflict is aborted and tried again only after a move."""
+        from brickyard.daemon import cloudsync
+        self.clock = [1000.0]
+        p = cloudsync.InlinePusher(clock=lambda: self.clock[0])
+        p.update(self.tmp.name, [(self.repo, 'master')], False, knowledge=[(self.repo, 'master')])
+        own = commit(self.repo, 'd.md', 'd\n', msg='knowledge: d')
+        self.theirs('c.md', 'c\n')
+        st, ev = self.step(p, at=1400.0)                                         # fetch due again
+        self.assertEqual([(e['status'], e.get('push'), e.get('knowledge')) for e in ev],
+                         [('joined', None, True), ('ahead', 'pushed', True)], ev)
+        self.assertEqual(self.remote_tip(), self.master())
+        git('-C', self.repo, 'merge-base', '--is-ancestor', own, 'master')
+        self.assertTrue(os.path.exists(os.path.join(self.repo, 'c.md')))
+        mine = commit(self.repo, 'a.txt', 'ours\n')
+        git('-C', self.other, 'pull', '-q', '--ff-only')
+        self.theirs('a.txt', 'theirs\n')
+        st, ev = self.step(p, at=1800.0)
+        self.assertEqual([(e['status'], e.get('files')) for e in ev], [('conflict', ['a.txt'])], ev)
+        self.assertEqual(self.master(), mine)
+        self.assertEqual(git('-C', self.repo, 'status', '--porcelain'), '')
+        self.assertEqual(self.step(p, at=1810.0)[1], [])                         # same pair: not tried again
+        p.update(self.tmp.name, [], False)                                       # no knowledge repo, switch off
+        self.assertIsNone(p.step(self.tmp.name))
+
+    def test_conflicting_join_is_aborted_and_nothing_lands(self):
+        """R9104-1: a join conflict stops the whole train."""
+        own = commit(self.repo, 'a.txt', 'ours\n')
+        self.theirs('a.txt', 'theirs\n')
+        self.step(self.pusher())
+        commit(self.wt, 'b.txt', 'b\n')
+        res = self.train()
+        self.assertEqual(res['status'], 'requeued', res)
+        self.assertEqual((res['sync']['status'], res['sync']['files']), ('conflict', ['a.txt']), res)
+        self.assertEqual(self.master(), own)                                     # base untouched
+        self.assertEqual(git('-C', self.repo, 'status', '--porcelain'), '')    # no merge left half done
+
+    def test_push_scan_blocks_new_commits_with_a_forbidden_word_and_pushes_clean_ones(self):
+        """R11349: only the commits the remote lacks are scanned (content, path, message, author: words only); a hit pushes nothing
+        (push = blocked, hits name commit, file and word); a clean range is pushed as before."""
+        git('-C', self.repo, 'pull', '-q', 'origin', 'master')
+        commit(self.repo, 'old.txt', 'SecretFam was here\n')
+        git('-C', self.repo, 'push', '-q', 'origin', 'master')          # already public: not judged again
+        guard = {'forbid': ['secretfam'], 'allow': ['legacy.py'], 'pats': ['C:/Users/someone']}
+        p = self.pusher()
+        p.fams[self.tmp.name]['guard'] = guard
+        self.step(p)
+        commit(self.repo, 'ok.txt', 'clean\n')
+        commit(self.repo, 'legacy.py', 'secretfam = 1\n')                # an allowed file
+        st, ev = self.step(p, at=1010.0)
+        self.assertEqual([e.get('push') for e in ev], ['pushed'], ev)
+        self.assertEqual(self.remote_tip(), self.master())
+        before = self.remote_tip()
+        commit(self.repo, 'a.txt', 'path C:/Users/someone/x\n')
+        commit(self.repo, 'dir/SECRETFAM.md', 'x\n', msg='add notes for secretFam')
+        st, ev = self.step(p, at=1020.0)
+        self.assertEqual([e.get('push') for e in ev], ['blocked'], ev)
+        hits = ev[0]['hits']
+        self.assertEqual(self.remote_tip(), before)                      # nothing went up
+        self.assertTrue(any('a.txt: C:/Users/someone' in h for h in hits), hits)
+        self.assertTrue(any('路径: secretfam' in h and 'SECRETFAM.md' in h for h in hits), hits)
+        self.assertTrue(any('提交说明: secretfam' in h for h in hits), hits)
+        self.assertEqual(st['push'], 'blocked')
+        self.assertEqual(self.step(p, at=1030.0)[1], [])                 # back-off: not scanned every pass
+        git('-C', self.repo, 'reset', '-q', '--hard', before)            # the user rewrites the unpushed commits
+        commit(self.repo, 'a.txt', 'clean now\n')
+        st, ev = self.step(p, at=1040.0)                                 # base moved: scanned again at once
+        self.assertEqual([e.get('push') for e in ev], ['pushed'], ev)
+        self.assertEqual(self.remote_tip(), self.master())
+
+    def test_cooperate_enable_and_disable_refuse_a_push_the_scan_stops(self):
+        """R11349: the switch pushes too: the same scan, the reason in the switch's message."""
+        guard = {'forbid': ['secretfam'], 'pats': []}
+        commit(self.repo, 'n.txt', 'secretfam\n')
+        res = mergequeue.cooperate_enable(worktrees.git, [(self.repo, 'master')], guard=guard)
+        self.assertFalse(res['ok'], res)
+        self.assertIn('n.txt: secretfam', res['message'])
+        res = mergequeue.cooperate_disable(worktrees.git, [(self.repo, 'master')], guard=guard)[-1]
+        self.assertFalse(res['ok'], res)
+        self.assertIn('隐私扫描', res['message'])
+        self.assertNotEqual(self.remote_tip(), self.master())
+
+    def test_push_guard_file(self):
+        """R11349: push_guard.json in the plan folder; none -> empty lists; unreadable -> an error (no push)."""
+        self.assertEqual(mergequeue.push_guard(self.tmp.name), {'forbid': [], 'allow': []})
+        write(os.path.join(self.tmp.name, 'push_guard.json'), '{"forbid": ["a", ""], "allow": ["f.py"]}')
+        self.assertEqual(mergequeue.push_guard(self.tmp.name), {'forbid': ['a'], 'allow': ['f.py']})
+        write(os.path.join(self.tmp.name, 'push_guard.json'), '{bad')
+        g = mergequeue.push_guard(self.tmp.name)
+        self.assertIn('error', g)
+        commit(self.repo, 'n.txt', 'x\n')
+        s = mergequeue.relate(worktrees.git, {'repo': self.repo, 'base': 'master'})
+        out = mergequeue.sync_out(worktrees.git, {'repo': self.repo, 'base': 'master', 'guard': g}, s)
+        self.assertEqual(out['push'], 'failed', out)
+        self.assertNotEqual(self.remote_tip(), self.master())
+
+    def test_join_train_without_branches_tests_then_lands(self):
+        """R10653: diverged with no branch: the join is made beside the repo, the suite runs on it, then base ff."""
+        own = commit(self.repo, 'd.txt', 'd\n')
+        self.theirs('c.txt', 'c\n')
+        self.step(self.pusher())
+        info = {'repo': self.repo, 'base': 'master', 'branch': 'cloud', 'test': ['x']}
+        suite = Suite()
+        res = mergequeue.join_train(info, tests=suite)
+        self.assertEqual((res['status'], res['sync']['status']), ('merged', 'joined'), res)
+        self.assertEqual(len(suite.full_runs()), 1)
+        self.assertEqual(self.master(), res['commit'])
+        git('-C', self.repo, 'merge-base', '--is-ancestor', own, 'master')
+        self.assertFalse(os.path.exists(self.repo + '-cloudjoin'))
+        self.assertEqual(mergequeue.join_train(info, tests=suite)['status'], 'nothing')   # settled: no second run
+
+    def test_join_train_failing_suite_leaves_base(self):
+        own = commit(self.repo, 'd.txt', 'd\n')
+        self.theirs('FAIL', 'x\n')
+        self.step(self.pusher())
+        res = mergequeue.join_train({'repo': self.repo, 'base': 'master', 'branch': 'cloud', 'test': ['x']},
+                                    tests=Suite())
+        self.assertEqual((res['status'], res['sync']['status']), ('tests_failed', 'join_tests_failed'), res)
+        self.assertEqual(res['sync']['failed_names'], ['tests/test_x.py::test_y'])
+        self.assertEqual(self.master(), own)
 
     def test_off_means_no_fetch_no_push(self):
         self.theirs('c.txt', 'c\n')
@@ -946,25 +1074,43 @@ class SyncTest(unittest.TestCase):
         res = self.train(sync=False)
         self.assertEqual(res['status'], 'merged', res)
         self.assertNotIn('sync', res)
+        p = self.pusher()
+        p.fams[self.tmp.name]['on'] = False
+        self.assertIsNone(p.step(self.tmp.name))
         self.assertEqual(self.remote_tip(), before)
         self.assertFalse(os.path.exists(os.path.join(self.repo, 'c.txt')))
 
-    def test_unreachable_remote_and_no_remote_hold_the_train_until_it_is_back(self):
-        """R9104-1: fetch_failed / no_upstream: base not moved, the branch requeued; back online, it lands + pushes."""
-        base0 = git('-C', self.repo, 'rev-parse', 'master')
-        git('-C', self.repo, 'remote', 'set-url', 'origin', os.path.join(self.tmp.name, 'gone.git'))
+    def test_failed_push_backs_off_and_a_rejected_one_fetches_first(self):
+        """R10653: a failed push is retried after 1, 2, 4 ... minutes (at most 30); offline the train lands locally."""
+        from brickyard.daemon import cloudsync
+        self.assertEqual([cloudsync.backoff(n) for n in (1, 2, 3, 6, 7, 20)], [60, 120, 240, 1800, 1800, 1800])
+        p = self.pusher()
+        self.step(p)                                                            # one good fetch
+        git('-C', self.repo, 'remote', 'set-url', '--push', 'origin', os.path.join(self.tmp.name, 'gone.git'))
         commit(self.wt, 'b.txt', 'b\n')
-        res = self.train()
-        self.assertEqual((res['status'], res['sync']['status'], res['sync']['push']), ('requeued', 'fetch_failed', 'skipped'), res)
-        self.assertEqual(git('-C', self.repo, 'rev-parse', 'master'), base0)
+        self.assertEqual(self.train()['status'], 'merged')
+        st, ev = self.step(p, at=1001.0)
+        self.assertEqual((ev[0]['push'], st['fails'], st['next_push']), ('failed', 1, 1061.0), ev)
+        self.assertEqual(self.step(p, at=1030.0)[1], [])                        # not before its time
+        st, ev = self.step(p, at=1061.0)
+        self.assertEqual((ev[0]['push'], st['fails'], st['next_push']), ('failed', 2, 1181.0), ev)
+        git('-C', self.repo, 'remote', 'set-url', '--push', 'origin', self.remote)
+        self.theirs('c.txt', 'c\n')                                             # someone pushed meanwhile
+        st, ev = self.step(p, at=1181.0)
+        self.assertEqual((ev[0]['push'], st['next_pull']), ('rejected', 1181.0), ev)
+        st, ev = self.step(p, at=1182.0)                                        # fetched: both moved, for the train
+        self.assertEqual(st['status'], 'diverged', ev)
+
+    def test_no_remote_holds_the_train_until_it_is_back(self):
+        """R9104-1: no_upstream: base not moved, the branch requeued; origin back, it lands."""
+        base0 = self.master()
+        commit(self.wt, 'b.txt', 'b\n')
         git('-C', self.repo, 'remote', 'remove', 'origin')
         self.assertEqual(mergequeue.sync_in(worktrees.git, self.info), {'status': 'no_upstream'})
         self.assertEqual(self.train()['status'], 'requeued')
-        self.assertEqual(git('-C', self.repo, 'rev-parse', 'master'), base0)
+        self.assertEqual(self.master(), base0)
         git('-C', self.repo, 'remote', 'add', 'origin', self.remote)
-        res = self.train()
-        self.assertEqual((res['status'], res['sync']['push']), ('merged', 'pushed'), res)
-        self.assertEqual(self.remote_tip(), git('-C', self.repo, 'rev-parse', 'master'))
+        self.assertEqual(self.train()['status'], 'merged')
 
     # ---- R9104-1: the switch itself (real bare remote)
     def repos(self):
@@ -1118,13 +1264,17 @@ class DaemonMergeQueueTest(Base):
         commit(wt, 'b.txt', 'b\n')
         self.rt.finish(a)
         members.cooperate_op(self.fam, 'enable')
-        acts = self.acts(3)        # R9104-1: tick 1 turns the switch (the merge lock), tick 2 the train, 3 applies it
+        # R9104-1: tick 1 turns the switch (the merge lock), tick 2 the train, 3 applies it and wakes the push
+        # thread (R10653), 4 logs its push
+        acts = self.acts(4)
         sw = [e for e in acts if e['action'] == 'cooperate_switch']
         self.assertTrue(sw and sw[0]['ok'], sw)
         self.assertTrue(members.cooperate_brief(self.fam)['enabled'])
         self.assertIn('merged', self.kinds(acts))
         sync = [e for e in acts if e['action'] == 'merge_sync']
-        self.assertEqual((sync[0]['status'], sync[0]['push']), ('same', 'pushed'), sync)
+        self.assertEqual(sync[0]['status'], 'same', sync)
+        pushed = [e for e in acts if e['action'] == 'cloud_sync' and e.get('push') == 'pushed']
+        self.assertEqual(len(pushed), 1, [e for e in acts if e['action'] == 'cloud_sync'])
         self.assertEqual(git('-C', remote, 'rev-parse', 'master'), git('-C', self.repo, 'rev-parse', 'master'))
         from brickyard.daemon.core import Tick
         conflict = {'status': 'conflict', 'push': 'skipped', 'remote': 'origin', 'ref': 'refs/heads/master',
@@ -1137,6 +1287,60 @@ class DaemonMergeQueueTest(Base):
         asks = [it for it in self.board.fold().values() if '与 GitHub 上的 master 冲突' in (it.get('title') or '')]
         self.assertEqual(len(asks), 1, asks)
         self.assertIn('a.txt', asks[0]['body'])
+
+    def test_knowledge_repo_is_pushed_with_cooperate_off_and_a_conflict_goes_to_the_family_once(self):
+        """R11095-1: <plan folder>/.brickyard with its own git and a remote is the knowledge home and is pushed by the
+        push thread although Cooperate is off; a merge conflict with the cloud posts ONE [knowledge] item."""
+        from brickyard import knowledge as kn
+        from brickyard import members
+        kr = os.path.join(self.fam, '.brickyard')
+        make_repo(kr)
+        remote = os.path.join(self.tmp.name, 'knowledge.git')
+        git('init', '-q', '--bare', '-b', 'master', remote)
+        git('-C', kr, 'remote', 'add', 'origin', remote)
+        git('-C', kr, 'push', '-q', 'origin', 'master')        # set up once with its first push (an empty remote
+        commit(kr, 'knowledge/b.md', 'b\n', msg='knowledge: b')  # has no branch to fetch); then a new entry
+        self.assertEqual(os.path.normcase(kn.home(self.fam)), os.path.normcase(kr.replace('\\', '/')))
+        self.assertFalse(members.cooperate_brief(self.fam)['enabled'])
+        acts = self.acts(2)
+        pushed = [e for e in acts if e['action'] == 'knowledge_sync' and e.get('push') == 'pushed']
+        self.assertEqual(len(pushed), 1, [e for e in acts if e['action'] == 'knowledge_sync'])
+        self.assertEqual(git('-C', remote, 'rev-parse', 'master'), git('-C', kr, 'rev-parse', 'master'))
+        self.assertFalse([e for e in acts if e['action'] == 'cloud_sync'])     # the code repo: switch off
+        from brickyard.daemon.core import Tick
+        conflict = {'status': 'conflict', 'remote': 'origin', 'ref': 'refs/heads/master', 'files': ['knowledge/a.md'],
+                    'sha': 'e' * 40, 'remote_sha': 'f' * 40, 'repo': kr, 'knowledge': True}
+        for _ in range(2):
+            t = Tick(self.fam, self.rt, now=self.now)
+            t.refresh_board()
+            t.wls = {}                      # run() sets it from reconcile before the merge step
+            t.knowledge_sync_done(conflict)
+            t.save()
+        asks = [it for it in self.board.fold().values() if (it.get('title') or '').startswith('[knowledge]')]
+        self.assertEqual(len(asks), 1, asks)
+        self.assertIn('knowledge/a.md', asks[0]['body'])
+
+    def test_a_blocked_push_asks_the_user_once_per_set_of_hits(self):
+        """R11349: push = blocked -> ONE [push] request per repo and hits; the same hits again: none; a push that
+        went through forgets it, so the next block asks again."""
+        from brickyard.daemon.core import Tick
+        blocked = {'status': 'ahead', 'push': 'blocked', 'remote': 'origin', 'ref': 'refs/heads/main',
+                   'repo': self.repo, 'hits': ['abc1234 notes.md: secretfam | secretfam here']}
+
+        def feed(*events):
+            for e in events:
+                t = Tick(self.fam, self.rt, now=self.now)
+                t.refresh_board()
+                t.merge_sync_done(e, kind='cloud_sync')
+                t.save()
+            return [it for it in self.board.fold().values() if (it.get('title') or '').startswith('[push]')]
+        asks = feed(blocked, dict(blocked, fails=2))
+        self.assertEqual(len(asks), 1, asks)
+        self.assertEqual(asks[0]['to'], 'user')
+        self.assertIn('notes.md: secretfam', asks[0]['body'])
+        self.assertIn('origin/main', asks[0]['title'])
+        asks = feed(dict(blocked, push='pushed'), blocked)
+        self.assertEqual(len(asks), 2, asks)
 
     def test_cooperate_switch_refusals_and_off(self):
         """R9104-1: no origin -> enable refused, cooperate.json stays off; a member's claimed card -> disable
@@ -1266,6 +1470,40 @@ class DaemonMergeQueueTest(Base):
         self.assertFalse(os.path.isdir(mergequeue.delivery_path(self.repo, cid)))
         self.assertEqual(self.board.fold()[cid]['merge']['state'], 'merged')
         self.assertNotIn('merge_start', self.kinds(self.acts(4)))   # nothing left to land
+
+    def test_member_knowledge_only_delivery_lands_without_a_train(self):
+        """R10241-2: a delivery that changes only .brickyard/ lands at once (no suite, no train), even while the
+        train's lane is taken; its remote branch is deleted and the card is merged."""
+        self.member_setup()
+        busy = mergequeue.Runner.busy
+
+        def held(runner, fdir):              # a train runs the whole time: only the private lane may move
+            return not fdir.endswith(mergequeue.PRIVATE_LANE) or busy(runner, fdir)
+        mergequeue.Runner.busy = held
+        try:
+            cid = self.member_card('.brickyard/knowledge/k.md', 'learned\n')
+            acts = self.acts(1)
+        finally:
+            mergequeue.Runner.busy = busy
+        merged = [e for e in acts if e['action'] == 'merged']
+        self.assertEqual([(e['instance'], e.get('private')) for e in merged], [(f'member:{cid}', True)], acts)
+        self.assertTrue(merged[0]['remote_deleted'], merged)
+        self.assertEqual(git('-C', self.repo, 'show', 'master:.brickyard/knowledge/k.md'), 'learned')
+        self.assertNotIn(f'refs/heads/ab/{cid}', self.remote_branches())
+        self.assertEqual(self.board.fold()[cid]['merge']['state'], 'merged')
+        self.assertFalse(os.path.isdir(mergequeue.delivery_path(self.repo, cid)))
+        self.assertNotIn('merge_start', [e['action'] for e in acts if not e.get('private')])   # no train
+
+    def test_member_code_delivery_still_goes_through_the_train(self):
+        """R10241-2: a delivery that changes anything outside .brickyard/ is looked at once by the private lane and
+        then lands through the train as before."""
+        self.member_setup()
+        cid = self.member_card('m.txt', 'from alice\n')
+        acts = self.acts(2)
+        self.assertIn('merge_private_skipped', self.kinds(acts))
+        merged = [e for e in acts if e['action'] == 'merged']
+        self.assertEqual([(e['instance'], e.get('private')) for e in merged], [(f'member:{cid}', None)], acts)
+        self.assertEqual(self.kinds(acts).count('merge_private_skipped'), 1, acts)
 
     def test_member_branch_with_another_commit_is_turned_back(self):
         self.member_setup()
@@ -1538,7 +1776,7 @@ class DaemonMergeQueueTest(Base):
         reg.save()
 
     def test_merge_lost_in_a_restart_after_landing_is_finished(self):
-        """R532 / R561: merged while the daemon restarted; merge_done never ran, no rewrites, stuck waits."""
+        """R532 / R561: merged while the daemon restarted; merge_done never ran. R11095-4: judged by content."""
         a, wt = self.started()
         tip0 = commit(wt, 'b.txt', 'b\n')
         commit(self.repo, 'c.txt', 'c\n')
@@ -1551,8 +1789,6 @@ class DaemonMergeQueueTest(Base):
         self.assertIn('merge_recovered', self.kinds(acts))
         self.assertNotIn('merge_lost', self.kinds(acts))
         self.assertEqual(self.inst(a)['merge']['status'], 'merged')
-        self.assertEqual(mergequeue.load_rewrites(self.fam)[tip0], new)
-        self.assertEqual(mergequeue.map_commits(tip0[:7], mergequeue.load_rewrites(self.fam)), new)
         self.assertNotIn('merge_start', self.kinds(self.acts(2)))
 
     def test_merge_lost_before_landing_is_tried_again(self):
@@ -1579,42 +1815,33 @@ class DaemonMergeQueueTest(Base):
         return rid
 
     def test_wait_on_a_commit_redone_in_another_branch_is_matched(self):
-        """R465: the waited-for commit conflicted and landed only as another branch's conflict-fixed copy."""
-        import subprocess
+        """R465 / R11095-4b: the waited-for change landed only as another commit (another sha, message and time):
+        its content is on master, so the wait counts it merged; no twin or item-id lookup."""
         import time
         a, wt = self.started()
         self.now = time.time() - 100
-        x = commit(wt, 'a.txt', 'branch side\n', msg='change a')
-        self.waiting_item(a, x[:7])
-        commit(self.repo, 'a.txt', 'master side\n')
-        subprocess.run(['git', '-C', self.repo, 'cherry-pick', x], capture_output=True)
-        write(os.path.join(self.repo, 'a.txt'), 'master side\nbranch side\n')
-        git('-C', self.repo, 'add', 'a.txt')
-        git('-C', self.repo, '-c', 'core.editor=true', 'cherry-pick', '--continue')
-        y = git('-C', self.repo, 'rev-parse', 'master')
-        t = self.tick_obj()
-        t.wait_commits()
-        self.assertIn('wait_commit_superseded', self.kinds(t.actions))
-        self.assertEqual(mergequeue.map_commits(x[:7], mergequeue.load_rewrites(self.fam)), y)
-        self.assertEqual(mergequeue.load_wait_state(self.fam).get('missing') or {}, {})
+        x = commit(wt, 'n.txt', 'new file\n', msg='change n')
+        r = self.waiting_item(a, x[:7])
+        commit(self.repo, 'm.txt', 'master side\n')
+        commit(self.repo, 'n.txt', 'new file\n', msg='someone else made the same change')
+        self.tick_obj().wait_commits()
+        st = mergequeue.load_wait_state(self.fam)
+        self.assertEqual((st['merged'], st.get('unmerged') or {}), ({r: [x[:7]]}, {}))
 
-    def test_wait_matched_by_item_id_else_shown_missing(self):
+    def test_wait_not_on_master_shown_missing(self):
         import time
         from brickyard.ui.views import Snapshot, _waiting
         from brickyard.ui.views import wait_short
         a, wt = self.started()
         self.now = time.time() - 100
         z = commit(wt, 'z.txt', 'z\n')[:7]      # still on its branch (not merged): shown missing, not released
-        r1 = self.waiting_item(a, '1234567')     # never landed as such
         par = self.board.post('request', 'scripts', 'user', 'parent')['id']
         self.board.claim(par, 'scripts', a)
         r2 = self.board.post('request', 'scripts', 'scripts', f'do {z}', parent=par)['id']
         self.board.claim(r2, 'scripts', a)
         self.board.wait(r2, a, ['restart:daemon'], 'merged', commit=z)
         self.board.wait(par, a, ['children'], 'all done')
-        y = commit(self.repo, 'd.txt', 'd\n', msg=f'{r1}: redone after a conflict')
         self.tick_obj().wait_commits()
-        self.assertEqual(mergequeue.map_commits('1234567', mergequeue.load_rewrites(self.fam)), y)
         self.assertEqual(mergequeue.load_wait_state(self.fam).get('missing') or {}, {})   # r2: not yet (grace)
         self.now += 3600
         self.tick_obj().wait_commits()
@@ -1626,9 +1853,7 @@ class DaemonMergeQueueTest(Base):
         pw = _waiting(snap, self.board.fold()[par])
         self.assertIn(f'{r2} waits on commit {z}', pw['pending'][0]['why'] or '')
         self.assertIn('its commit is not on master', wait_short(snap, self.board.fold()[par]))
-        self.assertEqual(_waiting(snap, self.board.fold()[r1])['missing'], [])
         self.assertEqual(_waiting(snap, self.board.fold()[r2])['merge'], 'missing')
-        self.assertEqual(_waiting(snap, self.board.fold()[r1])['merge'], 'merged')     # redone: its copy is on master
 
     def test_wait_on_a_dropped_commit_is_released_to_open(self):
         """R1963: the waited-for commit was dropped (`rebase --skip` in a conflict fix): on no branch, never on
@@ -1652,8 +1877,8 @@ class DaemonMergeQueueTest(Base):
                             if e.get('id') == r and e.get('op') == 'note'))
 
     def test_wait_on_a_commit_rebased_by_a_running_train_is_kept(self):
-        """R9163: a merge train rebases the branch (the waited sha is then on no branch) and writes the rewrite
-        only at the ff, after the suite: while a commit for the item sits on an unmerged branch, it is not lost."""
+        """R9163: a merge train rebases the branch (the waited sha is then on no branch): while an unmerged branch
+        holds its content (R11095-4b), it is not lost."""
         import time
         a, wt = self.started()
         self.now = time.time() - 100
@@ -1670,8 +1895,8 @@ class DaemonMergeQueueTest(Base):
 
     def test_wait_on_another_items_rebased_commit_is_kept_then_matched(self):
         """R9602: R9299 waited on R9220's commit; a conflict fix rebased it onto an unmerged branch (the old sha on
-        no branch) and it was released as lost. The commit's own subject id counts: kept while queued, matched once
-        that item's redone commit lands."""
+        no branch) and it was released as lost. By content (R11095-4b): kept while queued, merged once the
+        rebased commit lands."""
         import time
         a, wt = self.started()
         self.now = time.time() - 100
@@ -1686,10 +1911,8 @@ class DaemonMergeQueueTest(Base):
         self.assertEqual(self.board.fold()[r]['state'], 'claimed')
         y = git('-C', wt, 'rev-parse', 'HEAD')
         git('-C', self.repo, 'merge', '--ff-only', '-q', y)
-        t = self.tick_obj()
-        t.wait_commits()
-        self.assertIn('wait_commit_superseded', self.kinds(t.actions))
-        self.assertEqual(mergequeue.map_commits(x[:10], mergequeue.load_rewrites(self.fam)), y)
+        self.tick_obj().wait_commits()
+        self.assertEqual(mergequeue.load_wait_state(self.fam)['merged'], {r: [x[:10]]})
 
     def test_wait_merge_status_queued_then_merged(self):
         """R747: the console tells a waiting item whose commit is on master from one still waiting for the merge."""
@@ -1707,11 +1930,6 @@ class DaemonMergeQueueTest(Base):
         st = mergequeue.load_wait_state(self.fam)
         self.assertEqual((st['merged'], st['unmerged']), ({r: [x[:9]]}, {}))
         self.assertEqual(_waiting(Snapshot(self.fam, now=self.now), self.board.fold()[r])['merge'], 'merged')
-
-    def test_rewritten_sha_meets_restart_wait(self):
-        rw = {'a' * 40: 'b' * 40}
-        mergequeue.add_rewrites(self.fam, rw)
-        self.assertEqual(mergequeue.map_commits('aaaaaaaaaa', mergequeue.load_rewrites(self.fam)), 'b' * 40)
 
 
 if __name__ == '__main__':

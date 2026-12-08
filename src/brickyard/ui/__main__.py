@@ -1,6 +1,7 @@
 """`python -m brickyard.ui`: serve the local console.
 
-Exit codes: 0 ok (Ctrl-C), 2 usage.
+Exit codes: 0 ok (Ctrl-C), 2 usage. Serving runs as the child of a small launcher (brickyard/launcher.py,
+R10306-4): the child exits 75 to be started again on new code.
 """
 import argparse
 import json
@@ -109,6 +110,15 @@ def main(argv=None):
             print(f'brickyard console already runs (pid {rec["pid"]}): {rec["url"]}; opened in '
                   f'{_show(rec["url"], a.window)}', flush=True)
             return 0
+    from .. import launcher
+    under = launcher.child_of()          # R10306-4: serving runs as a launcher's child, restarted by its exit code
+    if under is None:
+        from ..daemon.console import launcher_lock
+        kept = [x for x in argv if x not in _OPEN_FLAGS]   # a restart pops no window
+
+        def command(n):
+            return launcher.module_command('brickyard.ui', argv if n == 0 else kept)
+        return launcher.supervise(command, launcher_lock(fdir), name='console launcher')
     rt, why = (None, 'attach disabled (--no-attach)') if a.no_attach else load_runtime_for(fdir, a.runtime, a.runtime_opt)
     if why:
         print(f'ui: {why}', file=sys.stderr)
@@ -127,9 +137,16 @@ def main(argv=None):
     url = f'http://{"127.0.0.1" if host in ("0.0.0.0", "::") else host}:{port}/'
     print(f'brickyard console for {fdir}\n  {url}\n  runtime: {getattr(rt, "name", None) or "none (attach disabled)"}'
           f'; Ctrl-C to stop', flush=True)
+    restart = {}
+
+    def on_restart():                    # the daemon asked (daemon/console.py): stop serving, exit RESTART
+        restart['yes'] = True
+        srv.shutdown()
     try:   # lets the daemon restart this console when the user approves it (daemon/console.py)
         from ..daemon.console import keep_modules_fresh, write_record
-        keep_modules_fresh(fdir, write_record(fdir, [x for x in argv if x not in _OPEN_FLAGS], host, port, url))
+        keep_modules_fresh(fdir, write_record(fdir, [x for x in argv if x not in _OPEN_FLAGS], host, port, url,
+                                              launcher=under or None),
+                           on_restart=on_restart if under else None)
     except OSError as e:
         print(f'ui: could not write _runtime/console.json ({e}); the daemon cannot restart this console', file=sys.stderr)
     from ..daemon.cli import mark_live      # items waiting on a console restart are live now (board R300)
@@ -144,6 +161,9 @@ def main(argv=None):
         pass
     finally:
         srv.server_close()
+    if restart:
+        print('console: restarting on the new code', flush=True)
+        return launcher.RESTART
     return 0
 
 

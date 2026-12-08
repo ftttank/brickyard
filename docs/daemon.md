@@ -54,8 +54,8 @@ python -m brickyard.daemon --family-dir F watchdog            # the scheduled ch
 python -m brickyard.daemon --family-dir F install-watchdog    # an install: only on the user's approval
 python -m brickyard.daemon --family-dir F uninstall-watchdog
 ```
-- **Detached start.** `start` (and every restart: the daemon's hand-over to its successor, the console restart,
-  the watchdog) creates the process with `detach.spawn`. On Windows that is WMI `Win32_Process.Create` through
+- **Detached start.** `start` (and the watchdog's restarts) creates the process -- a launcher, R10306-4 -- with
+  `detach.spawn`; a launcher starts its children as plain child processes, which share its log and its detachment. On Windows that is WMI `Win32_Process.Create` through
   PowerShell: the parent is `WmiPrvSE.exe`, so the process is in no job of the caller and survives the caller,
   its app and its console; its window is hidden (`ShowWindow=SW_HIDE`), so it has a hidden console that git,
   claude and python inherit (no flashing windows, R88). WMI cannot redirect output and its
@@ -69,17 +69,19 @@ python -m brickyard.daemon --family-dir F uninstall-watchdog
   +30s and every 5 minutes, hidden, `pythonw`, 3 retries a minute apart; if Windows refuses the logon trigger
   without admin rights, only the repeating one, which also runs after a reboot once the user is logged on).
   Each run (one at a time, `_runtime/watchdog.lock`): the daemon is down when nobody holds `run.lock` (a
-  process that is alive without the lock is given 65s: a self-restart hands over), or stuck when its last tick
-  is older than `watchdog_stale` (3m, at least 3 intervals); a stuck one is killed (pid and creation time must
-  match `daemon.json`), then it is started from `daemon.json`. A console whose process is gone is started from
-  `console.json`. Any restart: a line in `_runtime/logs/watchdog.log`, an action in `actions.jsonl`, a notice to
+  process, or its launcher, that is alive without the lock is given 65s: a restart between two children), or
+  stuck when the step its run loop is in (`_runtime/daemon_step.json`) has run longer than `watchdog_stale` (30m,
+  at least 3 intervals; R10370-1 — a slow tick alone no longer counts); a stuck one is killed with
+  its launcher (pid and creation time must match `daemon.json`), then it is started from `daemon.json`. A console
+  whose process is gone is started from `console.json`, unless its launcher still runs (it is restarting). Any restart: a line in `_runtime/logs/watchdog.log`, an action in `actions.jsonl`, a notice to
   the user on the board ("看门狗：… 停了，已重新启动", or "… 停了，重启失败") and a Windows notification.
 - **Instances that ended while no daemon ran.** The first tick of a `run` (not a hand-over) records an
   instance whose turn process is gone without a result as `stopped`, reason `随宿主进程结束（守护进程不在时）`,
   not `failed` (it did not crash on its own); a resident instance whose process is gone, likewise. Its claims
   follow the usual rules (the lease lapses). Later ticks keep the failure path.
-- **Console header:** `daemon last tick … ago` turns red with a `daemon down?` badge past `watchdog_stale`;
-  `run loop off` (nobody holds run.lock) is red too.
+- **Console header:** a `daemon down` badge (red) only when nobody holds run.lock (`run loop off`); otherwise
+  `now <step> · <age>` shows the run loop's current step, with a `slow step` (warn) or `stuck` (red, past
+  `watchdog_stale`) badge.
 
 ## One tick (deterministic given files, runtime answers and *now*; `$AB_NOW` pins it)
 1. **Observe**: for each instance whose turn was in flight, `runtime.alive`; a finished turn is read
@@ -393,14 +395,14 @@ default next to the repo; `name`, default `<repo>-wt-{short}`; `branch`, default
   the full suite the train runs what `ab precheck` would pick on that worktree against base (GUARDS, the test
   files of every file the stack changes) plus the files of the tests each branch last failed in the queue
   (`<git-dir>/ab-merge-failed.json`, written when a branch is handed back), in parallel like the suite; skipped
-  when that is half the test files or more, or the test command is not pytest. Its failures are rerun once
-  like the suite's; still failing (names known) = the stack failed, and the train goes on to the base check and
+  when that is half the test files or more, or the test command is not pytest. A failure there with the
+  failed tests named = the stack failed, and the train goes on to the base check and
   bisection below without a full run (the item says `预检测试没过`); otherwise the full suite runs ONCE,
   there (worktree config `test`, default `python -m pytest -q -p no:cacheprovider`, with `AB_*` removed and the
-  worktree's `src` on `PYTHONPATH`; `test_timeout`, default 1800 s; at below-normal CPU priority,
-  `winproc.quiet_kw(low_priority=True)`, nice 10 on POSIX). Failures are rerun once by node id (what
-  `pytest --lf` would run; the cache is off): all pass -> flaky, merged, the names in the `merged` log line
-  (`flaky`). Still failing -> first those tests on base alone (R8890, `base_probe`: a detached checkout
+  worktree's `src` on `PYTHONPATH`; `test_timeout`, default 7200 s, only against a hung suite (R11189); at
+  below-normal CPU priority, `winproc.quiet_kw(low_priority=True)`, nice 10 on POSIX). No failed test is rerun
+  (R11189: the tests hold no time limits, so a failure is not load; a test that still races time gets a fix
+  item and is fixed itself). Failing -> first those tests on base alone (R8890, `base_probe`: a detached checkout
   `<repo>-basecheck`, removed after; without parsed names the full suite there, once). Failing on base too:
   base or the environment is broken, no branch is blamed: each is `base_broken` (log `merge_base_broken`),
   stays queued as it was, and ONE `[merge] <base> 本身测试不过` item goes to the workload (reused while open
@@ -417,28 +419,42 @@ default next to the repo; `name`, default `<repo>-wt-{short}`; `branch`, default
   here `tests/data/brief_baseline.txt`) deletes them, runs that command, stages the result and goes on; the
   full suite still compares against them. Any other file in conflict, or a command that writes nothing: a
   conflict (`rebase --abort`, conflicting files listed; a branch that still conflicts with the landing
-  stack is `requeued` to the next round instead), a failure that survives the rerun
+  stack is `requeued` to the next round instead), a test failure
   (failed test names and the output's tail) or a refused merge becomes a request item (`[merge] …`; to the
   workload, a refused merge to the user). `merged` log lines carry `train` (branches in it) and `suite_runs`
   (1 when it passed). The branch is not tried again until its tip changes; whoever takes the item redoes the
   work in their own worktree (`cherry-pick`, now in the worktree git rights). While a branch is being merged
   its instance gets no turn (`merging` in the registry, with the branch tip it started from). A merge left by a
-  process that is gone (the daemon restarted itself mid-merge) is finished as merged when that tip's commits
-  are on base already, under their own or rebased shas (`merge_recovered`), else dropped and retried
-  (`merge_lost`). After a merge the worktree of an ended instance is removed; "merged" also counts a branch whose
-  every commit is already in base by patch (`git cherry`; then `branch -D`). The rebase rewrites shas, so
-  `_runtime/merge_rewrites.json` maps old -> new (written before the ff-only merge) and `restart:*` waits naming
-  an old sha are still met. A wait naming a commit that never landed itself (redone in another branch, conflict
-  fixed) is matched to its twin on HEAD (same author, author time, subject: what a rebase or cherry-pick keeps),
-  else to the newest commit after the wait whose message starts with the item id (`wait_commit_superseded`);
-  unmatched after 30 minutes it is listed in `_runtime/wait_commits.json` and the console shows it in red (R579),
-  also on a parent card waiting on that child. If such a commit is on no branch either (a conflict fix dropped it
-  with `rebase --skip`), the wait can never be met: the item goes back to `open` with a note
+  process that is gone (the daemon restarted itself mid-merge) is finished as merged when that tip landed
+  (`merge_recovered`), else dropped and retried (`merge_lost`). "Landed" / "merged" has one rule everywhere
+  (R11095-4, `worktrees.content_in`): merging it into base would change nothing (`git merge-tree`), however it
+  got there; it judges awaiting and dropped cards (a drop only means "stop waiting"), lost trains, and whether
+  an ended instance's worktree and branch go (`branch -D`; when its card is merged, uncommitted changes a
+  crashed instance left go too). The same rule judges `restart:*` waits (R11095-4b): the rebase rewrites shas,
+  but a wait naming the old sha is met once its content is in the code the process started with (start HEAD), and
+  Rewind reverts a recorded pre-rebase commit whose content is on base; no old -> new table is kept. A wait whose
+  commit's content is not on HEAD after 30 minutes is listed in `_runtime/wait_commits.json` and the console
+  shows it in red (R579), also on a parent card waiting on that child. If no branch holds its content either (a
+  conflict fix dropped it with `rebase --skip`), the wait can never be met: the item goes back to `open` with a note
   (`wait_commit_lost_released`), never settled to done; the next instance closes it naming the commit that
   landed the change, or redoes it (R1963).
   Logged as `merge_start`, `merged`, `merge_failed`, `merge_skipped`, `merge_lost`. With `merge_queue: false`
   landing stays with the instance (commit, `rebase <base>`, `merge --ff-only <branch>` in the main checkout,
   a right granted separately).
+
+### One knowledge branch per card (`src/brickyard/daemon/knowtrees.py`, R11131-1)
+
+With a knowledge repository (`<plan folder>/.brickyard` with its own git, R11095-1), every card the daemon claims
+for an instance (a Plan or question card too: writing knowledge needs no permission to change code) gets the
+branch `card/<id>` and its worktree `<plan folder>/_runtime/kwt/<id>`; the instance gets it as `AB_KNOWLEDGE_HOME`,
+which `knowledge.home` reads, so its brief, the hooks and `ab plan knowledge` name that folder. A later instance on
+the same card (a successor, a hot Quote's new card gets its own) reuses it. The step `knowledge_cards` (board
+trigger) merges the branch into the repository's checked-out branch when the card takes effect: done with no code
+to land, or its merge record `merged` (R11095-4's content rule). What the worktree holds uncommitted is committed for
+the card first; a cancelled card's branch is thrown away; a card whose code still waits keeps it. The daemon is the
+main checkout's one writer (no lock with the code train; the push thread shares the repository's own base lock). A
+conflicting merge is undone and goes to the family as ONE knowledge-only card (`modify: no`), not retried until the
+repository's head moves. Logged as `knowledge_card` (`landed` / `dropped` / `conflict` / `failed`).
 
 ### Daemon restarts (`src/brickyard/daemon/selfrestart.py`, board R195)
 The daemon replaces itself after the user approves, so nobody has to restart it by hand after a code change:
@@ -451,15 +467,18 @@ The daemon replaces itself after the user approves, so nobody has to restart it 
   once per code version (`_runtime/daemon_restart.json` `proposed_for`): a reject is asked again only after
   the next code change. `"propose_daemon_restart": false` in `policy.json` turns this off. An agent can post
   the same request itself (`ab post --to user --type restart-daemon --title "…"`).
-- Answered **approve**: it flushes its log, starts the same command line (same cwd, `PYTHONPATH`, hidden
-  window and own process group, appending to the same log) with `AB_DAEMON_TAKEOVER=<old pid>`, which makes
-  the successor wait up to 60s for `run.lock`; then releases `run.lock` and waits until the successor has
-  rewritten `daemon.json` with its own pid (it does so only once it holds the lock). Then the old process
-  exits with code 0, writing nothing more to the log; the successor's first line says `took over from pid …`.
-  If the successor does not report, the old daemon takes the lock back, keeps running and posts a notice to
-  the user. Each request is acted on once (`done` in `daemon_restart.json`); `daemon_restart` in the action log
-  records the outcome, and an agent that asked gets a notice.
-- Resident instances are not restarted: the successor reaches them on the ports in the registry (see
+- **One way to restart (R10306-4, `src/brickyard/launcher.py`).** `run` is a small launcher; the daemon proper is
+  its child (`daemon.json` holds the child's pid and `launcher` = the launcher's pid / creation time). Answered
+  **approve** (or an automatic restart): between ticks the child releases `run.lock` and exits with code 75; the
+  launcher starts a new child -- the command worked out again, so it runs the configured run copy
+  (`release.retarget`) -- only after the old one is gone, appending to the same log. Two daemons never overlap and
+  there is no hand-over that can half-fail. Any other exit code ends the launcher too (a crash is the watchdog's,
+  or a container restart policy's). The launcher holds `_runtime/daemon.launcher.lock` for its whole life: a second
+  `run` for the same family waits 10s for it, then exits 3. The console (`python -m brickyard.ui`) and a member's
+  runner use the same launcher. `AB_DAEMON_TAKEOVER` is only left for a daemon from before launchers handing over
+  to its first launcher. Each request is acted on once (`done` in `daemon_restart.json`); `daemon_restart` in the
+  action log records it, and an agent that asked gets a notice.
+- Resident instances are not restarted: the new child reaches them on the ports in the registry (see
   "Resident instances across a daemon restart" below).
 - A daemon started before this code existed has no record and never asks: restart that one by hand once.
 
@@ -504,7 +523,10 @@ restarts happen by themselves.
   branch in flight (`merging`, with its age), in the header and on every `wait restart:*` card, e.g.
   "merging (…, 2m; …); auto-restart at 12:05: code quiet for 3m". The console UI is English only (R1416).
 - **One after the other.** The console goes first, inside the tick (the daemon waits until the new console
-  rewrote its record); the daemon hands over to its successor between ticks, after that. Never both at once.
+  rewrote its record); the daemon exits for its launcher between ticks, after that. Never both at once.
+  The console restarts the same way when it has a launcher: the daemon writes `_runtime/console.restart` with the
+  console's pid, the console (it looks every second) stops serving and exits 75, and its launcher starts the new
+  code on the same port. A console without a launcher (started before R10306-4) is stopped and started again.
 - Items waiting with `ab wait --on restart:daemon|console` settle as before (R300/R331): by commit, once the
   restarted process loaded it.
 - The change that brings this in is itself loaded only after one more restart, which the old daemon still asks
@@ -618,14 +640,13 @@ R4805: there is no per-family `<family>/policy.json`; a file of that name is nei
 | `cold_wake_idle_s` | 300 | Rotation | A wake for an instance idle this many seconds (the conversation cache lives 5m) ... |
 | `cold_wake_tokens` | 60000 | Rotation | ... with at least this much context goes to a fresh successor instead; empty = off. |
 | `quote_resume_hot` | true | Rotation | A Quote of a card a worker just finished goes to that worker's session while it is warm (idle under cold_wake_idle_s, context under cold_wake_tokens) instead of a fresh instance. |
-| `interval` | `60s` | Timing | Tick period of the daemon (the resync safety net). Read when `daemon run` starts. |
+| `interval` | `5m` | Timing | Safety-net tick of the daemon: every step runs this often; between them a tick runs only when something happened (a board change, a turn end, a commit, a due moment). Read when `daemon run` starts. |
 | `poke_poll` | `0.5s` | Timing | How often the daemon checks for a newly posted item between ticks; 0 or empty = off. Read when `daemon run` starts. |
-| `watchdog_stale` | `3m` | Timing | The watchdog restarts a daemon with no tick for this long. At least 3 intervals; the console shows the tick age red past it (R464). |
+| `watchdog_stale` | `30m` | Timing | The watchdog restarts a daemon stuck in one step for this long. At least 3 intervals. A daemon whose process is gone is restarted at once; a long step under this only shows in the console (R10370-1). |
 | `wait_deadline_default` | empty | Timing | Default deadline of a `merges:` wait; empty = none. |
 | `eta_default` | `10m` | Timing | Expected time of an item claimed without an estimate. |
 | `eta_overrun` | 2.0 | Timing | Past this many times its estimate a claimed item is slow or stuck. |
 | `eta_quiet` | `10m` | Timing | Stuck = slow and its instance did nothing for this long. |
-| `eta_check` | true | Timing | A stuck item gets one check card per claim (a slow one only a console hint). |
 | `merge_queue` | true | Merge and restart | The daemon lands worktree branches (rebase, full suite, fast-forward); instances only commit. |
 | `merge_cadence` | `3m` | Merge and restart | One merge round at most this often; 0 or empty = whenever branches are ready. R837: restarts happen in the gap after a round, without `restart_quiet`. |
 | `restart_quiet` | `3m` | Merge and restart | (merge_cadence off) restart once no code changed for this long. |
@@ -648,6 +669,7 @@ R4805: there is no per-family `<family>/policy.json`; a file of that name is nei
 | (removed) `worker_one_task` | — | — | R5253 (user answer R5218): one task per instance is fixed: every instance stops after a turn that leaves it no claim, except a warm one kept for a Quote (`quote_resume_hot`). A `worker_one_task` key left in a policy file is ignored. |
 | (removed) `stop_handoff` | — | — | R7214 (user answer R7181): no hand-off turn on pause; the stopped instance's cards go back to the queue. A `stop_handoff` key left in a policy file is ignored. |
 | (removed) `preclaim` | — | — | R7216 (user answer R7182): a fresh instance always starts with an item the daemon claimed for it and is not started when none can be claimed; the `false` mode (the instance looks in the inbox and claims by itself) is gone, and so are the start skills that told it to. A `preclaim` key left in a policy file is ignored. |
+| (removed) `eta_check` | — | — | R11095-6: no check card and no "stop it?" question for a stuck item any more (they were mostly false alarms under load and loaded the machine further); a stuck item is only red in the console, with Attach / Stop. A `eta_check` key left in a policy file is ignored. |
 <!-- /policy-table -->
 `init-policy` writes a commented template. Unknown keys and keys starting with `_` are ignored.
 

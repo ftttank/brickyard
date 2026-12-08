@@ -112,6 +112,24 @@ class FollowTest(unittest.TestCase):
         self.assertFalse(loaded.commit_loaded(b, rec, repo=self.stable, pkg=pkg))   # on disk, loaded file changed
         self.assertTrue(loaded.commit_loaded(b, dict(rec, head=self.head(self.stable)), repo=self.stable, pkg=pkg))
 
+    def test_rebased_branch_sha_only_the_dev_repo_has_counts_by_content(self):
+        """R11392: the card names its branch commit; the merge queue rebased it onto master, so the run copy never
+        gets that sha. A process started on the merged head loaded it (by content, judged in the dev repo)."""
+        pkg = os.path.join(self.stable, 'src', 'brickyard')
+        git('-C', self.dev, 'checkout', '-q', '-b', 'card')
+        branch = commit(self.dev, 'src/brickyard/feature.py', 'x = 1\n')
+        git('-C', self.dev, 'checkout', '-q', 'master')
+        commit(self.dev, CORE, 'v = 3\n')                                  # master moved on meanwhile
+        git('-C', self.dev, 'cherry-pick', branch)                    # the rebase: a new sha on master
+        self.assertEqual(self.follow()['status'], 'moved')
+        start = time.time()
+        rec = {'started_t': start, 'ctime': start, 'modules': ['core.py', 'feature.py'],
+               'head': self.head(self.stable), 'dev_repos': [self.dev]}
+        self.assertNotEqual(loaded._git(['-C', self.stable, 'cat-file', '-e', branch + '^{commit}'])[0], 0)
+        self.assertTrue(loaded.commit_loaded(branch, rec, repo=self.stable, pkg=pkg))
+        old = dict(rec, head=git('-C', self.stable, 'rev-parse', 'HEAD~2'))  # started before the merge
+        self.assertFalse(loaded.commit_loaded(branch, old, repo=self.stable, pkg=pkg))
+
 
 if __name__ == '__main__':
     unittest.main()

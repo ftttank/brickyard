@@ -35,6 +35,37 @@ def test_code_repo_with_brickyard_dir_is_the_home(tmp_path):
     assert _same(actionrules.family_skills_dir(fam), os.path.join(repo, '.brickyard', 'skills'))
 
 
+def test_knowledge_repo_in_the_plan_folder_comes_first(tmp_path):
+    """R11095-1: <plan folder>/.brickyard with its own git is the home, before the Code repo's .brickyard."""
+    fam, repo = _family(tmp_path)
+    kr = os.path.join(fam, '.brickyard')
+    os.makedirs(os.path.join(kr, 'knowledge'))
+    assert kn.knowledge_repo(fam) == '' and _same(kn.home(fam), os.path.join(repo, '.brickyard'))   # no .git: not it
+    subprocess.run(['git', 'init', '-q', '-b', 'main', kr], check=True)
+    assert _same(kn.knowledge_repo(fam), kr) and _same(kn.home(fam), kr)
+    assert kn.repo_branch(kr) == 'main' and kn.repo_branch(str(tmp_path / 'none')) == 'master'
+    from brickyard import planinit
+    assert '.brickyard/' in planinit.GITIGNORE
+
+
+def test_instance_rules_open_the_knowledge_repo(tmp_path):
+    """R11254: an instance may Edit knowledge/ and run git (commit, mv, rm) in <plan folder>/.brickyard."""
+    import sys
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                    'adapters', 'claude_code'))
+    import runtime_claude as rc
+    fam, repo = _family(tmp_path)
+    kr = os.path.join(fam, '.brickyard')
+    os.makedirs(kr)
+    subprocess.run(['git', 'init', '-q', kr], check=True)
+    env = {'AB_PLAN_DIR': fam, 'AB_FAMILY_DIR': fam}
+    assert [os.path.normcase(h) for h in rc._code_homes(env)] == [os.path.normcase(kn.knowledge_repo(fam))]
+    allow, _ = rc.builtin_rules(env)
+    k = kn.knowledge_repo(fam)
+    assert f'Bash(git -C {k} commit *)' in allow and any(r.startswith('Edit(') and '.brickyard/knowledge' in r
+                                                        for r in allow)
+
+
 def test_without_code_or_brickyard_dir_the_plan_folder_stays(tmp_path):
     fam, repo = _family(tmp_path, with_home=False)
     assert kn.home(fam) == fam and kn.code_home(fam) == ''
@@ -77,5 +108,5 @@ def test_knowstale_commits_in_the_home(tmp_path):
         subprocess.run(['git', '-C', repo, 'config', k, v], check=True)
     h = kn.home(fam)
     subprocess.run(['git', '-C', h, 'add', 'knowledge'], check=True)
-    assert knowstale._commit(h, 'knowledge/moved.md', 'add')
+    assert knowstale._commit(h, ['knowledge/moved.md'], 'add')
     assert knowstale._tracked(h, 'knowledge/moved.md')

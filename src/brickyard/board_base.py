@@ -19,7 +19,9 @@ DEFAULT_LEASE_S = 4 * 3600
 BROADCAST = '*'
 AUTO = 'auto'                       # instance id of events the board writes by itself (settle)
 WAIT_RE = re.compile(r'^(restart:[\w.-]+|child:[A-Z]\d+|after:[A-Z]\d+|merges:[1-9]\d*|count:(board|actions):[1-9]\d*'
-                     r'|children|user)$')
+                     r'|proc:[1-9]\d*|children|user)$')
+# R11199 (R11172): `proc:<pid>` = "this process has exited": met when the daemon sees the pid gone (kept_procs,
+# Board.resolve_proc); such a wait always resumes (the card's work is not finished, it goes back to open).
 # R2323: a `count:<source>:<n>` gate counts records newer than the wait whose text matches the wait's
 # --count-pattern (a regex, passed apart so its ':' and ',' need no escaping). Only a bounded regex count over
 # two fixed sources; it never runs a command a card names (that needs the user's consent, see brickyard-acceptance).
@@ -36,6 +38,33 @@ RECHECK_NONE_RE = re.compile(r'^(不设|不需要|无需|无$|无[\s,，。;；(
 # Results from before R903 end with a '怎么验证:' line (the R300 rule, removed); planupkeep strips it from logs.
 VERIFY_RE = re.compile(r'^\W*(怎么验证|如何验证|how to verify)\s*[:：]\s*\S', re.I)
 HUMAN = ('user', 'human')
+# R10192 (R10179/R10184): each person has their own "read" on a card. The owner reads as 'user'; a member of a
+# shared board (brickyard.members) as 'member:<name>', a name only the console server fills in (from the token).
+MEMBER_READER = 'member:'
+
+
+def reader_of(member=None):
+    """The `readers` entry Mark read writes for who is looking: 'user' (the owner) or 'member:<name>'."""
+    return MEMBER_READER + member if member else 'user'
+
+
+def is_person_reader(r):
+    """A reader that is a person (owner or member), not a workload that took a notice."""
+    return r in HUMAN or str(r).startswith(MEMBER_READER)
+
+
+def has_read(it, reader='user', joined=None):
+    """R10192: has `reader` read card `it`? Its own mark in `readers`; for a member (`joined` = when they joined
+    the board) also a card that was finished, and had nothing new on it (fresh_t), before they joined: a new
+    member does not get every old result as unread."""
+    if reader in (it.get('readers') or []):
+        return True
+    if joined and it.get('state') in ('done', 'cancelled'):
+        last = max(it.get('closed_t') or 0, it.get('fresh_t') or 0)
+        return bool(last) and last <= joined
+    return False
+
+
 ITEM_ID_RE = re.compile(r'\b[RDCPNI]\d+\b')   # same as ui.views._ID
 LIVE = ('open', 'claimed')
 

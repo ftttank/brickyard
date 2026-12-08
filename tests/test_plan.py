@@ -388,25 +388,21 @@ def test_entries_near_the_cap_or_shaped_as_a_history_warn_before_stale_ones(tmp_
     k = tmp_path / 'knowledge'
     k.mkdir()
     fm = '---\ntitle: %s\nevidence: R1\nanchor: tool:%s\nas_of: 1\nexpires: never\n%s---\n'
-    (k / 'a-stale.md').write_text(fm % ('s', 's', 'stale: "1 commit(s)"\n') + 'R1 is cited mid-line only.\n',
-                                  encoding='utf-8')
+    (k / 'a-stale.md').write_text(fm % ('s', 's', '') + 'R1 is cited mid-line only.\n', encoding='utf-8')
+    kn.write_marks(str(tmp_path), {'stale': {'a-stale.md': {'why': '1 commit(s)', 'since': '2026-11-21',
+                                                            'as_of': '1'}}, 'stamp': {}})   # R11095-3: runtime
     (k / 'log.md').write_text(fm % ('l', 'l', '') + 'Now it is x.\nR12: was y.\n- R13/R14: then z.\n'
                               '2026-11-21 measured 1.7 s.\nSee R15 for more.\n', encoding='utf-8')
     (k / 'full.md').write_text(fm % ('f', 'f', '') + 'x' * (kn.NEAR_FULL - 20), encoding='utf-8')
     (k / 'ok.md').write_text(fm % ('o', 'o', '') + 'R1: one led line is provenance.\nR2: two are fine.\n',
                              encoding='utf-8')
     assert kn.history_lines((k / 'log.md').read_text(encoding='utf-8')) == 3
-    w = pl.knowledge_warnings(str(k))
+    w = pl.knowledge_warnings(str(k), str(tmp_path))
     assert w[0].startswith('full.md: ') and 'drop what no longer holds' in w[0]
     assert w[1].startswith('log.md: 3 lines start with an R id or a date')
     assert w[2].startswith('a-stale.md: stale')                          # shape warnings come first
     assert not any(x.startswith('ok.md') for x in w) and len(w) == 3
     assert pl.knowledge_lint(str(k))[0] == []                            # warnings only: nothing blocks a commit
-    # reconcile's stale mark does not count against the cap (it pushed entries written up to it over)
-    (k / 'full.md').write_text(fm % ('f', 'f', 'stale: "%s"\nstale_since: 2026-11-21\n' % ('c' * 150))
-                               + 'x' * (pl.KNOWLEDGE_FILE_MAX - 100), encoding='utf-8')
-    assert (k / 'full.md').stat().st_size > pl.KNOWLEDGE_FILE_MAX
-    assert pl.knowledge_lint(str(k))[0] == [] and kn.usage(str(tmp_path))[1] == []
     (k / 'full.md').write_text(fm % ('f', 'f', '') + 'x' * pl.KNOWLEDGE_FILE_MAX, encoding='utf-8')
     assert 'rewrite it to what holds now' in pl.knowledge_lint(str(k))[0][0] and kn.usage(str(tmp_path))[1]
 

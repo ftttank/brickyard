@@ -7,8 +7,14 @@ in Waiting on you (approve / reject buttons); at its next tick the daemon stops 
 and starts it again with the same arguments, and reports back on the board.
 
   _runtime/console.json   written by `python -m brickyard.ui` when it starts:
-                          {pid, ctime, started_t, argv, cwd, pythonpath, host, port, url}
+                          {pid, ctime, started_t, argv, cwd, pythonpath, host, port, url, launcher}
   _runtime/console.log    stdout / stderr of a console the daemon started
+  _runtime/console.restart  R10306-4: {pid}, the daemon asking that console to restart
+
+R10306-4: `python -m brickyard.ui` (serving) is a launcher (brickyard/launcher.py) and the console proper its child.
+A restart is then the same as the daemon's: the daemon writes console.restart, the child (it looks every second)
+stops serving and exits with launcher.RESTART, and the launcher starts the new code on the same port. A console
+without a launcher (started before R10306-4) is stopped and started again as before; it comes back with one.
 
 Only a process whose creation time matches the record is stopped (a reused pid is left alone).
 """
@@ -39,6 +45,14 @@ def log_path(family_dir):
     return os.path.join(runtime_dir(family_dir), 'console.log')
 
 
+def request_path(family_dir):
+    return os.path.join(runtime_dir(family_dir), 'console.restart')
+
+
+def launcher_lock(family_dir):
+    return os.path.join(runtime_dir(family_dir), 'console.launcher.lock')
+
+
 def _without_family_dir(args):
     """The record adds --family-dir itself; a restarted console's argv already has it (it piled up: 3 copies)."""
     out, skip = [], False
@@ -52,13 +66,17 @@ def _without_family_dir(args):
     return out
 
 
-def write_record(family_dir, args, host, port, url=None, pid=None, now=None):
-    """Called by the console at start. `args` = its command-line arguments (without the program)."""
+def write_record(family_dir, args, host, port, url=None, pid=None, now=None, launcher=None):
+    """Called by the console at start. `args` = its command-line arguments (without the program); `launcher` =
+    the pid of the launcher that started it (R10306-4)."""
     pid = os.getpid() if pid is None else pid
     fdir = os.path.abspath(family_dir)
     rec = {'pid': pid, 'ctime': proc_ctime(pid), 'exe': proc_exe(pid), 'started_t': time.time() if now is None else now,
            'argv': [sys.executable, '-m', 'brickyard.ui'] + _without_family_dir(args) + ['--family-dir', fdir],
            'cwd': detach.steady_cwd(os.getcwd()), 'pythonpath': SRC_DIR, 'host': host, 'port': port, 'url': url}
+    if launcher:
+        from .. import launcher as la
+        rec['launcher'] = la.info(launcher)
     try:                                   # the commit its code is from: `ab wait --commit` checks against it (R331)
         from .loaded import current_head
         rec['head'] = current_head()
@@ -76,15 +94,27 @@ def save_record(family_dir, rec):
     atomic_write(record_path(family_dir), json.dumps(rec, ensure_ascii=False, indent=1) + '\n')
 
 
-def keep_modules_fresh(family_dir, rec, every=30.0):
-    """In the console process: a daemon thread that adds lazily imported modules to console.json (R397)."""
+def keep_modules_fresh(family_dir, rec, every=30.0, on_restart=None, poll=1.0):
+    """In the console process: a daemon thread that adds lazily imported modules to console.json (R397), and,
+    with `on_restart` (a console under a launcher, R10306-4), calls it once when console.restart names this pid."""
     import threading
     from .loaded import refresh_modules
 
     def loop():
+        due = time.monotonic() + every
         while True:
-            time.sleep(every)
+            time.sleep(poll if on_restart else every)
             try:
+                if on_restart and (read_json(request_path(family_dir), None) or {}).get('pid') == rec['pid']:
+                    try:
+                        os.remove(request_path(family_dir))
+                    except OSError:
+                        pass
+                    on_restart()
+                    return
+                if time.monotonic() < due and on_restart:
+                    continue
+                due = time.monotonic() + every
                 cur = read_record(family_dir)
                 if not cur or cur.get('pid') != rec['pid']:
                     return                  # a newer console owns the record now
@@ -247,6 +277,19 @@ def restart(family_dir, wait_s=10.0, stop=_stop, spawn=_spawn):
     if not rec or not rec.get('argv'):
         return False, 'no console record (_runtime/console.json): start the console once with python -m brickyard.ui'
     old = rec['pid']
+    from .. import launcher
+    if is_running(rec) and launcher.running(rec):     # R10306-4: the console exits, its launcher starts the new code
+        atomic_write(request_path(family_dir), json.dumps({'pid': old}) + '\n')
+        end = time.time() + wait_s + 5
+        while time.time() < end:
+            cur = read_record(family_dir)
+            if cur and cur.get('pid') != old:
+                return True, (f'console restarted by its launcher (pid {rec["launcher"]["pid"]}): pid {old} exited, '
+                              f'now pid {cur["pid"]} at {cur.get("url") or rec.get("url") or "?"}')
+            if not launcher.running(rec):
+                return False, f'console pid {old} was asked to restart and its launcher ended: see _runtime/console.log'
+            time.sleep(0.2)
+        return False, f'console pid {old} was asked to restart; no new console reported within {wait_s + 5:.0f}s'
     if is_running(rec):
         if not stop(old, wait_s):
             return False, f'console pid {old} did not stop within {wait_s:.0f}s; nothing started'
@@ -258,9 +301,10 @@ def restart(family_dir, wait_s=10.0, stop=_stop, spawn=_spawn):
     except Exception as e:
         return False, f'{how}; starting it again failed: {e}'
     end = time.time() + wait_s
-    while time.time() < end:   # the new console rewrites the record once it listens
+    while time.time() < end:   # the new console rewrites the record once it listens (`new` is its launcher)
         cur = read_record(family_dir)
-        if cur and cur.get('pid') == new:
+        if cur and new in (cur.get('pid'), (cur.get('launcher') or {}).get('pid')):
+            new = cur['pid']
             return True, f'console restarted: {how}, now pid {new} at {cur.get("url") or rec.get("url") or "?"}'
         if not pid_alive(new):
             return False, f'{how}; the new console (pid {new}) exited at once: see _runtime/console.log'

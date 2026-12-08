@@ -38,8 +38,8 @@ from .board_base import (  # noqa: F401
     AUTO, BROADCAST, CLAIMABLE, COUNT_BOARD_FIELDS, COUNT_PATTERN_MAX, COUNT_TEXT_MAX, DEFAULT_LEASE_S, HUMAN,
     ITEM_ID_RE, KINDS, LIVE, OLD_DIR, OLD_KINDS, POKE_OPS, RENAMED, RECHECK_GATES, RECHECK_LINE_RE, RECHECK_NONE_RE, VERIFY_RE, WAIT_RE,
     _ARCHIVE_CACHE, _SNAP_CACHE, BoardError, Conflict, _archive_index, _clock, _dur_text, _get, _positive,
-    _inherit_discuss, _inherit_modify, _read_jsonl, _safe, addressed_to, atomic_write, is_discuss, may_modify,
-    poke_path, read_poke)
+    _inherit_discuss, _inherit_modify, _read_jsonl, _safe, addressed_to, atomic_write, has_read, is_discuss,
+    is_person_reader, may_modify, poke_path, read_poke, reader_of)
 # R8894: posters that are programs, not workers (no instance): the `modify` they pass is kept as stated
 SYSTEM_POSTERS = ('daemon', 'reconcile')
 from .board_text import (  # noqa: F401
@@ -54,7 +54,7 @@ from .board_text import (  # noqa: F401
 from .board_waits import (  # noqa: F401
     WaitFacts, _Already, _children_only, awaiting_merge, _holds_card, _mark_delivered, _still_waiting, answers_not_acted_on,
     card_waits, check_undelivered, child_blocks, children_all_read, count_pattern_error, count_record_text,
-    count_since, delivered_to, dep_met, dep_word, deps_done, merge_holds, merges_after, pending_waits, unmet_deps, waiting_on,
+    count_since, delivered_to, dep_met, dep_word, deps_done, merge_holds, merges_after, own_merge_start, pending_waits, unmet_deps, waiting_on,
     settled_result, shown_items, unread_answer, user_has_read, wait_deadline_at, wait_deadline_s, wait_gate,
     waits_for, woken_by_answers)
 from .board_options import bundled_options, option_answer, parse_option, picked_option  # noqa: F401
@@ -324,6 +324,8 @@ class Board:
                     it['after_merge'] = e['after_merge']
                 if e.get('delivery'):       # R9163: a member's branch + commit on GitHub (memberwork.done)
                     it['delivery'] = dict(e['delivery'])
+                if e.get('timing'):         # R10241-4: a member card's segments, seconds (memberwork.TIMING)
+                    it['timing'] = dict(e['timing'])
             elif op == 'merge':              # R8198: where the delivered branch stands (Board.mark_merge)
                 it['merge'] = dict(it.get('merge') or {}, state=e['state'], t=e['t'],
                                    fix=e.get('fix') or ((it.get('merge') or {}).get('fix') if e['state'] == 'dropped' else None),
@@ -364,9 +366,12 @@ class Board:
                        'child': e.get('child')}
                 (it['child_results'] if e.get('child') else it['notes']).append(rec)
                 # R3386: something new on a finished card (a late child result, another family's reply)
-                # makes it unread for the user again; a note the user wrote themselves does not
+                # makes it unread for the user again; a note the user wrote themselves does not.
+                # R10192: unread for every person again (members too: member:<name>, and one who joined after
+                # it closed: fresh_t, board_base.has_read)
                 if it['state'] in ('done', 'cancelled') and e.get('by') not in HUMAN:
-                    it['readers'] = [r for r in it['readers'] if r not in HUMAN]
+                    it['readers'] = [r for r in it['readers'] if not is_person_reader(r)]
+                    it['fresh_t'] = e['t']
             if e.get('git_error'):
                 it['git_error'] = e['git_error']
             elif op == 'cancel':
@@ -729,7 +734,9 @@ class Board:
         bad = [x for x in on if not WAIT_RE.match(x)]
         if not on or bad:
             raise BoardError(f'--on takes restart:<proc> | child:<id> | after:<id> | merges:<n> | '
-                             f'count:board|actions:<n> | children | user (got {bad or on})')
+                             f'count:board|actions:<n> | proc:<pid> | children | user (got {bad or on})')
+        if any(x.startswith('proc:') for x in on):
+            resume = True       # R11199: a process ending leaves the card's work to finish (R630): back to open
         counts = [x for x in on if x.startswith('count:')]
         if counts or count_pattern:
             if len(counts) != 1:
@@ -875,13 +882,51 @@ class Board:
             self.settle()
         return n
 
-    def resolve_gates(self, merges_since, count_since=None):
+    def proc_waiters(self, pid):
+        """R11199: -> ids of the claimed cards whose wait has an unmet `proc:<pid>` gate."""
+        key = f'proc:{int(pid)}'
+        return [it['id'] for it in self.fold().values()
+                if it['state'] == 'claimed' and it.get('waiting') and key in it['waiting']['on']
+                and key not in it['waiting']['resolved']]
+
+    def proc_gates(self):
+        """R11199: -> {pid: [card ids]} of every unmet `proc:<pid>` gate on the board."""
+        out = {}
+        for it in self.fold().values():
+            w = it.get('waiting')
+            if it['state'] != 'claimed' or not w:
+                continue
+            for on in w['on']:
+                if on.startswith('proc:') and on not in w['resolved']:
+                    out.setdefault(int(on[5:]), []).append(it['id'])
+        return out
+
+    def resolve_proc(self, pid, note=None):
+        """R11199 (R11172): process `pid` has exited: meet the `proc:<pid>` gate of every card waiting on it,
+        with `note` (how long it ran, its log's last lines) on the card first, then settle (a proc: wait always
+        resumes, so the card goes back to open for whichever instance claims it next: no instance has to be alive
+        or woken, R630). -> the card ids met."""
+        key, out = f'proc:{int(pid)}', []
+        for iid in self.proc_waiters(pid):
+            try:
+                self.append({'op': 'resolve', 'id': iid, 'on': key, 'instance': AUTO},
+                            lambda items, i=iid: _still_waiting(items, i))
+            except Conflict:
+                continue
+            if note:
+                self.note(iid, note, instance=AUTO)
+            out.append(iid)
+        if out:
+            self.settle()
+        return out
+
+    def resolve_gates(self, merges_since, count_since=None, own_start=None):
         """A `merges:<n>` wait is met once `n` branches have merged since it was posted (its baseline is the
         wait's timestamp). `merges_since(t)` -> how many merges have landed after time `t` (the daemon counts
         them cheaply from the action log, no agent). The board then settles the item to done. -> how many met.
         R2323: a `count:<source>:<n>` wait is met once `count_since(source, pattern, t)` >= n (the daemon counts
         records of `source` after `t` matching the wait's count_pattern); None skips count gates."""
-        n, facts = 0, WaitFacts(merges_since, count_since)
+        n, facts = 0, WaitFacts(merges_since, count_since, own_start=own_start)    # R10675: own_start, see WaitFacts
         items = self.fold()
         for it in items.values():
             if not (it.get('waiting') and it['state'] == 'claimed'):
@@ -1032,10 +1077,13 @@ class Board:
         branch; the daemon then marks it here. `state`: 'merged', or 'failed' (`fix`: the item posted to repair the
         branch; the card stays awaiting until a later merge lands the branch). On 'merged', a card that named
         a step for after the merge (`ab done --after-merge`) gets it as a new request under it (Zuul's promote
-        pipeline: run by the merge, not by a worker waiting for it). -> the follow-up item id, or None."""
+        pipeline: run by the merge, not by a worker waiting for it). A 'dropped' card may still be marked
+        'merged' (R11095-4: a drop only means "stop waiting"; its content landing makes it merged).
+        -> the follow-up item id, or None."""
         def check(items):
             it = _get(items, item_id)
-            if it['state'] != 'done' or (it.get('merge') or {}).get('state') not in ('pending', 'failed'):
+            ok = ('pending', 'failed', 'dropped') if state == 'merged' else ('pending', 'failed')
+            if it['state'] != 'done' or (it.get('merge') or {}).get('state') not in ok:
                 raise Conflict(f'{item_id} is not awaiting a merge')
         if state == 'failed':
             self.append({'op': 'merge', 'id': item_id, 'instance': AUTO, 'state': 'failed', 'fix': fix}, check)
@@ -1079,14 +1127,15 @@ class Board:
                            f'{reason.strip()}' + (f'；由 {sup} 取代' if sup else '') + f'；操作：{who}。', by, AUTO)
         return ev
 
-    def fire_rechecks(self, now, merges_since, count_since=None, default_deadline_s=None):
+    def fire_rechecks(self, now, merges_since, count_since=None, default_deadline_s=None, own_start=None):
         """R2388: for each closed card whose recheck (see _close_delivered) has its data in — every gate met,
         counted like resolve_gates from the wait's own time — or has passed its deadline, post one new request
         to the card's workload (from `daemon`, refs the card: the closed card stays closed) telling a fresh
         worker to count and conclude, and mark the recheck fired. The new card is the closed card's child
         (R3464): its conclusion is noted back there and makes it unread again. `count_since` None leaves count gates unmet
         (the deadline still fires them). -> [(card id, new item id, 'met'|'expired')]."""
-        out, facts = [], WaitFacts(merges_since, count_since, default_deadline_s=default_deadline_s)
+        out, facts = [], WaitFacts(merges_since, count_since, default_deadline_s=default_deadline_s,
+                                   own_start=own_start)
         items = self.fold()
         for it in items.values():
             r = it.get('recheck')
@@ -1230,24 +1279,28 @@ class Board:
         def check(items):
             seen['parent'] = _get(items, item_id).get('parent')
         out = self.append({'op': 'read', 'id': item_id, 'by': by, 'instance': instance}, check)
-        if by in HUMAN and seen.get('parent'):     # fold again only when there is a parent to look at
-            self._read_settled_parents(item_id)
+        if is_person_reader(by) and seen.get('parent'):     # fold again only when there is a parent to look at
+            self._read_settled_parents(item_id, by)
         return out
 
-    def _read_settled_parents(self, item_id):
+    def _read_settled_parents(self, item_id, by='user'):
         """R412: the user read a child result; a parent the board settled on its children (no result of its
         own beyond them) whose every child the user has now read is marked read too, so it leaves Needs you.
-        Walks up while that holds (a settled grandparent of settled parents)."""
+        Walks up while that holds (a settled grandparent of settled parents). R10192: per person: a member's
+        read (member:<name>) marks the parent read for that member only, once they read every child."""
         items = self.fold()
+        owner = by in HUMAN
         pid = (items.get(item_id) or {}).get('parent')
         while pid in items:
             par = items[pid]
+            done_by = (any(r in HUMAN for r in par['readers']) if owner else by in par['readers'])
             if not (par['state'] == 'done' and par.get('done_instance') == AUTO and par.get('waited')
-                    and _children_only(par['waited']) and not any(r in HUMAN for r in par['readers'])
-                    and children_all_read(items, par)):
+                    and _children_only(par['waited']) and not done_by
+                    and children_all_read(items, par, None if owner else by)):
                 return
-            self.append({'op': 'read', 'id': pid, 'by': 'user', 'instance': AUTO})
-            par['readers'].append('user')
+            who = 'user' if owner else by
+            self.append({'op': 'read', 'id': pid, 'by': who, 'instance': AUTO})
+            par['readers'].append(who)
             pid = par.get('parent')
 
     # ---------- compaction (R1024) ----------

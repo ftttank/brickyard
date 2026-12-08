@@ -8,10 +8,12 @@ Child (stdin one JSON per line, stdout one JSON per line):
     out {"ev": "work", "turn": n}                progress
     out {"ev": "ask", "id": Q}                   needs an answer (text contains ASK) before it finishes
     out {"ev": "done", "turn": n, "text": "echo: T", "total": cumulative cost, "ctx": percent}
-Text commands: CRASH (exit 3 mid-turn), SLOW <s> (sleep), HANG (never finishes), ENV (reply with
+Text commands: CRASH (exit 3 mid-turn), GATE <path> (wait until the file exists: the test releases the turn,
+R11189), HANG (never finishes), ENV (reply with
 AB_INSTANCE, cwd and whether PYTHONPATH is set), BG (after `done`, an unsolicited extra turn costing 0.5),
 JOBS / JOBS0 (before `done`, {"ev": "jobs", "jobs": 2 / 0}: background jobs left running).
-On end of input it exits 0 (after `--exit-delay` seconds, for the graceful-stop tests).
+On end of input it exits 0 (after `--exit-delay` seconds, for the graceful-stop tests). `--start-gate <path>`:
+a slow start that reads nothing from stdin until the file exists (R11189: the test releases it, no sleep).
 """
 import json
 import os
@@ -26,17 +28,17 @@ class EchoProtocol:
     name = 'echo'
     log_name = 'echo'
 
-    def __init__(self, python=None, exit_delay=0.0, crash_at_start=False, start_delay=0.0):
+    def __init__(self, python=None, exit_delay=0.0, crash_at_start=False, start_gate=None):
         self.python = python or sys.executable
         self.exit_delay = exit_delay
         self.crash_at_start = crash_at_start
-        self.start_delay = start_delay
+        self.start_gate = start_gate
 
     def argv(self, instance_id, workdir, env, name=None, limits=None):
         a = [self.python, HERE, '--instance', instance_id, '--exit-delay', str(self.exit_delay),
              '--hook-url', 'http://127.0.0.1:{AB_RESIDENT_PORT}/hook']     # R9589: the supervisor fills it in
-        if self.start_delay:
-            a += ['--start-delay', str(self.start_delay)]
+        if self.start_gate:
+            a += ['--start-gate', self.start_gate]
         if self.crash_at_start:
             a.append('--crash-at-start')
         return a
@@ -83,6 +85,12 @@ class EchoProtocol:
         return t
 
 
+def wait_for(path):
+    """Until `path` exists (no deadline, R11189); nothing for an empty path."""
+    while path and not os.path.exists(path):
+        time.sleep(0.05)
+
+
 def main():
     import argparse
     p = argparse.ArgumentParser()
@@ -90,12 +98,11 @@ def main():
     p.add_argument('--exit-delay', type=float, default=0.0)
     p.add_argument('--crash-at-start', action='store_true')
     p.add_argument('--hook-url', default='')
-    p.add_argument('--start-delay', type=float, default=0.0)   # a slow start: nothing reads stdin meanwhile
+    p.add_argument('--start-gate', default='')    # a slow start: nothing reads stdin until this file exists
     a = p.parse_args()
     if a.crash_at_start:
         sys.exit(5)
-    if a.start_delay:
-        time.sleep(a.start_delay)
+    wait_for(a.start_gate)
 
     def out(**o):
         sys.stdout.write(json.dumps(o) + '\n')
@@ -125,8 +132,8 @@ def main():
             sys.exit(3)
         if 'HANG' in text:
             continue
-        if 'SLOW' in text:
-            time.sleep(float(text.split('SLOW', 1)[1].split()[0]))
+        if 'GATE' in text:
+            wait_for(text.split('GATE', 1)[1].split()[0])
         if 'ASK' in text:
             pending = text
             out(ev='ask', id=f'q{turn}')

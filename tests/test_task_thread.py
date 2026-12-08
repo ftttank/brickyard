@@ -52,6 +52,18 @@ class ThreadTests(unittest.TestCase):
         # consecutive bookkeeping is one line, never two system entries in a row
         self.assertFalse(any(a['who'] == b['who'] == 'system' for a, b in zip(th, th[1:])))
 
+    def test_member_timing_shows_after_the_result(self):
+        # R10241-4: a member's done carries its segments; the thread and `ab show` name them
+        from brickyard.itemview import item_lines
+        rid = self.b.post('request', 'w', 'user', 'fix it')['id']
+        self.tick(); self.b.claim(rid, 'w', 'i1')
+        self.tick(); self.b.done(rid, 'i1', 'answer\n' + V, extra={'timing': {'claim_wait_s': 5.0, 'agent_s': 412.5}})
+        th = self.card(rid)['thread']
+        i = next(n for n, x in enumerate(th) if x.get('kind') == 'done')
+        self.assertIn('waited to be claimed 5 s · agent until its ab done 412.5 s', th[i + 1]['text'])
+        self.assertIn('member timing: waited to be claimed 5 s · agent until its ab done 412.5 s',
+                      item_lines(self.b.fold()[rid]))
+
     def test_board_resume_starts_a_round(self):
         # R1197: wait -> the board resumes it -> a fresh claim: each run is its own round, so earlier runs fold
         rid = self.b.post('request', 'w', 'user', 'big one')['id']

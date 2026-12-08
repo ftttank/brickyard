@@ -38,12 +38,16 @@ class RemoteAbTest(ServerBase):
         members.enable(self.fdir)
         self.member = os.path.join(self.tmp.name, 'member')       # the member's machine: no board folder
         self.clone = os.path.join(self.member, 'clone')
-        os.makedirs(os.path.join(self.clone, '.brickyard', 'knowledge'))
-        with open(os.path.join(self.clone, '.brickyard', 'knowledge', 'widget-drift.md'), 'w',
-                  encoding='utf-8') as fh:
+        # R11202: knowledge comes from the clone of the knowledge repository, never the code clone's .brickyard
+        self.kclone = os.path.join(self.member, 'knowledge-repo')
+        os.makedirs(os.path.join(self.kclone, 'knowledge'))
+        with open(os.path.join(self.kclone, 'knowledge', 'widget-drift.md'), 'w', encoding='utf-8') as fh:
             fh.write(ENTRY)
+        os.makedirs(os.path.join(self.clone, '.brickyard', 'knowledge'))
+        with open(os.path.join(self.clone, '.brickyard', 'knowledge', 'stale-copy.md'), 'w', encoding='utf-8') as fh:
+            fh.write(ENTRY.replace('widget', 'gadget'))
         self.cfg = {'url': self.c.base, 'family': os.path.basename(self.fdir), 'token': self.tok,
-                    'instance': 'run1', 'clone': self.clone, 'headers': FWD}
+                    'instance': 'run1', 'clone': self.clone, 'knowledge': self.kclone, 'headers': FWD}
         self.write_cfg()
         env = mock.patch.dict(os.environ, {remote.ENV: self.cfg_path})
         env.start()
@@ -136,6 +140,8 @@ class RemoteAbTest(ServerBase):
         self.assertEqual(rc, 2)
         self.assertIn('knowledge names no entry', err)
         self.assertEqual(self.items()[cid]['state'], 'claimed')
+        rc, out, err = self.ab('done', cid, '--fields-file', self.fields(knowledge='stale-copy'))
+        self.assertEqual(rc, 2)                       # R11202: an entry only in the code clone does not count
         rc, out, err = self.ab('done', cid, '--fields-file', self.fields(knowledge='widget-drift'))
         self.assertEqual(rc, 0, err)
         self.assertEqual(self.items()[cid]['fields']['knowledge'], 'widget-drift')
@@ -150,6 +156,7 @@ class RemoteAbTest(ServerBase):
         rc, out, err = self.ab('plan', 'knowledge', 'list', os.path.join(self.member, 'owner-plan-not-here'))
         self.assertEqual(rc, 0, err)
         self.assertIn('widget-drift.md', out)
+        self.assertNotIn('stale-copy.md', out)       # R11202: not from the code clone
         cid = self.claimed_card()
         rc, out, err = self.ab('plan', 'knowledge', 'near', 'x', cid, '--text', 'widget calibration drift')
         self.assertEqual(rc, 0, err)

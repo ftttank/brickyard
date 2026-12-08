@@ -209,7 +209,10 @@ def commit_loaded(commit, rec, repo=None, run=None, pkg=PKG_DIR):
     R2134: a sha merged after the start still counts when it is on the checked-out HEAD and nothing between the
     start HEAD and it touched a file the process loaded (`modules`): e.g. a commit that changed only ui/static/
     (read from disk on every request) or docs/. That process never goes stale for it, so it is never restarted,
-    and the wait would hang forever."""
+    and the wait would hang forever.
+    R11095-4b: "in the code it started with" is by content (worktrees.content_in on the start HEAD), so a sha the
+    merge queue's rebase rewrote, or a change redone in another commit, counts without a record of new shas."""
+    from .worktrees import content_in
     run = run or _git
     shas = SHA_RE.findall(str(commit or '').lower())
     if not shas or not rec:
@@ -222,38 +225,47 @@ def commit_loaded(commit, rec, repo=None, run=None, pkg=PKG_DIR):
         return None
     verdict = True
     for sha in shas:
-        rc, _ = run(['-C', repo, 'merge-base', '--is-ancestor', sha, head])
-        if rc == 1:
-            if not _untouched_since(sha, head, rec, repo, run, pkg):
-                verdict = False
-        elif rc != 0:
-            if _not_fetched(sha, head, rec, run) is None:
-                return None                                # unknown sha: can't tell
+        look = repo
+        rc, _ = run(['-C', look, 'merge-base', '--is-ancestor', sha, head])    # the plain case, no merge needed
+        if rc not in (0, 1):                               # the run copy lacks `sha`: judge it where it is
+            look = _knows_both(sha, head, rec, run)
+            if look is None:
+                return None                                # no repo knows both (a sha of another project): can't tell
+            rc, _ = run(['-C', look, 'merge-base', '--is-ancestor', sha, head])
+        if rc != 0 and content_in(look, head, sha, run) is not True \
+                and not _untouched_since(sha, rec, repo, run, pkg, look):
             verdict = False
     return verdict
 
 
-def _not_fetched(sha, head, rec, run):
-    """R9157: `sha` is unknown to the repo the process runs from. When that is a run copy that follows a Code repo
-    of the family (one of rec['dev_repos'] has both `sha` and the process's `head`), the sha is merged there but the
-    run copy has not been moved to it yet: not loaded -> False. None when no such repo knows both (a sha of another
-    project: can't tell)."""
-    for dev in rec.get('dev_repos') or ():
-        if all(run(['-C', dev, 'cat-file', '-e', f'{s}^{{commit}}'])[0] == 0 for s in (sha, head)):
-            return False
+def _knows_both(sha, head, rec, run):
+    """R11392: a Code repo of the family that has both `sha` and the start `head`, where a sha the run copy lacks is
+    judged (a run copy follows that repo, so its HEADs are there; the card's sha may be a pre-rebase branch commit
+    only the Code repo has). Same rule as in the run copy, by content: before (R9157), such a sha was always 'not
+    loaded', which hung every wait naming a rebased branch commit once R11209 dropped the old->new sha record.
+    None when no Code repo has both."""
+    for r in rec.get('dev_repos') or ():
+        if all(run(['-C', r, 'cat-file', '-e', f'{s}^{{commit}}'])[0] == 0 for s in (sha, head)):
+            return r
     return None
 
 
-def _untouched_since(sha, head, rec, repo, run, pkg):
-    """`sha` is on disk (an ancestor of the checked-out HEAD) and the changes from `head` (what the process
-    started with) to it touch none of the files in rec['modules'] -> True. Anything unknown -> False."""
+def _untouched_since(sha, rec, repo, run, pkg, look=None):
+    """`sha`'s content is on disk (in the checked-out HEAD of `repo`, R11095-4b) and its own change touches none of
+    the files in rec['modules'] -> True. `look`: the repo that has `sha` (R11392: a Code repo when the run copy
+    `repo` lacks it). Anything unknown -> False."""
+    from .worktrees import content_in
     mods = rec.get('modules')
     if not isinstance(mods, list) or not mods:
         return False
-    rc, _ = run(['-C', repo, 'merge-base', '--is-ancestor', sha, 'HEAD'])
-    if rc != 0:
+    look = look or repo
+    disk = current_head(repo, run) if look != repo else 'HEAD'
+    if not disk:
         return False
-    rc, out = run(['-C', repo, 'diff', '--name-only', head, sha])
+    rc, _ = run(['-C', look, 'merge-base', '--is-ancestor', sha, disk])
+    if rc != 0 and content_in(look, disk, sha, run) is not True:
+        return False
+    rc, out = run(['-C', look, 'diff', '--name-only', sha + '^', sha])
     if rc != 0:
         return False
     prefix = os.path.relpath(os.path.abspath(pkg), os.path.abspath(repo)).replace(os.sep, '/')
@@ -280,14 +292,12 @@ def check_now(family_dir, board=None, run=None, alive=running, repo=None):
     from ..board import Board
     from ..control.common import paths
     from . import console, selfrestart
-    from .mergequeue import load_rewrites, map_commits
     b = board or Board(paths(family_dir)['board'])
-    rw = load_rewrites(family_dir)     # shas the merge queue's rebase rewrote (R373)
     out = {}
     for proc, mod in (('daemon', selfrestart), ('console', console)):
         rec = with_dev(mod.read_record(family_dir), family_dir)   # R8728: dev shas vs a run copy
         if rec and started(rec) and alive(rec):
-            n = b.resolve_restarts(proc, started(rec), loaded=lambda c, rec=rec: commit_loaded(map_commits(c, rw), rec, repo=repo, run=run))
+            n = b.resolve_restarts(proc, started(rec), loaded=lambda c, rec=rec: commit_loaded(c, rec, repo=repo, run=run))
             if n:
                 out[proc] = n
     return out

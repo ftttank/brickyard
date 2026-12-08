@@ -8,8 +8,10 @@ from ..daemon.policy import configured as policy_configured
 from ..daemon.registry import (day_of, plan_limit_current, plan_usage_current, plan_usage_of,
                                plan_windows_text, runtime_dir)
 from .procs import alert_worthy
-from .views_snapshot import DAY, daemon_down, terminated
+from .views_snapshot import DAY, daemon_down, daemon_running, terminated
 from .views_tasks import next_round, queue_lines, restart_state, restart_why, wait_facts
+
+SLOW_STEP_S = 180.0   # R10370-1: a run-loop step past this shows as slow in the Daemon card (not an error)
 
 
 def alerts(snap):
@@ -229,24 +231,24 @@ def _daemon(snap):
     pol = snap.dpol or {}
     last = snap.reg.data.get('last_tick')
     interval = pol.get('interval') or 60
-    from ..daemon.watchdog import stale_after
-    stale_s = stale_after(pol)
+    from ..daemon.watchdog import current_step, stuck_after
+    from ..daemon import selfrestart
+    stuck_s = stuck_after(pol)
     from ..adapters import current_account
     acct = current_account((pol.get('runtime') or {}).get('adapter') if isinstance(pol.get('runtime'), dict) else None)
-    lock = os.path.join(runtime_dir(snap.fdir), 'run.lock')
-    running = None
-    if os.path.exists(lock):
-        from ..lock import FileLock, LockTimeout
-        try:
-            with FileLock(lock, timeout=0):
-                running = False
-        except (LockTimeout, OSError):
-            running = True
+    # R10370-1: running = a process holds run.lock (None: it never ran here); late (red) only when it does not
+    held = daemon_running(snap)
+    running = True if held else (False if os.path.exists(os.path.join(runtime_dir(snap.fdir), 'run.lock')) else None)
+    step = current_step(snap.fdir, snap.now, selfrestart.read_record(snap.fdir), last) if held else None
     out = {'last_tick': last, 'interval': interval,
-           # R464: past watchdog_stale (3m) with no tick the daemon is down or stuck: red in the header
            # R46: terminated on purpose -> not late (no red badge); the card shows 'terminated' instead
-           'stale_s': stale_s, 'terminated': terminated(snap),
-           'late': bool(not last or snap.now - last > stale_s) and not terminated(snap), 'running': running,
+           'stuck_s': stuck_s, 'terminated': terminated(snap),
+           'late': not held and not terminated(snap), 'running': running,
+           # R10370-1: what its run loop does now and for how long (idle: until when); the watchdog restarts it
+           # only past stuck_s in one step, so a long step is shown here, not called down
+           'step': step and {'name': step['step'], 'since': step['since'], 'until': step['until'],
+                             'slow': bool(step['step'] != 'idle' and step['age'] and step['age'] > SLOW_STEP_S),
+                             'stuck': bool(step['age'] and step['age'] > stuck_s)},
            'has_policy': policy_configured(snap.fdir),   # R4805: the policy file exists
            # only the limits that are set: an unset one (null) is not a limit and is not shown (board R264)
            'policy': {k: pol[k] for k in ('max_total', 'max_concurrent_turns', 'usd_per_day',
@@ -350,13 +352,14 @@ RESIDUAL_WORKTREE_AGE_S = DAY   # 24h: a kept worktree whose instance ended long
 
 
 def residual_worktrees(snap, run=None):
-    """R2928: long-residual instance worktrees the daemon kept but could not auto-remove — read-only, so an
-    interactive session can clean them up before they pile up (R2918 found 17 at once).
+    """R2928: long-residual instance worktrees the daemon kept but could not auto-remove, so the user can clean
+    them up before they pile up (R2918 found 17 at once; R10291: each row's Cleanup button,
+    daemon/operator.cleanup_worktree).
 
     `release()` KEEPS a worktree (sets `worktree_released` False) when it has uncommitted changes or branch
     commits not in base. The common cause is a merge that failed and was redone elsewhere with conflict edits,
     so `git cherry` (patch-id) no longer matches master and the branch looks unmerged forever (knowledge
-    brickyard-worktrees). There is no cheap, SAFE auto-delete test, so the fix is visibility + manual cleanup.
+    brickyard-worktrees). There is no cheap, SAFE auto-delete test, so the fix is visibility + a cleanup the user starts.
 
     Source is pure files: `snap.reg.instances` keeps such a record indefinitely (registry.archivable pins a
     record whose worktree is unreleased and untaken, so it never moves to history). One row per kept worktree

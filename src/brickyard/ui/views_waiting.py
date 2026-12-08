@@ -1,5 +1,6 @@
 """Console read side, part of ui.views (R3058): the Alerts list (top of Sessions & processes; R9064: it was the
 "waiting on you" column) and the power state."""
+from ..board_base import has_read
 from ..control.reconcile import read_decisions
 from ..daemon.policy import CLASS_OF_KIND
 from .views_snapshot import USER, _clip, daemon_down
@@ -84,18 +85,20 @@ ORPHAN_DAYS = 7      # an unread orphan notice older than this is not raised any
 ORPHAN_MAX = 20      # newest first, at most this many rows
 
 
-def orphan_notices(snap):
+def orphan_notices(snap, reader=USER, joined=None):
     """R4183: a notice / report to you from an agent that no task card hosts shows in no task thread: yhmud N479
     pointed at R477, a card the agent posted to itself. Here it is an info row until marked read (board.read by
     user); its card ids open the card drawer (R4160). The daemon's own notices (merged / restart / not started)
     stay out (R1389/R2002). R5289: "no task card hosts it" is snap.hosts (board_text.host_tasks) coming back
-    empty -- the very rule the Tasks column hangs it by, not a second filter that has to mirror it."""
+    empty -- the very rule the Tasks column hangs it by, not a second filter that has to mirror it.
+    R10192: read per person (`reader`: board_base.has_read); for a member, a notice posted before they joined
+    (`joined`) counts as read."""
     since = snap.now - ORPHAN_DAYS * 86400
     out = []
     for it in sorted(snap.items.values(), key=lambda i: -i['seq']):
         if (it['kind'] not in NOTICE_KINDS or it.get('to') not in snap.human or it.get('state') == 'cancelled'
                 or (it.get('from') or 'daemon') in ('daemon', *snap.human) or (it.get('t') or 0) < since
-                or USER in (it.get('readers') or []) or snap.hosts(it)):
+                or has_read(it, reader) or (joined and (it.get('t') or 0) <= joined) or snap.hosts(it)):
             continue
         out.append({'level': 'info', 'id': it['id'], 'title': f'{it["kind"]} from {it.get("from")}: {it["title"]}',
                     'reason': _clip(it.get('body') or '', 600), 't': it.get('t'), 'actions': ['read'],

@@ -37,6 +37,15 @@ os.environ['AB_MEMORY_SNAPSHOT'] = '0'   # R1172: no daemon tick in a test snaps
 os.environ['AB_GLOBAL_POLICY'] = 'off'   # R3122: no test reads the user's ~/.config/brickyard/policy.json
 os.environ['AB_ACCOUNTS'] = 'off'        # R478: nor the user's ~/.config/brickyard/accounts.json
 os.environ['AB_RELEASE'] = 'off'         # R8698-2: nor its [release] run copy (processes start from this checkout)
+os.environ['AB_FUNNEL_AUTO'] = 'off'     # R10169: no daemon tick turns the machine's real Tailscale Funnel on / off
+
+
+@pytest.fixture(autouse=True)
+def _inline_reconcile_upkeep(monkeypatch):
+    """R10660: the daemon's reconcile puts the dashboard + plan upkeep on a background thread; in tests that thread
+    would outlive the test's temp dir and race its asserts, so the job runs inline (tests of the thread turn it on)."""
+    import importlib
+    monkeypatch.setattr(importlib.import_module('brickyard.control.reconcile'), 'INLINE', True)
 
 
 @pytest.fixture(autouse=True)
@@ -124,7 +133,7 @@ def pytest_configure(config):
 
 # R9588: `ab done` / `ab wait` run the precheck (guards + the tests for the changed files) and took minutes, up to
 # 10, right after the instance had run the same tests on the same code. A session that passes records what ran
-# against the worktree's state (precheck.record_run: HEAD + uncommitted changes); the precheck skips the tests
+# against the worktree's content (precheck.record_run: a tree id, R10301); the precheck skips the tests
 # already covered on exactly that state. Only when the code under test is this checkout's src (an instance's
 # worktree run without `-o pythonpath=<worktree>/src` imports the main checkout's brickyard) and nothing was
 # filtered out; on the xdist controller only (it gets every worker's reports).
