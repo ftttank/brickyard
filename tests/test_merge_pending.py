@@ -260,6 +260,17 @@ class DaemonMergeLandingTest(Base):
         self.assertEqual(card['parent'], rid)
         self.assertEqual(self.kinds(self.acts(2)).count('merge_landed'), 0)     # once
 
+    def test_head_thread_view_plans_the_landing(self):
+        # R12206: the run loop plans merge_landings on head_view's read-only view; it lacked reg.data (deliveries,
+        # R12135), so every plan failed with AttributeError and no card was marked merged
+        from brickyard.daemon import core, headclock
+        a, wt = self.started()
+        rid = self.done_on_branch(a, wt)
+        git('-C', self.repo, 'merge', '--ff-only', self.inst(a)['worktree']['branch'])
+        t = core.Tick(self.fam, self.rt, now=self.now)
+        p = headclock.plan_merge_landings(t.head_view()())
+        self.assertEqual([(k, iid) for k, iid, _, _ in p['marks']], [('merged', rid)])
+
     def test_recorded_merge_commit_does_not_block_landing(self):
         # R9551 (R9510 point 2, R6387): the card merged a sibling branch in as its base; the train's rebase drops
         # that merge commit and no twin matches it, yet the card's work landed: it is merged, not failed
