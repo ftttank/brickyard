@@ -514,8 +514,9 @@ restarts happen by themselves.
   when a train merges), a stale process restarts as soon as no turn runs (console first, daemon after), and the
   next train waits for that restart, but one cadence at most after the round was due (in a busy family some
   turn nearly always runs; then the train goes and the daemon restarts right after it, R826). The registry's
-  `merge_round` (`t`, `next`, `wait`, `latest`) feeds the console: "merge round: next merge round at HH:MM (every 3m),
-  restart after it" in the header and on `wait restart:*` cards still waiting for their merge. `merge_cadence: 0` brings back
+  `merge_round` (`t`, `next`, `wait`, `latest`) feeds the console: "next at HH:MM (every 3m)" in the Daemon card's
+  summary line and "next merge round at HH:MM (every 3m), restart after it" on `wait restart:*` cards still waiting
+  for their merge. `merge_cadence: 0` brings back
   the event-driven queue and the quiet wait above.
 - **Why it still waits is shown (R610).** While a stale process is held back, the daemon records why
   (`restart_hold.console` in the registry, `hold` in `daemon_restart.json`: `quiet` with `eta` = newest change +

@@ -794,9 +794,11 @@ def _hm(t):
     return time.strftime('%H:%M', time.localtime(t))
 
 
-def next_round(snap, queued=False):
+def next_round(snap, queued=False, brief=False):
     """R837 (policy merge_cadence): -> one line on when the next merge-queue round (full suite -> merge -> restart
-    what went stale) runs, or None with the cadence off. `queued`: said of a branch not in the running train."""
+    what went stale) runs, or None with the cadence off. `queued`: said of a branch not in the running train.
+    R11462 `brief`: only when, to follow "no merge running · next " in the Daemon card's summary ("at 01:50
+    (every 30m)"), without repeating "next merge round" or the restart that is said of a waiting card."""
     st = restart_state(snap)
     rnd = st.get('round')
     if not rnd:
@@ -809,11 +811,16 @@ def next_round(snap, queued=False):
     if wait in ('console', 'daemon'):
         who = 'console' if wait == 'console' else 'daemon'
         late = f', by {_hm(rnd["latest"])} at the latest' if rnd.get('latest') else ''
+        if brief:
+            return f'after the {who} restarts{late}'
         return f'restarting {who} first, then the next merge round{late}'
     nxt = rnd.get('next')
     if not nxt or nxt <= snap.now:
-        return 'next merge round on the next tick, restart after it'
-    return f'next merge round at {_hm(nxt)} (every {_mins(rnd.get("cadence") or 0)}), restart after it'
+        return 'on the next tick' if brief else 'next merge round on the next tick, restart after it'
+    every = f'(every {_mins(rnd.get("cadence") or 0)})'
+    if brief:
+        return f'at {_hm(nxt)} {every}'
+    return f'next merge round at {_hm(nxt)} {every}, restart after it'
 
 
 def _mins(s):

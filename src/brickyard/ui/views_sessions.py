@@ -9,7 +9,7 @@ from ..daemon.registry import (day_of, plan_limit_current, plan_usage_current, p
                                plan_windows_text, runtime_dir)
 from .procs import alert_worthy
 from .views_snapshot import DAY, daemon_down, daemon_running, terminated
-from .views_tasks import next_round, queue_lines, restart_state, restart_why, wait_facts
+from .views_tasks import queue_lines, restart_state, restart_why, wait_facts
 
 SLOW_STEP_S = 180.0   # R10370-1: a run-loop step past this shows as slow in the Daemon card (not an error)
 
@@ -279,7 +279,6 @@ def _daemon(snap):
     rs = restart_state(snap)
     out['merging'] = [dict(m) for m in rs['merging']]   # each carries `since`; the page counts from it (R1236)
     out['restart_why'] = {p: restart_why(snap, p, merging=False) for p in ('console', 'daemon') if rs.get(p)}
-    out['merge_round'] = next_round(snap)      # R837: when the next merge-test round runs (merge_cadence on)
     return out
 
 def monitors(snap):

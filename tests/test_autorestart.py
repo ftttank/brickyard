@@ -269,6 +269,13 @@ class GateTest(unittest.TestCase):
         self.assertIn('queued for the next merge round',
                       views.next_round(snap({'cadence': 180.0, 't': 9000.0}, ['w/a']), queued=True))
         self.assertEqual(views.next_round(snap({'cadence': 180.0})), 'next merge round on the next tick, restart after it')
+        # R11462: the brief form follows "no merge running · next " in the Daemon card's summary
+        self.assertEqual(views.next_round(snap({'cadence': 180.0, 't': 9000.0, 'next': 9180.0}), brief=True),
+                         f'at {hm(9180)} (every 3m)')
+        self.assertEqual(views.next_round(snap({'cadence': 180.0, 'next': 9100.0, 'wait': 'daemon',
+                                                'latest': 9400.0}), brief=True),
+                         f'after the daemon restarts, by {hm(9400)} at the latest')
+        self.assertEqual(views.next_round(snap({'cadence': 180.0}), brief=True), 'on the next tick')
 
 
 class AutoConsoleTest(unittest.TestCase):

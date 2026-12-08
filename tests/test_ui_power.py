@@ -125,8 +125,13 @@ class PowerTest(ServerBase):
         self.assertNotIn('overview.shutdown', power)
         self.assertNotIn('class="shutdown', power)
         summ = js[js.index('function daemonSummary('):js.index('function daemonNow(')]
-        for bit in ('o.shutdown', 'instance(s) running', 'no merge running', 'next: ', 'a train takes about', 'card(s) waiting'):
+        for bit in ('o.shutdown', 'no merge running', ' · next ${', 'a train takes about', 'card(s) waiting'):
             self.assertIn(bit, summ)
+        # R11462: the next round once (summary only, brief form), no instance count (the workload rows list them)
+        for gone in ('instance(s) running', 'no instance running', 'next: '):
+            self.assertNotIn(gone, summ)
+        self.assertNotIn('merge round: ', js)
+        self.assertNotIn('merge_round', js)
         sess = js[js.index('function renderSessions('):]
         sess = sess[:sess.index('daemonExtras(st) +')]
         self.assertIn('<span class="title nowrap">Daemon</span>', sess)

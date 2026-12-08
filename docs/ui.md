@@ -143,8 +143,10 @@ expiries and unread decisions). A workload row only comes
 from the spec, a status file, a process or live (open / claimed) items: cancelled or done items to a retired
 name (multisession-arch, R1859) leave no "not in spec" row.
 - **Daemon** (R11444): the head is the title, the running / stopped badge and the power buttons only. Line 1 is the
-  summary from `/api/state` `overview`: instances running; the merge (stage and expected end, or `no merge running ·
-  next: … · a train takes about …`); cards waiting; may the machine be shut down (green / warn). Line 2: what the run
+  summary from `/api/state` `overview`: the merge (stage and expected end, or `no merge running · next at 01:50
+  (every 30m) · a train takes about …`); cards waiting; may the machine be shut down (green / warn). R11462: no
+  instance count (the workload rows list each instance) and no separate `merge round:` line (it said the next round
+  again). Line 2: what the run
   loop does (`idle · next check <time> (starts sooner on a new card)` or `working: <step> · for <age>`; `last tick`
   only when late, > 3× interval), spend today, plan usage. Then alarms, the train's branches, restarts, and this
   console's own pid / uptime. Interval, run loop on/off, turns in flight and policy caps are not shown.

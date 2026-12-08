@@ -663,18 +663,19 @@ function header(st) {
   $('#hstat').innerHTML = '';
 }
 // R11444 (the user: the Daemon card read worse than the removed Now block): its first line is that block's
-// one-line summary again: how many instances run; the merge (stage + expected end, or when the next one is and how
-// long one takes); how many cards wait; may I shut down (green / warn colour).
+// one-line summary again: the merge (stage + expected end, or when the next one is and how long one takes); how
+// many cards wait; may I shut down (green / warn colour). R11462: no instance count (the workload rows list them)
+// and the next round only here ("next at 01:50 (every 30m)", overview.train.next is the brief form), not again below.
 function daemonSummary(st) {
   const o = st.overview;
   if (!o) return '';
-  const insts = o.instances || [], tr = o.train || {}, w = o.waits || {}, sd = o.shutdown || {};
+  const tr = o.train || {}, w = o.waits || {}, sd = o.shutdown || {};
   const hm = t => new Date(t * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  const sum = [insts.length ? `<b>${insts.length}</b> instance(s) running` : 'no instance running'];
+  const sum = [];
   if (tr.running) sum.push(`${badge('merging', 'running')} ${tr.stage_label ? `<b>${esc(tr.stage_label)}</b>, ` : ''}` +
     (tr.eta_at ? (tr.eta_at > S.now ? `expected to end <b>${hm(tr.eta_at)}</b> (${tk('due', tr.eta_at)})` : 'running longer than usual')
       : `started ${tk('for', tr.since)} ago`));
-  else sum.push('no merge running' + (tr.next ? ` · next: ${esc(tr.next)}` : '') +
+  else sum.push('no merge running' + (tr.next ? ` · next ${esc(tr.next)}` : '') +
     (tr.typical_s ? ` · a train takes about ${esc(dur(tr.typical_s))}` : ''));
   if (w.total) sum.push(`<b>${w.total}</b> card(s) waiting`);
   if (sd.text) sum.push(`<span class="shutdown ${sd.safe ? 'safe' : 'unsafe'}" title="Can this machine be shut down safely now?">${esc(sd.text)}</span>`);
@@ -717,7 +718,6 @@ function daemonExtras(st) {
       (brs ? `<br>${(tr.branches || []).length} branch(es): ${brs}` : ''));
   }
   for (const [p, why] of Object.entries(d.restart_why || {})) if (why) bits.push(`${p} restart: ${esc(why)}`);
-  if (d.merge_round) bits.push(`merge round: ${esc(d.merge_round)}`);   // R837: merge_cadence rounds
   // R747: of the tasks waiting with a commit, how many are on master already and how many still wait for the merge
   const mc = {};
   for (const t of (st.tasks && st.tasks.tasks) || []) if (t.waiting && t.waiting.merge) mc[t.waiting.merge] = (mc[t.waiting.merge] || 0) + 1;

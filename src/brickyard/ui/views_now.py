@@ -139,7 +139,7 @@ def train(snap):
     lengths = train_lengths(snap.actions())[-TRAIN_SAMPLE:]
     typical = _median(lengths)
     if not recs and not f:
-        return {'running': False, 'next': next_round(snap), 'typical_s': typical, 'sample': len(lengths)}
+        return {'running': False, 'next': next_round(snap, brief=True),'typical_s': typical, 'sample': len(lengths)}
     pending = {}
     for it in snap.items.values():
         m = it.get('merge') or {}
