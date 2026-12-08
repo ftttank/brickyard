@@ -319,6 +319,28 @@ class PreclaimTests(Base):   # R240: the daemon claims the item for the instance
         self.assertTrue(os.path.exists(p), os.listdir(os.path.join(self.fam, '_runtime')))
         self.assertIn('merge-train.md', read_json(p, {})['scores'])
 
+    def test_a_step_failing_after_preclaim_gives_the_item_back_and_tells_once(self):
+        # R11986 (R11780): building the brief raised after the claim; the claim stayed until its 4h lease ran out
+        item = self.board.post('request', 'scripts', 'user', 'task', 'body')['id']
+        bad = ValueError('C:/x/skills/jit/RULE.md: no front matter')
+        with mock.patch('brickyard.daemon.core_starts.briefs.start_parts', side_effect=bad):
+            for _ in range(2):
+                self.tick()
+                reg = self.reg()
+                reg.data['actuated'].clear()    # the retry comes from a new proposal
+                reg.save()
+        self.assertEqual(self.rt.started(), [])
+        self.assertEqual(self.board.fold()[item]['state'], 'open')
+        self.assertEqual(self.reg().data['instances'], {})
+        notes = [i for i in self.board.fold().values() if i.get('kind') == 'notice' and i.get('to') == 'user']
+        self.assertEqual(len(notes), 1, [n['title'] for n in notes])     # the same error: told once
+        self.assertIn('组开工说明', notes[0]['title'])
+        self.assertIn('RULE.md: no front matter', notes[0]['body'])
+        self.assertIn(f'{item} 退回队列', notes[0]['body'])
+        self.tick()     # fixed: it starts, and the same error coming back later is told again
+        self.assertEqual(len(self.rt.started()), 1)
+        self.assertNotIn('scripts', self.reg().data.get('start_crash_notified') or {})
+
     def test_rules_go_to_the_system_prompt_when_the_runtime_takes_one(self):   # R4334
         item = self.board.post('request', 'scripts', 'user', 'task', 'body of the task')['id']
         self.rt.system_prompt_file = True

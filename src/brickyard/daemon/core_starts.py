@@ -508,6 +508,58 @@ class StartSteps:
         return min(recs, key=lambda r: (r['turn'].get('ended_t') or r.get('started_t') or 0, r['id']))
 
     def start_instance(self, wl, w, reason, proposal=None, predecessor=None):
+        """R11986: any step after the daemon claimed an item for the instance about to start (its knowledge
+        worktree, the brief, the registry record, the brief file) that raises gives the claim back, removes the
+        worktree taken for it and tells the user once per error (start_crashed). It used to escape the tick and
+        leave a claimed item nobody works on until its lease ran out, and a worktree on disk (R11780)."""
+        st = {}
+        try:
+            return self._start_instance(wl, w, reason, proposal, predecessor, st)
+        except Exception as e:
+            if not st.get('pre') or st.get('launched'):
+                raise
+            self.start_crashed(st, e)
+            return None
+
+    def start_crashed(self, st, e):
+        """R11986: undo a start that raised after its preclaim (see start_instance); `st` is what it had got to."""
+        import traceback
+        wl, inst, name, iid, step = st['wl'], st['inst'], st['name'], st['pre']['id'], st.get('step') or '?'
+        err = f'{type(e).__name__}: {e}'[:500]
+        tb = traceback.extract_tb(e.__traceback__)
+        where = f'{_posix(tb[-1].filename)}:{tb[-1].lineno}' if tb else '?'
+        try:
+            self.board.release(iid, inst)
+            back = True
+        except Exception as e2:     # logged; the lease then frees it as before
+            back = False
+            self.log('release', workload=wl, instance=inst, ok=False, reason=f'{iid}: {e2!r}'[:200])
+        self.reg.instances.pop(inst, None)     # registered but never launched: it held nothing
+        src, wt = st.get('src'), st.get('wt')
+        if src and src.get('worktree_to') == inst:     # a taken-over worktree stays with its owner
+            src.pop('worktree_to', None)
+        elif wt:
+            removed, msg = worktrees.release(wt, run=self.git)
+            self.log('worktree', workload=wl, instance=inst, ok=removed, reason=msg)
+        self.log('failed', workload=wl, instance=inst, name=name, item=iid, step=step, where=where,
+                 reason=f'start failed at {step}: {err}'[:300])
+        self.no_start(wl, f'start failed at {step}: {err}'[:200])
+        self.save()
+        seen = self.reg.data.setdefault('start_crash_notified', {}).setdefault(wl, [])
+        key = f'{step}|{err}'
+        if key in seen or self.dry:
+            return
+        seen.append(key)
+        del seen[:-20]
+        self.board.post('notice', 'user', 'daemon', f'{name} 开工失败：{step}出错'[:200],
+                        f'守护进程给 {name} 开工时，在“{step}”这一步出错，没有起实例：\n\n{err}\n\n'
+                        f'出错的代码位置：{where}\n\n'
+                        + (f'已把预先认领的 {iid} 退回队列' if back else f'{iid} 的认领没能退回（等租约到期）')
+                        + '，为它新建的工作目录也已删掉。之后再给这个工作负载开工时还会再试；这个错误不改掉，每次都会同样失败，'
+                          '但同一个错误只通知这一次。错误信息里提到的文件（例如某个技能文件）通常就是要改的地方。')
+        self.save()
+
+    def _start_instance(self, wl, w, reason, proposal, predecessor, st):
         plan_dir = plan_dir_for(self.family_dir, wl)
         workdir = self.workdir_for(wl)
         pred = self.reg.instances.get(predecessor) if predecessor else None
@@ -579,6 +631,8 @@ class StartSteps:
             if not pre and pred is None:   # R7216: every claim lost its race (or failed): no instance, the worktree goes back
                 self.unstart(wl, inst, name, reason, wt, src)
                 return None
+        # R11986: from here on, a step that raises undoes the claim (start_instance -> start_crashed)
+        st.update(wl=wl, inst=inst, name=name, pre=pre, wt=wt, src=src, step='建卡片知识工作目录')
         kcard = pre['id'] if pre else (pred or {}).get('kcard')
         if kcard and not self.dry:     # R11131-1: the card's own knowledge worktree, before its brief names it
             kh = self.knowledge_worktree(plan_dir, kcard, wl, inst)
@@ -589,6 +643,7 @@ class StartSteps:
         # R2049: the start skills, once the item and the worktree are known
         if ro:
             env['AB_MODIFY'] = 'no'     # as env_for gives it on later turns
+        st['step'] = '组开工说明（读技能文件）'
         rules, this = briefs.start_parts(self.pol, self.cmds, setup, self.family_dir, wl, self.board_root,
                                          _posix(plan_dir), has_ho, preclaim=pre, worktree=wt_brief,
                                          modify=self.ro_word(ro, pre) if ro else None,
@@ -602,6 +657,7 @@ class StartSteps:
                      and self.pol.get('rules_in_system', True))
         if split:
             first = this
+        st['step'] = '定模型、账号和档位'
         lim = self.limits()
         # R883: the item's model (a rotation successor keeps its predecessor's)
         mdl = self.item_model(pre['id']) if pre else (pred or {}).get('model')
@@ -622,6 +678,7 @@ class StartSteps:
         eff = self.start_effort(pre['id'] if pre else None, pred, acct, mdl, wl, inst)   # R4221
         if eff:
             env['AB_EFFORT'] = eff
+        st['step'] = '登记实例'
         rec = {'id': inst, 'workload': wl, 'kind': 'long', 'role': 'peer',
                'name': name, 'reason': reason,
                'proposal': proposal, 'predecessor': predecessor, 'successor': None, 'state': 'starting',
@@ -661,7 +718,9 @@ class StartSteps:
         wrec['count'] = n
         self.reg.instances[inst] = rec
         self.save()                              # record first: a crash can't leave an unrecorded process
+        st['step'] = '写开工说明文件'
         self.write_brief(inst, 1, brief)         # the whole brief, as the instance reads it (rules + first)
+        st['launched'] = True    # R11986: from here a failure is the launch's own (below) or after it ran
         try:
             handle = self.rt.start(inst, wl, first, workdir, env, name, lim)
         except Exception as e:   # launch failed: record it, never retry blindly
@@ -690,7 +749,9 @@ class StartSteps:
     def clear_start_failures(self, wl, name):
         """R522: a launch that failed before any turn ran (`start failed: …`) held no work, and the workload has
         now started again: nothing is left for the user to do, so its console alert goes (as the Clear button
-        would; the record and actions.jsonl keep it). Other failures stay until the user clears them."""
+        would; the record and actions.jsonl keep it). Other failures stay until the user clears them.
+        R11986: a start error the user was told about may be told again once it comes back after this."""
+        (self.reg.data.get('start_crash_notified') or {}).pop(wl, None)
         for r in self.reg.instances.values():
             if (r['workload'] == wl and r['state'] == 'failed' and not r.get('cleared_t')
                     and (r.get('stop_reason') or '').startswith('start failed:')):
