@@ -1,0 +1,156 @@
+"""R11547-1: the host's git service for members (brickyard.gitserve): the code and knowledge repositories as git
+remotes under the console's address, member token in a header, a namespace per member, push only held cards."""
+import os
+import subprocess
+import sys
+import unittest
+import urllib.error
+import urllib.request
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(os.path.dirname(HERE), 'src'))
+sys.path.insert(0, HERE)
+
+from brickyard import gitserve, members, memberwork  # noqa: E402
+from test_ui import ServerBase  # noqa: E402
+
+
+def git(cwd, *args, env=None, check=True):
+    p = subprocess.run(['git', *args], cwd=cwd, capture_output=True, text=True, env=env)
+    if check and p.returncode:
+        raise AssertionError(f'git {args}: {p.stderr}')
+    return p if not check else p.stdout.strip()
+
+
+def commit_file(cwd, rel, text, msg):
+    p = os.path.join(cwd, rel)
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, 'w', encoding='utf-8') as fh:
+        fh.write(text)
+    git(cwd, 'add', rel)
+    git(cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', msg)
+    return git(cwd, 'rev-parse', 'HEAD')
+
+
+class GitServeTest(ServerBase):
+    runtime = False
+
+    def setUp(self):
+        super().setUp()
+        self.tok = members.add(self.fdir, 'alice')
+        self.bob = members.add(self.fdir, 'bob.b')
+        members.enable(self.fdir)
+        root = self.tmp.name
+        # the owner's code repository: master, an instance branch, an old history on refs/dev/master
+        self.host = os.path.join(root, 'host-repo')
+        git(root, 'init', '-q', '-b', 'master', self.host)
+        self.master = commit_file(self.host, 'a.txt', 'a\n', 'init')
+        git(self.host, 'checkout', '-q', '-b', 'scripts/abc12345')
+        commit_file(self.host, 'b.txt', 'b\n', 'instance work')
+        git(self.host, 'checkout', '-q', '--orphan', 'dev')
+        self.dev = commit_file(self.host, 'secret.txt', 'old\n', 'old history')
+        git(self.host, 'update-ref', 'refs/dev/master', self.dev)
+        git(self.host, 'checkout', '-q', 'master')
+        git(self.host, 'branch', '-q', '-D', 'dev')
+        from brickyard.daemon.policy import read_policy_raw
+        from polfile import write_policy
+        write_policy(self.fdir, dict(read_policy_raw(self.fdir), worktrees={'scripts': {'repo': self.host}}))
+        # the family's knowledge repository (<plan folder>/.brickyard), a card branch beside its master
+        self.krepo = os.path.join(self.fdir, '.brickyard')
+        git(root, 'init', '-q', '-b', 'master', self.krepo)
+        commit_file(self.krepo, 'knowledge/k.md', 'k\n', 'k')
+        git(self.krepo, 'branch', 'card/R1')
+        self.url = self.c.base
+        self.env = gitserve.auth_env(self.url, self.tok)
+        self.code = gitserve.remote_url(self.url, 'fam', 'code')
+
+    def held_card(self, member='alice'):
+        cid = self.board.post('request', 'scripts', 'user', 'a task', 'do it')['id']
+        self.board.assign(cid, member, 'ui')
+        memberwork.claim(self.fdir, member, cid, 'pc')
+        return cid
+
+    def ls(self, url, env=None):
+        return sorted(l.split('\t')[1] for l in git(self.tmp.name, 'ls-remote', url, env=env or self.env).splitlines())
+
+    def test_member_sees_only_the_base_branch(self):
+        self.assertEqual(self.ls(self.code), ['HEAD', 'refs/heads/master'])
+        dst = os.path.join(self.tmp.name, 'clone')
+        git(self.tmp.name, 'clone', '-q', self.code, dst, env=self.env)
+        self.assertEqual(git(dst, 'rev-parse', 'HEAD'), self.master)
+        self.assertEqual(git(dst, 'rev-parse', '--abbrev-ref', 'HEAD'), 'master')
+        # the old history is not reachable from what the member sees: asking for it by sha is refused
+        p = git(dst, 'fetch', 'origin', self.dev, env=self.env, check=False)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertNotIn(self.dev, git(dst, 'rev-list', '--all'))
+        # the base copy follows the host's master at each fetch
+        new = commit_file(self.host, 'c.txt', 'c\n', 'more')
+        git(dst, 'pull', '-q', '--ff-only', env=self.env)
+        self.assertEqual(git(dst, 'rev-parse', 'HEAD'), new)
+
+    def test_knowledge_repository_is_served_the_same_way(self):
+        url = gitserve.remote_url(self.url, 'fam', 'knowledge')
+        self.assertEqual(self.ls(url), ['HEAD', 'refs/heads/master'])
+        dst = os.path.join(self.tmp.name, 'kclone')
+        git(self.tmp.name, 'clone', '-q', url, dst, env=self.env)
+        self.assertTrue(os.path.isfile(os.path.join(dst, 'knowledge', 'k.md')))
+
+    def test_push_only_a_held_card_into_the_members_own_place(self):
+        cid = self.held_card()
+        other = self.board.post('request', 'scripts', 'user', 'not held', '')['id']
+        dst = os.path.join(self.tmp.name, 'clone')
+        git(self.tmp.name, 'clone', '-q', self.code, dst, env=self.env)
+        sha = commit_file(dst, 'x.txt', 'x\n', f'{cid}: x')
+        git(dst, 'push', '-q', 'origin', f'HEAD:refs/heads/ab/{cid}', env=self.env)
+        self.assertEqual(git(self.host, 'rev-parse', f'refs/namespaces/m-alice/refs/heads/ab/{cid}'), sha)
+        self.assertEqual(git(self.host, 'branch', '--list', 'ab/*'), '')       # not among the host's branches
+        self.assertEqual(git(self.host, 'rev-parse', 'master'), self.master)
+        for ref in ('refs/heads/master', f'refs/heads/ab/{other}', 'refs/tags/v1'):
+            p = git(dst, 'push', 'origin', f'HEAD:{ref}', env=self.env, check=False)
+            self.assertNotEqual(p.returncode, 0, ref)
+            self.assertIn('you may push only refs/heads/ab/<id>', p.stderr)
+        p = git(dst, 'push', 'origin', f':refs/heads/ab/{cid}', env=self.env, check=False)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertEqual(git(self.host, 'rev-parse', 'master'), self.master)
+        self.assertIn(f'refs/heads/ab/{cid}', self.ls(self.code))
+        # another member sees none of it
+        self.assertEqual(self.ls(self.code, gitserve.auth_env(self.url, self.bob)), ['HEAD', 'refs/heads/master'])
+
+    def test_no_held_card_no_push(self):
+        dst = os.path.join(self.tmp.name, 'clone')
+        git(self.tmp.name, 'clone', '-q', self.code, dst, env=self.env)
+        commit_file(dst, 'x.txt', 'x\n', 'x')
+        p = git(dst, 'push', 'origin', 'HEAD:refs/heads/ab/R1', env=self.env, check=False)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn('holds no card', p.stderr)
+
+    def test_refusals(self):
+        env = dict(self.env, GIT_CONFIG_COUNT='0')          # no token
+        self.assertNotEqual(git(self.tmp.name, 'ls-remote', self.code, env=env, check=False).returncode, 0)
+        members.revoke(self.fdir, 'alice')
+        self.assertNotEqual(git(self.tmp.name, 'ls-remote', self.code, env=self.env, check=False).returncode, 0)
+
+        def get(path, headers):
+            req = urllib.request.Request(self.url + path, headers=headers)
+            try:
+                with urllib.request.urlopen(req, timeout=10) as r:
+                    return r.status
+            except urllib.error.HTTPError as e:
+                e.close()
+                return e.code
+        auth = {'Authorization': 'Bearer ' + self.bob, 'X-AB-Member': '1'}
+        self.assertEqual(get('/git/fam/code/info/refs?service=git-upload-pack', {'Authorization': auth['Authorization']}), 403)   # the owner
+        self.assertEqual(get('/git/fam/code/info/refs', auth), 403)                       # the dumb protocol
+        self.assertEqual(get('/git/fam/code/objects/info/packs', auth), 404)
+        self.assertEqual(get('/git/fam/code/info/refs?service=git-upload-pack', auth), 200)
+        members.disable(self.fdir)
+        self.assertEqual(get('/git/fam/code/info/refs?service=git-upload-pack', auth), 403)  # cooperate off
+
+    def test_namespace_names(self):
+        self.assertEqual(gitserve.namespace('alice'), 'm-alice')
+        self.assertEqual(gitserve.namespace('a.b_c'), 'm-a_2eb_5fc')
+        self.assertNotEqual(gitserve.namespace('a.b'), gitserve.namespace('a_b'))
+
+
+if __name__ == '__main__':
+    unittest.main()

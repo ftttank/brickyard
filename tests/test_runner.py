@@ -151,6 +151,34 @@ class RunnerTest(ServerBase):
         self.assertIn(os.path.join(self.home, 'wt', cid), brief)
         self.assertIn('Handing in the result', brief)
 
+    def test_both_clones_come_from_the_hosts_git_service_by_default(self):
+        """R11547-1: with no repo / knowledge_repo in the config the runner clones both from the host console
+        (gitserve), and the card branch lands in the member's namespace there, not among the host's branches."""
+        host = os.path.join(self.tmp.name, 'host-repo')
+        git(self.tmp.name, 'init', '-q', '-b', 'master', host)
+        master = commit_file(host, 'a.txt', 'a\n', 'init') or git(host, 'rev-parse', 'HEAD')
+        krepo = os.path.join(self.fdir, '.brickyard')
+        git(self.tmp.name, 'init', '-q', '-b', 'master', krepo)
+        commit_file(krepo, 'knowledge/k.md', 'k\n', 'k')
+        cfg = runner.load_config(os.path.join(self.tmp.name, 'none.json'), {
+            'url': self.c.base, 'family': 'fam', 'token': self.tok, 'home': self.home,
+            'name': 'alice-pc', 'poll_s': 1, 'heartbeat_s': 1, 'agent': ['fake-agent']})
+        self.assertEqual((cfg['repo'], cfg['knowledge_repo']),
+                         (f'{self.c.base}/git/fam/code', f'{self.c.base}/git/fam/knowledge'))
+        cid = self.card()
+        r = runner.Runner(cfg, agent=FakeAgent(lambda wt, c: commit_file(wt, 'x.py', 'x = 1\n', f'{c}: x')),
+                          out=self.out.append)
+        self.run_once(r)
+        it = self.items()[cid]
+        self.assertEqual(it['state'], 'done', self.out)
+        self.assertNotIn('knowledge', r.problems)
+        self.assertTrue(os.path.isfile(os.path.join(self.home, 'knowledge-repo', 'knowledge', 'k.md')))
+        sha = git(host, 'rev-parse', f'refs/namespaces/m-alice/refs/heads/ab/{cid}')
+        self.assertEqual(it['delivery'], {'member': 'alice', 'branch': f'ab/{cid}', 'commit': sha})
+        self.assertEqual(git(host, 'branch', '--list', 'ab/*'), '')
+        self.assertEqual(git(host, 'rev-parse', 'master'), master)
+        self.assertNotIn(self.tok, git(os.path.join(self.home, 'repo'), 'config', '--list'))   # header, not config
+
     def test_knowledge_clone_is_pulled_at_each_card_and_read_by_ab(self):
         """R11202: the runner clones the knowledge repository, pulls it when a card starts, and the agent's
         knowledge home (remote_home) is that clone."""

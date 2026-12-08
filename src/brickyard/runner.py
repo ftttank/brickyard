@@ -11,9 +11,10 @@ every poll_s, early when a card's thread ends); claim the ready ones up to
 max_concurrent_turns and while today's spend is under usd_per_day (both from this machine's config, never the
 host's); work each in a thread:
   1. pull the runner's own clone of the code repository, and its clone of the family's knowledge repository
-     (config knowledge_repo, R11202: knowledge/ and skills/ live there, not in the code repository; home/
-     knowledge-repo; a pull that fails is shown and the card goes on with the knowledge it has; without
-     knowledge_repo the runner says so and its agents have no family knowledge or skills);
+     (R11202: knowledge/ and skills/ live there, not in the code repository; home/knowledge-repo; a pull that
+     fails is shown and the card goes on with the knowledge it has). R11547-1: both come from the host's git
+     service (brickyard.gitserve: <url>/git/<family>/code and /knowledge, the member token as a request header,
+     git_env) unless the config names other URLs (repo, knowledge_repo);
   2. open a worktree on branch ab/<id> (from origin/ab/<id> when an earlier run pushed one, else origin/<base>);
   3. write the card's AB_REMOTE file (home/remote/<id>.json: url, family, token, instance, clone, knowledge,
      worktree, base; brickyard.remote) and start the agent there with AB_REMOTE pointing at it, so its `ab show /
@@ -63,7 +64,7 @@ import time
 import urllib.error
 import urllib.request
 
-from . import launcher, members, memberwork, remote
+from . import gitserve, launcher, members, memberwork, remote
 from .lock import FileLock
 from .winproc import quiet_kw
 
@@ -73,8 +74,8 @@ DEFAULTS = {
     'family': None,                # the board's family name on the host
     'token': None,                 # this member's token (abm_...)
     'family_dir': None,            # or: a family folder here that joined the board (url, token, family)
-    'repo': None,                  # clone URL of the code repository (GitHub)
-    'knowledge_repo': None,        # R11202: clone URL of the family's knowledge repository (knowledge/, skills/)
+    'repo': None,                  # R11547-1: null = the host's code repository, <url>/git/<family>/code
+    'knowledge_repo': None,        # R11202 / R11547-1: null = the host's knowledge repository (knowledge/, skills/)
     'base': None,                  # R11349: null = the code repository's default branch (origin/HEAD); or a name
     'home': os.path.join('~', '.brickyard', 'runner'),   # clone, worktrees, results, pending, status, spend
     'name': None,                  # this runner's name in instance ids (default: the host name)
@@ -139,10 +140,13 @@ def load_config(path=None, override=None):
         cfg['url'] = co.get('url') or cfg['url']
         cfg['token'] = cfg['token'] or co.get('token')
         cfg['family'] = cfg['family'] or members.joining_status(fdir).get('family')
-    missing = [k for k in ('url', 'token', 'family', 'repo') if not cfg.get(k)]
+    missing = [k for k in ('url', 'token', 'family') if not cfg.get(k)]
     if missing:
         raise RunnerError(f'{path}: set {", ".join(missing)} (the token and family name come with joining the '
-                          'board; repo is the clone URL of the code repository)')
+                          'board)')
+    # R11547-1: both clones come from the host's git service, the member token in a request header (git_env)
+    cfg['repo'] = cfg['repo'] or gitserve.remote_url(cfg['url'], cfg['family'], 'code')
+    cfg['knowledge_repo'] = cfg['knowledge_repo'] or gitserve.remote_url(cfg['url'], cfg['family'], 'knowledge')
     cfg['home'] = os.path.abspath(os.path.expanduser(cfg['home']))
     cfg['name'] = re.sub(r'[^A-Za-z0-9_-]', '', cfg['name'] or socket.gethostname())[:20] or 'runner'
     return cfg
@@ -178,9 +182,15 @@ class Host:
 
 
 # ------------------------------------------------------------------ the runner's clone
-def git(args, cwd, timeout=600):
+def git_env(cfg):
+    """R11547-1: -> the environment of the clones' git calls: the member token as a request header for the host's
+    git service only (gitserve.auth_env); a clone of another URL gets nothing from it."""
+    return gitserve.auth_env(cfg['url'], cfg['token'])
+
+
+def git(args, cwd, timeout=600, env=None):
     p = subprocess.run(['git', *args], cwd=cwd, capture_output=True, text=True, encoding='utf-8',
-                       errors='replace', timeout=timeout, **quiet_kw())
+                       errors='replace', timeout=timeout, env=env, **quiet_kw())
     if p.returncode:
         raise RunnerError(f'git {" ".join(args)}: {(p.stderr or p.stdout).strip()[:500]}')
     return p.stdout.strip()
@@ -189,8 +199,9 @@ def git(args, cwd, timeout=600):
 class Repo:
     """The runner's own clone (home/repo) and one worktree per card (home/wt/<id>, branch ab/<id>)."""
 
-    def __init__(self, url, home, base=None):
+    def __init__(self, url, home, base=None, env=None):
         self.url, self.home, self.want = url, home, base
+        self.env = env                   # R11547-1: git_env, the member token for the host's git service
         self.base = base or None         # R11349: the branch in use; None until pull() read origin's default
         self.path = os.path.join(home, 'repo')
         self.lock = threading.Lock()     # clone-wide git (fetch, worktree add/remove) one at a time
@@ -198,7 +209,7 @@ class Repo:
     def ensure(self):
         if not os.path.isdir(os.path.join(self.path, '.git')):
             os.makedirs(self.home, exist_ok=True)
-            git(['clone', '--no-tags', self.url, self.path], cwd=self.home, timeout=1800)
+            git(['clone', '--no-tags', self.url, self.path], cwd=self.home, timeout=1800, env=self.env)
         elif self.url and git(['remote', 'get-url', 'origin'], cwd=self.path) != self.url:
             # R11349: the config names another repository (the private dev one gave way to the public one):
             # follow it; the branch is resolved again after the fetch
@@ -226,7 +237,7 @@ class Repo:
             return self.want
         name = self._default()
         if not name:
-            git(['remote', 'set-head', 'origin', '--auto'], cwd=self.path, timeout=1800)
+            git(['remote', 'set-head', 'origin', '--auto'], cwd=self.path, timeout=1800, env=self.env)
             name = self._default()
         if not name:
             raise RunnerError(f'{self.url}: cannot tell its default branch; set "base" in runner.json')
@@ -245,7 +256,7 @@ class Repo:
         another branch, e.g. master after base became main, is switched to base first)."""
         with self.lock:
             self.ensure()
-            git(['fetch', '--prune', 'origin'], cwd=self.path, timeout=1800)
+            git(['fetch', '--prune', 'origin'], cwd=self.path, timeout=1800, env=self.env)
             self.base = self.resolve()
             if git(['rev-parse', '--abbrev-ref', 'HEAD'], cwd=self.path) != self.base:
                 git(['checkout', '-q', '-B', self.base, '--track', f'origin/{self.base}'], cwd=self.path)
@@ -334,19 +345,22 @@ class KnowledgeRepo:
     knowledge home (knowledge/, skills/) of its agents: remote.remote_home returns it. Read here; how a member's
     new entries go back is a knowledge branch (R11131-1), not this class."""
 
-    def __init__(self, url, home):
-        self.url, self.home = url, home
+    def __init__(self, url, home, env=None):
+        self.url, self.home, self.env = url, home, env
         self.path = os.path.join(home, 'knowledge-repo')
         self.lock = threading.Lock()
 
     def pull(self):
-        """Clone it when missing, else fetch origin and fast-forward the checked-out branch to its upstream."""
+        """Clone it when missing, else fetch origin and fast-forward the checked-out branch to its upstream
+        (R11547-1: a clone of another URL, the old GitHub one, follows the config's)."""
         with self.lock:
             if not os.path.isdir(os.path.join(self.path, '.git')):
                 os.makedirs(self.home, exist_ok=True)
-                git(['clone', '--no-tags', self.url, self.path], cwd=self.home, timeout=1800)
+                git(['clone', '--no-tags', self.url, self.path], cwd=self.home, timeout=1800, env=self.env)
                 return
-            git(['fetch', '--prune', 'origin'], cwd=self.path, timeout=1800)
+            if git(['remote', 'get-url', 'origin'], cwd=self.path) != self.url:
+                git(['remote', 'set-url', 'origin', self.url], cwd=self.path)
+            git(['fetch', '--prune', 'origin'], cwd=self.path, timeout=1800, env=self.env)
             git(['merge', '--ff-only', '@{u}'], cwd=self.path)
 
 
@@ -450,8 +464,10 @@ class Runner:
     def __init__(self, cfg, host=None, repo=None, agent=run_agent, out=None, clock=time.time):
         self.cfg, self.agent, self.clock = cfg, agent, clock
         self.host = host or Host(cfg['url'], cfg['family'], cfg['token'])
-        self.repo = repo or Repo(cfg['repo'], cfg['home'], cfg['base'])
-        self.knowledge = KnowledgeRepo(cfg['knowledge_repo'], cfg['home']) if cfg.get('knowledge_repo') else None
+        env = git_env(cfg)
+        self.repo = repo or Repo(cfg['repo'], cfg['home'], cfg['base'], env)
+        self.knowledge = (KnowledgeRepo(cfg['knowledge_repo'], cfg['home'], env) if cfg.get('knowledge_repo')
+                          else None)
         self.out = out or (lambda s: print(s, flush=True))
         self.home = cfg['home']
         self.problems = {}      # key -> message shown to the member
@@ -489,7 +505,7 @@ class Runner:
             self.knowledge.pull()
         except (RunnerError, OSError, subprocess.SubprocessError) as e:
             self.say('knowledge', f'could not update the knowledge clone {self.knowledge.path}: {e} (cards go on '
-                                  'with what it has; are you a collaborator on the knowledge repository?)')
+                                  'with what it has)')
             return
         self.clear('knowledge', 'the knowledge clone is up to date again')
 
@@ -941,7 +957,7 @@ def supervise(cfg, argv, call=subprocess.call, out=print):
     """R10306-1, `run`: the launcher. Pull the clone and start the runner proper as a child on the clone's brickyard
     (else on this copy); its exit RESTART (a new master, no card in hand) starts it again (brickyard/launcher.py, the
     same launcher as the daemon's and the console's, R10306-4). -> the child's exit code."""
-    repo = Repo(cfg['repo'], cfg['home'], cfg['base'])
+    repo = Repo(cfg['repo'], cfg['home'], cfg['base'], git_env(cfg))
 
     def command(n):
         try:

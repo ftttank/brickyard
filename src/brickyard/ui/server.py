@@ -105,7 +105,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-from .. import identity, members, memberwork, runner
+from .. import gitserve, identity, members, memberwork, runner
 from ..board import ITEM_ID_RE, Board, BoardError, reader_of
 from ..control.common import paths
 from ..control.status import mark_keepers, retire_marks
@@ -764,8 +764,42 @@ def make_handler(fams):
                 self._err(500, f'{type(e).__name__}: {e}')
 
         # ---------------------------------------------------------------- GET
+        def _git(self, u):
+            """R11547-1: /git/<family>/code|knowledge, a member's git remote (brickyard.gitserve): member token only,
+            outside the family lock; the transfer is a git child process streamed from this thread. A refusal is
+            text/plain: git prints that body to the member as `remote: <message>`."""
+            def refuse(msg, code=403):
+                self.close_connection = True      # a refused body (a chunked push) is not read off
+                self._send(code, (msg + '\n').encode('utf-8'), 'text/plain; charset=utf-8')
+            if not self._is_remote():
+                return refuse('the git service is for members: it needs a member token over the shared address')
+            got = gitserve.parse(u.path)
+            if not got:
+                return refuse('not found', 404)
+            family, which, tail = got
+            member, err = self._member(family)
+            if err:   # 403, not 401: a 401 makes git ask a credential helper (a login window on Windows)
+                return refuse(err[1])
+            try:
+                app = fams.get(family)
+
+                def items():
+                    with app.lock:
+                        return Board(paths(app.fdir)['board']).fold()
+                gitserve.serve(self, app.fdir, family, which, tail, u.query, member, items,
+                               bool(members.cooperate_brief(app.fdir).get('enabled')))
+            except gitserve.GitServeError as e:
+                refuse(str(e), e.http)
+            except BoardError as e:
+                refuse(str(e), 404)
+            except Exception as e:   # never kill the server over one request
+                print(f'ui: {self.command} {self.path}: {e!r}', file=sys.stderr)
+                refuse(f'{type(e).__name__}: {e}', 500)
+
         def do_GET(self):
             u = urlsplit(self.path)
+            if u.path.startswith(gitserve.PREFIX):
+                return self._git(u)
             q = {k: v[0] for k, v in parse_qs(u.query).items()}
             member = None
             if self._is_remote():   # R8369
@@ -959,6 +993,8 @@ def make_handler(fams):
             remote = self._is_remote()   # R8369
             member = None
             u = urlsplit(self.path)
+            if u.path.startswith(gitserve.PREFIX):
+                return self._git(u)
             if u.path in JOIN_PUBLIC:   # R8635-1: no token, owner or not; small bodies only
                 if not remote and not self._host_ok():
                     return self._refuse('bad Host header')

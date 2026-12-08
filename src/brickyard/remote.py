@@ -23,7 +23,8 @@ the API.
 `ab done` runs the checks the CLI runs on the owner's machine that need only the card and the clone (conclusion,
 records in the answer, retelling, knowledge entry named), then, on a code card, pushes the worktree's HEAD to
 `ab/<id>` on the clone's origin (never master: a free private repo has no branch protection, R9061) and hands in
-that branch and its sha (the merge queue fetches it, R9045-2).
+that branch and its sha (the merge queue fetches it, R9045-2). R11547-1: that origin is the host's git service
+(brickyard.gitserve), which keeps the branch in the member's own namespace there.
 """
 import json
 import os
@@ -276,9 +277,9 @@ def _checks(cfg, item_id, path):
     return f
 
 
-def _git(wt, *args):
+def _git(wt, *args, env=None):
     r = subprocess.run(['git', '-C', wt, *args], capture_output=True, text=True, encoding='utf-8',
-                       errors='replace', timeout=300, **quiet_kw())
+                       errors='replace', timeout=300, env=env, **quiet_kw())
     if r.returncode:
         raise RemoteError(f'git {" ".join(args)} in {wt}: {(r.stderr or r.stdout).strip()[:400]}', 4)
     return r.stdout.strip()
@@ -300,7 +301,8 @@ def delivery(cfg, item_id):
     branch = f'ab/{item_id}'
     if not re.fullmatch(r'ab/[A-Z]\d+', branch):
         raise RemoteError(f'bad card id {item_id}', 2)
-    _git(wt, 'push', '--force-with-lease', 'origin', f'HEAD:refs/heads/{branch}')
+    from .gitserve import auth_env     # R11547-1: origin is the host's git service; the token goes as a header
+    _git(wt, 'push', '--force-with-lease', 'origin', f'HEAD:refs/heads/{branch}', env=auth_env(cfg['url'], cfg['token']))
     return branch, sha
 
 
