@@ -378,9 +378,8 @@ default next to the repo; `name`, default `<repo>-wt-{short}`; `branch`, default
   pushes the merged base, never forced: fast-forward when the remote branch is an ancestor of base, else one
   `commit-tree` snapshot of base's tree on the remote tip (no local history goes up, R1450). The home-folder
   path and the repo's `user.email` are scanned first (new commits' added lines / the snapshot tree); a hit stops it.
-  Mirrors (R8012, `src/brickyard/mirror.py`): `<repo>` may instead name an entry of the plan's
-  `publish_mirrors.json`, a public copy with its own history: base's tree with the configured renames in paths and
-  text, the target's own kept files and edits, scanned (plus its `forbid` words), one commit on the target tip.
+  The renamed public mirror (R8012, `publish_mirrors.json`) was removed in R11474: the code repo's origin is the
+  public repo itself (R11310).
 - **Rotation**: the successor takes over its predecessor's worktree (and whatever is uncommitted there).
 - **End** (stopped / failed, not handed on): `git worktree remove` + `branch -d` only if the worktree has no
   uncommitted changes and its branch is merged into base. Otherwise it is kept and the user gets a notice.

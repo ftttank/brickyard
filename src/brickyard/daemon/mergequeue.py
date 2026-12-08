@@ -481,8 +481,7 @@ def _locate(infos, stack, full, tests, timeout):
 # card start: a worktree cut from an older base is fixed at merge time like any conflict. The join is a merge
 # commit, never a rebase: shas on the board (merge_done, restart waits) must stay valid. Remote unreachable or a
 # push refused (someone pushed in between): merging goes on locally, the next round tries again; nothing lost.
-# Only the remote base tracks (`branch.<base>.remote/merge`, else origin's branch of that name): the public
-# mirror is another repo/remote with its own manual `ab publish brickyard-public`.
+# Only the remote base tracks (`branch.<base>.remote/merge`, else origin's branch of that name).
 #
 # R10653: the train no longer goes online. The push thread (cloudsync) fetches every PULL_EVERY with Cooperate on,
 # fast-forwards base when the cloud is only newer and pushes base when base is newer; the train joins what that

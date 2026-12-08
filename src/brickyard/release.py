@@ -19,8 +19,8 @@ branch tracks a remote whose url is that repo's local path (e.g. `main` tracks `
 checkout). After a merge train lands that repo's branch, the daemon calls follow() inside the train: fetch from the
 local path, fast-forward the run copy (refused, and reported, when it has local changes or its own commits), and
 `pip install -e` only when pyproject.toml changed. The processes that loaded a changed file then go stale and restart
-themselves (auto_restart). The old `remote` / `branch` keys of [release] are ignored. The public GitHub copy is a
-separate, manual `ab publish brickyard-public`, unrelated to what runs here.
+themselves (auto_restart). The old `remote` / `branch` keys of [release] are ignored. The dev checkout's own origin
+is the public GitHub repo (R11310); pushing there (push thread or `ab publish`) is unrelated to what runs here.
 """
 import os
 import subprocess
