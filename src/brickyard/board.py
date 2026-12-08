@@ -329,7 +329,9 @@ class Board:
             elif op == 'merge':              # R8198: where the delivered branch stands (Board.mark_merge)
                 it['merge'] = dict(it.get('merge') or {}, state=e['state'], t=e['t'],
                                    fix=e.get('fix') or ((it.get('merge') or {}).get('fix') if e['state'] == 'dropped' else None),
-                                   followup=e.get('followup') or (it.get('merge') or {}).get('followup'))
+                                   followup=e.get('followup') or (it.get('merge') or {}).get('followup'),
+                                   # R12135: the base commit that landed it, written once, with 'merged'
+                                   landed=e.get('landed') or (it.get('merge') or {}).get('landed'))
                 if e['state'] == 'dropped':  # R8746: given up on (ab merge drop / its repair card cancelled)
                     it['merge'].update(reason=e.get('reason'), by=e.get('by'), superseded_by=e.get('superseded_by'))
             elif op == 'recheck_fired':      # R2388: the recheck's data is in (or its deadline passed): card posted
@@ -1071,7 +1073,7 @@ class Board:
             return False
         return True
 
-    def mark_merge(self, item_id, state, fix=None):
+    def mark_merge(self, item_id, state, fix=None, landed=None):
         """R8198 (user, R8191; GitHub's merge queue / Gerrit's Submitted-Merge Pending): a card done on a worktree
         branch is `delivered, awaiting merge` (its `merge` record, state pending) until the merge queue lands that
         branch; the daemon then marks it here. `state`: 'merged', or 'failed' (`fix`: the item posted to repair the
@@ -1079,6 +1081,9 @@ class Board:
         a step for after the merge (`ab done --after-merge`) gets it as a new request under it (Zuul's promote
         pipeline: run by the merge, not by a worker waiting for it). A 'dropped' card may still be marked
         'merged' (R11095-4: a drop only means "stop waiting"; its content landing makes it merged).
+        `landed` (R12135): the commit on base the merge queue landed it as, recorded with 'merged' in the same
+        event (the merge record's `landed`); None when the daemon only saw its content in base and no train
+        of this daemon said which commit brought it.
         -> the follow-up item id, or None."""
         def check(items):
             it = _get(items, item_id)
@@ -1099,7 +1104,10 @@ class Board:
             new = self.post('request', it.get('by') or it['to'], 'daemon',
                             f'合并后 {item_id}: {step}'[:200], body, refs=[item_id], parent=item_id,
                             modify=it.get('modify') is not False)['id']    # R8894: a value always
-        self.append({'op': 'merge', 'id': item_id, 'instance': AUTO, 'state': 'merged', 'followup': new}, check)
+        ev = {'op': 'merge', 'id': item_id, 'instance': AUTO, 'state': 'merged', 'followup': new}
+        if landed:
+            ev['landed'] = landed
+        self.append(ev, check)
         return new
 
     def drop_merge(self, item_id, reason, by, instance, superseded_by=None):

@@ -45,10 +45,10 @@ class BoardMergeTest(unittest.TestCase):
         rid = self.done_on_branch('build and replace modmanager.exe')
         it = self.b.fold()[rid]
         self.assertEqual((it['state'], awaiting_merge(it)), ('done', 'pending'))
-        new = self.b.mark_merge(rid, 'merged')
+        new = self.b.mark_merge(rid, 'merged', landed='def5678')
         items = self.b.fold()
         self.assertIsNone(awaiting_merge(items[rid]))
-        self.assertEqual(items[rid]['merge']['followup'], new)
+        self.assertEqual((items[rid]['merge']['followup'], items[rid]['merge']['landed']), (new, 'def5678'))
         card = items[new]
         self.assertEqual((card['parent'], card['to'], card['from'], card['state']), (rid, 'w', 'daemon', 'open'))
         self.assertIn('build and replace modmanager.exe', card['body'])
@@ -254,6 +254,8 @@ class DaemonMergeLandingTest(Base):
         self.assertIn('merge_landed', self.kinds(acts))
         it = self.board.fold()[rid]
         self.assertEqual(it['merge']['state'], 'merged')
+        # R12135: the commit master holds for it, written with 'merged'
+        self.assertEqual(it['merge']['landed'], git('-C', self.repo, 'rev-parse', 'master'))
         card = self.board.fold()[it['merge']['followup']]
         self.assertEqual(card['parent'], rid)
         self.assertEqual(self.kinds(self.acts(2)).count('merge_landed'), 0)     # once

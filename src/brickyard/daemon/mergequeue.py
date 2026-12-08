@@ -1357,6 +1357,29 @@ def card_merged(repo, base, shas, run=worktrees.git):
     return all(worktrees.content_in(repo, base, s, run) is True for s in tips)
 
 
+def landed_commit(repo, base, ref, run=worktrees.git):
+    """R12135: -> the first commit on `base` (first-parent, after the fork point of `ref`) whose content holds
+    `ref`'s (worktrees.content_in), found by bisecting as `git bisect` does; None when `base` itself does not hold
+    it or git cannot tell. For a branch the train rebased and fast-forwarded, that is its rebased tip."""
+    if worktrees.content_in(repo, base, ref, run) is not True:
+        return None
+    rc, fork = run(['-C', repo, 'merge-base', base, ref])
+    if rc != 0 or not fork.strip():
+        return None
+    rc, out = run(['-C', repo, 'rev-list', '--first-parent', '--reverse', f'{fork.strip()}..{base}'])
+    shas = out.split() if rc == 0 else []
+    if not shas:
+        return fork.strip()           # nothing on base since the fork: the fork point is ref's own commit
+    lo, hi = 0, len(shas) - 1         # shas[hi] (base) holds it; find the first that does
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if worktrees.content_in(repo, shas[mid], ref, run) is True:
+            hi = mid
+        else:
+            lo = mid + 1
+    return shas[lo]
+
+
 def branches(repo, run=worktrees.git):
     """-> the set of local branch names of `repo`, or None when git cannot list them (no such repo)."""
     rc, out = run(['-C', repo, 'for-each-ref', '--format=%(refname:short)', 'refs/heads'])

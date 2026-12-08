@@ -428,7 +428,7 @@ class MergeSteps:
         repo, base = info['repo'], info['base']
         if worktrees.content_in(repo, base, tip0, run=self.git) is not True:
             return False
-        commit = mergequeue._sha(self.git, repo, base)
+        commit = mergequeue.landed_commit(repo, base, tip0, run=self.git)     # R12135: not base's tip now
         self.log('merge_recovered', workload=rec['workload'], instance=rec['id'], branch=info.get('branch'),
                  commit=commit)
         self.merge_done(rec['id'], {'status': 'merged', 'branch': info.get('branch'), 'tip': commit,
@@ -532,7 +532,7 @@ class MergeSteps:
         if st in ('merged', 'nothing'):
             known.pop(item_id, None)
             try:
-                new = self.board.mark_merge(item_id, 'merged')
+                new = self.board.mark_merge(item_id, 'merged', landed=res.get('commit'))
             except Conflict:
                 new = None              # merge_landings saw it first
             self.log('merged', commit=res.get('commit'), tests=res.get('tests'), train=res.get('train'),

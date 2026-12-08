@@ -1433,7 +1433,8 @@ class DaemonMergeQueueTest(Base):
         self.assertNotIn('R99999', local)                            # never taken
         self.assertNotIn(f'ab/{cid}', local)                         # its worktree, branch and ref are gone
         self.assertFalse(os.path.isdir(mergequeue.delivery_path(self.repo, cid)))
-        self.assertEqual(self.board.fold()[cid]['merge']['state'], 'merged')
+        m = self.board.fold()[cid]['merge']
+        self.assertEqual((m['state'], m['landed']), ('merged', git('-C', self.repo, 'rev-parse', 'master')))  # R12135
         self.assertNotIn('merge_start', self.kinds(self.acts(4)))   # nothing left to land
 
     def test_member_branch_with_another_commit_is_turned_back(self):
@@ -1719,12 +1720,14 @@ class DaemonMergeQueueTest(Base):
         git('-C', wt, 'rebase', '-q', 'master')                            # what the lost thread had done
         new = git('-C', wt, 'rev-parse', 'HEAD')
         git('-C', self.repo, 'merge', '--ff-only', '-q', new)
+        commit(self.repo, 'd.txt', 'd\n')                                  # R12135: master moved on since
         self.rt.finish(a)
         self.lose_merge(a, tip0)
         acts = self.tick()
         self.assertIn('merge_recovered', self.kinds(acts))
         self.assertNotIn('merge_lost', self.kinds(acts))
         self.assertEqual(self.inst(a)['merge']['status'], 'merged')
+        self.assertEqual(self.inst(a)['merge']['commit'], new)             # its own commit, not master's tip
         self.assertNotIn('merge_start', self.kinds(self.acts(2)))
 
     def test_merge_lost_before_landing_is_tried_again(self):
