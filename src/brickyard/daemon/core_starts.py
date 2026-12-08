@@ -264,6 +264,20 @@ class StartSteps:
             return word
         return 'discuss' if is_discuss(self.items.get(ro)) else 'no'
 
+    def merge_fix(self, wl):
+        """R769: -> (item, owner rec) when one of the items preclaim would take is a failed merge's [merge] item
+        whose branch's owner has ended with its worktree still there: the new instance takes that worktree over
+        and fixes the branch in place (rebase there) instead of cherry-picking it into a second one. Else None."""
+        ready = {i['id']: i for i in sorted(self.ready(wl), key=lambda i: i['seq'])[:3]}
+        for rec in self.reg.instances.values():
+            m, wt = rec.get('merge') or {}, rec.get('worktree') or {}
+            it = ready.get(m.get('item'))
+            if (it and rec['workload'] == wl and m.get('status') in ('conflict', 'tests_failed')
+                    and rec['state'] in ('stopped', 'failed') and not rec.get('worktree_released')
+                    and not rec.get('worktree_to') and not rec.get('merging') and os.path.isdir(wt.get('path') or '')):
+                return it, rec
+        return None
+
     # ------------------------------------------------------------ 3/4. proposals
     def proposals(self):
         for p in self.doc['proposals']:

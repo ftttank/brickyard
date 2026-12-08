@@ -6,7 +6,7 @@ import os
 from ..board import AUTO, CLAIMABLE, HUMAN, Conflict, answer_taken, delivered_to, merges_after, own_merge_start, \
     question_owner
 from ..board import count_since as board_count_since
-from ..control.status import mark_keepers, retire_marks
+from ..control.status import MARK_KEEP_S, mark_keepers, retire_marks
 from .. import memsnap
 from . import headclock
 from .core_lib import _mentions, _user_pending
@@ -14,6 +14,8 @@ from .registry import action, day_of
 
 
 class WaitSteps:
+    MARK_KEEP_S = MARK_KEEP_S
+
     def plan_archive_cmd(self):
         """R727: the archive command reconcile runs when a plan file is over budget: the policy's, else the
         runtime adapter's default (the core names no product path); '' = none."""

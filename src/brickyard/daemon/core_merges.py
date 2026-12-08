@@ -598,7 +598,7 @@ def delivery_return_text(it, d, res):
     else:
         names = res.get('failed_names') or []
         what = (f'{br} 变基到 {base} 后全量测试没过（' + ('、'.join(names[:5]) or f'退出码 {res.get("returncode")}')
-                + f'）：修好、推上去后再交卡')
+                + '）：修好、推上去后再交卡')
     tail = (res.get('output') or '').strip()[-1000:]
     return (f'合并队列没合 {br}（{sha}），卡退回给 {d.get("member") or "成员"}：{what}。'
             + (f'\n输出末尾：\n```\n{tail}\n```' if tail and st != 'rejected' else ''))

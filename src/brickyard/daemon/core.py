@@ -36,30 +36,28 @@ Order inside a tick:
  10. save registry, action log; refresh the dashboard if anything happened
 Nothing spends while today's spend >= usd_per_day (turns in flight finish). Both usd_per_day and
 max_concurrent_turns count every family next to this one (R3143, registry.sibling_registries), not just its own.
+
+Where the steps live (R11632): this file keeps Tick's state, the shared helpers (log/hold/save, budget, turn
+slots, worktree release) and run(); each block is a mixin next to it: 1/2/6 observe, status, stopping in
+core_lifecycle.py; 3/4 proposals and starting instances in core_starts.py; 5/5b/6b rotation, cancelled, Quote to a
+warm session in core_handover.py; 7-7d wakes, orphans, kept, eta in core_wakes.py; 8/9 console restarts and
+denials in core_console.py; waits settling and housekeeping in core_waits.py; the merge train, deliveries and
+landings in core_merges.py; cooperation and cloud sync in core_cloud.py. Module-level helpers and constants
+shared by them are in core_lib.py (re-exported here).
 """
-import hashlib
 import os
 import time
 
-from ..board import (AUTO, CLAIMABLE, HUMAN, Board, Conflict, delivered_to, is_discuss, late_user_notes, links,
-                     may_modify)
-from ..board import count_since as board_count_since
-from ..board import answer_taken, deps_done, merges_after, own_merge_start,picked_option, question_owner, round_questions, round_unanswered, event_text
+from ..board import Board
 from ..control.common import iso, now as _now, paths, read_json
-from ..control.planupkeep import PLAN_QUESTION_TYPES
-from ..control.reconcile import decide, load_policy as load_control_policy, read_decisions, reconcile
-from ..control.status import MARK_KEEP_S, mark_keepers, retire_marks, write_status
-from ..handoff import PRED_ENV, handoffs, held_claims, reserved_items, successor_pending, write_handoff
+from ..control.reconcile import load_policy as load_control_policy, read_decisions, reconcile
 from ..lock import FileLock, LockTimeout
-from .. import knowledge as kn, memsnap
 from ..procs import pid_alive  # noqa: F401  (re-exported)
-from ..turnaudit import allowed_by
-from .. import actionrules
-from . import briefs, clocks, console, headclock, mergequeue, plnclean, progress, worktrees
+from . import clocks, console, headclock, mergequeue, plnclean, progress, worktrees
 from ..resident import TURN_POKE_FILE, read_turn_poke
-from .policy import CLASS_OF_KIND, load_policy, read_policy_raw
-from .registry import (TERMINAL, Registry, action,day_of, instance_status, merge_plan_windows, others_running,
-                       others_spent_on, plan_limit_current, plan_usage_of, runtime_dir, sibling_registries)
+from .policy import load_policy, read_policy_raw
+from .registry import (Registry, action, day_of, others_running, others_spent_on, plan_limit_current, plan_usage_of,
+                       runtime_dir, sibling_registries)
 from .core_cloud import CloudSteps
 from .core_console import ConsoleSteps
 from .core_handover import HandoverSteps
@@ -247,20 +245,6 @@ class Tick(WaitSteps, LifecycleSteps, StartSteps, HandoverSteps, WakeSteps, Cons
         cfg = worktrees.config(self.pol, raw if isinstance(raw, dict) else {}, wl)
         return worktrees.create(cfg, inst, wl, run=self.git) if cfg else None
 
-    def merge_fix(self, wl):
-        """R769: -> (item, owner rec) when one of the items preclaim would take is a failed merge's [merge] item
-        whose branch's owner has ended with its worktree still there: the new instance takes that worktree over
-        and fixes the branch in place (rebase there) instead of cherry-picking it into a second one. Else None."""
-        ready = {i['id']: i for i in sorted(self.ready(wl), key=lambda i: i['seq'])[:3]}
-        for rec in self.reg.instances.values():
-            m, wt = rec.get('merge') or {}, rec.get('worktree') or {}
-            it = ready.get(m.get('item'))
-            if (it and rec['workload'] == wl and m.get('status') in ('conflict', 'tests_failed')
-                    and rec['state'] in ('stopped', 'failed') and not rec.get('worktree_released')
-                    and not rec.get('worktree_to') and not rec.get('merging') and os.path.isdir(wt.get('path') or '')):
-                return it, rec
-        return None
-
     def drop_worktree(self, rec):
         """At the end of an instance whose worktree no successor took: remove it if clean and merged."""
         wt = rec.get('worktree')
@@ -343,8 +327,6 @@ class Tick(WaitSteps, LifecycleSteps, StartSteps, HandoverSteps, WakeSteps, Cons
 
     def save(self):
         self.reg.save()
-
-    MARK_KEEP_S = MARK_KEEP_S
 
     # ------------------------------------------------------------ tick
     def wall(self):
@@ -447,28 +429,6 @@ class Tick(WaitSteps, LifecycleSteps, StartSteps, HandoverSteps, WakeSteps, Cons
         if self.gated and not self.dry:
             clocks.record(self.family_dir, self.now, seq0, turn0, self.items, self.fired, clocks.due_moments(self))
         return self.actions
-
-    # ------------------------------------------------------------ 1. observe
-
-    # ------------------------------------------------------------ 2. status
-
-    # ------------------------------------------------------------ 3/4. proposals
-
-    # ------------------------------------------------------------ actuation primitives
-
-    # ------------------------------------------------------------ 5. rotation
-
-    # ------------------------------------------------------------ 5b. cancelled while worked on (R3292)
-
-    # ------------------------------------------------------------ 6. stopping
-
-    # ------------------------------------------------------------ 6b. a Quote goes to the warm session (R4353)
-
-    # ------------------------------------------------------------ 7. wakes
-
-    # ------------------------------------------------------------ 8. console restarts
-    # ------------------------------------------------------------ 9. repeated permission denials (R315, R423)
-
 
 
 def _retire_manual_note(family_dir):
