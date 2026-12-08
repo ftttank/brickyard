@@ -1230,14 +1230,15 @@ def merge_branch(info, run=worktrees.git, tests=run_tests, timeout=TEST_TIMEOUT)
     return merge_train([info], run, tests, timeout)[0]
 
 
-# ------------------------------------------------------------------ R9045-2: a member's card branch from GitHub
-# A member's runner pushes `ab/R<id>` to the remote base tracks and hands the card in with that branch and its
-# tip (memberwork.done -> item `delivery` + a pending `merge` record). The hand-in is the trigger: the daemon puts
-# the delivery in the next train (core.merges); nothing scans the remote for branches. In the train's thread only
-# that branch is fetched (to MEMBER_REF<id>), its tip must be the handed-in commit, and it gets a worktree of its
+# ------------------------------------------------------------------ R9045-2: a member's card branch
+# A member's runner pushes `ab/R<id>` to the host's git service (gitserve, R11648-1: it lands in the member's
+# namespace of the host repository; GitHub is only the public mirror) and hands the card in with that branch and
+# its tip (memberwork.done -> item `delivery` + a pending `merge` record). The hand-in is the trigger: the daemon
+# puts the delivery in the next train (core.merges); nothing scans the namespaces. In the train's thread only that
+# branch is read (pinned at MEMBER_REF<id>), its tip must be the handed-in commit, and it gets a worktree of its
 # own (a local branch of the same name), so merge_train rebases and tests it as any instance branch. Landed: the
-# remote branch is deleted (only while it still points at that commit). Every outcome drops the local worktree,
-# branch and ref; a later round fetches again.
+# host deletes the member's branch (only while it still points at that commit). Every outcome drops the local
+# worktree, branch and pinned ref.
 MEMBER_REF = 'refs/brickyard/member/'
 RETURNED = ('rejected', 'conflict', 'tests_failed')     # the card goes back to its member (core.delivery_done)
 
@@ -1248,42 +1249,39 @@ def delivery_path(repo, item_id):
     return worktrees._posix(os.path.join(os.path.dirname(repo), f'{os.path.basename(repo)}-m-{item_id}'))
 
 
+def host_ref(member, branch):
+    """R11648-1: -> the ref a member's card branch has in the host's own repository: they push it to the host's
+    git service (gitserve), which keeps it in their namespace."""
+    from ..gitserve import namespace
+    return f'refs/namespaces/{namespace(member)}/refs/heads/{branch}'
+
+
 def fetch_delivery(run, d):
-    """`d`: {item, repo, base, branch, commit, path, test, test_timeout}. -> (info for merge_train, None), or
-    (None, result) with status fetch_failed (unreachable, no remote: tried again next round) | rejected (`why`
-    missing: no such branch on the remote; mismatch: its tip is not the handed-in commit, `got`) | error."""
-    repo, base, br, want = d['repo'], d['base'], d['branch'], d['commit']
-    up = upstream(run, repo, base)
-    if not up:
-        return None, {'status': 'fetch_failed', 'output': f'{repo} has no origin remote to fetch {br} from'}
-    remote, ref = up[0], f'refs/heads/{br}'
-    rc, out = run(['-C', repo, 'ls-remote', remote, ref], timeout=SYNC_TIMEOUT)
-    if rc != 0:
-        return None, {'status': 'fetch_failed', 'remote': remote, 'output': out[-OUTPUT_TAIL:]}
-    got = out.split()[0] if out.strip() else None
+    """`d`: {item, member, repo, base, branch, commit, path, test, test_timeout}. -> (info for merge_train, None),
+    or (None, result) with status rejected (`why` missing: the member never pushed that branch to the host;
+    mismatch: its tip is not the handed-in commit, `got`) | error. R11648-1: the branch is read from the member's
+    namespace in the host repository itself (no network; GitHub is only the public mirror); info `host_ref`."""
+    repo, br, want = d['repo'], d['branch'], d['commit']
+    href = host_ref(d.get('member') or '', br)
+    got = _sha(run, repo, href)
     if not got:
-        return None, {'status': 'rejected', 'why': 'missing', 'remote': remote}
+        return None, {'status': 'rejected', 'why': 'missing'}
     if got != want:
-        return None, {'status': 'rejected', 'why': 'mismatch', 'got': got, 'remote': remote}
-    local = MEMBER_REF + d['item']
-    rc, out = run(['-C', repo, 'fetch', '-q', remote, f'+{ref}:{local}'], timeout=SYNC_TIMEOUT)
-    if rc != 0:
-        return None, {'status': 'fetch_failed', 'remote': remote, 'output': out[-OUTPUT_TAIL:]}
-    got = _sha(run, repo, local)
-    if got != want:             # pushed again between the two calls
-        return None, {'status': 'rejected', 'why': 'mismatch', 'got': got, 'remote': remote}
+        return None, {'status': 'rejected', 'why': 'mismatch', 'got': got}
     info = {k: d.get(k) for k in ('item', 'repo', 'base', 'branch', 'path', 'test', 'test_timeout', 'commit')}
-    info['remote'] = remote
+    info['host_ref'] = href
     drop_delivery(run, info)    # one a lost thread left behind
-    rc, out = run(['-C', repo, 'worktree', 'add', '-q', '-B', br, d['path'], want])
+    rc, out = run(['-C', repo, 'update-ref', MEMBER_REF + d['item'], want])
+    if rc == 0:
+        rc, out = run(['-C', repo, 'worktree', 'add', '-q', '-B', br, d['path'], want])
     if rc != 0:
         drop_delivery(run, info)
-        return None, {'status': 'error', 'remote': remote, 'output': f'git worktree add {d["path"]}: {out[-300:]}'}
+        return None, {'status': 'error', 'output': f'git worktree add {d["path"]}: {out[-300:]}'}
     return info, None
 
 
 def drop_delivery(run, info):
-    """Remove a delivery's worktree, local branch and fetched ref (the member's branch on the remote stays)."""
+    """Remove a delivery's worktree, local branch and pinned ref (the member's branch in their namespace stays)."""
     repo, path = info['repo'], info['path']
     if os.path.isdir(path):
         run(['-C', repo, 'worktree', 'remove', '--force', path])
@@ -1295,19 +1293,17 @@ def drop_delivery(run, info):
     run(['-C', repo, 'update-ref', '-d', MEMBER_REF + info['item']])
 
 
-def delete_remote_branch(run, info):
-    """After the landing: delete the member's branch on the remote, only while it still is the commit that landed
-    (a newer push of theirs stays). -> (ok, output)."""
-    ref = f'refs/heads/{info["branch"]}'
-    rc, out = run(['-C', info['repo'], 'push', '-q', '--porcelain', f'--force-with-lease={ref}:{info["commit"]}',
-                   info['remote'], f':{ref}'], timeout=SYNC_TIMEOUT)
+def delete_member_branch(run, info):
+    """After the landing: the host deletes the member's branch in their namespace, only while it still is the
+    commit that landed (update-ref's old value: a newer push of theirs stays). -> (ok, output)."""
+    rc, out = run(['-C', info['repo'], 'update-ref', '-d', info['host_ref'], info['commit']])
     return rc == 0, out[-OUTPUT_TAIL:]
 
 
 def with_deliveries(train, run=worktrees.git):
     """-> a train function that also takes members' deliveries: infos with `delivery` set (see fetch_delivery)
-    are fetched first; the ones that came down go into `train` after the instances' branches. One result per
-    info, in order; a delivery's result carries `item`, and `remote_deleted` once it landed."""
+    are taken from the host repository first; the ones found go into `train` after the instances' branches. One result per
+    info, in order; a delivery's result carries `item`, and `branch_deleted` once it landed."""
     def fn(infos):
         results = [None] * len(infos)
         go, own = [], []
@@ -1328,9 +1324,9 @@ def with_deliveries(train, run=worktrees.git):
         for (k, info), r in zip(go, got[len(own):]):
             r = dict(r, item=info['item'], commit_in=info['commit'])
             if r.get('status') in ('merged', 'nothing'):
-                r['remote_deleted'], out = delete_remote_branch(run, info)
-                if not r['remote_deleted']:
-                    r['remote_output'] = out
+                r['branch_deleted'], out = delete_member_branch(run, info)
+                if not r['branch_deleted']:
+                    r['branch_output'] = out
             drop_delivery(run, info)
             results[k] = r
         return results

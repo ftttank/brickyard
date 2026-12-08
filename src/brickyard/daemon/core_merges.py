@@ -516,10 +516,10 @@ class MergeSteps:
 
     def delivery_done(self, item_id, res):
         """R9045-2: a member's delivery came back from the train. Landed (or its change was in base already):
-        the card is marked merged (its --after-merge step goes out as for any card). Rejected (no such branch on
-        the remote, or its tip is not the commit handed in), a conflict with base, or failing tests: the card goes
-        back to its member (reopened, still assigned to them, with a note saying why), so only their runner
-        takes it again. Anything else (the remote unreachable, a sync that failed, base broken, a refused ff):
+        the card is marked merged (its --after-merge step goes out as for any card). Rejected (they never pushed
+        that branch to the host, or its tip is not the commit handed in), a conflict with base, or failing tests: the
+        card goes back to its member (reopened, still assigned to them, with a note saying why), so only their runner
+        takes it again. Anything else (a git error, a sync that failed, base broken, a refused ff):
         it stays queued and the next round tries again."""
         st = res.get('status')
         known = self.reg.data.setdefault('deliveries', {})
@@ -536,7 +536,7 @@ class MergeSteps:
             except Conflict:
                 new = None              # merge_landings saw it first
             self.log('merged', commit=res.get('commit'), tests=res.get('tests'), train=res.get('train'),
-                     remote_deleted=res.get('remote_deleted'), remote_output=res.get('remote_output'),
+                     branch_deleted=res.get('branch_deleted'), branch_output=res.get('branch_output'),
                      followup=new, **kw)
             return
         if st not in mergequeue.RETURNED:
@@ -594,9 +594,10 @@ def delivery_return_text(it, d, res):
     br, base, st = d.get('branch') or res.get('branch'), res.get('base') or 'master', res.get('status')
     sha = (d.get('commit') or '')[:10]
     if st == 'rejected' and res.get('why') == 'missing':
-        what = f'云端没有分支 {br}：交卡前先把它推上去（只推 {br}，不推 {base}）'
+        what = (f'主机上没有你推的分支 {br}：交卡前先把它推到主机（runner 的 origin，只推 {br}，不推 {base}）；'
+                f'runner 还在推 GitHub 的话先更新 runner')
     elif st == 'rejected':
-        what = (f'云端 {br} 的最新提交是 {(res.get("got") or "?")[:10]}，不是交卡时写的 {sha}：'
+        what = (f'你推到主机的 {br} 最新提交是 {(res.get("got") or "?")[:10]}，不是交卡时写的 {sha}：'
                 f'推完再交，交卡时填推上去的那个提交号')
     elif st == 'conflict':
         what = (f'{br} 变基到 {base} 时冲突（' + '、'.join(res.get('files') or ['git 没列出文件'])

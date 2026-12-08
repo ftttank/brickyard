@@ -353,11 +353,12 @@ records the wish and shows the outcome under the switch):
 Member cards. A card a member posts (questions included) or is assigned runs only on that member's runner, with
 their own Claude login and quota; nothing on the owner's machine runs it, and the owner cannot take it over (post
 your own card instead). While their runner is not running the card simply waits, shown as "waiting for
-<member>'s runner". The runner pushes only the card's branch `ab/<id>`; at hand-in the host's merge queue fetches
-that branch, checks it is the handed-in commit, tests and merges it like any other card, pushes master and deletes
-the branch. Refused, conflicting or failing tests: the card goes back to the same member with the reason. GitHub
-branch protection is not available on a free private repo, so "members never push master" rests on the runner
-(it pushes only `ab/<id>`, and its clone carries a pre-push hook refusing any other ref).
+<member>'s runner". The runner pushes only the card's branch `ab/<id>`, to the host's git service (it lands in that member's own space
+of the host repository; GitHub is only the public mirror); at hand-in the host's merge queue takes that branch from
+there, checks it is the handed-in commit, rebases (never squashes: the member stays the author), tests and merges
+it like any other card, and the host deletes the branch; the push thread mirrors master to GitHub as before.
+Refused, conflicting or failing tests: the card goes back to the same member with the reason. "Members never push
+master" is enforced by the host's git service (it accepts only `ab/<id>` of a card that member's runner holds).
 
 Setting up a member's machine (the member does this):
 1. Get the join code from the owner, click the join icon next to the family buttons in your own console, apply with

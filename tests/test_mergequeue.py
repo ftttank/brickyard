@@ -1391,34 +1391,46 @@ class DaemonMergeQueueTest(Base):
         git('-C', self.clone, 'fetch', '-q', 'origin')
         git('-C', self.clone, 'checkout', '-q', '-B', f'ab/{cid}', onto)
         tip = commit(self.clone, name, text, msg=f'{cid}: {name}')
-        if push:
+        if push == 'github':
             git('-C', self.clone, 'push', '-q', 'origin', f'ab/{cid}')
+        elif push:
+            self.push_to_host(f'ab/{cid}')
         memberwork.done(self.fam, 'alice', {'id': cid, 'instance': 'r1', 'conclusion': 'did it',
                                             'basis': 'none (test)', 'result': 'x', 'branch': f'ab/{cid}',
                                             'commit': sha or tip})
         return cid
 
+    NS = 'refs/namespaces/m-alice/refs/heads/'
+
+    def push_to_host(self, branch, src='HEAD', force=False):
+        """R11648-1: where the host's git service (gitserve) puts alice's push of `branch`: her namespace in the
+        host repository (the service itself is tested in test_gitserve)."""
+        git('-C', self.clone, 'push', '-q', *(['-f'] if force else []), self.repo, f'{src}:{self.NS}{branch}')
+
     def remote_branches(self):
-        return git('-C', self.remote, 'for-each-ref', '--format=%(refname)', 'refs/heads/')
+        """-> alice's branches on the host (her namespace), as refs/heads/..."""
+        out = git('-C', self.repo, 'for-each-ref', '--format=%(refname)', self.NS)
+        return out.replace('refs/namespaces/m-alice/', '')
 
     def test_member_branch_is_fetched_merged_pushed_and_deleted(self):
         self.member_setup()
-        commit(self.clone, 'stray.txt', 'x\n')                     # pushed but never handed in: not fetched
-        git('-C', self.clone, 'push', '-q', 'origin', 'HEAD:refs/heads/ab/R999999')
+        commit(self.clone, 'stray.txt', 'x\n')                     # pushed but never handed in: not taken
+        self.push_to_host('ab/R999999')
+        git('-C', self.clone, 'push', '-q', 'origin', 'HEAD:refs/heads/ab/R999998')    # GitHub is no way in
         cid = self.member_card('m.txt', 'from alice\n')
         it = self.board.fold()[cid]
         self.assertEqual(it['merge']['state'], 'pending')            # delivered, awaiting merge
         acts = self.acts(2)
         merged = [e for e in acts if e['action'] == 'merged']
         self.assertEqual([e['instance'] for e in merged], [f'member:{cid}'], acts)
-        self.assertTrue(merged[0]['remote_deleted'], merged)
+        self.assertTrue(merged[0]['branch_deleted'], merged)
         self.assertEqual(git('-C', self.repo, 'show', 'master:m.txt'), 'from alice')
         self.assertEqual(git('-C', self.remote, 'rev-parse', 'master'), git('-C', self.repo, 'rev-parse', 'master'))
         heads = self.remote_branches()
         self.assertNotIn(f'refs/heads/ab/{cid}', heads)
-        self.assertIn('refs/heads/ab/R999999', heads)                # left alone on the remote
-        local = git('-C', self.repo, 'for-each-ref', '--format=%(refname)')
-        self.assertNotIn('R999999', local)                           # never fetched
+        self.assertIn('refs/heads/ab/R999999', heads)                # left alone in her namespace
+        local = git('-C', self.repo, 'for-each-ref', '--format=%(refname)', 'refs/heads/', 'refs/brickyard/')
+        self.assertNotIn('R99999', local)                            # never taken
         self.assertNotIn(f'ab/{cid}', local)                         # its worktree, branch and ref are gone
         self.assertFalse(os.path.isdir(mergequeue.delivery_path(self.repo, cid)))
         self.assertEqual(self.board.fold()[cid]['merge']['state'], 'merged')
@@ -1435,6 +1447,11 @@ class DaemonMergeQueueTest(Base):
                       (it['merge'].get('reason') or ''))
         self.assertIn(f'refs/heads/ab/{cid}', self.remote_branches())    # hers stays
         self.assertNotIn('merge_start', self.kinds(self.acts(4)))        # not tried again until handed in again
+        cid = self.member_card('g.txt', 'to github\n', push='github')    # R11648-1: an old runner's push to GitHub
+        self.acts(4)
+        it = self.board.fold()[cid]
+        self.assertEqual((it['state'], it['merge']['state']), ('open', 'dropped'), it)
+        self.assertIn('主机上没有你推的分支', it['merge'].get('reason') or '')
 
     def test_member_branch_that_conflicts_goes_back_to_the_member(self):
         self.member_setup()
@@ -1455,7 +1472,7 @@ class DaemonMergeQueueTest(Base):
         git('-C', self.clone, 'fetch', '-q', 'origin')
         git('-C', self.clone, 'reset', '-q', '--hard', 'origin/master')
         tip = commit(self.clone, 'm.txt', 'owner\nand alice\n', msg=f'{cid}: again')
-        git('-C', self.clone, 'push', '-q', '-f', 'origin', f'HEAD:refs/heads/ab/{cid}')
+        self.push_to_host(f'ab/{cid}', force=True)
         memberwork.done(self.fam, 'alice', {'id': cid, 'instance': 'r1', 'conclusion': 'again',
                                             'basis': 'none (test)', 'result': 'x', 'branch': f'ab/{cid}', 'commit': tip})
         self.assertIn('merged', self.kinds(self.acts(4)))
