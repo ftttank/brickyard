@@ -1141,15 +1141,21 @@ class Board:
         to the card's workload (from `daemon`, refs the card: the closed card stays closed) telling a fresh
         worker to count and conclude, and mark the recheck fired. The new card is the closed card's child
         (R3464): its conclusion is noted back there and makes it unread again. `count_since` None leaves count gates unmet
-        (the deadline still fires them). -> [(card id, new item id, 'met'|'expired')]."""
+        (the deadline still fires them). R12172: expired with every count: gate at 0 (the event never happened,
+        the change live) closes the recheck with a note and no card ('no_event', new id None); a recheck of a card
+        with a recheck card up its parent chain (a second round) tells the worker to sort a new cause from the
+        same approach missing new examples, and to ask the user instead of patching the latter (R12126).
+        -> [(card id, new item id | None, 'met'|'expired'|'no_event')]."""
         out, facts = [], WaitFacts(merges_since, count_since, default_deadline_s=default_deadline_s,
                                    own_start=own_start)
         items = self.fold()
+        recheck_cards = {((x.get('recheck') or {}).get('fired') or {}).get('card') for x in items.values()} - {None}
         for it in items.values():
             r = it.get('recheck')
             if not r or r.get('fired') or it['state'] != 'done':
                 continue
-            unmet = [g['on'] for g in card_waits(items, it, facts) if not g['met']]    # R2667: the shared rule
+            gates = card_waits(items, it, facts)                     # R2667: the shared rule
+            unmet = [g['on'] for g in gates if not g['met']]
             dl = wait_deadline_s(r, default_deadline_s)
             if unmet and (dl is None or now < r['t'] + dl):
                 continue
@@ -1157,13 +1163,34 @@ class Board:
             if not any(recheck_set(f) for f in item_rounds(it)):   # R2735: no recheck field (R9109-3): no card
                 self.append({'op': 'recheck_fired', 'id': it['id'], 'instance': AUTO, 'why': 'no_line', 'card': None})
                 continue
+            counts = [g for g in gates if g['kind'] == 'count']
+            if unmet and count_since is not None and counts and all(
+                    not g['met'] and g['done'] == 0 and not g['error'] and not g['branch'] for g in counts):
+                # R12172 (R12085): the counted event never happened once, change live: nothing to judge, so the
+                # daemon closes the recheck with a note instead of waking a worker to write "量不出来"
+                self.append({'op': 'recheck_fired', 'id': it['id'], 'instance': AUTO, 'why': 'no_event', 'card': None})
+                self.note(it['id'], f'复查到期（{_dur_text(dl)}）：{", ".join(g["on"] for g in counts)} 等的事件'
+                                    f'一次也没出现，没有可判断的数据，daemon 已直接结项，没有派人。', 'daemon', AUTO)
+                out.append((it['id'], None, 'no_event'))
+                continue
+            earlier, cur, seen = [], it, set()     # R12172 (R12126): recheck cards up this card's parent chain
+            while cur and cur['id'] not in seen:
+                seen.add(cur['id'])
+                if cur['id'] in recheck_cards:
+                    earlier.append(cur['id'])
+                cur = items.get(cur.get('parent'))
             state =(f'到期（{_dur_text(dl)}）仍未够数：{", ".join(unmet)}，按已有的数下结论' if unmet
                      else f'{", ".join(r["on"])} 已够数')
+            again = (f'\n这是第 {len(earlier) + 1} 次复查（前面的复查卡：{"、".join(reversed(earlier))}）。'
+                     f'若仍没达到，先在结果里写明：这次没达到是新找到的原因，还是同一个做法又漏了新的例子'
+                     f'（补写法、补名单那类）。是新原因才发修复卡；是后者就不再补，改用 ab post --to user '
+                     f'--kind request 发问题卡，请用户在三条里选：退回更简单的做法、接受现状、换思路。'
+                     if earlier else '')
             body = (f'{it["id"]} 的改动早已交付，那张卡已关闭；这张卡是它留下的复查：{state}。\n'
                     f'按下面原结果里“复查:”/“recheck:”那一行，从一手记录（看板日志、_runtime/actions.jsonl、git log）'
                     f'照同样的办法数一遍，在本卡结果里写明三者之一：达到；没达到（发修复卡，或建议回退那次提交）；'
                     f'量不出来（说明原因）。同期有别的改动落地，前后对比只算初步。'
-                    f'本卡是 {it["id"]} 的子卡，结论会自动贴回 {it["id"]}、让它对用户变回未读。\n\n'
+                    f'本卡是 {it["id"]} 的子卡，结论会自动贴回 {it["id"]}、让它对用户变回未读。{again}\n\n'
                     f'{it["id"]}（{it.get("title") or ""}）的原结果：\n{it.get("result") or ""}')
             # R3464 (user, R3466): the recheck card is a child of the card it checks, so its conclusion is
             # noted back on that card (done -> parent note) and, by R3386, makes it unread for the user again

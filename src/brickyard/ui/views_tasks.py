@@ -487,6 +487,8 @@ def task_thread(snap, it, notes, questions, children=(), hosted=()):
                               f'done: the board settled it once {", ".join((it.get("waited") or {}).get("on") or []) or "its waits"} were met'),
                      'recheck_fired': ('recheck dropped: the result has no recheck line, no card posted (R2735)'
                                        if e.get('why') == 'no_line' else
+                                       'recheck closed: the counted event never happened before its deadline, '
+                                       'no card posted (R12172)' if e.get('why') == 'no_event' else
                                        f'recheck {e.get("why") or "due"}: {e.get("card") or "a new card"} posted'),
                      }.get(op, op)
             raw.append({'t': e['t'], 'who': 'system', 'op': op, 'text': label, 'resume': bool(e.get('drop_wait'))})
