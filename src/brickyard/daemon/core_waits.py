@@ -65,6 +65,38 @@ class WaitSteps:
         if alive or stats:
             self.reg.log(action(self.now, 'retire_marks', alive=len(alive), statuses=len(stats)))
 
+    def guardrails(self):
+        """R12178 (R12144-5): once a day, the family's guardrail metrics (its .brickyard/guardrails.json; none = no
+        step) for yesterday over every family, logged as one `guardrails` action; a request card to the set's
+        workload only when a metric is above its usual range. Judged once per day whatever happens (a bad file is
+        logged and tried again tomorrow), so it never repeats. Never fails the tick."""
+        from .. import guardrails
+        fdir = getattr(self, 'family_dir', None)
+        today = day_of(self.now)
+        if self.dry or not fdir or self.reg.data.get('guardrails_day') == today \
+                or not os.path.isfile(guardrails.spec_path(fdir)):
+            return
+        self.reg.data['guardrails_day'] = today
+        try:
+            res = guardrails.run(fdir, self.now)
+            if res is None:
+                return
+            over = [r for r in res['rows'] if r['over']]
+            card = None
+            if over:
+                title, body = guardrails.card_text(res['day'], res['rows'], res['spec'], res['errors'])
+                # the daemon's own check card: a worker finds out why and proposes; a fix is its own card (R8894)
+                ev = self.board.post('request', res['spec'].get('to') or os.path.basename(fdir), 'daemon', title,
+                                     body, modify=False)
+                card = ev['id']
+                self.refresh_board()
+            self.reg.log(action(self.now, 'guardrails', day=res['day'], card=card,
+                                over=[r['name'] for r in over],
+                                values={r['name']: [r['value'], r['upper']] for r in res['rows']},
+                                errors=res['errors'] or None))
+        except Exception as e:
+            self.reg.log(action(self.now, 'guardrails_error', error=repr(e)[:300]))
+
     def compact_board(self):
         """R1024: fold long-finished items into the board's snapshot, their events into the cold archive
         (Board.compact), at most every board_compact_every. Never fails the tick."""

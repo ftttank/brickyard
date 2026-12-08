@@ -599,6 +599,16 @@ then saw the resident process gone and recorded `failed`, and the console kept i
   kept until it resets or is older than `plan_usage_max_age`.
 - A held action can be approved once: `approve wake:<wl>`, `approve rotate:<wl>:<inst>`.
 
+### Guardrail metrics (`src/brickyard/guardrails.py`, R12178)
+A family with a `.brickyard/guardrails.json` (its own versioned folder) has the daemon judge a small fixed set of
+daily numbers once a day: yesterday's count (or mean of a field) of matching action-log lines or board events, over
+every family (read as `famcount` reads them, archives included), against the `baseline_days` (14) before it on which
+any daemon ran. Above mean + `sigma` (3) standard deviations and at least `min_excess` above the mean: one request
+card to the set's `to` workload (from `daemon`, modify off) naming the metric, its range and the families. Every
+day's numbers go to the action log as one `guardrails` line; fewer than `min_days` (7) baseline days: logged, not
+judged. A family without the file has no guardrails (only the family that maintains brickyard keeps one). Unlike a
+recheck, it is tied to no change.
+
 ### Idempotency and restarts
 - `_runtime/instances.json` is written **before** an instance is launched; the launch result is
   recorded right after. A record left in `starting` (the daemon died in between) is marked `failed` on

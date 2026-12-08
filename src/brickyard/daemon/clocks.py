@@ -66,6 +66,7 @@ STEPS = (
     ('archive', ALWAYS),
     ('retire_marks', ALWAYS),
     ('memory_snapshot', ALWAYS),
+    ('guardrails', ALWAYS),                                  # R12178: once a day, its own day key
 )
 TRIGGERS = dict(STEPS)
 HOLD_PREFIX = {'rotations': 'rotate:', 'wakes': 'wake:'}   # held-action keys of a step (Tick.hold) besides proposals'
