@@ -33,6 +33,9 @@ re-stamp (R8258)
     of them there -> the check counts from the anchor repo's HEAD from then on (a runtime re-stamp beside the mark,
     R11095-3; the file keeps its as_of), no mark, no review.
     A name there, no name at all, or git can't tell -> marked as before (the reason lists the changed names).
+    R11504: comment / import / blank lines and test files (unless the entry's own paths are tests) are not looked
+    at; a name counts on a line defining it, else only when its count differs between the + and - lines and it is
+    in at most COMMON_FILES non-test files of its repo.
 
 not valid knowledge
     knowledge.names() leaves stale entries out, so a 'knowledge: <x>' line naming one does not count, and the plan
@@ -348,12 +351,73 @@ def entry_names(text):
     return sorted(out)
 
 
+# R11504: R8258's check still sent 51% re-stamp-only entries to review (R11490): `knowledge stale` on 155 entries
+# found a changed name in 133, re-stamped none. The hits were names the whole code base uses (`--parent` in 15
+# non-test files, `_runtime` in 45, AB_PLAN_DIR, Board.post, __init__), an `AUTO` only in an import line, and test
+# files' lines. So: comment, import and blank lines and test files (unless the entry is itself about tests) are
+# not looked at; a name on a line that defines it (def / class / function / const / `name =` / `name:` /
+# add_argument('--name')) counts; elsewhere it counts only when it was added or removed (its count on the + lines
+# differs from the - lines: an edited line that keeps the name says nothing about it) and it is in at most
+# COMMON_FILES non-test files of its repo.
+COMMON_FILES = 8
+_COMMON_MEMO = {}       # (root, rev, name) -> files with the name (non-test)
+_COMMON_MAX = 20000
+_PY_SKIP_RE = re.compile(r'^\s*(?:$|#|import\s|from\s+\S+\s+import\s)')
+_IMPORT_OPEN_RE = re.compile(r'^\s*(?:from\s+\S+\s+)?import\s[^)]*\(\s*(?:#.*)?$')
+_JS_SKIP_RE = re.compile(r'^\s*(?:$|//|/\*|\*|import\s|(?:const|let|var)\s+[^=]+=\s*require\()')
+_BLANK_RE = re.compile(r'^\s*$')
+
+
+def _is_test(path):
+    """tests/…, test/…, test_x.py, x_test.py, x.test.js, conftest.py."""
+    parts = path.replace('\\', '/').casefold().split('/')
+    base = parts[-1]
+    return (any(p in ('tests', 'test') for p in parts[:-1]) or base.startswith('test_') or base == 'conftest.py'
+            or re.search(r'(?:_test\.py|\.test\.[jt]s)$', base) is not None)
+
+
+def _skip_line(path, line):
+    """A changed line that says nothing about behaviour: blank, a comment, an import."""
+    ext = path.rsplit('.', 1)[-1].casefold() if '.' in path.rsplit('/', 1)[-1] else ''
+    if ext == 'py':
+        return bool(_PY_SKIP_RE.match(line))
+    if ext in ('js', 'ts', 'mjs', 'css'):
+        return bool(_JS_SKIP_RE.match(line))
+    return bool(_BLANK_RE.match(line))
+
+
+def _defines(line, name):
+    """The line defines `name` (or the last part of a dotted name), not only uses it."""
+    if name.startswith('--'):
+        return re.search(r'add_argument\([^)]*[\'"]' + re.escape(name) + r'[\'"]', line) is not None
+    b = re.escape(name.rsplit('.', 1)[-1])
+    return re.search(r'^\s*(?:(?:async\s+)?def\s+|class\s+|(?:export\s+)?(?:async\s+)?function\s+|'
+                     r'(?:const|let|var)\s+)' + b + r'\b|^\s*(?:self\.)?' + b + r'\s*(?::|=(?!=))', line) is not None
+
+
+def _common(root, rev, name):
+    """R11504: the name is in more than COMMON_FILES non-test files of the repo at `rev` (git fails -> False: keep
+    the hit, as R8258 keeps an entry it can't judge)."""
+    k = (root, rev, name)
+    if k not in _COMMON_MEMO:
+        if len(_COMMON_MEMO) > _COMMON_MAX:
+            _COMMON_MEMO.clear()
+        rc, out = _git(['grep', '-l', '-w', '-F', '-e', name, rev, '--', '.'], root)
+        if rc not in (0, 1):
+            return False
+        _COMMON_MEMO[k] = sum(1 for f in out.splitlines() if f.strip() and not _is_test(f.partition(':')[2] or f))
+    return _COMMON_MEMO[k] > COMMON_FILES
+
+
 def _changed_lines(fm, repo_map, heads):
-    """R8258 -> the added and removed lines of the commits since as_of on the entry's anchor/watch paths (the
-    range code_reason looks at; commits citing the entry's own R ids left out), or None when git can't tell."""
+    """R8258 -> [(repo kind, path, '+' or '-', line)] of the added and removed lines of the commits since as_of on the entry's
+    anchor/watch paths (the range code_reason looks at; commits citing the entry's own R ids left out), or None when
+    git can't tell. R11504: comment / import / blank lines and test files (unless one of the entry's own paths is a
+    test path) are left out."""
     paths = _code_paths(fm, repo_map)
     akind, sha, since = _since(fm, repo_map)
     own = set(_RID_RE.findall(_str(fm, 'evidence') + ' ' + _str(fm, 'title')))
+    tests_too = any(_is_test(p) for ps in paths.values() for p in ps)
     lines = []
     for kind, ps in sorted(paths.items()):
         end = heads.get(kind) or 'HEAD'
@@ -364,35 +428,63 @@ def _changed_lines(fm, repo_map, heads):
         else:
             continue
         spec = [f':(icase){p}' if p else '.' for p in ps]
-        rc, out = _git(['log', '-p', '-U0', '--no-color', '--no-ext-diff', '--format=\x01%h %s'] + rng + ['--']
-                       + spec, repo_map[kind])
+        if kind == akind and sha and _git(['merge-base', '--is-ancestor', sha, end], repo_map[kind])[0] == 1:
+            # R11504: as_of is not in HEAD's history (master's history was replaced, R11464): sha..HEAD is the whole
+            # new history, its root commit adding every file -> every name "changed". The two trees' diff instead.
+            rc, out = _git(['diff', '-U0', '--no-color', '--no-ext-diff', sha, end, '--'] + spec, repo_map[kind])
+            out = '\x01tree diff\n' + out
+        else:
+            rc, out = _git(['log', '-p', '-U0', '--no-color', '--no-ext-diff', '--format=\x01%h %s'] + rng + ['--']
+                           + spec, repo_map[kind])
         if rc != 0:
             return None
         for block in out.split('\x01')[1:]:
             head, _, rest = block.partition('\n')
             if own & set(_RID_RE.findall(head.partition(' ')[2])):
                 continue
-            hunk = False
+            hunk, path, imp = False, '', False
             for ln in rest.splitlines():
                 if ln.startswith('diff --git '):
-                    hunk = False
+                    hunk, path = False, ln.rsplit(' b/', 1)[-1]
                 elif ln.startswith('@@'):
-                    hunk = True
-                elif hunk and ln[:1] in ('+', '-'):
-                    lines.append(ln[1:])
-    return '\n'.join(lines)
+                    # R11504: inside `from x import (` ... `)` (git names the open statement after the second @@)
+                    hunk, imp = True, path.endswith('.py') and bool(_IMPORT_OPEN_RE.match(ln.split('@@', 2)[-1]))
+                elif hunk and ln[:1] in ('+', '-') and (tests_too or not _is_test(path)):
+                    body = ln[1:]
+                    if path.endswith('.py'):
+                        if imp and body[:1] in (' ', '\t'):
+                            imp = ')' not in body
+                            continue
+                        imp = bool(_IMPORT_OPEN_RE.match(body))
+                    if not _skip_line(path, body):
+                        lines.append((kind, path, ln[0], body))
+    return lines
 
 
 def name_check(fm, text, repo_map, heads):
     """R8258 -> (names the entry mentions, the ones the changed lines since as_of contain as whole words); the
-    second is None when there is no name or git can't tell (then the entry goes to review as before)."""
+    second is None when there is no name or git can't tell (then the entry goes to review as before).
+    R11504: a name counts on a line that defines it (_defines); elsewhere only when added or removed on balance
+    and not common in its repo (_common)."""
     names = entry_names(text)
     if not names:
         return names, None
-    diff = _changed_lines(fm, repo_map, heads)
-    if diff is None:
+    rows = _changed_lines(fm, repo_map, heads)
+    if rows is None:
         return names, None
-    return names, [n for n in names if re.search(r'(?<![\w-])' + re.escape(n) + r'(?![\w])', diff)]
+    hit = []
+    for n in names:
+        rx = re.compile(r'(?<![\w-])' + re.escape(n) + r'(?![\w])')
+        where = [(k, sign, len(rx.findall(ln)), ln) for k, _, sign, ln in rows if rx.search(ln)]
+        if not where:
+            continue
+        if any(_defines(ln, n) for *_, ln in where):
+            hit.append(n)
+            continue
+        net = sum(c if sign == '+' else -c for _, sign, c, _ in where)
+        if net and not all(_common(repo_map[k], heads.get(k) or 'HEAD', n) for k in {w[0] for w in where}):
+            hit.append(n)
+    return names, hit
 
 
 def restamp_value(fm, repo_map, heads, today):

@@ -555,6 +555,51 @@ class KnowledgeStaleTests(Base):
         self.assertEqual(len(rs), 1)
         self.assertNotIn('knowledge/unrelated.md', rs[0]['body'])
 
+    def test_name_check_ignores_noise_and_common_names(self):
+        """R11504: a name only in an import line, a comment or a test file is no hit, nor one on a line edited
+        around it (as often on the - as on the + side); a name in more than COMMON_FILES non-test files counts only
+        where a line defines it; a rare name added or removed counts on any code line."""
+        from brickyard.control import knowstale as ks
+        for i in range(ks.COMMON_FILES + 1):
+            self.commit_file(f'src/use{i}.py', 'x = post_it(1)\n', f'R1: user {i}')
+        imp = 'import sys\nfrom os import (\n    sep, AUTO,\n    path)\n\n\n'      # R10936: AUTO only imported
+        base = self.commit_file('src/a.py', imp.replace(' AUTO,', '') + 'def post_it(v):\n    return v\n\n\n'
+                                'k = keep(1)\n', 'R1: defs')
+        fm = {'anchor': 'code:src/a.py', 'watch': ['code:src'], 'evidence': 'R100', 'as_of': base}
+        text = '---\ntitle: t\n---\n`post_it` returns v; `AUTO`, `keep`, `rare_name` and `tested_name`.\n'
+        repo_map, heads = {'code': self.code}, {}
+
+        def hits():
+            return ks.name_check(fm, text, repo_map, heads)[1]
+        self.commit_file('src/a.py', imp + 'def post_it(v):\n    # rare_name here\n'
+                         '    return v\n\n\nk = keep(1)\n', 'R2: import, comment')
+        self.commit_file('src/test_a.py', 'tested_name = 1\n', 'R3: a test')
+        self.commit_file('src/a.py', imp + 'def post_it(v):\n    # rare_name here\n'
+                         '    return post_it(v - 1)\n\n\nk = keep(2)\n', 'R4: a common call, an edited line')
+        self.assertEqual(hits(), [])
+        self.commit_file('src/a.py', imp + 'def post_it(v, w=0):\n    # rare_name here\n'
+                         '    return rare_name(v)\n\n\nk = keep(2)\n', 'R5: definition and a rare name')
+        self.assertEqual(hits(), ['post_it', 'rare_name'])
+        self.assertFalse(ks._defines('    return post_it(v)', 'post_it'))
+        self.assertTrue(ks._defines("    ap.add_argument('--parent', default='')", '--parent'))
+        self.assertTrue(ks._defines('    def post(self, x):', 'Board.post'))
+        self.assertTrue(ks._is_test('tests/test_a.py') and ks._is_test('x/conftest.py'))
+        self.assertFalse(ks._is_test('src/attest.py'))
+
+    def test_name_check_as_of_outside_replaced_history(self):
+        """R11504: an as_of the current history does not contain (history replaced, R11464) compares the two trees,
+        not sha..HEAD, whose root commit adds every file and so every name."""
+        from brickyard.control import knowstale as ks
+        base = self.commit_file('src/b.py', 'def foo():\n    return 1\n', 'R1: old history')
+        _git(self.code, 'checkout', '-q', '--orphan', 'fresh')
+        _git(self.code, 'commit', '-q', '-m', 'initial release')
+        self.commit_file('src/b.py', 'def foo():\n    return 1\n\n\nz = 2\n', 'R2: unrelated')
+        fm = {'anchor': 'code:src/b.py', 'evidence': 'R100', 'as_of': base}
+        text = '---\ntitle: t\n---\n`foo` returns 1.\n'
+        self.assertEqual(ks.name_check(fm, text, {'code': self.code}, {})[1], [])
+        self.commit_file('src/b.py', 'def foo(x):\n    return x\n\n\nz = 2\n', 'R3: foo takes x')
+        self.assertEqual(ks.name_check(fm, text, {'code': self.code}, {})[1], ['foo'])
+
     def test_big_review_goes_out_in_parts(self):
         """R6536: more than REVIEW_PART stale entries -> several review cards (grouped by anchor, even sizes), the
         cross-check pairs only on the first; no new review while any part is open."""
