@@ -166,7 +166,8 @@ class Baseline(unittest.TestCase):
         # R2084: what the daemon sends mid-run (wake, rotate, its flush step) and the hook's token reminder
         for cmds, lines in itertools.product(CMDS, WAKES):
             put(f'wake cmds={cmds} lines={lines}', 'know',
-                lambda p: briefs.wake_text(CMDS[cmds], '/b', 'wl', WAKES[lines]))
+                lambda p: briefs.wake_text(CMDS[cmds], '/b', 'wl', WAKES[lines],
+                                           ['R7'] if lines == 'two' else []))     # R11630: the card it holds
         for plan, cmds in itertools.product(PLANS, CMDS):
             put(f'flush plan={plan} cmds={cmds}', plan, lambda p: briefs.flush_step(p, CMDS[cmds].get('lint')))
             for how, why in ROTATES.items():

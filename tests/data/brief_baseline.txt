@@ -1921,17 +1921,17 @@ sha256:8c30e4a0ca08cfbadd1680dda827af5e6c05778ef4b178dfa03515a0a273ff3b
 ========== headless pol=empty asks=no ab=ab
 sha256:2052026f64ab6b25a41c208ea38ffea69f3ace4eba5304ece0ba32ca8883bc00
 ========== wake cmds=long lines=none
-sha256:0a7a027d2e57e450d3d7845599f133dc5263fd4c58da4fefbc0213cf5203b98e
+sha256:0675e54aa7f468de423600592fddec087a228e1ddb648e34f494f61550218404
 ========== wake cmds=long lines=two
-[<NAME> daemon] Wake for `wl`:
+[<NAME> daemon] New for R7, the card you hold:
 - R7 was answered by the user
 - a line that names {plan} and {if plan}x{end}
-Check `python /code/abx.py ab --board "/b" --as wl inbox`, take what is yours (claim before working), record results on the board, flush the plan, then end your turn.
+Go on with that card (it is still claimed for you): when it is finished, `ab done` or `ab wait` it as usual, then end your turn.
 ========== wake cmds=bare lines=none
-[<NAME> daemon] Wake for `wl`:
-Check `ab --board "/b" --as wl inbox`, take what is yours (claim before working), record results on the board, flush the plan, then end your turn.
+[<NAME> daemon] New for the card you hold:
+Go on with that card (it is still claimed for you): when it is finished, `ab done` or `ab wait` it as usual, then end your turn.
 ========== wake cmds=bare lines=two
-sha256:8ea48e2d9511fb22347ccc7c275c7190d9d418393390914e980975abf4b5eaa3
+sha256:8b4d1f4b1ca041b9440ce650f2572f80fcd55b3621247f551aef0c75ca1275dc
 ========== flush plan=noplan cmds=long
 Flush: record your progress on the board (`ab note <id> --text "…"` on the items you hold).
 ========== rotate plan=noplan cmds=long why

@@ -236,10 +236,14 @@ def _sent(topic, cmds, board_root, workload, plan_dir, facts=None, **values):
     return actionrules.render(topic, dict({'plan': bool(plan_dir)}, **facts or {}), values)[0]
 
 
-def wake_text(cmds, board_root, workload, lines):
-    """The daemon's wake message (the sent skill `daemon-wake`); `lines`: what the instance is woken for."""
+def wake_text(cmds, board_root, workload, lines, held=()):
+    """The daemon's wake message (the sent skill `daemon-wake`); `lines`: what the instance is woken for;
+    `held`: the ids of the cards it holds (R11630: the wake is about that card, already claimed for it)."""
+    held = list(held)
     return _sent('daemon-wake', cmds, board_root, workload, None,
-                 **{'wake-lines': ''.join(f'\n- {x}' for x in lines)})
+                 **{'wake-lines': ''.join(f'\n- {x}' for x in lines),
+                    'held': (', '.join(held) + (', the cards' if len(held) > 1 else ', the card')
+                             if held else 'the card') + ' you hold'})
 
 
 def rotate_text(cmds, board_root, workload, plan_dir, why):

@@ -2261,7 +2261,7 @@ class RotationTests(Base):
         acts = self.tick()
         self.assertIn('rotate', self.kinds(acts))
         rot = self.rt.sent(self.a)
-        self.assertEqual([c['text'].split()[2] for c in rot], ['Wake', 'Your'])
+        self.assertEqual([c['text'].split()[2] for c in rot], ['New', 'Your'])     # R11630: wake, rotate
         self.assertIn('handoff', rot[-1]['text'])
         self.assertIn('--board', rot[-1]['text'])
         self.assertEqual(len(self.rt.started()), 1)

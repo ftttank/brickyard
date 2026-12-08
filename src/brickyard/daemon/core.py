@@ -328,7 +328,11 @@ class Tick:
         self.reg.data['consumed'][key] = self.now
 
     def holds_claims(self, rec):
-        return any(i['state'] == 'claimed' and i['instance'] == rec['id'] for i in self.items.values())
+        return bool(self.held(rec))
+
+    def held(self, rec):
+        """-> the ids of the items this instance holds (claimed by it)."""
+        return [k for k, i in self.items.items() if i['state'] == 'claimed' and i.get('instance') == rec['id']]
 
     def board_seq(self):
         return self.board.last_seq(self.events)
@@ -1995,7 +1999,7 @@ class Tick:
                                 'its item was authorized after it started without a worktree, so it was not woken')
         why = self.cold(rec)
         if not why or rec.get('merging'):   # merging: send() defers it; the worktree is not to be handed on now
-            return self.send(rec, 'wake', briefs.wake_text(self.cmds, self.board_root, wl, lines))
+            return self.send(rec, 'wake', briefs.wake_text(self.cmds, self.board_root, wl, lines, self.held(rec)))
         return self.hand_on(rec, lines, why, 'the instance was idle and its context large, so it was not woken')
 
     GRANTED_LINE = ('the user authorized {id} (`modify: yes`): you have a worktree, your predecessor had none and '
@@ -2284,7 +2288,7 @@ class Tick:
                             f'{d["id"]}.' if kh else ''),
                          'the new card:\n' + '\n'.join(item_lines(cur))]
                 idle, ctx = self.now - rec['turn']['ended_t'], (rec.get('context_tokens') or 0) / 1000
-                if not self.send(rec, 'quote', briefs.wake_text(self.cmds, self.board_root, wl, lines)):
+                if not self.send(rec, 'quote', briefs.wake_text(self.cmds, self.board_root, wl, lines, [it['id']])):
                     try:
                         self.board.release(it['id'], rec['id'])
                     except Exception:
