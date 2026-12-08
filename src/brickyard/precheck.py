@@ -78,7 +78,8 @@ def _module_patterns(rel):
     return [re.compile(p) for p in pats]
 
 
-SPLIT_FACADES = ('src/brickyard/ui/views.py',)   # R3058: split into views_*.py, re-exported by views.py
+SPLIT_FACADES = ('src/brickyard/ui/views.py',     # R3058: split into views_*.py, re-exported by views.py
+                 'src/brickyard/daemon/core.py')  # R11632: Tick's steps split into core_*.py mixins
 
 BRIEF_TESTS = ('tests/test_brief_baseline.py', 'tests/test_action_rules.py', 'tests/test_handoff.py')
 

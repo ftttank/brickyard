@@ -236,7 +236,7 @@ def due_moments(tick):
     the next merge round), from what the tick has in memory; a step with nothing pending is left out."""
     from ..board import awaiting_merge
     from ..board_waits import wait_deadline_at
-    from .core import RELEASE_RETRIES, RELEASE_RETRY_SECS
+    from .core_lib import RELEASE_RETRIES, RELEASE_RETRY_SECS
     out = {}
     dflt = tick.pol.get('wait_deadline_default')
     ts = [wait_deadline_at(it['waiting'], dflt) for it in tick.items.values()

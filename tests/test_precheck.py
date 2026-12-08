@@ -59,6 +59,8 @@ class PrecheckTests(unittest.TestCase):
                  'tests/test_other.py': 'import os\n'}
         self.assertEqual(precheck.tests_for('src/brickyard/ui/views_tasks.py', tests), {'tests/test_ui.py'})
         self.assertEqual(precheck.tests_for('src/brickyard/ui/views.py', tests), {'tests/test_ui.py'})
+        tests['tests/test_daemon.py'] = 'from brickyard.daemon.core import Tick\n'      # R11632: core_*.py mixins
+        self.assertEqual(precheck.tests_for('src/brickyard/daemon/core_merges.py', tests), {'tests/test_daemon.py'})
 
     def test_js_names_and_helpers(self):
         self.w('src/brickyard/ui/static/app.js', 'var a = 2;\n')

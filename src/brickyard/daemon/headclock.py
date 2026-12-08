@@ -134,7 +134,7 @@ def plan_wait_commits(t):
     """R11095-4b: a wait's commit is on base when its content is (worktrees.content_in on HEAD): rebased by the
     train, cherry-picked with a conflict fixed or redone by another card alike; no rewrites, twins or item ids."""
     from . import loaded
-    from .core import WAIT_MISSING_AFTER
+    from .core_lib import WAIT_MISSING_AFTER
     waits = [it for it in t.board.fold().values()
              if it['state'] == 'claimed' and (it.get('waiting') or {}).get('commit') and any(
                  p.split(' ', 1)[0].startswith('restart:') for p in it['waiting'].get('pending') or ())]
