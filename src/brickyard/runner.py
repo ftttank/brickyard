@@ -12,9 +12,9 @@ max_concurrent_turns and while today's spend is under usd_per_day (both from thi
 host's); work each in a thread:
   1. pull the runner's own clone of the code repository, and its clone of the family's knowledge repository
      (R11202: knowledge/ and skills/ live there, not in the code repository; home/knowledge-repo; a pull that
-     fails is shown and the card goes on with the knowledge it has). R11547-1: both come from the host's git
-     service (brickyard.gitserve: <url>/git/<family>/code and /knowledge, the member token as a request header,
-     git_env) unless the config names other URLs (repo, knowledge_repo);
+     fails is shown and the card goes on with the knowledge it has). R11547-1 / R12045: both come only from the
+     host's git service (brickyard.gitserve: <url>/git/<family>/code and /knowledge, the member token as a request
+     header, git_env); a config file still naming repo / knowledge_repo (the old GitHub setup) is refused;
   2. open a worktree on branch ab/<id> (from origin/ab/<id> when an earlier run pushed one, else origin/<base>);
   3. write the card's AB_REMOTE file (home/remote/<id>.json: url, family, token, instance, clone, knowledge,
      worktree, base; brickyard.remote) and start the agent there with AB_REMOTE pointing at it, so its `ab show /
@@ -27,8 +27,8 @@ host's); work each in a thread:
      the local branch is kept for the next try);
   5. remove the worktree and the AB_REMOTE file (it holds the token).
 Only ab/<id> is ever pushed, never master: remote.delivery pushes only that refspec, and the runner's clone
-carries a pre-push hook refusing any other ref (core.hooksPath set on the clone), in place of branch
-protection, which a free private GitHub repository cannot have (R9061).
+carries a pre-push hook refusing any other ref (core.hooksPath set on the clone); the host's git service refuses
+any other push too (gitserve's pre-receive hook).
 
 What the member sees (printed when it changes, and in home/status.json for `status`): the host board cannot
 be reached (retried every poll), the owner switched cooperate off (no new claims; cards in hand finish), the
@@ -74,8 +74,6 @@ DEFAULTS = {
     'family': None,                # the board's family name on the host
     'token': None,                 # this member's token (abm_...)
     'family_dir': None,            # or: a family folder here that joined the board (url, token, family)
-    'repo': None,                  # R11547-1: null = the host's code repository, <url>/git/<family>/code
-    'knowledge_repo': None,        # R11202 / R11547-1: null = the host's knowledge repository (knowledge/, skills/)
     'base': None,                  # R11349: null = the code repository's default branch (origin/HEAD); or a name
     'home': os.path.join('~', '.brickyard', 'runner'),   # clone, worktrees, results, pending, status, spend
     'name': None,                  # this runner's name in instance ids (default: the host name)
@@ -89,7 +87,7 @@ DEFAULTS = {
     'agent': None,                 # the agent command (brief on stdin); null: Repo.default_agent
     'update_s': 300,               # R10306-1: check the clone for a new master this often when idle (0: never)
 }
-RESTART = launcher.RESTART         # the child's exit code asking the launcher to start it again on the new code
+RESTART = launcher.RESTART        # the child's exit code asking the launcher to start it again on the new code
 CHILD_ENV = launcher.ENV
 PRE_PUSH = """#!/bin/sh
 # brickyard runner (R9179): this clone pushes only card branches ab/<id>, never master or another branch
@@ -129,6 +127,11 @@ def load_config(path=None, override=None):
             data = json.load(fh)
         if not isinstance(data, dict):
             raise RunnerError(f'{path}: not a JSON object')
+        old = [k for k in ('repo', 'knowledge_repo') if k in data]
+        if old:   # R12045 (R11511-3): the old setup's GitHub URLs; both clones now come only from the host
+            raise RunnerError(f'{path}: delete {" and ".join(old)}: the code and the knowledge now come only from '
+                              'the host\'s address (no GitHub clone URL, no collaborator invite), the runner '
+                              'repoints its clones by itself')
         unknown = sorted(set(data) - set(DEFAULTS))
         if unknown:
             raise RunnerError(f'{path}: unknown keys {", ".join(unknown)} (known: {", ".join(DEFAULTS)})')
@@ -144,9 +147,10 @@ def load_config(path=None, override=None):
     if missing:
         raise RunnerError(f'{path}: set {", ".join(missing)} (the token and family name come with joining the '
                           'board)')
-    # R11547-1: both clones come from the host's git service, the member token in a request header (git_env)
-    cfg['repo'] = cfg['repo'] or gitserve.remote_url(cfg['url'], cfg['family'], 'code')
-    cfg['knowledge_repo'] = cfg['knowledge_repo'] or gitserve.remote_url(cfg['url'], cfg['family'], 'knowledge')
+    # R11547-1 / R12045: both clones come only from the host's git service, the member token in a request header
+    # (git_env); `override` may name other URLs (tests), the config file may not
+    cfg['repo'] = cfg.get('repo') or gitserve.remote_url(cfg['url'], cfg['family'], 'code')
+    cfg['knowledge_repo'] = cfg.get('knowledge_repo') or gitserve.remote_url(cfg['url'], cfg['family'], 'knowledge')
     cfg['home'] = os.path.abspath(os.path.expanduser(cfg['home']))
     cfg['name'] = re.sub(r'[^A-Za-z0-9_-]', '', cfg['name'] or socket.gethostname())[:20] or 'runner'
     return cfg
@@ -557,8 +561,7 @@ class Runner:
         """R11202: clone / update the knowledge clone. Failing (offline, no access yet) is shown, never stops a
         card: its agent reads the knowledge the clone already has."""
         if not self.knowledge:
-            self.say('knowledge', 'knowledge_repo is not set in the config: your cards run without the family\'s '
-                                  'knowledge and skills (the owner gives you its clone URL with the code repo\'s)')
+            self.say('knowledge', 'no knowledge clone: your cards run without the family\'s knowledge and skills')
             return
         try:
             self.knowledge.pull()

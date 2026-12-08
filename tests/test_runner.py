@@ -152,8 +152,15 @@ class RunnerTest(ServerBase):
         self.assertIn('Handing in the result', brief)
 
     def test_both_clones_come_from_the_hosts_git_service_by_default(self):
-        """R11547-1: with no repo / knowledge_repo in the config the runner clones both from the host console
-        (gitserve), and the card branch lands in the member's namespace there, not among the host's branches."""
+        """R11547-1: the runner clones both from the host console (gitserve), and the card branch lands in the
+        member's namespace there, not among the host's branches. R12045: a config file still naming the old
+        GitHub URLs (repo / knowledge_repo) is refused, saying to delete them."""
+        old = os.path.join(self.tmp.name, 'old.json')
+        with open(old, 'w', encoding='utf-8') as fh:
+            json.dump({'url': self.c.base, 'family': 'fam', 'token': self.tok, 'repo': 'https://github.com/o/r',
+                       'knowledge_repo': 'https://github.com/o/k'}, fh)
+        with self.assertRaisesRegex(runner.RunnerError, 'delete repo and knowledge_repo'):
+            runner.load_config(old)
         host = os.path.join(self.tmp.name, 'host-repo')
         git(self.tmp.name, 'init', '-q', '-b', 'master', host)
         master = commit_file(host, 'a.txt', 'a\n', 'init') or git(host, 'rev-parse', 'HEAD')
@@ -248,7 +255,7 @@ class RunnerTest(ServerBase):
         self.assertEqual(self.items()[cid]['state'], 'done', self.out)
         r.knowledge = None
         r.pull_knowledge()
-        self.assertIn('knowledge_repo is not set', r.problems['knowledge'])
+        self.assertIn('no knowledge clone', r.problems['knowledge'])
 
     def test_identity_is_shown_not_changed(self):
         """R12041: no user.email or one that is not GitHub's noreply address -> a problem line (status and

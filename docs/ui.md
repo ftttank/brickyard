@@ -308,21 +308,23 @@ the owner's own page, never on one opened with a member token):
 - **Tailscale Funnel**: on / off / unknown, read from `tailscale funnel status` (the console never turns it on).
   When it is not on, the section shows the command to type on this machine, e.g. `tailscale funnel --bg 8765`.
 
-Where things live (R9045, R11095-1). Code lives in each code repository, knowledge and family skills in a separate
-knowledge repository (the plan folder's `.brickyard/`), each on GitHub as a **private** repo. Only the board (cards,
-claims, heartbeats) stays on the owner's machine. A member reaches the board only through the public Funnel address
-with their token, to take and hand in cards; they read code and knowledge from their own two clones.
+Where things live (R9045, R11095-1, R11547-1, R12045). Code lives in each code repository, knowledge and family
+skills in a separate knowledge repository (the plan folder's `.brickyard/`), both on the owner's machine with the
+board. A member reaches all of it only through the public Funnel address with their token: the board's API to take
+and hand in cards, and the host's git service (`<address>/git/<family>/code` and `/knowledge`, brickyard.gitserve)
+for their runner's two clones and for pushing a card's `ab/<id>` branch. Members need no GitHub account, are never
+collaborators and never fork; GitHub only holds the owner's public mirror (the push thread below) and the owner's
+private backup of the knowledge repository.
 
 Before turning sharing on (owner):
-- Every code repository of this family needs an `origin` remote. The ⚙ drawer's **Code** section shows a
-  **Remote** line under each repo: red "No remote" means sharing cannot be turned on; it shows the command to make a
-  private GitHub repo, or add your own with `git remote add origin <url>`. Git is the only record of the remote.
-- Add each member as a collaborator on two kinds of private GitHub repo: the code repository(ies), and the
-  family's knowledge repository (the `origin` of the plan folder's `.brickyard/`, where knowledge and family skills
-  live, R11095-1). Give the member both clone URLs. GitHub gives a collaborator read and write access (a personal
-  repo has no narrower role); without access to the knowledge repo their cards run without the family's knowledge.
+- Every code repository of this family needs an `origin` remote (the mirror the push thread keeps; members never
+  use it). The ⚙ drawer's **Code** section shows a **Remote** line under each repo: red "No remote" means sharing
+  cannot be turned on; it shows the command to make a GitHub repo, or add your own with `git remote add origin
+  <url>`. Git is the only record of the remote.
+- Nothing to grant members on GitHub: approving their join request is all (their token also opens the two git
+  remotes above, read-only apart from their own card branches).
 - Turn Tailscale Funnel on (above) and keep this machine on and awake: when it sleeps, members cannot take or hand
-  in cards and nothing merges.
+  in cards, cannot pull code or knowledge, and nothing merges.
 
 What the switch does (the daemon does it inside the merge lock, even with the merge queue off; the console only
 records the wish and shows the outcome under the switch):
@@ -366,11 +368,13 @@ Setting up a member's machine (the member does this):
    approval the family list (top left) has one more item, **&lt;host family&gt; · shared**: pick it to work on the
    shared board in your own console (the token stays in your console's process, never in a link). To leave, click
    the join icon again and confirm; the owner still has to Revoke you on their side.
-2. Accept both GitHub collaborator invites (the code repository and the knowledge repository), clone the code
-   repository, and install brickyard from that clone (the runner clones the knowledge repository itself):
+2. Nothing to do on GitHub (no account, no invite, no fork): the runner clones the code and the knowledge from
+   the owner's address with your token by itself, and runs from its own code clone (it updates itself from there).
+   The brickyard you started your console from (step 1) only launches it; any recent copy will do, e.g. the public
+   one:
 
    ```
-   git clone <private repo url> brickyard
+   git clone https://github.com/ftttank/brickyard brickyard
    python -m pip install -e brickyard
    ```
 3. Log in to Claude Code on this machine (the runner starts it with your login and quota), and set the email your
@@ -384,29 +388,29 @@ Setting up a member's machine (the member does this):
    The runner never changes it for you; when it is missing or not a noreply address it says so in
    `runner status` and in your console's runner card. The board itself has no GitHub login: credit comes only
    from this email.
-4. Write `~/.brickyard/runner.json`. `family_dir` is the family folder on this machine you joined from (it gives
-   the address, token and family name); `repo` is the code repository's clone URL, `knowledge_repo` the knowledge
-   repository's:
+4. Write `~/.brickyard/runner.json`. `family_dir` is the family folder on this machine you joined from; it gives
+   the owner's address, your token and the family name, which is all the runner needs to reach the board and both
+   repositories:
 
    ```
-   {"family_dir": "C:/path/to/your/family", "repo": "<private repo url>",
-    "knowledge_repo": "<private knowledge repo url>", "usd_per_day": 5, "max_concurrent_turns": 1}
+   {"family_dir": "C:/path/to/your/family", "usd_per_day": 5, "max_concurrent_turns": 1}
    ```
    Without a joined family folder, give `url`, `family` and `token` instead. Other keys (`base`, `home`,
    `poll_s`, `agent`, ...) have defaults; an unknown key is refused with the list of known ones.
+   Coming from the old setup (R12045): a config still naming `repo` or `knowledge_repo` (GitHub clone URLs) is
+   refused with a message saying to delete those lines; the runner then points its existing clones at the owner's
+   address and switches to the owner's base branch by itself, and the GitHub invites are no longer needed.
    `base` (R11349) is left out normally: the runner then works from the code repository's default branch (what
-   `origin/HEAD` names, `main` on the public repository). An old config still saying `"base": "master"` on a
-   repository that has no `master` stops with a message saying so: delete that line. When `repo` names another
-   repository than the clone's (the private dev repository gave way to the public one), the runner points its clone
-   at the new URL and switches the clone's checkout to the new base by itself.
+   `origin/HEAD` names). A config still naming a branch the owner's repository has not (`"base": "main"`) stops with
+   a message saying so: delete that line.
 5. Run it, and leave it running while you want your cards worked on:
 
    ```
    python -m brickyard.runner run       # or: once (one poll), status (last state)
    ```
    It keeps its own clones (code and knowledge; both are pulled when a card starts) and per-card worktrees under
-   `~/.brickyard/runner`, and prints when the knowledge clone cannot be updated (the card goes on with what it has) or
-   `knowledge_repo` is not set, when the board cannot be
+   `~/.brickyard/runner`, and prints when the knowledge clone cannot be updated (the card goes on with what it has),
+   when the board cannot be
    reached, the owner turned sharing off, the host's merge queue is stopped or blocked, or today's spend cap is
    reached.
 

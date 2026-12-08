@@ -1,7 +1,8 @@
 """A member's runner works cards over the host console's API (R9163, R9045-1; plan R9045, rule in knowledge
 shared-board-options): the board and the daemon stay on the owner's machine, the member's runner (R9045-3) claims
 the cards that are theirs, keeps the claim alive with heartbeats, asks and posts through the host, and hands the
-card in with the branch and commit it pushed to GitHub (the merge queue fetches it, R9045-2).
+card in with the branch and commit it pushed to the host's git service (gitserve; the merge queue takes it from the
+member's namespace there, R9045-2, R12044).
 
 Whose card: a card carries `assignee` (Board.post / Board.assign). A member's post from the console is assigned to
 them (ui.actions.submit / quote), a card their runner posts too (post below); the owner assigns others
@@ -234,7 +235,7 @@ def _held(items, instance, item_id):
 
 def done(fdir, member, body):
     """Hand a held card in. body: id, instance, conclusion, result, the record fields (board_text.FIELDS), and
-    branch + commit when the work is code: the branch pushed to GitHub (ab/R<id>...) and its full 40-char sha.
+    branch + commit when the work is code: the branch pushed to the host's git service (ab/R<id>) and its full 40-char sha.
     The record lands on the done event as `delivery` {member, branch, commit}; the merge queue reads it (R9045-2).
     R12075: `knowledge_delivery` {branch: ab/<id>, commit} when the member pushed knowledge to the host's knowledge repository
     (gitserve, their namespace): it becomes the card's card/<id> branch (knowtrees.take_member), merged into the
