@@ -8,14 +8,15 @@ fixed opening instead, and it checks everything itself:
     a push happens because the user asked for it on the board, never on a timer.
   - it pushes the merged base branch (`worktrees.*.base`, e.g. master), never an instance branch.
   - never a force push: a plain `git push <remote> <sha>:refs/heads/<branch>`; the remote refuses a non-fast-forward.
-  - R1450's flow: fetch; if the remote branch is an ancestor of base, push base (its new commits' added lines are
-    scanned); else (the remote is a squashed snapshot with no shared history, as GitHub brickyard was until R1906
-    moved local master onto it) one new commit
-    with base's tree on top of the remote tip (`commit-tree`), so local history never goes up; that tree is scanned.
-  - privacy scan: the home folder path (all its spellings) and the repo's git user.email; a hit stops the push.
-  - R3598: in the history flow, a repo whose CHANGELOG.md has CHANGELOG_MARK gets one more commit on base first
+    Fetch first; only when the remote branch is an ancestor of base does base go up. Diverged history is refused
+    (R11624: the snapshot path for a remote with no shared history is gone; origin is the public repo, R11310).
+  - privacy scan (R11624): the push thread's own scan (daemon/mergequeue.py push_guard + guard_check) over the
+    commits the remote lacks: push_guard.json's forbidden words plus the home folder and git user.email; a hit
+    stops the push.
+  - R3598: a repo whose CHANGELOG.md has CHANGELOG_MARK gets one more commit on base first
     (`changelog: GitHub <a>..<b> (R…)`, fast-forwarded into the checkout) with this upload's section: one line per
-    commit subject, the board's `R<id>: ` dropped. It goes up in the same push. `--no-changelog` skips it.
+    commit subject, the board's `R<id>: ` dropped. It goes up in the same push (and is scanned with it).
+    `--no-changelog` skips it.
 `--dry-run` does all of it except the push (and prints what would go).
 R11474: the renamed public mirror (R8012, publish_mirrors.json) is gone: the code repo's origin is the public repo
 itself (R11310), so `<repo>` is always one of the family's Code repos.
@@ -74,46 +75,22 @@ def asked_by_user(items, item_id):
     return False
 
 
-def private_patterns(repo, home=None, run=git):
-    """Strings that must not go up: the home folder (Windows, forward-slash, escaped, Git Bash forms) and email."""
-    h = os.path.normpath(home or os.path.expanduser('~'))
-    pats = {h, h.replace('\\', '/'), h.replace('\\', '\\\\')}
-    m = re.match(r'^([A-Za-z]):[\\/](.*)$', h)
-    if m:
-        pats.add('/' + m.group(1).lower() + '/' + m.group(2).replace('\\', '/'))
-    rc, out, _ = run(repo, 'config', 'user.email')
-    if rc == 0 and out.strip():
-        pats.add(out.strip())
-    return sorted(p for p in pats if len(p) >= 6)
+def privacy_scan(plan_dir, repo, rng, run=git, home=None):
+    """The push thread's scan (R11349) over the commits of rng; raises Refused on a hit or when it cannot run."""
+    from .daemon import mergequeue as mq
 
-
-def scan_tree(repo, rev, pats, run=git, skip=()):
-    """-> up to 20 'file:line: text' hits of the patterns in rev's tracked files, the files in skip left out."""
-    args = ['grep', '-I', '-n', '-i', '-F']
-    for p in pats:
-        args += ['-e', p]
-    args.append(rev)
-    if skip:
-        args += ['--', '.'] + [f':(exclude,literal){p}' for p in skip]
-    rc, out, err = run(repo, *args)
-    if rc not in (0, 1):
-        raise Refused(f'privacy scan failed: {err.strip()}')
-    return out.splitlines()[:20]
-
-
-def scan_added(repo, rng, pats, run=git):
-    """-> up to 20 added lines in the commits of rng that contain a pattern."""
-    rc, out, err = run(repo, 'log', '-p', '--format=commit %h', rng)
-    if rc != 0:
-        raise Refused(f'privacy scan failed: {err.strip()}')
-    low = [p.lower() for p in pats]
-    hits, commit = [], ''
-    for ln in out.splitlines():
-        if ln.startswith('commit '):
-            commit = ln[7:]
-        elif ln.startswith('+') and not ln.startswith('+++') and any(p in ln.lower() for p in low):
-            hits.append(f'{commit}: {ln[:200]}')
-    return hits[:20]
+    def mq_run(args, timeout=180):          # mergequeue's run: (['-C', repo, ...]) -> (rc, combined output)
+        rc, out, err = run(args[1], *args[2:], timeout=timeout)
+        return rc, out + err
+    guard = mq.push_guard(plan_dir)
+    if home:
+        guard['home'] = home
+    hits, err = mq.guard_check(mq_run, {'guard': guard, 'repo': repo}, rng)
+    if err:
+        raise Refused(f'privacy scan failed, nothing pushed: {err}')
+    if hits:
+        raise Refused(f'privacy scan ({mq.PUSH_GUARD} words, home path, email) found {len(hits)} hit(s), nothing '
+                      'pushed:\n  ' + '\n  '.join(hits))
 
 
 def remote_branch(repo, remote, run=git):
@@ -166,7 +143,7 @@ def changelog_text(old, section, rtip):
     return head + CHANGELOG_MARK + '\n\n' + section + ('\n' + body if body else '')
 
 
-def changelog_commit(repo, base, rtip, ltip, item_id, pats, run=git, today=None):
+def changelog_commit(repo, base, rtip, ltip, item_id, run=git, today=None):
     """-> (sha, section) of one commit on ltip that adds this upload's section to CHANGELOG.md, or ('', '')
     when the repo has no CHANGELOG.md with the mark at ltip or nothing to list. Built with hash-object +
     mktree + commit-tree, so no checkout or index is touched; CHANGELOG.md sits at the repo root."""
@@ -177,9 +154,6 @@ def changelog_commit(repo, base, rtip, ltip, item_id, pats, run=git, today=None)
     new = changelog_text(old, section, rtip) if section else None
     if not new or new == old:
         return '', ''
-    hits = [p for p in pats if p.lower() in section.lower()]
-    if hits:
-        raise Refused(f'privacy scan found the home path / email in the changelog section, nothing pushed: {hits}')
     rc, blob, err = run(repo, 'hash-object', '-w', '--stdin', input=new)
     if rc != 0:
         raise Refused(f'changelog: hash-object failed: {err.strip()}')
@@ -241,51 +215,37 @@ def publish(plan_dir, items, wl, inst, name, item_id, remote=None, branch=None, 
     ltip = ltip.strip()
     if rc != 0:
         raise Refused(f'no local {base}: {err.strip()}')
-    pats = private_patterns(repo, home, run)
     if ltip == rtip:
         return f'{name}: {remote}/{branch} is already at {base} ({ltip[:7]}); nothing to push'
-    if run(repo, 'merge-base', '--is-ancestor', rtip, ltip)[0] == 0:
-        mode, sha = 'history', ltip
-        hits = scan_added(repo, f'{rtip}..{ltip}', pats, run)
-    elif run(repo, 'merge-base', '--is-ancestor', ltip, rtip)[0] == 0:
+    if run(repo, 'merge-base', '--is-ancestor', ltip, rtip)[0] == 0:
         return f'{name}: {remote}/{branch} already contains {base} ({ltip[:7]}); nothing to push'
-    else:
-        if run(repo, 'rev-parse', f'{ltip}^{{tree}}')[1].strip() == run(repo, 'rev-parse', f'{rtip}^{{tree}}')[1].strip():
-            return f'{name}: {remote}/{branch} already has the same files as {base} ({ltip[:7]}); nothing to push'
-        mode = 'snapshot'
-        hits = scan_tree(repo, ltip, pats, run)
-        sha = ''
-    if hits:
-        raise Refused(f'privacy scan found {len(hits)}+ hit(s) of the home path / email, nothing pushed:\n  '
-                      + '\n  '.join(hits))
+    if run(repo, 'merge-base', '--is-ancestor', rtip, ltip)[0] != 0:
+        raise Refused(f'{remote}/{branch} ({rtip[:7]}) is not an ancestor of {base} ({ltip[:7]}): the histories have '
+                      'diverged; publish never forces: join them first (the push thread / Cooperate do), nothing pushed')
     rc, stat, _ = run(repo, 'diff', '--shortstat', rtip, ltip)
     stat = stat.strip() or 'no file changes'
-    if mode == 'snapshot':
-        msg = f'sync {branch} with local {base} ({ltip[:7]}, {item_id})'
-        rc, sha, err = run(repo, 'commit-tree', f'{ltip}^{{tree}}', '-p', rtip, '-m', msg)
-        sha = sha.strip()
-        if rc != 0 or not sha:
-            raise Refused(f'commit-tree failed: {err.strip()}')
-    what = (f'{name} {base} {ltip[:7]} -> {remote}/{branch} (was {rtip[:7]}), '
-            + ('its new commits' if mode == 'history' else f'one snapshot commit {sha[:7]} without local history')
-            + f'; {stat}; privacy scan clean')
-    if mode == 'history' and changelog:
+    sha, section = ltip, ''
+    if changelog:
         # R3598: the section for this upload goes up with it (one commit on base), not one upload later
-        csha, section = changelog_commit(repo, base, rtip, ltip, item_id, pats, run, today)
-        if csha:
-            n = section.count('\n- ')
-            what += f'; plus a {CHANGELOG} section of {n} line(s)'
-            if dry_run:
-                return 'dry run, nothing pushed: would push ' + what + ':\n' + section
-            rc, head, _ = run(repo, 'symbolic-ref', '--short', 'HEAD')
-            if head.strip() != base:
-                raise Refused(f'the checkout {repo} is not on {base}, cannot add the {CHANGELOG} commit; '
-                              'nothing pushed (or pass --no-changelog)')
-            rc, _, err = run(repo, 'merge', '--ff-only', '-q', csha)   # local base first: never ahead remotely
-            if rc != 0:
-                raise Refused(f'{base} could not take the {CHANGELOG} commit ({err.strip()[-300:]}); '
-                              'nothing pushed: run ab publish again')
-            sha, what = csha, what + f' (commit {csha[:7]} on {base})'
+        csha, section = changelog_commit(repo, base, rtip, ltip, item_id, run, today)
+        sha = csha or ltip
+    privacy_scan(plan_dir, repo, f'{rtip}..{sha}', run, home)     # the changelog commit too
+    what = (f'{name} {base} {ltip[:7]} -> {remote}/{branch} (was {rtip[:7]}), its new commits; {stat}; '
+            'privacy scan clean')
+    if sha != ltip:
+        n = section.count('\n- ')
+        what += f'; plus a {CHANGELOG} section of {n} line(s)'
+        if dry_run:
+            return 'dry run, nothing pushed: would push ' + what + ':\n' + section
+        rc, head, _ = run(repo, 'symbolic-ref', '--short', 'HEAD')
+        if head.strip() != base:
+            raise Refused(f'the checkout {repo} is not on {base}, cannot add the {CHANGELOG} commit; '
+                          'nothing pushed (or pass --no-changelog)')
+        rc, _, err = run(repo, 'merge', '--ff-only', '-q', sha)   # local base first: never ahead remotely
+        if rc != 0:
+            raise Refused(f'{base} could not take the {CHANGELOG} commit ({err.strip()[-300:]}); '
+                          'nothing pushed: run ab publish again')
+        what += f' (commit {sha[:7]} on {base})'
     if dry_run:
         return 'dry run, nothing pushed: would push ' + what
     rc, _, err = run(repo, 'push', remote, f'{sha}:refs/heads/{branch}')   # never --force / +refspec
@@ -309,7 +269,7 @@ def main(a, who):
 
 def add_parser(sub):
     s = sub.add_parser('publish', help='R1464: push a Repos-to-change repo\'s merged base to its cloud remote, only '
-                       'for an item the user posted asking for it (never forced; privacy-scanned; '
+                       'for an item the user posted asking for it (never forced; the push thread\'s push_guard scan; '
                        '`ab publish <repo> --item <id> [--dry-run]`). The commit still only on your branch? '
                        '`ab done <id> --after-merge "ab publish <repo> --item <id>"`: the board posts that step as '
                        'a new card under it once your branch merges (R8198); never close it as "someone pushes '

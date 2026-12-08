@@ -375,9 +375,9 @@ default next to the repo; `name`, default `<repo>-wt-{short}`; `branch`, default
 - **Publish** (R1464, user's R1466=A; `src/brickyard/publish.py`): `git push` stays denied; `ab publish <repo>
   --item <id> [--dry-run]` is the one way up. Only a repo of this family's worktrees (console: Code) with a
   cloud remote, only for an item the user posted (or one up its `--parent` chain) that the caller holds. It
-  pushes the merged base, never forced: fast-forward when the remote branch is an ancestor of base, else one
-  `commit-tree` snapshot of base's tree on the remote tip (no local history goes up, R1450). The home-folder
-  path and the repo's `user.email` are scanned first (new commits' added lines / the snapshot tree); a hit stops it.
+  pushes the merged base, never forced, only when the remote branch is an ancestor of base (diverged history is
+  refused). The commits the remote lacks go through the push thread's own scan first (R11624; `push_guard.json`
+  words, the home-folder path, the repo's `user.email`, see the push thread in docs/ui.md); a hit stops it.
   The renamed public mirror (R8012, `publish_mirrors.json`) was removed in R11474: the code repo's origin is the
   public repo itself (R11310).
 - **Rotation**: the successor takes over its predecessor's worktree (and whatever is uncommitted there).

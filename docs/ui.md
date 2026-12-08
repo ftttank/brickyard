@@ -338,7 +338,7 @@ records the wish and shows the outcome under the switch):
   join, in a checkout beside the repo, and base moves only when the suite passes. The train itself never goes online;
   offline, it lands locally and the push follows once GitHub is back. A join that conflicts or fails the suite asks
   you once (a `[merge]` request): merge it by hand in the main checkout; until then nothing merges.
-- **Privacy scan before every push** (R11349; the push thread and both switch directions): the commits GitHub does
+- **Privacy scan before every push** (R11349; the push thread, both switch directions and `ab publish`, R11624): the commits GitHub does
   not have yet are scanned (added lines, added or changed paths, commit messages; author and committer for the words only) for your
   home folder, your git `user.email` and the words in the plan folder's `push_guard.json`
   (`{"forbid": ["word", ...], "allow": ["file", ...]}`, case-insensitive; `allow` files' content is not checked

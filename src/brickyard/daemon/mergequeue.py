@@ -645,7 +645,8 @@ def join(run, info, s=None):
 # their added lines, the paths they add or change, their messages and author/committer lines (forbid words only there: user.email is every author). Only those commits:
 # the old history (already up there) is not judged again. Words: the plan folder's push_guard.json `forbid`
 # (case-insensitive; private family names must not be written into the code), `allow` the files whose content
-# is not scanned for them; the home folder and git user.email (publish.private_patterns) are always looked for.
+# is not scanned for them; the home folder and git user.email (guard_patterns) are always looked for. `ab publish`
+# (publish.py) runs this same scan (R11624): one check for every way code goes up.
 # The knowledge repository is not scanned: it is private and names paths and families by design.
 PUSH_GUARD = 'push_guard.json'
 SCAN_HITS = 20
@@ -669,9 +670,17 @@ def push_guard(plan_dir):
 
 
 def guard_patterns(run, repo, home=None):
-    """-> the home folder forms and git user.email of repo (publish.private_patterns, through this module's run)."""
-    from ..publish import private_patterns
-    return private_patterns(repo, home=home, run=lambda r, *a: tuple(run(['-C', r] + list(a))) + ('',))
+    """-> the strings that must not go up whatever push_guard.json says: the home folder (Windows, forward-slash,
+    escaped, Git Bash forms) and repo's git user.email."""
+    h = os.path.normpath(home or os.path.expanduser('~'))
+    pats = {h, h.replace('\\', '/'), h.replace('\\', '\\\\')}
+    m = re.match(r'^([A-Za-z]):[\\/](.*)$', h)
+    if m:
+        pats.add('/' + m.group(1).lower() + '/' + m.group(2).replace('\\', '/'))
+    rc, out = run(['-C', repo, 'config', 'user.email'])
+    if rc == 0 and out.strip():
+        pats.add(out.strip())
+    return sorted(p for p in pats if len(p) >= 6)
 
 
 def push_scan(run, repo, rng, words=(), pats=(), allow=()):

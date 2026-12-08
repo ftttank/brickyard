@@ -1,5 +1,5 @@
 """R1464: `ab publish` pushes only a Repos-to-change repo with a cloud remote, for a user's item, never forced,
-privacy-scanned; snapshot commit when the remote shares no history (R1450's flow)."""
+privacy-scanned by the push thread's push_guard (R11624); diverged history is refused."""
 import os
 import re
 import subprocess
@@ -59,13 +59,11 @@ class PublishTest(unittest.TestCase):
         kw.setdefault('home', 'C:/Users/somebody')
         return pub.publish(self.plan, ITEMS, 'fam', 'i1', 'proj', item, **kw)
 
-    def snapshot_remote(self):
-        """The remote's main is a squashed snapshot: no history shared with local master."""
-        side = os.path.join(self.tmp.name, 'side')
-        subprocess.run(['git', 'init', '-q', '-b', 'main', side], check=True)
-        tip = commit(side, 'a.txt', 'old\n', 'snapshot')
-        g(side, 'push', '-q', self.bare, 'main')
+    def pushed_remote(self):
+        """The remote's main holds local master's first commit (shared history, as origin does since R11310)."""
+        tip = commit(self.repo, 'a.txt', 'one\n', 'c1')
         g(self.repo, 'remote', 'add', 'origin', self.bare)
+        g(self.repo, 'push', '-q', 'origin', 'master:main')
         return tip
 
     def test_refusals(self):
@@ -87,31 +85,28 @@ class PublishTest(unittest.TestCase):
         with self.assertRaisesRegex(pub.Refused, 'has no remote'):
             self.run_pub()
 
-    def test_snapshot_push_keeps_local_history_off_the_remote(self):
-        old = self.snapshot_remote()
-        commit(self.repo, 'a.txt', 'one\n', 'private history 1')
-        tip = commit(self.repo, 'b.txt', 'two\n', 'private history 2')
+    def test_history_push_when_remote_is_an_ancestor(self):
+        base = self.pushed_remote()
+        tip = commit(self.repo, 'a.txt', 'two\n', 'c2')
         out = self.run_pub('R2', dry_run=True)        # R2's parent R1 is the user's
         self.assertIn('dry run', out)
-        self.assertIn('snapshot', out)
-        self.assertEqual(g(self.bare, 'rev-parse', 'main'), old)
-        out = self.run_pub('R2')                      # default branch found from the remote's HEAD
-        self.assertIn('pushed', out)
-        new = g(self.bare, 'rev-parse', 'main')
-        self.assertEqual(g(self.bare, 'rev-parse', 'main^'), old)
-        self.assertEqual(g(self.bare, 'rev-parse', 'main^{tree}'), g(self.repo, 'rev-parse', f'{tip}^{{tree}}'))
-        self.assertEqual(g(self.bare, 'rev-list', '--count', 'main'), '2')
-        self.assertNotIn('private history', g(self.bare, 'log', '--format=%s', new))
-        self.assertIn('nothing to push', self.run_pub())
-
-    def test_history_push_when_remote_is_an_ancestor(self):
-        base = commit(self.repo, 'a.txt', 'one\n', 'c1')
-        g(self.repo, 'remote', 'add', 'origin', self.bare)
-        g(self.repo, 'push', '-q', 'origin', 'master:main')
-        tip = commit(self.repo, 'a.txt', 'two\n', 'c2')
-        self.assertIn('its new commits', self.run_pub())
+        self.assertEqual(g(self.bare, 'rev-parse', 'main'), base)
+        self.assertIn('its new commits', self.run_pub('R2'))   # default branch found from the remote's HEAD
         self.assertEqual(g(self.bare, 'rev-parse', 'main'), tip)
         self.assertEqual(g(self.bare, 'rev-parse', 'main^'), base)
+        self.assertIn('nothing to push', self.run_pub())
+
+    def test_diverged_history_is_refused(self):
+        """R11624: no snapshot commit for a remote without shared history; nothing is forced up."""
+        side = os.path.join(self.tmp.name, 'side')
+        subprocess.run(['git', 'init', '-q', '-b', 'main', side], check=True)
+        old = commit(side, 'a.txt', 'old\n', 'other history')
+        g(side, 'push', '-q', self.bare, 'main')
+        g(self.repo, 'remote', 'add', 'origin', self.bare)
+        commit(self.repo, 'a.txt', 'one\n', 'c1')
+        with self.assertRaisesRegex(pub.Refused, 'diverged'):
+            self.run_pub()
+        self.assertEqual(g(self.bare, 'rev-parse', 'main'), old)
 
     def test_changelog_section_goes_up_with_the_upload(self):
         """R3598: a repo with CHANGELOG.md (and the mark) gets this upload's section in the same push."""
@@ -159,22 +154,27 @@ class PublishTest(unittest.TestCase):
         self.assertEqual(g(self.bare, 'rev-parse', 'main'), tip)
 
     def test_privacy_hit_stops_the_push(self):
-        old = self.snapshot_remote()
+        """R11624: the push thread's scan: home path forms, git user.email, push_guard.json's forbidden words."""
+        old = self.pushed_remote()
         commit(self.repo, 'cfg.json', '{"dir": "C:\\\\Users\\\\somebody\\\\x"}\n', 'leaky')
         with self.assertRaisesRegex(pub.Refused, 'privacy scan'):
             self.run_pub()
+        g(self.repo, 'reset', '-q', '--hard', old)
         commit(self.repo, 'cfg.json', 'mail me@example.com\n', 'leaky 2')
         with self.assertRaisesRegex(pub.Refused, 'cfg.json'):
             self.run_pub()
-        self.assertEqual(g(self.bare, 'rev-parse', 'main'), old)
-
-    def test_privacy_hit_in_new_commits(self):
-        commit(self.repo, 'a.txt', 'one\n', 'c1')
-        g(self.repo, 'remote', 'add', 'origin', self.bare)
-        g(self.repo, 'push', '-q', 'origin', 'master:main')
+        g(self.repo, 'reset', '-q', '--hard', old)
         commit(self.repo, 'a.txt', 'see /c/Users/somebody/notes\n', 'c2')
         with self.assertRaisesRegex(pub.Refused, 'privacy scan'):
             self.run_pub()
+        g(self.repo, 'reset', '-q', '--hard', old)
+        commit(self.repo, 'a.txt', 'the Secretfamily plan\n', 'c3')
+        self.run_pub(dry_run=True)                    # no push_guard.json: the word is fine
+        with open(os.path.join(self.plan, 'push_guard.json'), 'w', encoding='utf-8') as fh:
+            fh.write('{"forbid": ["secretfamily"]}')
+        with self.assertRaisesRegex(pub.Refused, 'secretfamily'):
+            self.run_pub()
+        self.assertEqual(g(self.bare, 'rev-parse', 'main'), old)
 
     def test_never_forced(self):
         commit(self.repo, 'a.txt', 'one\n', 'c1')
