@@ -3163,8 +3163,6 @@ class PokeTests(unittest.TestCase):
 
     def test_poke_between_tick_end_and_wait_is_not_lost(self):
         # R3138: the wait uses the pre-tick tokens, so a post right after the check still wakes it
-        import threading
-        import time as _t
         from brickyard.board import read_poke
         from brickyard.daemon.cli import _between_ticks
         from brickyard.resident import read_turn_poke
@@ -3172,17 +3170,17 @@ class PokeTests(unittest.TestCase):
         b.ensure()
         tp = os.path.join(self.tmp.name, 'turn_poke')
         pre = (read_poke(self.dir), read_turn_poke(tp))
-        done = {}
+        idle = []
 
-        def wait():
-            # R11189: interval 1h, no time bound -- only the post can end it
-            done['chained'] = _between_ticks(3600.0, self.dir, 0.02, tp, pre, chained=True)
+        def post_after_check(seconds):
+            # R12035: `idle` runs after the poked-check and before the wait, so the post lands exactly in
+            # that gap (a post from another thread could land before the check -> True: a race)
+            idle.append(seconds)
+            b.post('request', 'scripts', 'user', 'late post')
 
-        th = threading.Thread(target=wait)
-        th.start()
-        b.post('request', 'scripts', 'user', 'late post')       # before or after the wait starts: both wake it
-        th.join()
-        self.assertFalse(done['chained'])
+        # R11189: interval 1h, no time bound -- only the post can end it
+        self.assertFalse(_between_ticks(3600.0, self.dir, 0.02, tp, pre, chained=True, idle=post_after_check))
+        self.assertEqual(idle, [3600.0])
 
     def test_between_ticks_wait_is_cut_to_the_due_moment_and_a_finished_train(self):
         # R3127: no poke during the tick -> the wait ends at due(), or at once when a train ended in the tick
