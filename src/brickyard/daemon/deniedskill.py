@@ -167,11 +167,13 @@ def _git(repo, *args):
 
 def commit(family_dir, message):
     """Commit the skill file alone. -> (sha or None, error or None). Not a repo / a refusal is returned: the file
-    already took effect (the hook reads it from disk)."""
-    path = rule_path(family_dir)
+    already took effect (the hook reads it from disk). R11627: git runs in the file's own folder, so the commit
+    lands in the repository that holds it (the knowledge repository <plan folder>/.brickyard since R11254, whose
+    files the plan folder's git does not track: run there, every commit failed and the kind stayed `uncommitted`)."""
+    repo, name = os.path.split(rule_path(family_dir))
     try:
-        _git(family_dir, 'add', '--', path)
-        _git(family_dir, 'commit', '-q', '-m', message, '--', path)
-        return _git(family_dir, 'rev-parse', 'HEAD').strip(), None
+        _git(repo, 'add', '--', name)
+        _git(repo, 'commit', '-q', '-m', message, '--', name)
+        return _git(repo, 'rev-parse', 'HEAD').strip(), None
     except Exception as e:
         return None, str(e)

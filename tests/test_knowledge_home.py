@@ -105,3 +105,19 @@ def test_knowstale_commits_in_the_home(tmp_path):
     subprocess.run(['git', '-C', h, 'add', 'knowledge'], check=True)
     assert knowstale._commit(h, ['knowledge/moved.md'], 'add')
     assert knowstale._tracked(h, 'knowledge/moved.md')
+
+
+def test_denied_skill_commits_in_the_knowledge_repo(tmp_path):
+    """R11627: the plan folder is a git repo of its own that ignores .brickyard/; the commit goes to the home."""
+    from brickyard.daemon import deniedskill
+    fam, repo = _family(tmp_path)
+    subprocess.run(['git', 'init', '-q', '-b', 'master', fam], check=True)
+    h = kn.home(fam)
+    for d in (fam, h):
+        for k, v in (('user.email', 't@t'), ('user.name', 't')):
+            subprocess.run(['git', '-C', d, 'config', k, v], check=True)
+    assert deniedskill.add(fam, [('(?i)^git rebase', 'para')]) == ['(?i)^git rebase']
+    sha, err = deniedskill.commit(fam, 'denied skill: test')
+    assert err is None and sha
+    out = subprocess.run(['git', '-C', h, 'ls-files', 'skills/jit/denied/RULE.md'], capture_output=True, text=True)
+    assert out.stdout.strip() == 'skills/jit/denied/RULE.md'
