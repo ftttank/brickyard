@@ -1931,6 +1931,10 @@ class GlobalLimitTests(Base):   # R3143: usd_per_day / max_concurrent_turns coun
     backlog = ('scripts',)
     policy = {'max_total': 3, 'usd_per_day': 1.0, 'max_concurrent_turns': 1}
 
+    def setUp(self):
+        os.environ.pop('AB_FAMILIES_ROOT', None)   # R12171: conftest sets 'off'; these test the families beside it
+        super().setUp()
+
     def other(self, last_tick, running=True, spend=0.0):
         d = os.path.join(self.root, '.planning', 'other', '_runtime')
         os.makedirs(d, exist_ok=True)

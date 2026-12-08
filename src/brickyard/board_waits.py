@@ -148,15 +148,16 @@ def _is_echo(txt, rx, own_text):
     return bool(hits)
 
 
-def count_since(source, records, pattern, t, card=None):
-    """R2323: how many `records` of `source` newer than `t` match `pattern` (the count: gate's progress;
-    the daemon and the console both use it). Raises re.error on a bad pattern; the caller logs it.
+def count_since(source, records, pattern, t, card=None, until=None):
+    """R2323: how many `records` of `source` newer than `t` (and, R12171, not newer than `until`) match `pattern`
+    (the count: gate's progress; the daemon and the console both use it, over every family through
+    famcount.Families). Raises re.error on a bad pattern; the caller logs it.
     R9295: `card` = the waiting card. On the board its own result names what it counts (the recheck line), so
     its echoes are not counted: records of the card and the cards posted under it (its recheck card), notes
     '<id> done: …' relaying them, and any record whose every match lies in a verbatim copy of the card's result
     (a merge or review card quoting it). R6642's count:board:3 was met by its own done + note + 1 real card."""
     rx = re.compile(pattern)
-    recs = [r for r in records if (r.get('t') or 0) > (t or 0)]
+    recs = [r for r in records if (r.get('t') or 0) > (t or 0) and (until is None or (r.get('t') or 0) <= until)]
     if not card or source != 'board':
         return sum(1 for r in recs if rx.search(count_record_text(source, r)))
     own = _own_ids(records, card)

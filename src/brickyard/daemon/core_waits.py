@@ -5,9 +5,8 @@ import os
 
 from ..board import AUTO, CLAIMABLE, HUMAN, Conflict, answer_taken, delivered_to, merges_after, own_merge_start, \
     question_owner
-from ..board import count_since as board_count_since
 from ..control.status import MARK_KEEP_S, mark_keepers, retire_marks
-from .. import memsnap
+from .. import famcount, memsnap
 from . import headclock
 from .core_lib import _mentions, _user_pending
 from .registry import action, day_of
@@ -158,17 +157,49 @@ class WaitSteps:
                 # R2577: from the waiting instance's own merge on (0 while its branch has not landed)
                 return merges_after(actions_since(t), t, inst, self.reg.instances)[0]
 
-            def count_since(source, pattern, t, card=None):
+            # R12171 (R12144-2): every family's board and action log, not only this one's: brickyard's changes run
+            # in all families. The own board with its archive (famcount.board_records), so a window back in time
+            # is whole.
+            fams = famcount.Families(getattr(self, 'family_dir', None),
+                                     own_board=lambda s: famcount.board_records(self.board.root, s),
+                                     own_actions=actions_since)
+
+            def count_in(source, pattern, since, until=None, card=None):
                 # R2323: `count:<source>:<n>` — a bounded regex count, never a command. An error is logged and
                 # counts 0, so the card is not met wrongly; its required --deadline still releases it.
                 try:
-                    if source != 'actions' and 'board' not in read:
-                        read['board'] = self.board.events()
-                    recs = actions_since(t) if source == 'actions' else read['board']
-                    return board_count_since(source, recs, pattern, t, card)
+                    res = fams.count(source, pattern, since, until, card)
                 except Exception as e:
                     self.log('count_gate_error', source=source, pattern=str(pattern)[:80], error=repr(e)[:200])
-                    return 0
+                    return None
+                for fam, err in res['errors'].items():
+                    self.log('count_gate_error', source=source, family=fam, pattern=str(pattern)[:80], error=err)
+                return res
+
+            def count_since(source, pattern, t, card=None):
+                res = count_in(source, pattern, t, None, card)
+                return res['total'] if res else 0
+
+            def measure(r, card):
+                # R12171: a recheck card's before/after figures, the same regex over the same length of time on
+                # each side of the moment the change went live (its own merge), counted here, not by its worker
+                g = next((o for o in r.get('on') or [] if o.startswith('count:')), None)
+                if not g or not r.get('count_pattern'):
+                    return None
+                source = g.split(':')[1]
+                start, branch = own_start(r.get('t'), r.get('instance'))
+                if branch:
+                    return {'text': f'改动的分支 {branch} 还没合进主分支，改后没有数可比。', 'figures': None}
+                try:
+                    m = famcount.before_after(fams, source, r['count_pattern'], start, self.now, card)
+                except Exception as e:
+                    self.log('count_gate_error', source=source, pattern=str(r['count_pattern'])[:80],
+                             error=repr(e)[:200])
+                    return None
+                return {'text': famcount.before_after_text(m, source, r['count_pattern']),
+                        'figures': {'window_s': m['window_s'], 'before': m['before']['total'],
+                                    'after': m['after']['total'], 'before_by': m['before']['by'],
+                                    'after_by': m['after']['by']}}
 
             def own_start(t, inst=None):
                 # R10675: count: also counts from the waiting instance's own merge on (none while it has not landed);
@@ -185,7 +216,8 @@ class WaitSteps:
             # parked before this rule), and its recheck is watched here; met or expired -> a new card
             self.board.settle()
             for card, new, why in self.board.fire_rechecks(self.now, merges_since, count_since,
-                                                           self.pol.get('wait_deadline_default'), own_start):
+                                                           self.pol.get('wait_deadline_default'), own_start,
+                                                           measure):
                 self.log('recheck_fired', item=card, card=new, why=why)
         except Exception as e:          # never fail a tick over this
             self.log('gate_waits_error', error=repr(e)[:200])

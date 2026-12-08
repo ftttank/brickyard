@@ -2,7 +2,8 @@
 wait / merge / restart status of a card, queue lines, and the question helpers the cards share."""
 import time
 
-from ..board import (LIVE, WaitFacts, answer_taken, awaiting_merge, count_since, followups, has_read, links, merge_holds,
+from .. import famcount
+from ..board import (LIVE, WaitFacts, answer_taken, awaiting_merge, followups, has_read, links, merge_holds,
                      merges_after, own_merge_start, unmet_deps, wait_deadline_at as _deadline_at, wait_gate)
 from ..board_text import conclusions, event_fields, event_text, event_view, legacy_fields, result_view
 from ..itemview import timing_text
@@ -1064,8 +1065,12 @@ def wait_facts(snap):
     def merges(t, inst=None):    # R2577: from the waiting instance's own merge on
         return merges_after(snap.actions(), t, inst, reg.instances if reg is not None else None)
 
+    # R12171: every family's records, as the daemon counts them (famcount); the own family from this snapshot
+    fams = famcount.Families(getattr(snap, 'fdir', None), own_board=lambda s: snap.events,
+                             own_actions=lambda s: snap.actions())
+
     def count(source, pattern, t, card=None):     # raises on a bad pattern: wait_gate shows it as unreadable
-        return count_since(source, snap.actions() if source == 'actions' else snap.events, pattern, t, card)
+        return fams.count(source, pattern, t, None, card)['total']
     def own_start(t, inst=None):  # R10675: count: gates too
         return own_merge_start(snap.actions(), t, inst, reg.instances if reg is not None else None)
     f = WaitFacts(merges, count, lambda it: merge_status(snap, it),

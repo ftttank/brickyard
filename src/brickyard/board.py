@@ -1156,7 +1156,8 @@ class Board:
                            f'{reason.strip()}' + (f'；由 {sup} 取代' if sup else '') + f'；操作：{who}。', by, AUTO)
         return ev
 
-    def fire_rechecks(self, now, merges_since, count_since=None, default_deadline_s=None, own_start=None):
+    def fire_rechecks(self, now, merges_since, count_since=None, default_deadline_s=None, own_start=None,
+                      measure=None):
         """R2388: for each closed card whose recheck (see _close_delivered) has its data in — every gate met,
         counted like resolve_gates from the wait's own time — or has passed its deadline, post one new request
         to the card's workload (from `daemon`, refs the card: the closed card stays closed) telling a fresh
@@ -1166,6 +1167,9 @@ class Board:
         the change live) closes the recheck with a note and no card ('no_event', new id None); a recheck of a card
         with a recheck card up its parent chain (a second round) tells the worker to sort a new cause from the
         same approach missing new examples, and to ask the user instead of patching the latter (R12126).
+        R12171 (R12144-2): `measure(recheck, card id)` -> {'text', 'figures'} or None: the before/after figures
+        the daemon counted over every family (famcount.before_after); the card carries them and its worker only
+        judges. None (a merges:-only recheck has no regex to count by): the worker counts both by hand.
         -> [(card id, new item id | None, 'met'|'expired'|'no_event')]."""
         out, facts = [], WaitFacts(merges_since, count_since, default_deadline_s=default_deadline_s,
                                    own_start=own_start)
@@ -1207,9 +1211,19 @@ class Board:
                      f'（补写法、补名单那类）。是新原因才发修复卡；是后者就不再补，改用 ab post --to user '
                      f'--kind request 发问题卡，请用户在三条里选：退回更简单的做法、接受现状、换思路。'
                      if earlier else '')
-            body = (f'{it["id"]} 的改动早已交付，那张卡已关闭；这张卡是它留下的复查：{state}。\n'
-                    f'按下面原结果里“复查:”/“recheck:”那一行，从一手记录（看板日志、_runtime/actions.jsonl、git log）'
-                    f'照同样的办法数一遍，在本卡结果里写明三者之一：达到；没达到（发修复卡，或建议回退那次提交）；'
+            m = measure(r, it['id']) if measure else None
+            if m and not m.get('figures'):      # e.g. its branch never landed: nothing after the change to count
+                how = m['text'] + '量不出来就照实写。\n'
+            elif m:
+                how = ('改前改后的数 daemon 已按原结果的计数正则、同样长的时间窗，从所有族的看板和运行记录里数好'
+                       '（见下），直接拿它对照原结果“复查:”/“recheck:”那一行的预期下结论，不要再手数；只有你认为这个正则'
+                       '数错了东西时，才写明错在哪、再另数。\n' + m['text'] + '\n')
+            else:
+                how = ('daemon 没数出改前改后的数（这条复查是 merges: 门、没有计数正则，或记录读不到）：按下面原结果里“复查:”/“recheck:”那一行，'
+                       '从一手记录（所有族的 _board 看板日志和 _runtime/actions.jsonl、git log）数改前和改后各一次，'
+                       '两段时间一样长。\n')
+            body = (f'{it["id"]} 的改动早已交付，那张卡已关闭；这张卡是它留下的复查：{state}。\n' + how +
+                    f'在本卡结果里写明三者之一：达到；没达到（发修复卡，或建议回退那次提交）；'
                     f'量不出来（说明原因）。同期有别的改动落地，前后对比只算初步。'
                     f'本卡是 {it["id"]} 的子卡，结论会自动贴回 {it["id"]}、让它对用户变回未读。{again}\n\n'
                     f'{it["id"]}（{it.get("title") or ""}）的原结果：\n{it.get("result") or ""}')
@@ -1218,7 +1232,10 @@ class Board:
             ev = self.post('request', it.get('by') or it['to'], 'daemon',
                            f'复查 {it["id"]}: {it.get("title") or ""}'[:200], body, refs=[it['id']],
                            parent=it['id'], modify=it.get('modify') is not False)   # R8894: as the card it checks
-            self.append({'op': 'recheck_fired', 'id': it['id'], 'instance': AUTO, 'why': why, 'card': ev['id']})
+            fired = {'op': 'recheck_fired', 'id': it['id'], 'instance': AUTO, 'why': why, 'card': ev['id']}
+            if m and m.get('figures'):
+                fired['figures'] = m['figures']      # R12171: kept for later stats (R12144-5)
+            self.append(fired)
             out.append((it['id'], ev['id'], why))
         return out
 

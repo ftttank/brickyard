@@ -584,11 +584,32 @@ class WaitingTests(unittest.TestCase):
                                               lambda s, p, t, c=None: seen.append((s, p, t, c)) or 1), [])
         self.assertEqual(seen, [('board', r'R\d+ 已复查', w['t'], rid)])     # R9295: told which card waits
         self.assertEqual(self.b.fire_rechecks(now, lambda t, i=None: 0), [])     # no counter given: count gates untouched
-        fired = self.b.fire_rechecks(now, lambda t, i=None: 0, lambda s, p, t, c=None: 2)
+        asked = []
+        fig = {'window_s': 60, 'before': 5, 'after': 1, 'before_by': {'a': 5}, 'after_by': {'a': 1}}
+        fired = self.b.fire_rechecks(now, lambda t, i=None: 0, lambda s, p, t, c=None: 2,
+                                     measure=lambda r, c: asked.append((r['count_pattern'], c)) or
+                                     {'text': '- 改前：合计 5\n- 改后：合计 1', 'figures': fig})
         self.assertEqual([(a, why) for a, _, why in fired], [(rid, 'met')])
+        self.assertEqual(asked, [(r'R\d+ 已复查', rid)])
         items = self.b.fold()
         self.assertEqual(items[rid]['state'], 'done')
-        self.assertIn('count:board:2 已够数', items[fired[0][1]]['body'])
+        body = items[fired[0][1]]['body']
+        self.assertIn('count:board:2 已够数', body)
+        # R12171: the card carries the daemon's before/after figures; its worker judges, it does not count again
+        self.assertIn('- 改前：合计 5\n- 改后：合计 1', body)
+        self.assertIn('不要再手数', body)
+        fev = [e for e in self.b.events() if e.get('op') == 'recheck_fired']
+        self.assertEqual(fev[-1]['figures'], fig)
+
+    def test_recheck_card_without_figures_asks_for_both_counts_by_hand(self):
+        # R12171: a merges:-only recheck has no regex for the daemon to count by
+        rid = self.user_item()
+        self.b.wait(rid, 'i1', ['merges:1'], 'x\n' + V, deadline_s=3600)
+        fired = self.b.fire_rechecks(self.clock.t, lambda t, i=None: 1, measure=lambda r, c: None)
+        body = self.b.fold()[fired[0][1]]['body']
+        self.assertIn('daemon 没数出改前改后的数', body)
+        self.assertIn('所有族', body)
+        self.assertNotIn('figures', [e for e in self.b.events() if e.get('op') == 'recheck_fired'][-1])
 
     def test_count_gate_waits_for_the_cards_own_branch_before_counting(self):
         """R10675 (R10671): R10652's count:actions:1 was met by records the old code wrote while its branch sat in

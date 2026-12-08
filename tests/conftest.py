@@ -54,6 +54,14 @@ def _inline_reconcile_upkeep(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_sibling_families(monkeypatch):
+    """R12171: a test's family sits in the system temp dir, beside other tests' families; the daemon and console count
+    a recheck over every family beside theirs (famcount.family_dirs), so each test sees only its own (a test of the
+    cross-family count sets AB_FAMILIES_ROOT itself)."""
+    monkeypatch.setenv('AB_FAMILIES_ROOT', 'off')
+
+
+@pytest.fixture(autouse=True)
 def _own_policy_file(tmp_path, monkeypatch):
     """R4805: the policy lives in one file only (no `<family>/policy.json`), so each test gets its own empty one
     (not created until a test writes it; tests/polfile.py writes a family's section). Restored after the test."""
