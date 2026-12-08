@@ -941,9 +941,9 @@ def drop_front_matter(text, *keys):
 
 
 def knowledge_commit(plan_dir, files, message, timeout=None):
-    """R9083-3 `ab plan knowledge commit`: `git -C <knowledge home> commit -m <message> -- <files>` in the Code repo's
-    base lock (kn.commit_lock), so a commit straight on base never lands between the merge train's steps that move
-    base (sync_in's join, ff + push). -> exit code: git's, 1 when the lock stayed held."""
+    """R9083-3 `ab plan knowledge commit`: `git -C <knowledge home> commit -m <message> -- <files>` in the knowledge
+    repository's base lock (kn.commit_lock), so a commit never lands between the push thread's steps that move
+    base. -> exit code: git's, 1 when the lock stayed held."""
     import subprocess
     from .lock import LockTimeout
     from .winproc import quiet_kw
@@ -1027,8 +1027,8 @@ def knowledge_main(argv):
                                          'knowledge-condense cards, in order (R10259; ignores the per-entry cooldown)')
     cg.add_argument('plan_dir')
     cg.add_argument('--min', type=float, default=None, help='pair score floor (tuning; default knowcondense.GROUP_MIN)')
-    co = sub.add_parser('commit', help='commit knowledge/ (or skills/) files of the knowledge home, in the merge '
-                                       "train's base lock (R9083-3: waits while the train moves base)")
+    co = sub.add_parser('commit', help='commit knowledge/ (or skills/) files of the knowledge home, in the '
+                                       "knowledge repository's lock (waits while the push thread moves it)")
     co.add_argument('plan_dir')
     co.add_argument('files', nargs='+', help='knowledge/<file> (relative to the knowledge home) or an absolute path')
     co.add_argument('-m', '--message', required=True, help='"R<id>: <what>"')

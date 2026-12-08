@@ -3148,7 +3148,6 @@ class Tick:
         if got:
             cloud.wake(self.family_dir)     # R10653: base may have moved: the push thread pushes it now
         self.release_follow_done(next((r['release'] for _, r in got if isinstance(r, dict) and r.get('release')), None))
-        self.private_deliveries(runner)     # R10241-2: members' .brickyard/-only deliveries, not waiting for a train
         mine = runner.running_for(self.family_dir)
         from .. import rewind      # R2051: the console's Rewind lands its revert branch through this queue
         def elsewhere(e):             # a rewind another daemon process merges (a `tick` beside `run`)
@@ -3189,8 +3188,7 @@ class Tick:
         for key, info in rewind.candidates(self.family_dir, self.pol, run=self.git):
             if not train or (info['repo'], info['base']) == (train[0][1]['repo'], train[0][1]['base']):
                 train.append(({'id': 'rewind:' + key, 'workload': 'rewind'}, info))
-        lane = runner.running_for(self.family_dir + mergequeue.PRIVATE_LANE)
-        for rec, info in self.delivery_candidates(skip=lane):  # R9045-2: members' card branches, fetched in the train
+        for rec, info in self.delivery_candidates():  # R9045-2: members' card branches, fetched in the train
             if not train or (info['repo'], info['base']) == (train[0][1]['repo'], train[0][1]['base']):
                 train.append((rec, info))
         if sw == 'disable':
@@ -3222,10 +3220,10 @@ class Tick:
             self.reg.data['merge_round'] = {'t': self.now, 'cadence': cad, 'next': self.now + cad, 'wait': None}
         self.save()
         sync = members.cooperate_brief(self.family_dir)['enabled']    # R9012: pull/push only with Cooperate on
-        fn = self.merge_fn or (lambda infos, g=self.git, f=self.family_dir: mergequeue.follow_release(
+        fn = self.merge_fn or (lambda infos, g=self.git: mergequeue.follow_release(
             infos, mergequeue.merge_train(
                 infos, run=g, timeout=max(i.get('test_timeout') or mergequeue.TEST_TIMEOUT for i in infos),
-                sync=sync, passed_file=mergequeue.passed_path(f)),                              # R9754-2
+                sync=sync),
             run=g))                   # R9157: merged = live, the run copy moves to the new base inside the train
         if any(i.get('delivery') for _, i in train):
             fn = mergequeue.with_deliveries(fn, run=self.git)      # R9045-2: fetch those first, in the thread
@@ -3779,7 +3777,6 @@ class Tick:
             self.log('merged', commit=res.get('commit'), tests=res.get('tests'), train=res.get('train'),
                      suite_runs=res.get('suite_runs'), probe_runs=res.get('probe_runs'),
                      quick_runs=res.get('quick_runs'),     # R9754-3
-                     suite_skipped=res.get('suite_skipped') or None,       # R9754-2
                      regenerated=res.get('regenerated') or None, **kw)     # R7221
             if rec['state'] in ('stopped', 'failed') and info:
                 removed, msg = worktrees.release(info, run=self.git)
@@ -3803,58 +3800,18 @@ class Tick:
         rec['merge'] = m
         self.changed = True
 
-    def private_deliveries(self, runner):
-        """R10241-2: apply the results of the private lane (mergequeue.land_private) and start it for the deliveries
-        not looked at yet (no registry `deliveries` record for that commit). Each new commit is tried there once:
-        landed -> delivery_done as for a train; `train` (it changes code, conflicts, or something failed) -> recorded
-        as `train`, and the next train takes it as before. Runs beside a train (its own Runner key)."""
-        key = self.family_dir + mergequeue.PRIVATE_LANE
-        known = self.reg.data.setdefault('deliveries', {})
-
-        def apply():
-            for inst, res in runner.poll(key) or ():
-                item = inst[len('member:'):]
-                if res.get('status') in ('merged', 'nothing'):
-                    self.delivery_done(item, res)
-                    continue
-                e = known.get(item) or {}
-                known[item] = {'state': 'train', 'commit': e.get('commit'), 't': self.now}
-                self.changed = True
-                self.log('merge_private_skipped', instance=inst, why=res.get('why'), files=res.get('files'),
-                         output=(res.get('output') or '')[:200])
-        apply()
-        if runner.busy(key) or self.dry:
-            return
-        go = [(rec, info) for rec, info in self.delivery_candidates()
-              if (known.get(info['item']) or {}).get('commit') != info['commit']]
-        if not go:
-            return
-        for rec, info in go:
-            known[info['item']] = {'state': 'merging', 'private': True, 'commit': info['commit'], 't': self.now,
-                                   'pid': os.getpid(), 'ctime': proc_ctime(os.getpid()), 'exe': proc_exe(os.getpid())}
-            self.log('merge_start', workload=rec['workload'], instance=rec['id'], branch=info['branch'],
-                     member=info['member'], commit=info['commit'], private=True)
-        self.save()
-        g = self.git
-        runner.start(key, [r['id'] for r, _ in go], [i for _, i in go],
-                     lambda infos: [mergequeue.land_private(i, run=g) for i in infos])
-        apply()             # finished already (the tests' SyncRunner); the daemon's thread is applied a tick later
-
-    def delivery_candidates(self, skip=()):
+    def delivery_candidates(self):
         """R9045-2: -> [(pseudo rec `member:<id>`, info)] of the cards members handed in with a branch (item
         `delivery` + a pending `merge` record, memberwork.done) that the next train takes. The hand-in is the
         trigger: nothing scans the remote. Not taken again: a delivery whose commit was already turned back
         (registry `deliveries`), or one another live daemon process is merging. One this process lost mid-train
-        (a restart) is taken again; fetch_delivery clears what it left. `skip`: pseudo ids the private lane is
-        landing now (R10241-2)."""
+        (a restart) is taken again; fetch_delivery clears what it left."""
         known = self.reg.data.get('deliveries') or {}
         raw = None
         out = []
         for it in sorted(self.items.values(), key=lambda i: i['seq']):
             d, m = it.get('delivery'), it.get('merge') or {}
             if not d or awaiting_merge(it) != 'pending' or m.get('branch') != d.get('branch') or not m.get('repo'):
-                continue
-            if 'member:' + it['id'] in skip:
                 continue
             e = known.get(it['id']) or {}
             if e.get('commit') == d['commit']:
@@ -3896,7 +3853,7 @@ class Tick:
                 new = None              # merge_landings saw it first
             self.log('merged', commit=res.get('commit'), tests=res.get('tests'), train=res.get('train'),
                      remote_deleted=res.get('remote_deleted'), remote_output=res.get('remote_output'),
-                     followup=new, private=res.get('private') or None, **kw)
+                     followup=new, **kw)
             return
         if st not in mergequeue.RETURNED:
             self.log('merge_skipped', reason=(res.get('output') or '')[:200], **kw)

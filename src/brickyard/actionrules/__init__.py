@@ -197,8 +197,8 @@ VALUES = {
     'item': 'a blank line, then the item as `ab show` prints it (with the results of its parent / after / refs)',
     'hints': 'the knowledge entries found for the item, one per line',
     'plan': 'the plan folder',
-    'khome': 'the folder that holds knowledge/ and skills/: `<Code repo>/.brickyard` once the family moved them '
-             'there (R9083-2), else the plan folder; knowledge git runs here',
+    'khome': 'the folder that holds knowledge/ and skills/: the knowledge repository `<plan folder>/.brickyard` (R11095-1), '
+             'else the plan folder; knowledge git runs here',
     'needs-user': 'what goes to the user first: the user\'s `ask_user_for` list joined with the family policy\'s '
                   '`require_approval`',
     'asks': 'the family policy\'s `require_approval`, in words',
@@ -418,7 +418,7 @@ def family_name(family):
 
 def family_skills_dir(family):
     """`<family dir>/skills`, the family's own skills (R3438), or None for a bare name. R9083-2: under the knowledge
-    home (`<Code repo>/.brickyard/skills` once the family moved it there; knowledge.home)."""
+    home (the knowledge repository's `skills`, R11095-1; knowledge.home)."""
     d = family_dir(family)
     if not d:
         return None

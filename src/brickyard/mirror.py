@@ -9,7 +9,6 @@ The mirror is set in the plan folder, `publish_mirrors.json` (it names private w
               "forbid": ["old", ...],             # case-insensitive: none may be left in any path or text file
               "exclude": ["dir/", "file"],        # source paths (a trailing / = the folder) left out of the mirror
               "allow": ["file"],                  # mirrored files the forbid scan skips (deliberate old-name code)
-              # .brickyard/ (the repo's private board/knowledge, R9083-1) is always excluded; any left -> refused
               "author": "Name <noreply address>", "message": "Sync with upstream {sha}"}}
 What it does, all with plumbing in the source repo (no checkout or index of it is touched):
 fetch the target branch into refs/ab-mirror/<name>/<branch>; read base's tree; replace in paths and text files
@@ -28,9 +27,6 @@ from .publish import CLOUD_URL, Refused, change_repos, git, private_patterns, sc
 from .winproc import quiet_kw
 
 CONFIG = 'publish_mirrors.json'
-# R9083-1: the private board/knowledge folder a Code repo may hold; never mirrored, whatever the config says.
-PRIVATE_DIR = '.brickyard'
-ALWAYS_EXCLUDE = (PRIVATE_DIR + '/',)
 
 
 def mirrors(plan_dir):
@@ -117,7 +113,7 @@ def build_tree(repo, ltip, rtip, cfg, run=git):
     pairs = [(a, b) for a, b in cfg.get('replace') or []]
     bpairs = [(a.encode('utf-8'), b.encode('utf-8')) for a, b in pairs]
     keep = set(cfg.get('keep') or [])
-    exclude = list(ALWAYS_EXCLUDE) + list(cfg.get('exclude') or [])
+    exclude = list(cfg.get('exclude') or [])
     edits = {}
     for e in cfg.get('edits') or []:
         edits.setdefault(e['path'], []).append((e['old'], e['new']))
@@ -171,11 +167,6 @@ def scan_forbidden(repo, tree, words, run=git, allow=()):
     return (hits + scan_tree(repo, tree, words, run, skip=allow))[:20]
 
 
-def private_paths(repo, tree, run=git):
-    """-> up to 20 paths of the tree inside a .brickyard/ folder (at any depth): R9083-1, they must not go public."""
-    return [p for _, _, _, p in ls_tree(repo, tree, run) if PRIVATE_DIR in p.split('/')[:-1]][:20]
-
-
 def publish_mirror(plan_dir, name, cfg, item_id, dry_run=False, run=git, home=None):
     """-> a one-paragraph report. The item checks are done by publish.publish before it calls this."""
     source = cfg.get('source')
@@ -197,10 +188,6 @@ def publish_mirror(plan_dir, name, cfg, item_id, dry_run=False, run=git, home=No
     if rc != 0:
         raise Refused(f'no local {base} in {source}: {err.strip()}')
     tree = build_tree(repo, ltip, rtip, cfg, run)
-    left = private_paths(repo, tree, run)
-    if left:
-        raise Refused(f'mirror {name}: the mirrored tree still has {PRIVATE_DIR}/ files (private, never public), '
-                      'nothing pushed:\n  ' + '\n  '.join(left))
     if tree == run(repo, 'rev-parse', f'{rtip}^{{tree}}')[1].strip():
         return f'{name}: {url} {branch} already has the files of {source} {base} ({ltip[:7]}) renamed; nothing to push'
     hits = scan_tree(repo, tree, private_patterns(repo, home, run), run)

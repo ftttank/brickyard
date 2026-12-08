@@ -27,15 +27,12 @@ takes every branch that is ready (of one repo and base) and lands them as one tr
      breaks it, running only the failed tests at each step (R2219: seconds, not a suite each); it gets a request
      item naming the failed tests, the rest (and branches that conflicted with it) are restacked without it at
      once and the full suite runs once more; passing, they all land. Branches not merged are reset to their
-     own commits. R9754-2: a passing suite records its tree (without .brickyard/) in `_runtime/passed_trees.json`;
-     a stack whose top has that same tree (a requeued train, base moved by .brickyard/ commits only) skips the
-     suite and lands, the `merged` log line saying why (`suite_skipped`);
+     own commits;
   4. `git merge --ff-only <tested sha>` in the main checkout (the sha the suite ran on, not whatever the branch
      points at by then). Refused (main checkout not on base, local changes in the way): a request item too.
-     R9083-3: this step (and the join with the cloud) holds the repo's base lock (lock.base_lock), which a
-     direct knowledge commit takes too; knowledge committed on base during the suite (only .brickyard/ changed)
-     is taken in by putting the tested stack on it again, without another suite; any other new commit there:
-     `requeued` for the next round, no item (R9555).
+     This step (and the join with the cloud) holds the repo's base lock (lock.base_lock), which the push thread
+     takes too when it moves base; base moved on while the suite ran: `requeued` for the next round, no item
+     (R9555). Knowledge is not in the code repository (R11095-1), so nothing else commits on base.
 
 Ready = the instance is not in a turn, is not starting/rotating/stopping, and every item it still holds is
 waiting (`ab wait`), i.e. its work is done or handed on. While its branch is being merged the daemon sends it
@@ -304,30 +301,6 @@ def base_probe(info, run, tests, names, timeout):
 # conflict in this repo before: worktrees.enable_rerere); what rerere stages still goes through the full suite.
 RERERE = ['-c', 'rerere.enabled=true', '-c', 'rerere.autoUpdate=true']
 
-# R9809: the files under .brickyard/ (knowledge entries, skills) are notes, not code: two branches that both changed
-# an entry are joined line by line (git's built-in `union` merge: both sides' lines kept, no markers) and the rebase
-# goes on, instead of handing a [merge] card back. Given to the train's rebases only, through core.attributesFile
-# (lowest priority: a repo's own .gitattributes still wins); the repo and instances' own rebases are untouched.
-UNION_ATTRS = '.brickyard/** merge=union\n'
-
-
-def _union_args():
-    """-> ['-c', 'core.attributesFile=<file>'] naming a file with UNION_ATTRS (written once in the temp dir)."""
-    import tempfile
-    p = os.path.join(tempfile.gettempdir(), 'brickyard-train.gitattributes')
-    try:
-        with open(p, encoding='utf-8') as fh:
-            ok = fh.read() == UNION_ATTRS
-    except OSError:
-        ok = False
-    if not ok:
-        tmp = f'{p}.{os.getpid()}'
-        with open(tmp, 'w', encoding='utf-8', newline='\n') as fh:
-            fh.write(UNION_ATTRS)
-        os.replace(tmp, p)
-    return ['-c', 'core.attributesFile=' + p.replace('\\', '/')]
-
-
 # R7221 (user approved in R7186): files the repo makes from its own code (a test's word-for-word baseline):
 # `[tool.brickyard.regenerate]` in the worktree's pyproject.toml maps such a path to the command that writes
 # it again ("{python}" = the daemon's Python), run in the worktree after the file is deleted. A rebase that
@@ -416,7 +389,7 @@ def _go_on(run, path):
     """`rebase --continue`; `--skip` when the resolved commit changes nothing (its content is in base already)."""
     rc, _ = run(['-C', path, 'diff', '--cached', '--quiet'])
     step = '--skip' if rc == 0 else '--continue'
-    return run(['-C', path] + RERERE + _union_args() + ['-c', 'core.editor=true', 'rebase', step], timeout=300)
+    return run(['-C', path] + RERERE + ['-c', 'core.editor=true', 'rebase', step], timeout=300)
 
 
 SIDES_MAX = 8       # commits listed per side in a conflict item
@@ -461,7 +434,7 @@ def _place(run, info, res, onto):
     old = res.get('old_commits')
     if old is None:
         old = _commits(run, repo, f'{base}..{tip0}')
-    rc, out = run(['-C', path] + RERERE + _union_args() + ['rebase', onto or base], timeout=300)
+    rc, out = run(['-C', path] + RERERE + ['rebase', onto or base], timeout=300)
     res.pop('regenerated', None)
     res.pop('regen_error', None)
     for _ in range(len(old) + 1):     # R769 rerere replayed / R7221 regenerated every conflict of it: go on
@@ -855,10 +828,10 @@ def cooperate_disable(run, repos, infos=(), train=None, guard=None):
     for repo, base in repos:
         info = {'repo': repo, 'base': base, 'guard': guard}
         try:
-            with base_lock(repo):       # R9083-3
+            with base_lock(repo):
                 s = sync_out(run, info, sync_in(run, info))
         except LockTimeout:
-            s = {'status': 'error', 'output': f'base of {repo} stayed locked (a direct commit)', 'push': 'skipped'}
+            s = {'status': 'error', 'output': f'base of {repo} stayed locked', 'push': 'skipped'}
         tip = _sha(run, repo, base)
         ok = s['status'] in SYNC_OK and s.get('push') in ('pushed', 'nothing') and tip in (s.get('pushed'), s.get('remote_sha'))
         res['repos'].append(dict({k: v for k, v in s.items() if k != 'output'}, repo=repo, base=base, ok=ok))
@@ -882,7 +855,7 @@ def cooperate_disable(run, repos, infos=(), train=None, guard=None):
 _STAGE_OF = {quick: 'quick', suite: 'suite', base_probe: 'base_probe', _locate: 'bisect'}   # R11071: timed() -> stage
 
 
-def merge_train(infos, run=worktrees.git, tests=run_tests, timeout=TEST_TIMEOUT, sync=False, passed_file=None):
+def merge_train(infos, run=worktrees.git, tests=run_tests, timeout=TEST_TIMEOUT, sync=False):
     """Land several branches of one repo and base with ONE full-suite run (R532 merge train). -> one result
     per info, in order, each with `status`: merged | conflict | tests_failed | merge_failed | requeued |
     base_broken (R8890: the failed tests fail on base too; `failed_names`, `base_sha`) | dirty | nothing | gone | error.
@@ -897,11 +870,7 @@ def merge_train(infos, run=worktrees.git, tests=run_tests, timeout=TEST_TIMEOUT,
     commits they had (`tip0`), so nothing of the stack is left in them.
 
     `sync` (R9012, Cooperate on): join() first (R10653: the last fetch of the push thread, cloudsync; no network,
-    no push here); every result then carries `sync`.
-
-    `passed_file` (R9754-2; core: passed_path): every full suite that passes records its tree (tree_key: without
-    .brickyard/, with the suite's command); a stack whose top has a recorded tree (younger than PASSED_TTL) skips
-    the suite and lands, its merged results carrying `suite_skipped` (why)."""
+    no push here); every result then carries `sync`."""
     results, ready = [None] * len(infos), []
     secs = {'rebase': 0.0, 'suite': 0.0, 'ff': 0.0}    # R3127: where the train's time went, on every result
 
@@ -963,19 +932,8 @@ def merge_train(infos, run=worktrees.git, tests=run_tests, timeout=TEST_TIMEOUT,
     passed = None
     base_bad, base_good, base_rep, base_whole = set(), set(), None, False     # R8890: what failed on base itself
     broken = None
-    skipped = None
-    known = load_passed(passed_file)
     while stack:
         top = stack[-1]
-        tip = results[top]['tip']
-        key = tree_key(run, infos[top]['path'], tip, test_cmd(infos[top])) if passed_file else None
-        hit = known.get(key) if key else None
-        if hit:     # R9754-2: this very code passed the full suite already (a requeued train, base + only .brickyard/)
-            passed = {'ok': True, 'tests': hit.get('tests')}
-            how = '同一提交' if hit.get('tip') == tip else '代码相同（只差 .brickyard/ 下的文件）'
-            skipped = (f'{how}：{time.strftime("%m-%d %H:%M", time.localtime(hit.get("t") or 0))} 已在 '
-                       f'{(hit.get("tip") or "?")[:8]} 上跑过全量并通过，这次不再跑')
-            break
         # R9754-3: the quick stage first; a failure in it (with its tests named) is the stack's failure, no full run
         q = timed('suite', quick, infos, stack, tests, timeout)
         quick_runs += q is not None
@@ -986,7 +944,6 @@ def merge_train(infos, run=worktrees.git, tests=run_tests, timeout=TEST_TIMEOUT,
             full_runs += 1
             if r['ok']:
                 passed = r
-                add_passed(passed_file, key, {'t': time.time(), 'tip': tip, 'tests': r.get('tests')})
                 break
         # R8890: the failed tests on base alone first. Failing there too = base / environment broken: no branch
         # is to blame, none is handed back; they wait in the queue for the fix (one item, core.merge_done).
@@ -1058,30 +1015,21 @@ def merge_train(infos, run=worktrees.git, tests=run_tests, timeout=TEST_TIMEOUT,
     try:
         lk = base_lock(repo)
         lk.__enter__()
-    except LockTimeout:         # R9083-3: a direct commit held base far longer than one: this round lands nothing
+    except LockTimeout:         # the push thread held base far longer than one join: this round lands nothing
         for i in stack + waiting:
             _reset(run, infos[i], results[i])
-            results[i].update(status='requeued', output=f'base of {repo} stayed locked (a direct commit); '
-                              'tried again in the next round')
+            results[i].update(status='requeued', output=f'base of {repo} stayed locked; tried again in the next round')
         return out()
     try:
-        # R9083-3: knowledge is committed straight on base during the suite (R9524: ff refused). Commits that only
-        # change .brickyard/ (project code and tests never read it) are taken in: the stack is put on them again,
-        # without another suite. Any other new commit on base (R9555): the ff cannot go and the stack cannot land
-        # untested; not the branches' fault, so `requeued` (the next round tests them on it), no merge_failed item.
-        moved, only_kn = moved_on_base(run, repo, base, results[stack[-1]]['tip'])
-        if moved and only_kn:
-            again = list(stack)
-            del stack[:]
-            timed('rebase', build, again)
-            for i in stack:
-                results[i]['took_in'] = moved
-        elif moved:
+        # R9555: base moved on while the suite ran (the push thread pulled, or a commit made outside the queue): the
+        # ff cannot go and the stack cannot land untested; not the branches' fault, so `requeued` (the next round
+        # tests them on it), no merge_failed item.
+        moved = _commits(run, repo, f'{results[stack[-1]]["tip"]}..{base}')
+        if moved:
             for i in stack:
                 _reset(run, infos[i], results[i])
                 results[i].update(status='requeued', output=f'{base} moved on while the suite ran ({len(moved)} '
-                                  'commit(s) beyond .brickyard/); tried again in the next round',
-                                  tests=passed.get('tests'))
+                                  'commit(s)); tried again in the next round', tests=passed.get('tests'))
             del stack[:]
         requeue_waiting()
         if not stack:
@@ -1093,8 +1041,6 @@ def merge_train(infos, run=worktrees.git, tests=run_tests, timeout=TEST_TIMEOUT,
                 res.update(status='merged', commit=res['tip'], tests=passed.get('tests'),
                            train=len(stack), suite_runs=full_runs, probe_runs=probes,
                            quick_runs=quick_runs)
-                if skipped:
-                    res['suite_skipped'] = skipped
                 continue
             _reset(run, infos[i], res)
             res.update(status='merge_failed', output=why, tests=passed.get('tests'))
@@ -1103,76 +1049,13 @@ def merge_train(infos, run=worktrees.git, tests=run_tests, timeout=TEST_TIMEOUT,
         lk.__exit__(None, None, None)
 
 
-# ------------------------------------------------------------------ R9754-2: a tree that passed is not run again
-PASSED_MAX = 300                # trees kept
-PASSED_TTL = 24 * 3600          # older passes are not trusted (the environment, installed packages, may change)
-
-
-def passed_path(family_dir):
-    return os.path.join(runtime_dir(family_dir), 'passed_trees.json')
-
-
-def tree_key(run, path, tip, cmd):
-    """-> the key of `tip`'s code as the suite sees it: its tree without .brickyard/ (knowledge and skills, which
-    project code and tests never read), plus the suite's command; None when git cannot list it."""
-    import hashlib
-    rc, out = run(['-C', path, 'ls-tree', tip])
-    if rc != 0 or not out.strip():
-        return None
-    lines = [ln for ln in out.splitlines() if ln.strip() and ln.split('\t', 1)[-1] != PRIVATE_PREFIX.rstrip('/')]
-    return hashlib.sha1(('\n'.join(lines) + '\n#' + str(cmd)).encode('utf-8')).hexdigest()
-
-
-def load_passed(path):
-    if not path:
-        return {}
-    try:
-        with open(path, encoding='utf-8') as fh:
-            d = json.load(fh)
-    except (OSError, ValueError):
-        return {}
-    now = time.time()
-    return {k: v for k, v in d.items() if isinstance(v, dict) and now - (v.get('t') or 0) < PASSED_TTL} \
-        if isinstance(d, dict) else {}
-
-
-def add_passed(path, key, rec):
-    if not path or not key:
-        return
-    try:
-        d = load_passed(path)
-        d[key] = rec
-        if len(d) > PASSED_MAX:
-            d = dict(sorted(d.items(), key=lambda kv: kv[1].get('t') or 0)[-PASSED_MAX:])
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        tmp = path + '.tmp'
-        with open(tmp, 'w', encoding='utf-8') as fh:
-            json.dump(d, fh, indent=0)
-        os.replace(tmp, path)
-    except OSError:             # only a lost shortcut: the next train runs the suite
-        pass
-
-
-def moved_on_base(run, repo, base, tip):
-    """R9083-3 -> (shas on base not in `tip`, True when every file they change is under .brickyard/)."""
-    moved = _commits(run, repo, f'{tip}..{base}')
-    if not moved:
-        return [], True
-    rc, out = run(['-C', repo, 'log', '--format=', '--name-only', f'{tip}..{base}'])
-    files = [f.strip() for f in out.splitlines() if f.strip()] if rc == 0 else []
-    return moved, bool(files) and all(f.startswith(PRIVATE_PREFIX) for f in files)
-
-
-PRIVATE_PREFIX = '.brickyard/'      # knowledge and family skills (R9083-2); the project's code does not read it
-
-
 def _locked_join(run, info):
-    """R9083-3: join in the base lock (it moves base in the main checkout)."""
+    """Join in the base lock (it moves base in the main checkout, as the push thread does)."""
     try:
         with base_lock(info['repo']):
             return join(run, info)
     except LockTimeout:
-        return {'status': 'error', 'output': f'base of {info["repo"]} stayed locked (a direct commit)'}
+        return {'status': 'error', 'output': f'base of {info["repo"]} stayed locked'}
 
 
 def join_train(info, run=worktrees.git, tests=run_tests, timeout=TEST_TIMEOUT):
@@ -1331,52 +1214,6 @@ def delete_remote_branch(run, info):
     rc, out = run(['-C', info['repo'], 'push', '-q', '--porcelain', f'--force-with-lease={ref}:{info["commit"]}',
                    info['remote'], f':{ref}'], timeout=SYNC_TIMEOUT)
     return rc == 0, out[-OUTPUT_TAIL:]
-
-
-PRIVATE_LANE = '|private'      # R10241-2: the Runner key (family_dir + this) of land_private, beside the train's
-
-
-def land_private(d, run=worktrees.git):
-    """R10241-2: a member's delivery whose commits change only .brickyard/ (knowledge, skills: project code and tests
-    never read it) lands at once, as this machine's knowledge commits do (R9083-3), without waiting for or running
-    a train: fetched as fetch_delivery does, rebased on base and ff'd in the base lock, then its remote branch is
-    deleted. A train running meanwhile takes the new base commits in (moved_on_base). Base is not pushed here: the
-    push thread (cloudsync, R10653) takes it up, as it does the local knowledge commits. -> result for core.delivery_done
-    (`merged` / `nothing`, `private` set), or status `train`: not for this lane (it changes other files, conflicts,
-    or anything failed); the delivery then goes into the next train as before, which judges it the usual way."""
-    info, res = fetch_delivery(run, d)
-    if not info:
-        return dict(res, status='train', why=res.get('status'), output=res.get('output') or res.get('why'))
-    repo, base, path, want = info['repo'], info['base'], info['path'], info['commit']
-    try:
-        commits, only_kn = moved_on_base(run, repo, want, base)        # base..want: the commits it brings
-        rc, out = run(['-C', repo, 'log', '--format=', '--name-only', f'{base}..{want}'])
-        files = sorted({f.strip() for f in out.splitlines() if f.strip()}) if rc == 0 else []
-        if commits and not only_kn:
-            return {'status': 'train', 'why': 'code', 'files': files[:20]}
-        try:
-            with base_lock(repo):
-                rc, out = run(['-C', path, 'rebase', '-q', base], timeout=300)
-                if rc != 0:
-                    run(['-C', path, 'rebase', '--abort'])
-                    return {'status': 'train', 'why': 'conflict', 'files': files[:20], 'output': out[-OUTPUT_TAIL:]}
-                tip, top = _sha(run, path, 'HEAD'), _sha(run, repo, base)
-                if not tip or tip == top:
-                    st = 'nothing'
-                else:
-                    why = _ff(run, repo, base, tip)
-                    if why:
-                        return {'status': 'train', 'why': 'ff', 'output': why}
-                    st = 'merged'
-        except LockTimeout:
-            return {'status': 'train', 'why': 'locked', 'output': f'base of {repo} stayed locked'}
-        r = {'status': st, 'commit': tip or top, 'files': files[:20], 'private': True}
-        r['remote_deleted'], out = delete_remote_branch(run, info)
-        if not r['remote_deleted']:
-            r['remote_output'] = out
-        return r
-    finally:
-        drop_delivery(run, info)
 
 
 def with_deliveries(train, run=worktrees.git):
@@ -1540,7 +1377,7 @@ def read_train(family_dir):
 
 def _train_begin(family_dir, insts, infos):
     if not os.path.isdir(runtime_dir(family_dir)):
-        return None      # a lane key (family_dir + PRIVATE_LANE) is no family: land_private is not shown
+        return None      # a key that is no family folder: nothing to show
     rec = {'path': train_path(family_dir), 'pid': os.getpid(), 't': time.time(), 'insts': list(insts),
            'branches': [i.get('branch') for i in infos], 'stage': None, 'stage_t': None}
     _STAGE.rec = rec

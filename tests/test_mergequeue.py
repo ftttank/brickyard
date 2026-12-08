@@ -221,30 +221,6 @@ class MergeBranchTest(unittest.TestCase):
         with open(os.path.join(self.repo, 'a.txt'), encoding='utf-8') as fh:
             self.assertEqual(fh.read(), 'master side\nbranch side\n')
 
-    def test_brickyard_notes_conflict_is_joined_line_by_line(self):
-        """R9809: both sides changed the same knowledge entry: the train keeps both sides' lines and merges; a
-        conflict in a code file of the same branch still goes back."""
-        k = os.path.join('.brickyard', 'knowledge')
-        os.makedirs(os.path.join(self.repo, k))
-        commit(self.repo, '.brickyard/knowledge/e.md', 'title\nold\n')
-        git('-C', self.wt, 'rebase', '-q', 'master')
-        commit(self.repo, '.brickyard/knowledge/e.md', 'title\nmaster line\n')
-        commit(self.wt, '.brickyard/knowledge/e.md', 'title\nbranch line\n')
-        res = mergequeue.merge_branch(self.info)
-        self.assertEqual(res['status'], 'merged', res)
-        with open(os.path.join(self.repo, k, 'e.md'), encoding='utf-8') as fh:
-            text = fh.read()
-        self.assertIn('master line\n', text)
-        self.assertIn('branch line\n', text)
-        self.assertNotIn('<<<<<<<', text)
-        self.assertEqual(git('-C', self.repo, 'check-attr', 'merge', '--', '.brickyard/knowledge/e.md'),
-                         '.brickyard/knowledge/e.md: merge: unspecified')       # the repo itself is untouched
-        commit(self.repo, 'a.txt', 'master side\n')
-        commit(self.wt, 'a.txt', 'branch side\n')
-        res = mergequeue.merge_branch(self.info)
-        self.assertEqual(res['status'], 'conflict', res)
-        self.assertEqual(res['files'], ['a.txt'])
-
     def test_unknown_conflict_still_aborts_with_rerere(self):
         commit(self.repo, 'a.txt', 'master side\n')
         tip = commit(self.wt, 'a.txt', 'branch side\n')
@@ -679,66 +655,6 @@ class MergeTrainTest(unittest.TestCase):
             return inner(cmd, cwd, timeout)
         return tests
 
-    def test_knowledge_committed_during_suite_is_taken_in(self):
-        """R9083-3 (R9524: the ff was refused): a knowledge commit on base during the suite (only .brickyard/)
-        does not fail the train: the tested stack is put on it again, no second suite, and it lands."""
-        commit(self.infos[0]['path'], 'f0.txt', '0\n')
-        commit(self.infos[1]['path'], 'f1.txt', '1\n')
-        kn = []
-        os.makedirs(os.path.join(self.repo, '.brickyard', 'knowledge'))
-        res = mergequeue.merge_train(self.infos[:2], tests=self.during_suite(
-            lambda: kn.append(commit(self.repo, '.brickyard/knowledge/k.md', 'k\n', msg='R1: knowledge'))))
-        self.assertEqual([r['status'] for r in res], ['merged', 'merged'], res)
-        self.assertEqual(len(self.suite.full_runs()), 1)
-        master = git('-C', self.repo, 'rev-parse', 'master')
-        self.assertEqual(res[1]['commit'], master)
-        self.assertEqual(res[1]['took_in'], kn)
-        git('-C', self.repo, 'merge-base', '--is-ancestor', kn[0], 'master')       # the direct commit kept as is
-        for f in ('f0.txt', 'f1.txt', '.brickyard/knowledge/k.md'):
-            self.assertTrue(os.path.exists(os.path.join(self.repo, f)), f)
-        self.assertEqual(git('-C', self.repo, 'rev-parse', self.infos[0]['branch']), res[0]['commit'])
-
-    def test_tree_that_passed_skips_the_suite(self):
-        """R9754-2: a train requeued after its suite passed (base moved) runs again on base + only .brickyard/
-        commits: the same code, so no suite; a code change on base makes it run again."""
-        pf = os.path.join(self.tmp.name, 'passed.json')
-        commit(self.infos[0]['path'], 'f0.txt', '0\n')
-        res = mergequeue.merge_train(self.infos[:1], tests=self.during_suite(
-            lambda: commit(self.repo, 'c.txt', 'c\n')), passed_file=pf)
-        self.assertEqual(res[0]['status'], 'requeued', res)           # tested on the old base: recorded, not landed
-        self.assertEqual(len(self.suite.full_runs()), 1)
-        os.makedirs(os.path.join(self.repo, '.brickyard', 'knowledge'))
-        commit(self.repo, '.brickyard/knowledge/k.md', 'k\n', msg='R1: knowledge')
-        # its tree on the new base differs from the tested one by c.txt: the suite runs, and records that tree
-        res = mergequeue.merge_train(self.infos[:1], tests=self.suite, passed_file=pf)
-        self.assertEqual((res[0]['status'], len(self.suite.full_runs())), ('merged', 2), res)
-        self.assertNotIn('suite_skipped', res[0])
-        # the next branch passes but does not land (ff refused); then base gets only a knowledge commit
-        commit(self.infos[1]['path'], 'f1.txt', '1\n')
-        git('-C', self.infos[1]['path'], 'rebase', '-q', 'master')
-        res = mergequeue.merge_train(self.infos[1:2], tests=self.suite, passed_file=pf, run=self.refuse_ff())
-        self.assertEqual(res[0]['status'], 'merge_failed', res)          # passed, not landed
-        self.assertEqual(len(self.suite.full_runs()), 3)
-        commit(self.repo, '.brickyard/knowledge/k2.md', 'k2\n', msg='R2: knowledge')
-        res = mergequeue.merge_train(self.infos[1:2], tests=self.suite, passed_file=pf)
-        self.assertEqual(res[0]['status'], 'merged', res)
-        self.assertEqual(len(self.suite.full_runs()), 3)                  # no suite this time
-        self.assertIn('.brickyard/', res[0]['suite_skipped'])
-        self.assertEqual(res[0]['suite_runs'], 0)
-        self.assertEqual(git('-C', self.repo, 'rev-parse', 'master'), res[0]['commit'])
-        self.assertTrue(os.path.exists(os.path.join(self.repo, 'f1.txt')))
-
-    def test_passed_tree_record_expires_and_ignores_command(self):
-        """R9754-2: the key holds the suite's command; records older than PASSED_TTL are dropped."""
-        tip = commit(self.infos[0]['path'], 'f0.txt', '0\n')
-        k1 = mergequeue.tree_key(worktrees.git, self.infos[0]['path'], tip, ['pytest'])
-        self.assertNotEqual(k1, mergequeue.tree_key(worktrees.git, self.infos[0]['path'], tip, ['pytest', '-x']))
-        pf = os.path.join(self.tmp.name, 'p.json')
-        import time
-        mergequeue.add_passed(pf, 'old', {'t': time.time() - mergequeue.PASSED_TTL - 1})
-        mergequeue.add_passed(pf, k1, {'t': time.time()})
-        self.assertEqual(list(mergequeue.load_passed(pf)), [k1])
-
     def refuse_ff(self):
         def run(args, **kw):
             if 'merge' in args and '--ff-only' in args:
@@ -747,8 +663,8 @@ class MergeTrainTest(unittest.TestCase):
         return run
 
     def test_code_committed_during_suite_requeues(self):
-        """R9083-3: only .brickyard/ is taken in untested; R9555: any other new commit on base -> the stack is
-        put back and `requeued` (next round tests it on that base), not a merge_failed item."""
+        """R9555: a new commit on base during the suite -> the stack is put back and `requeued` (next round tests
+        it on that base), not a merge_failed item."""
         tip = commit(self.infos[0]['path'], 'f0.txt', '0\n')
         res = mergequeue.merge_train(self.infos[:1], tests=self.during_suite(
             lambda: commit(self.repo, 'c.txt', 'c\n')))
@@ -757,52 +673,49 @@ class MergeTrainTest(unittest.TestCase):
         self.assertEqual(git('-C', self.infos[0]['path'], 'rev-parse', 'HEAD'), tip)
         self.assertFalse(os.path.exists(os.path.join(self.repo, 'f0.txt')))
 
-    def test_ff_waits_for_a_direct_commit_holding_the_base_lock(self):
-        """R9083-3: a knowledge commit holds the base lock when the suite ends: the train's ff waits for it, then
-        takes the commit in; a commit while the train holds the lock waits (times out here)."""
+    def test_ff_waits_for_the_push_thread_holding_the_base_lock(self):
+        """The push thread holds the base lock when the suite ends: the train's ff waits for it, then lands; a
+        taker while the train holds the lock waits (times out here)."""
         import threading
         from brickyard.lock import FileLock, LockTimeout, base_lock, base_lock_path
         commit(self.infos[0]['path'], 'f0.txt', '0\n')
-        os.makedirs(os.path.join(self.repo, '.brickyard', 'knowledge'))
         held, done = threading.Event(), []
 
-        def writer():
+        def holder():
             with base_lock(self.repo):
                 held.set()
                 import time
                 time.sleep(0.5)
-                done.append(commit(self.repo, '.brickyard/knowledge/k.md', 'k\n', msg='R1: knowledge'))
+                done.append(True)
 
-        t = threading.Thread(target=writer)
+        t = threading.Thread(target=holder)
         res = mergequeue.merge_train(self.infos[:1], tests=self.during_suite(lambda: (t.start(), held.wait())))
         t.join()                    # R11189: no deadline
         self.assertEqual(res[0]['status'], 'merged', res)
-        self.assertEqual(res[0]['took_in'], done)
-        self.assertTrue(os.path.exists(os.path.join(self.repo, '.brickyard', 'knowledge', 'k.md')))
+        self.assertEqual(done, [True])
         with base_lock(self.repo):          # the other side: a holder makes a second taker wait
             with self.assertRaises(LockTimeout):
                 with FileLock(base_lock_path(self.repo), timeout=0.2):
                     pass
 
-    def test_knowledge_commit_command_takes_the_base_lock(self):
-        """R9083-3 `ab plan knowledge commit`: commits the named files in the knowledge home; while the base lock is
-        held it commits nothing and says to run it again."""
+    def test_knowledge_commit_command_takes_the_knowledge_repos_lock(self):
+        """`ab plan knowledge commit`: commits the named files in the knowledge repository (R11095-1, its own git);
+        while its base lock is held it commits nothing and says to run it again. A plan folder takes no lock."""
         from unittest import mock
         from brickyard import plan, knowledge
         from brickyard.lock import base_lock
-        kh = os.path.join(self.repo, '.brickyard')
+        kh = os.path.join(self.tmp.name, 'plan', '.brickyard')
         os.makedirs(os.path.join(kh, 'knowledge'))
+        git('init', '-q', '-b', 'master', kh)
         write(os.path.join(kh, 'knowledge', 'k.md'), 'k\n')
-        git('-C', self.repo, 'add', '.brickyard/knowledge/k.md')
-        before = git('-C', self.repo, 'rev-parse', 'master')
+        git('-C', kh, 'add', 'knowledge/k.md')
         with mock.patch.object(knowledge, 'home', return_value=kh):
-            with base_lock(self.repo):
+            with base_lock(kh):
                 self.assertEqual(plan.knowledge_commit('/plan', ['knowledge/k.md'], 'R1: k', timeout=0.2), 1)
-            self.assertEqual(git('-C', self.repo, 'rev-parse', 'master'), before)
             self.assertEqual(plan.knowledge_commit('/plan', [os.path.join(kh, 'knowledge', 'k.md')], 'R1: k'), 0)
             self.assertEqual(plan.knowledge_commit('/plan', ['../x.txt'], 'R1: k'), 2)
-        self.assertEqual(git('-C', self.repo, 'log', '-1', '--format=%s'), 'R1: k')
-        self.assertEqual(git('-C', self.repo, 'show', '--name-only', '--format=', 'master'), '.brickyard/knowledge/k.md')
+        self.assertEqual(git('-C', kh, 'log', '-1', '--format=%s'), 'R1: k')
+        self.assertEqual(git('-C', kh, 'show', '--name-only', '--format=', 'master'), 'knowledge/k.md')
         self.assertEqual(str(type(knowledge.commit_lock(self.tmp.name)).__name__), 'nullcontext')
 
     def test_conflict_inside_train_is_requeued(self):
@@ -929,7 +842,7 @@ class SyncTest(unittest.TestCase):
     def test_diverged_is_left_to_the_train_which_joins_it(self):
         """R10653: both moved -> the pusher only reports it; the train joins the last fetch by a merge commit."""
         p = self.pusher()
-        own = commit(self.repo, 'd.txt', 'd\n', msg='a direct commit on master')      # e.g. a knowledge commit
+        own = commit(self.repo, 'd.txt', 'd\n', msg='a direct commit on master')
         self.theirs('c.txt', 'c\n')
         n0 = p.changes
         st, ev = self.step(p)
@@ -1470,40 +1383,6 @@ class DaemonMergeQueueTest(Base):
         self.assertFalse(os.path.isdir(mergequeue.delivery_path(self.repo, cid)))
         self.assertEqual(self.board.fold()[cid]['merge']['state'], 'merged')
         self.assertNotIn('merge_start', self.kinds(self.acts(4)))   # nothing left to land
-
-    def test_member_knowledge_only_delivery_lands_without_a_train(self):
-        """R10241-2: a delivery that changes only .brickyard/ lands at once (no suite, no train), even while the
-        train's lane is taken; its remote branch is deleted and the card is merged."""
-        self.member_setup()
-        busy = mergequeue.Runner.busy
-
-        def held(runner, fdir):              # a train runs the whole time: only the private lane may move
-            return not fdir.endswith(mergequeue.PRIVATE_LANE) or busy(runner, fdir)
-        mergequeue.Runner.busy = held
-        try:
-            cid = self.member_card('.brickyard/knowledge/k.md', 'learned\n')
-            acts = self.acts(1)
-        finally:
-            mergequeue.Runner.busy = busy
-        merged = [e for e in acts if e['action'] == 'merged']
-        self.assertEqual([(e['instance'], e.get('private')) for e in merged], [(f'member:{cid}', True)], acts)
-        self.assertTrue(merged[0]['remote_deleted'], merged)
-        self.assertEqual(git('-C', self.repo, 'show', 'master:.brickyard/knowledge/k.md'), 'learned')
-        self.assertNotIn(f'refs/heads/ab/{cid}', self.remote_branches())
-        self.assertEqual(self.board.fold()[cid]['merge']['state'], 'merged')
-        self.assertFalse(os.path.isdir(mergequeue.delivery_path(self.repo, cid)))
-        self.assertNotIn('merge_start', [e['action'] for e in acts if not e.get('private')])   # no train
-
-    def test_member_code_delivery_still_goes_through_the_train(self):
-        """R10241-2: a delivery that changes anything outside .brickyard/ is looked at once by the private lane and
-        then lands through the train as before."""
-        self.member_setup()
-        cid = self.member_card('m.txt', 'from alice\n')
-        acts = self.acts(2)
-        self.assertIn('merge_private_skipped', self.kinds(acts))
-        merged = [e for e in acts if e['action'] == 'merged']
-        self.assertEqual([(e['instance'], e.get('private')) for e in merged], [(f'member:{cid}', None)], acts)
-        self.assertEqual(self.kinds(acts).count('merge_private_skipped'), 1, acts)
 
     def test_member_branch_with_another_commit_is_turned_back(self):
         self.member_setup()

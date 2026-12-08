@@ -127,7 +127,7 @@ def body(family, seed, near):
             'Incremental edits only: do not rewrite the set into one new text (wholesale rewrites thin knowledge '
             'out, "context collapse", ACE arXiv 2510.04618). Do not touch entries outside this list.\n'
             f'Run `ab plan lint "{fam}"`, then `ab plan knowledge commit "{fam}" -m "R<id>: condense knowledge like '
-            f'{seed["name"][:-3]}" knowledge/` (R9083-3: in the merge train\'s base lock). In the result say per '
+            f'{seed["name"][:-3]}" knowledge/` (in the knowledge repository\'s lock). In the result say per '
             'entry what you did and why, and end with one line exactly like '
             '`condensed: merged 2, deleted 1, archived 0, moved 0, trimmed 1, kept 1` (merged = entries folded into '
             'another and removed; trimmed = entries kept with a paragraph cut to a pointer).')

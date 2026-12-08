@@ -164,7 +164,7 @@ def maintained_paths(family_dir, plan_dir=None):
     from . import knowledge as kn
     from .daemon.policy import global_policy_path
     dirs = list(dict.fromkeys(x for x in [plan_dir] + family_dirs(family_dir) if x))
-    # R9083-2: <repo>/.brickyard/skills too; R11131-1: the knowledge repository's main checkout as well as the
+    # R11131-1: the knowledge repository's main checkout as well as the
     # card's knowledge worktree (home() under AB_KNOWLEDGE_HOME)
     homes = list(dict.fromkeys(dirs + [h for d in dirs for h in (kn.home(d), kn.knowledge_repo(d)) if h]))
     out = [os.path.join(d, m) for d in homes for m in MAINTAINED]
@@ -209,14 +209,10 @@ def _worktree_checkout_of(full, family_dir):
 
 def open_roots(board_dir=None, family_dir=None, plan_dir=None):
     """-> the folders an unauthorized instance may write under even inside a code repo."""
-    from . import knowledge as kn
     out = []
     for d in (plan_dir, family_dir):
         if d:
             out += [os.path.join(d, s) for s in OPEN_SUBDIRS]
-            ch = kn.code_home(d)    # R9083-2: knowledge/ moved into <Code repo>/.brickyard stays open
-            if ch:
-                out.append(os.path.join(ch, kn.KNOWLEDGE_DIR))
     if board_dir:
         out.append(board_dir)
     return out
@@ -272,14 +268,12 @@ def same_repo_warnings(family_dir, plan_dir=None):
             for q in (p if isinstance(p, list) else [p]):
                 if isinstance(q, str):
                     places.append((f'{k}.{wl}', q))
-    from . import knowledge as kn
     out = []
     for what, p in places:
         if not os.path.isabs(p):
             continue
         for r in code_repos(family_dir):
-            # R9083-2: <repo>/.brickyard (knowledge, skills) is maintainer material pushed with the code, not output
-            if inside(_norm(p), _norm(r)) and not inside(_norm(p), _norm(os.path.join(r, kn.HOME_DIR))):
+            if inside(_norm(p), _norm(r)):
                 out.append({'path': p.replace('\\', '/'), 'repo': r.replace('\\', '/'), 'what': what})
                 break
     return out

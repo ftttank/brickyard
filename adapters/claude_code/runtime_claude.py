@@ -163,17 +163,16 @@ PLAN_GIT = ('status*', 'diff*', 'log*', 'add *', 'commit *')
 REPO_GIT = ('status*', 'diff*', 'log*', 'show*', 'add *', 'commit *', 'branch --show-current', 'switch -c *')
 
 
-def _code_homes(env):
-    """R9083-2: the knowledge homes that are git repos of their own, of the instance's plan and family folders, no
-    duplicates: R11095-1 the knowledge repository `<plan folder>/.brickyard` (brickyard.knowledge.knowledge_repo),
-    else a not-yet-moved family's `<Code repo>/.brickyard` (code_home)."""
+def _knowledge_repos(env):
+    """R11095-1: the knowledge repositories `<folder>/.brickyard` (brickyard.knowledge.knowledge_repo) of the
+    instance's plan and family folders, no duplicates."""
     try:
         from brickyard import knowledge as kn
     except Exception:
         return []
     out = []
     for d in (env.get('AB_PLAN_DIR'), env.get('AB_FAMILY_DIR')):
-        h = (kn.knowledge_repo(d) or kn.code_home(d)) if d else ''
+        h = kn.knowledge_repo(d) if d else ''
         if h and h not in out:
             out.append(h)
     return out
@@ -205,7 +204,7 @@ def builtin_rules(env):
         allow.append(f'Edit({_rule_abs(fam)}/knowledge/**)')
         allow += [f'Bash(python -m brickyard.daemon --family-dir {f} status)',
                   f'Bash(python -m brickyard.daemon --family-dir {f} status --json)']
-    for kh in _code_homes(env):     # R9083-2: knowledge/ moved into <Code repo>/.brickyard: its git and Edit
+    for kh in _knowledge_repos(env):     # R11095-1: the knowledge repository: its git and Edit
         allow += [f'Bash(git -C {_posix(kh)} {t})' for t in PLAN_GIT + ('mv *', 'rm *')]
         allow.append(f'Edit({_rule_abs(kh)}/knowledge/**)')
     kh = env.get('AB_KNOWLEDGE_HOME')
@@ -250,7 +249,7 @@ def unauthorized_rules(allowed, env, repos=()):
     A prefix rule only sees the spelling it names: under permission mode `auto` another spelling of the same
     command (`cd <repo> && git commit`, a script, a redirect) is the classifier's call, not ours."""
     fam = env.get('AB_FAMILY_DIR')
-    own = [d for d in (env.get('AB_PLAN_DIR'), fam) if d] + _code_homes(env)   # R9083-2: knowledge stays open
+    own = [d for d in (env.get('AB_PLAN_DIR'), fam) if d] + _knowledge_repos(env)   # knowledge stays open
     known = [r for r in list(repos) + [env.get('AB_WORKTREE'), env.get('AB_WORKTREE_REPO')] if r]
 
     def is_code(p):

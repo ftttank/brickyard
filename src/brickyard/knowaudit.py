@@ -166,7 +166,7 @@ def consulted(rec):
 
 def parse(path, plan_dir):
     """One transcript -> per-instance record, or None when it is not a daemon instance of this plan."""
-    from . import knowledge as kn     # R9083-2: the entries' folder now (plan folder or <repo>/.brickyard)
+    from . import knowledge as kn     # R9083-2: the entries' folder now (the knowledge repository or the plan folder)
     kdir = os.path.join(os.path.abspath(kn.home(plan_dir)), 'knowledge').replace('\\', '/')
     plan = os.path.abspath(plan_dir).replace('\\', '/').rstrip('/') + '/'
     scratch = plan + '_scratch/'

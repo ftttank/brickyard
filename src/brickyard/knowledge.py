@@ -18,47 +18,7 @@ FILE_BUDGET = 6 * 1024      # R1125 Q4: one entry file; R2834: 4KB -> 6KB
 _TITLE_RE = re.compile(r'^title\s*:\s*(.+?)\s*$', re.M)
 
 
-HOME_DIR = '.brickyard'     # R9083-2: <Code repo main checkout>/.brickyard holds knowledge/ and skills/
-_REPOS_MEMO = {}            # (plan dir, policy file, its mtime) -> the family's Code checkouts
-
-
-def _code_checkouts(plan_dir):
-    """-> the family's Code main checkouts (policy `worktrees.*.repo`, in order; not Reference `code_repos`)."""
-    from .daemon.policy import global_policy_path, read_policy_raw
-    g = global_policy_path()
-    try:
-        mt = os.path.getmtime(g) if g else None
-    except OSError:
-        mt = None
-    key = (os.path.normcase(os.path.abspath(plan_dir)), g, mt)
-    if key not in _REPOS_MEMO:
-        try:
-            wts = read_policy_raw(plan_dir).get('worktrees')
-        except Exception:   # an unreadable layer: no Code, the plan folder holds the knowledge
-            wts = None
-        out = []
-        for c in (wts.values() if isinstance(wts, dict) else ()):
-            r = c.get('repo') if isinstance(c, dict) else None
-            if isinstance(r, str) and os.path.isabs(r) and r not in out:
-                out.append(r)
-        if len(_REPOS_MEMO) > 64:
-            _REPOS_MEMO.clear()
-        _REPOS_MEMO[key] = out
-    return _REPOS_MEMO[key]
-
-
-def code_home(plan_dir):
-    """R9083-2 -> `<main checkout>/.brickyard` of the first of the family's Code repos that has that folder, else ''.
-    Knowledge is a file to push with the code (R8095, R8173): a family with a Code repo keeps knowledge/ and
-    skills/ there, so a member's clone has them. A Code repo without .brickyard/ (not moved yet; a repo pushed to a
-    public origin) keeps them in the plan folder: the folder is made by the one import commit, never here."""
-    if not plan_dir:
-        return ''
-    for r in _code_checkouts(plan_dir):
-        h = os.path.join(r, HOME_DIR)
-        if os.path.isdir(h):
-            return os.path.normpath(h).replace('\\', '/')     # posix, as briefs write paths
-    return ''
+HOME_DIR = '.brickyard'     # R11095-1: <plan folder>/.brickyard, the knowledge repository (knowledge/, skills/)
 
 
 def knowledge_repo(plan_dir):
@@ -114,9 +74,8 @@ def _env_card_home(plan_dir):
 
 def home(plan_dir, card=None):
     """R9083-2: the one place that says where a family's knowledge/ and skills/ are. R11095-1: the knowledge
-    repository `<plan folder>/.brickyard` first (knowledge_repo); a family not moved yet: code_home, else the plan
-    folder (a family without Code: it cannot cooperate, R9104-1). task_plan.md, _board and _runtime stay in the
-    plan folder either way. Git commands on knowledge run in this folder (`git -C <home> commit -- knowledge/<f>`).
+    repository `<plan folder>/.brickyard` (knowledge_repo), else the plan folder itself (a family without one).
+    A Code repository never holds knowledge (R11095-2). task_plan.md, _board and _runtime stay in the plan folder. Git commands on knowledge run in this folder (`git -C <home> commit -- knowledge/<f>`).
     R9045-4: on a member's machine (AB_REMOTE, brickyard.remote) it is the member's clone of the knowledge
     repository (R11202), whatever plan_dir says: the owner's plan folder is not on that disk.
     R11131-1: a worker writes knowledge in its card's own knowledge worktree (card_home: `card` given, or the
@@ -128,20 +87,18 @@ def home(plan_dir, card=None):
         if r:
             return r
     c = card_home(plan_dir, card) if card else _env_card_home(plan_dir)
-    return c or knowledge_repo(plan_dir) or code_home(plan_dir) or plan_dir
+    return c or knowledge_repo(plan_dir) or plan_dir
 
 
 def commit_lock(kh):
-    """R9083-3: the lock a commit in the knowledge home `kh` takes. R11095-1: a knowledge repository (kh has its own
-    `.git`) takes its own base lock, the one the push thread fast-forwards and merges it in; `<main checkout>/
-    .brickyard` the Code repo's base lock (the merge train's); a plan folder none (no train or thread moves it)."""
+    """R11095-1: the lock a commit in the knowledge home `kh` takes: a knowledge repository (kh has its own `.git`)
+    takes its own base lock, the one the push thread fast-forwards and merges it in; a plan folder none (no train
+    or thread moves it)."""
     import contextlib
     from .lock import base_lock
     kh = os.path.normpath(kh or '')
     if os.path.basename(kh) == HOME_DIR and os.path.exists(os.path.join(kh, '.git')):
         return base_lock(kh)
-    if os.path.basename(kh) == HOME_DIR:
-        return base_lock(os.path.dirname(kh))
     return contextlib.nullcontext()
 
 

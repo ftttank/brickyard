@@ -70,24 +70,26 @@ class ActionRulesHook(unittest.TestCase):
         self.assertEqual(actionrules.changed_given('i1', state_dir=self.state), ['plan'])
         self.assertEqual(actionrules.changed_given('i2', state_dir=self.state), [])
 
-    def test_knowledge_edit_in_a_worktree_copy_is_sent_to_the_home(self):
-        """R9809: the knowledge home is <main checkout>/.brickyard: an edit of the worktree's copy rides the branch
-        and conflicts at merge; the hook says where it belongs. The home's own copy gets the writing rules."""
-        main = os.path.join(self.tmp.name, 'repo', '.brickyard')
-        wt = os.path.join(self.tmp.name, 'repo-wt-1', '.brickyard', 'knowledge')
-        os.makedirs(os.path.join(main, 'knowledge'))
-        os.makedirs(wt)
-        with mock.patch('brickyard.knowledge.home', return_value=main):
-            t = self.call('Edit', file_path=os.path.join(wt, 'e.md'))
+    def test_knowledge_edit_in_the_main_checkout_is_sent_to_the_card_home(self):
+        """R11131-1: with a card knowledge worktree as home, an edit in the knowledge repository's main checkout
+        is the wrong copy (the daemon is its one writer); the hook says where it belongs. The card's own copy gets
+        the writing rules. Without a card worktree nothing is said (R11095-2: no code checkout holds knowledge)."""
+        card = os.path.join(self.tmp.name, 'plan', '_runtime', 'kwt', 'R1')
+        main = os.path.join(self.tmp.name, 'plan', '.brickyard', 'knowledge')
+        os.makedirs(os.path.join(card, 'knowledge'))
+        os.makedirs(main)
+        env = dict(self.env, AB_KNOWLEDGE_HOME=card)
+        with mock.patch('brickyard.knowledge.home', return_value=card):
+            t = self.call('Edit', env=env, file_path=os.path.join(main, 'e.md'))
             self.assertIn('wrong copy', t)
-            self.assertIn(f'{main}/knowledge/<file>', t)
+            self.assertIn(f'{card}/knowledge/<file>', t)
             self.assertIn('plan knowledge commit', t)
             self.assertNotIn('Writing a knowledge entry', t)
-            t = self.call('Edit', file_path=os.path.join(main, 'knowledge', 'e.md'))
+            t = self.call('Edit', env=env, file_path=os.path.join(card, 'knowledge', 'e.md'))
             self.assertIn('Writing a knowledge entry', t)
             self.assertNotIn('wrong copy', t)
-            self.assertIsNone(h.worktree_knowledge(h._full(os.path.join(wt, 'e.txt'), None), [self.plan], {}))
-        self.assertIsNone(h.worktree_knowledge(h._full(os.path.join(wt, 'e.md'), None), [self.plan], {}))   # home: plan folder
+            self.assertIsNone(h.worktree_knowledge(h._full(os.path.join(main, 'e.txt'), None), [self.plan], env))
+        self.assertIsNone(h.worktree_knowledge(h._full(os.path.join(main, 'e.md'), None), [self.plan], {}))
 
     def test_proc_rule_when_a_background_process_starts(self):
         self.assertIsNone(self.call('Bash', command='python -m pytest tests/test_x.py -q'))

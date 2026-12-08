@@ -551,7 +551,7 @@ def _parse_log(out):
 
 def _commit(kh, rels, msg):
     """kh: the knowledge home (knowledge.home, R9083-2): the folder `rels` (knowledge/<file>) are relative to.
-    R9083-3: in the Code repo's base lock (no commit beside the merge train's join / ff / push)."""
+    In the knowledge repository's lock (kn.commit_lock: no commit beside the push thread's join / ff)."""
     from ..lock import LockTimeout
     try:
         with kn.commit_lock(kh):
@@ -574,7 +574,7 @@ def check(family, name, board_root, view, policy, now, state, wl_for=None, secs=
     kd = kn.knowledge_dir(family)
     if not kd:
         return None
-    kh = os.path.dirname(kd)        # R9083-2: git runs where knowledge/ is (plan folder or <repo>/.brickyard)
+    kh = os.path.dirname(kd)        # R9083-2: git runs where knowledge/ is (the knowledge repository or the plan folder)
     st = state.setdefault('knowledge', {})
     every = float(policy.get('plan_knowledge_every') or 0)
     if st.get('t') and now - st['t'] < every:

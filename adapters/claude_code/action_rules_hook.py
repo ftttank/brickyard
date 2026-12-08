@@ -81,25 +81,23 @@ def knowledge_entry(full, plans, env):
     if not full.lower().endswith('.md'):
         return None
     for d in plans:
-        kd = os.path.join(_home(d), 'knowledge')    # R9083-2: plan folder or <Code repo>/.brickyard
+        kd = os.path.join(_home(d), 'knowledge')    # R11095-1: the knowledge repository or the plan folder
         if os.path.isdir(kd) and _under(full, kd):
             return d
     return None
 
 
 def worktree_knowledge(full, plans, env):
-    """R9809: is `full` a .md under `.brickyard/knowledge/` of another checkout (the instance's worktree) while a
-    plan's knowledge home is `<main checkout>/.brickyard`? -> that plan dir. Such an edit rides the branch and
-    conflicts at merge; the entry belongs in the home's copy (committed on master by `ab plan knowledge commit`).
-    R11131-1: with a card knowledge worktree (AB_KNOWLEDGE_HOME) as home, an edit in the knowledge repository's
-    main checkout is the wrong copy too (the daemon is its one writer)."""
+    """R11131-1: with a card knowledge worktree (AB_KNOWLEDGE_HOME) as home, is `full` a .md under
+    `.brickyard/knowledge/` outside it (the knowledge repository's main checkout, whose one writer is the daemon)?
+    -> that plan dir."""
     seg = os.sep + os.path.join('.brickyard', 'knowledge') + os.sep
     if not full.lower().endswith('.md') or os.path.normcase(seg) not in full:
         return None
-    card = bool((env or {}).get('AB_KNOWLEDGE_HOME'))
+    if not (env or {}).get('AB_KNOWLEDGE_HOME'):
+        return None
     for d in plans:
-        h = _home(d)
-        if (card or os.path.basename(os.path.normpath(h)) == '.brickyard') and not _under(full, h):
+        if not _under(full, _home(d)):
             return d
     return None
 

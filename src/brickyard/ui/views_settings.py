@@ -316,7 +316,7 @@ def settings_entries(snap):
         snap.p['plan'], g3), edit='goal'))
     out.append(_settings_entry(
         'knowledge/', 'Verified findings; a new worker gets the titles that fit its task and reads those entries.',
-        os.path.join(kn.home(snap.fdir), 'knowledge'), g3))   # R9083-2: plan folder or <repo>/.brickyard
+        os.path.join(kn.home(snap.fdir), 'knowledge'), g3))   # the knowledge repository or the plan folder
     # R3438: this plan's own Just-in-time skills (for this family only), when it has any
     own = os.path.join(kn.home(snap.fdir), 'skills')
     names = {'jit': 'Just-in-time skills', 'principle': 'Principles', 'playbooks': 'Playbooks',
