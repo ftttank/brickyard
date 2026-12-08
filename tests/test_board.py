@@ -36,15 +36,6 @@ def ab(board, wl, inst, *args, now=None):
     return r.returncode, (r.stdout + r.stderr).strip()
 
 
-def ab_past_gate(board, wl, inst, *args, now=None):
-    """`ab`, sent once more when `ab done` / `ab wait` held a Plan card's checklist back once (R11635, the skill
-    plan-patches): for tests of other checks on a Plan card's hand-in; that gate is tested on its own here."""
-    rc, out = ab(board, wl, inst, *args, now=now)
-    if rc and '(R11635)' in out:
-        rc, out = ab(board, wl, inst, *args, now=now)
-    return rc, out
-
-
 _FIELDS_N = itertools.count()
 
 
@@ -488,13 +479,7 @@ class BoardTests(unittest.TestCase):
         self.assertNotEqual(rc, 0)
         self.assertIn('checklist[1].id R9-1 is listed twice', out)
         ok = fields(self.dir, **C, checklist=[{'id': 'R9-1', 'what': 'a'}], dropped=[])
-        rc, out = ab(self.dir, 'scripts', 's1', 'done', pid, *ok)
-        # R11635: the first hand-in of a Plan card's checklist is refused once with `commit`'s No patches sentence
-        from brickyard.actionrules import NO_PATCHES
-        self.assertNotEqual(rc, 0)
-        self.assertIn('R11635', out)
-        self.assertIn(NO_PATCHES, out)
-        rc, out = ab(self.dir, 'scripts', 's1', 'done', pid, *ok)    # the same call again goes through
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', pid, *ok)    # R12148: no once-refusal of a checklist
         self.assertEqual(rc, 0, out)
         it = Board(self.dir).fold()[pid]
         self.assertEqual([c['id'] for c in it['fields']['checklist']], ['R9-1'])
@@ -889,7 +874,7 @@ class ListTypeTest(unittest.TestCase):
 
 # --- R8586 (the user, R8573-2, authorized R8581; was test_checklist_chain.py): handing in a checklist, every item of
 # the nearest list along the Quote chain must be copied or named on the `dropped:` line, else `ab done` / `ab wait`
-# refuse it. These go past the R11635 gate (ab_past_gate): that gate is tested above.
+# refuse it.
 OLD_CHECKLIST = ('R8524-1 | 设置里地址写死成固定地址\n'
                  'R8524-2 | 左上角加 join 按钮，点了出申请 | after R8524-1\n'
                  'dropped: none')
@@ -918,11 +903,11 @@ class ChecklistChainTests(unittest.TestCase):
     def plan(self, title, refs=()):
         rid = Board(self.dir).post('request', 'scripts', 'user', title, instance='ui', discuss=True,
                                    refs=list(refs))['id']
-        ab_past_gate(self.dir, 'scripts', 's1', 'claim', rid)
+        ab(self.dir, 'scripts', 's1', 'claim', rid)
         return rid
 
     def test_r8524_to_r8531_left_out_items_are_refused(self):
-        ab, C, OLD = ab_past_gate, checklist_fields, OLD_CHECKLIST
+        C, OLD = checklist_fields, OLD_CHECKLIST
         a = self.plan('R8524: plan the cooperate section')
         rc, out = ab(self.dir, 'scripts', 's1', 'done', a, *C(self.dir, items_of(OLD), []))
         self.assertEqual(rc, 0, out)

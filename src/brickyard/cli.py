@@ -808,8 +808,8 @@ def _done_gate(b, a, inst, delivers):
       delete     (R3054) closing (done, or a wait that delivers) a card the user posted whose own words ask to
                  remove something: the brickyard family's own `delete-scope` (R3438: a family without one has
                  no such gate)
-      checklist  (R11635) handing in (done or any wait) a Plan card's result with a non-empty checklist: the
-                 package's `plan-patches`, for every family as `commit`'s "No patches" is"""
+    (R12148: the `checklist` gate of R11635 went with the skill plan-patches; the cause is asked before the
+    first code change, the skill `root-cause`)"""
     from . import actionrules
     fam = actionrules.family_dir_of(board_root=b.root)
     rs = actionrules.rules_of(fam)
@@ -824,10 +824,6 @@ def _done_gate(b, a, inst, delivers):
             if not words:
                 continue
             values['user-words'] = '\n'.join(f'  > {w}' for w in words)
-        elif what == 'checklist':
-            if not (is_discuss(it) and a.fields.get('checklist')):
-                continue
-            values['no-patches'] = actionrules.NO_PATCHES
         else:
             continue
         if _gate_first_time(b, f'{topic}.{a.id}.{inst or "-"}'):

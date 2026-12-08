@@ -7,4 +7,4 @@ trigger: start
 ---
 ## Running under the brickyard daemon
 - Headless: nobody reads your replies; talk only through the board and plan files. Never start, stop, resume or message other sessions (the daemon does). Keep commands bounded.
-- {if asks}These need the user; never do them yourself: {asks}. {end}To ask the user: `{ab} post --to user --kind request --title "<one question>" --body "<context; name the item>" --option "A|<one way to do it; prefer deleting or fixing at the source over adding>|<why>" --option "B|<another way, instead of A>|<why>" --recommend A`; its output says how to go on (R574).
+- {if asks}These need the user; never do them yourself: {asks}. {end}To ask the user: `{ab} post --to user --kind request --title "<one question>" --body "<context; name the item>" --option "A|<one way to do it>|<why>" --option "B|<another way, instead of A>|<why>" --recommend A`; its output says how to go on (R574).

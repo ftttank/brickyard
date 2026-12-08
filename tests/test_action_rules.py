@@ -143,7 +143,12 @@ class ActionRulesHook(unittest.TestCase):
         pre = 'PreToolUse'
         self.assertIsNone(self.call('Bash', pre, command='git -C /wt status'))
         self.assertIsNone(self.call('Bash', pre, command='python serve.py', run_in_background=True))
-        self.assertIsNone(self.call('Edit', pre, file_path=os.path.join(self.code, 'x.py')))
+        # R12148: the first code edit is told to find the root cause before it runs, not after; the plan folder is not
+        self.assertIsNone(self.call('Edit', pre, file_path=os.path.join(self.plan, 'knowledge', 'a.md')))
+        t = self.call('Edit', pre, file_path=os.path.join(self.code, 'x.py'))
+        self.assertIn('Root cause first', t)
+        self.assertNotIn(ar.UNBLOCK_RULE, t)
+        self.assertIsNone(self.call('Edit', pre, file_path=os.path.join(self.code, 'y.py')))   # once per instance
         t = self.call('Bash', pre, command='git -C /repo worktree remove /wt')
         self.assertIn(ar.UNBLOCK_RULE, t)
         self.assertIn('refused for good', t)
@@ -222,7 +227,7 @@ class TopicFolders(unittest.TestCase):
         self.assertEqual(manual, ['reflect'])          # R8245: the Wiki playbook went
         self.assertEqual([ar.RULES[k]['default'] for k in manual], [True])
         folders = [n for n in folders if n not in manual]
-        self.assertEqual(list(ar.TOPICS), ['plan', 'proc', 'refused', 'commit', 'recheck', 'plan-patches',
+        self.assertEqual(list(ar.TOPICS), ['plan', 'proc', 'refused', 'root-cause', 'commit', 'recheck',
                                            'ask', 'split', 'knowledge', 'knowledge-worktree'])
         # R2049: the other folders are the pieces of the start brief, and only they are named `start-…`
         self.assertEqual(sorted(ar.START), [n for n in folders if n.startswith('start-')])
@@ -260,7 +265,7 @@ class TopicFolders(unittest.TestCase):
                     self.assertIn(kind, ('question', 'task', 'part'), k)     # what `ab post` itself prints (cli.py)
                     continue
                 if ev == ar.DONE_EVENT:
-                    self.assertIn(kind, ('delete', 'checklist'), k)   # what `ab done` / `ab wait` print (cli._done_gate)
+                    self.assertIn(kind, ('delete',), k)   # what `ab done` / `ab wait` print (cli._done_gate)
                     continue
                 if ev == ar.REFLECT_EVENT:      # R3081: part of a Reflect card's body (plan.manual_body of `reflect`)
                     self.assertEqual((kind, r['head']), ('card', ''), k)
@@ -273,14 +278,15 @@ class TopicFolders(unittest.TestCase):
                     re.compile(arg)
         self.assertEqual(sorted(ar.HEADS), sorted(k for k in ar.TOPICS if ar.by_hook(k)))
         self.assertEqual(sorted(k for k in ar.TOPICS if ar.by_hook(k)),
-                         ['commit', 'knowledge', 'knowledge-worktree', 'plan', 'proc', 'recheck', 'refused'])
+                         ['commit', 'knowledge', 'knowledge-worktree', 'plan', 'proc', 'recheck', 'refused',
+                          'root-cause'])
         # the brief names a topic in its one line, or says its words elsewhere (knowledge: the recording step);
         # R1853: `ab post` prints ask / split on every runtime, so the brief does not name them; R2183: recheck
         # is for few changes, so it costs no words in every brief (the hook gives it at the commit)
         self.assertEqual([k for k in ar.TOPICS if not ar.RULES[k]['pointer']],
-                         ['recheck', 'plan-patches', 'ask', 'split', 'knowledge', 'knowledge-worktree'])
+                         ['recheck', 'ask', 'split', 'knowledge', 'knowledge-worktree'])
         self.assertEqual([k for k, r in ar.RULES.items() if r['pointer']],
-                         ['plan', 'proc', 'refused', 'commit'])
+                         ['plan', 'proc', 'refused', 'root-cause', 'commit'])
         self.assertEqual({k for k, *_ in ar.hook_triggers()}, set(ar.HEADS))
 
     def test_a_trigger_line_that_is_not_understood_is_an_error(self):
@@ -702,10 +708,12 @@ class RulesCommandAndBrief(unittest.TestCase):
         self.assertIn('git -C /plan commit', self.run_cli('rules', 'plan', '--plan-dir', '/plan')[1])
         rc, _, err = self.run_cli('rules', 'nope')
         self.assertEqual(rc, 2)
-        self.assertIn('topics: plan, proc, refused, commit, recheck, plan-patches, ask, split, knowledge', err)
-        # R11635: plan-patches carries `commit`'s No patches sentence, not a copy of it
-        self.assertIn(ar.NO_PATCHES, self.run_cli('rules', 'plan-patches')[1])
-        self.assertTrue(ar.NO_PATCHES.startswith('No patches (') and ar.NO_PATCHES in ar.RULES['commit']['body'])
+        self.assertIn('topics: plan, proc, refused, root-cause, commit, recheck, ask, split, knowledge', err)
+        # R12148: one root-cause rule, given before the first code change; the "No patches" slogans are gone
+        self.assertEqual(ar.RULES['root-cause']['triggers'],
+                         [('PreToolUse', ('Edit', 'Write', 'MultiEdit'), 'path', 'outside-plan')])
+        self.assertIn('fails now', self.run_cli('rules', 'root-cause')[1])
+        self.assertNotIn('No patches', ar.RULES['commit']['body'])
         # R1252: the knowledge writing rules are a topic too; `ab plan knowledge rules` prints the same text
         from brickyard import knowledge as kn
         self.assertEqual(self.run_cli('rules', 'knowledge', '--plan-dir', '/plan')[1].strip(),

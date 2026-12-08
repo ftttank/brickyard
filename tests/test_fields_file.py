@@ -11,7 +11,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
-from test_board import ab_past_gate as ab  # noqa: E402  (R11635: the gate is tested there)
+from test_board import ab  # noqa: E402
 
 from brickyard import actionrules, result_schema  # noqa: E402
 from brickyard.board import Board  # noqa: E402
