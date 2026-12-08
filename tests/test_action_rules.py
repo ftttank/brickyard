@@ -48,12 +48,13 @@ class ActionRulesHook(unittest.TestCase):
 
     def test_plan_rule_on_the_first_task_plan_edit(self):
         t = self.call('Edit', file_path=os.path.join(self.plan, 'task_plan.md'))
-        self.assertIn('do not rewrite it (Goal, Direction, Workloads, phases)', t)
+        self.assertIn('task_plan.md changes only on a user decision', t)
         self.assertIn(f'git -C {self.plan.replace(os.sep, "/")} commit -m "R<id>: <what>" -- task_plan.md', t)
         self.assertIn('progress.md and dashboard.md are generated', t)
-        # R1323=A: where the things that do not belong in the plan go (moved here from the user's principle)
-        self.assertIn('mechanical rules in policy.json, the history of a decision on the board and in git log', t)
-        self.assertNotIn('SKILL.md', t)                                     # the rules themselves, no pointer
+        # R11567=A: one sentence; no Direction / Goal Ledger, no list of where other things go
+        for gone in ('Direction', 'Goal Ledger', 'policy.json'):
+            self.assertNotIn(gone, t)
+        self.assertNotIn('SKILL.md', t)                                   # the rules themselves, no pointer
         self.assertIsNone(self.call('Edit', file_path=os.path.join(self.plan, 'progress.md')))   # once
         self.assertIsNotNone(self.call('Write', file_path=os.path.join(self.plan, 'progress.md'),
                                        env=dict(self.env, AB_INSTANCE='i2')))
@@ -188,7 +189,7 @@ class ActionRulesHook(unittest.TestCase):
         self.assertIsNone(g.decide(data, {}))                                # not this instance's plan
         why = g.decide(data, self.env)['hookSpecificOutput']['permissionDecisionReason']
         self.assertIn('Change it with Edit instead', why)
-        self.assertIn('do not rewrite it (Goal, Direction, Workloads, phases)', why)
+        self.assertIn('task_plan.md changes only on a user decision', why)
         # R2187: the reason is the sent skill `hook-plan-guard`, then the skill `plan`
         opening = ar.RULES['hook-plan-guard']['body'].split('{if plan-rules}')[0].replace('{file}', 'task_plan.md')
         self.assertTrue(why.startswith(opening + ' ' + ar.RULES['plan']['body'][:40]), why)
@@ -198,7 +199,7 @@ class ActionRulesHook(unittest.TestCase):
         with open(k, 'w', encoding='utf-8') as fh:
             fh.write('x')
         why = g.decide({'tool_name': 'Write', 'tool_input': {'file_path': k}}, self.env)
-        self.assertNotIn('Goal, Direction', why['hookSpecificOutput']['permissionDecisionReason'])
+        self.assertNotIn('changes only on a user decision', why['hookSpecificOutput']['permissionDecisionReason'])
 
 
 class TopicFolders(unittest.TestCase):
