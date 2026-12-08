@@ -1059,7 +1059,7 @@ def knowledge_main(argv):
                           f'(marked: {"yes" if fm.get("stale") else "no"})')
                     continue
                 if hit:
-                    r += f'; names changed: {", ".join(hit[:4])}'
+                    r = knowstale.with_names(r, hit)
             n_stale += bool(r)
             print(f'knowledge/{n}\t{"STALE " + r if r else "ok"}\t(marked: {"yes" if fm.get("stale") else "no"})')
         print(f'{n_stale} of {len(rows)} entries stale by the current rule')

@@ -95,6 +95,13 @@ _RID_RE = re.compile(r'\bR\d+\b')
 _CODE_MARK_RE = re.compile(r'^\d+ commit\(s\) on ')     # a stale: written by code_reason (not expires/until)
 
 
+def with_names(reason, hit):
+    """-> reason + '; names changed: …' within REASON_MAX: the commit part is cut, never the names (R11490: code
+    reasons are near REASON_MAX already, so a plain cut dropped the names from 124 of 128 marks)."""
+    tail = f'; names changed: {", ".join(hit[:4])}'
+    return (reason[:max(0, REASON_MAX - len(tail))] + tail)[:REASON_MAX]
+
+
 def _git(args, cwd):
     try:
         r = subprocess.run(['git', '-C', cwd] + args, capture_output=True, text=True, encoding='utf-8',
@@ -706,7 +713,7 @@ def _check(family, name, board_root, view, policy, now, state, wl_for, kd, kh, s
                     restamped.append(n)
                     continue
                 if hit:
-                    reason = f'{reason}; names changed: {", ".join(hit[:4])}'[:REASON_MAX]
+                    reason = with_names(reason, hit)
         except OSError:
             continue
         marks['stale'][n] = {'why': reason, 'since': today, 'as_of': file_as_of}

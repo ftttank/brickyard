@@ -511,6 +511,15 @@ class KnowledgeStaleTests(Base):
             'stamp', 'done', '--result-file', 'toastShow']))
         self.assertEqual(entry_names('---\ntitle: a entry\n---\nbody\n'), [])
 
+    def test_with_names_keeps_names_on_a_long_reason(self):
+        """R11490: the names survive the REASON_MAX cut; the reason still starts as a code mark."""
+        from brickyard.control.knowstale import with_names, REASON_MAX, _CODE_MARK_RE
+        r = with_names('1 commit(s) on ' + 'x' * 300, ['daemon_tick', 'claimed'])
+        self.assertEqual(len(r), REASON_MAX)
+        self.assertTrue(r.endswith('; names changed: daemon_tick, claimed'))
+        self.assertTrue(_CODE_MARK_RE.match(r))
+        self.assertEqual(with_names('1 commit(s) on a', ['b']), '1 commit(s) on a; names changed: b')
+
     def test_restamp_when_no_named_name_changed(self):
         """R8258: a code change that touches none of the names an entry mentions re-stamps it (runtime state, the
         file keeps its as_of, R11095-3; no mark, no review); one touching a name marks it with that name; an entry naming nothing is marked as before."""
