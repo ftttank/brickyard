@@ -84,6 +84,43 @@ def test_done_card_lands_with_what_it_left_uncommitted_and_its_branch_goes(tmp_p
     assert knowtrees.plan(plan, items) == []
 
 
+def test_member_knowledge_becomes_the_card_branch(tmp_path):
+    """R12075: a member's pushed ab/<id> (their namespace) becomes card/<id>; into an existing one it is merged;
+    a conflict is undone; a sha that is not what they pushed is refused."""
+    import pytest
+    plan, kr = _plan(tmp_path)
+    base = _git('-C', kr, 'rev-parse', 'HEAD')
+
+    def pushed(iid, name, text):
+        _git('-C', kr, 'checkout', '-q', '--detach', base)
+        _write(kr, name, text)
+        _git('-C', kr, 'add', '-A')
+        _git('-C', kr, 'commit', '-q', '-m', f'{iid}: member')
+        sha = _git('-C', kr, 'rev-parse', 'HEAD')
+        _git('-C', kr, 'update-ref', knowtrees.member_ref('m-alice', iid), sha)
+        _git('-C', kr, 'checkout', '-q', 'master')
+        return sha
+
+    s7 = pushed('R7', 'm.md', 'member\n')
+    with pytest.raises(ValueError):
+        knowtrees.take_member(plan, 'R7', 'm-alice', base)
+    with pytest.raises(ValueError):
+        knowtrees.take_member(plan, 'R7', 'm-bob', s7)                      # another member's place: nothing there
+    assert knowtrees.take_member(plan, 'R7', 'm-alice', s7) == 'taken'
+    assert _git('-C', kr, 'rev-parse', 'card/R7') == s7 and knowtrees.branches(kr) == ['R7']
+    assert knowtrees.take_member(plan, 'R7', 'm-alice', s7) == 'taken'     # again: already in
+    h8 = knowtrees.ensure(plan, 'R8')                                      # the host had worked R8 before
+    _write(h8, 'h.md', 'host\n')
+    assert knowtrees.take_member(plan, 'R8', 'm-alice', pushed('R8', 'm8.md', 'member\n')) == 'taken'
+    assert _read(h8, 'h.md') == 'host\n' and _read(h8, 'm8.md') == 'member\n'
+    h9 = knowtrees.ensure(plan, 'R9')
+    _write(h9, 'a.md', 'host side\n')
+    assert knowtrees.take_member(plan, 'R9', 'm-alice', pushed('R9', 'a.md', 'member side\n')) == 'conflict'
+    assert _git('-C', h9, 'status', '--porcelain') == '' and _read(h9, 'a.md') == 'host side\n'
+    assert knowtrees.member_ref('m-alice', 'R9') in knowtrees.member_conflict_body('R9', 'm-alice')
+    assert _read(kr, 'm.md') is None                                       # nothing reached master
+
+
 def test_cancelled_card_branch_is_thrown_away(tmp_path):
     plan, kr = _plan(tmp_path)
     h = knowtrees.ensure(plan, 'R3')

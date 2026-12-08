@@ -38,6 +38,45 @@ class MemberRunnerApiTest(ServerBase):
         code, res = self.c.post('/api/assign', {'id': cid, 'member': member})[:2]
         self.assertEqual(code, 200, res)
 
+    def test_knowledge_delivery_conflict_goes_to_a_knowledge_card(self):
+        """R12075: knowledge a member pushed that conflicts with the card/<id> the host already had: the card is
+        handed in all the same, the merge undone, and one knowledge-only card names the member's branch."""
+        import subprocess
+        from brickyard.daemon import knowtrees
+
+        def git(*a):
+            p = subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@t', *a], capture_output=True,
+                               text=True)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            return p.stdout.strip()
+        kr = os.path.join(self.fdir, '.brickyard')
+        git('init', '-q', '-b', 'master', kr)
+        os.makedirs(os.path.join(kr, 'knowledge'))
+        for text in ('base\n', 'member\n'):
+            with open(os.path.join(kr, 'knowledge', 'a.md'), 'w', encoding='utf-8') as fh:
+                fh.write(text)
+            git('-C', kr, 'add', '-A')
+            git('-C', kr, 'commit', '-qm', text.strip())
+        cid = self.owner_card()
+        member_sha = git('-C', kr, 'rev-parse', 'HEAD')
+        git('-C', kr, 'update-ref', knowtrees.member_ref('m-alice', cid), member_sha)
+        git('-C', kr, 'reset', '-q', '--hard', 'HEAD~1')
+        h = knowtrees.ensure(self.fdir, cid)                     # the host worked the card before
+        with open(os.path.join(h, 'knowledge', 'a.md'), 'w', encoding='utf-8') as fh:
+            fh.write('host\n')
+        self.assign(cid)
+        self.call('/api/member/claim', {'id': cid, 'instance': 'run1'})
+        body = {'id': cid, 'instance': 'run1', 'conclusion': 'did it', 'basis': 'none (test)', 'result': 'x'}
+        bad = self.call('/api/member/done', dict(body, knowledge_delivery={'branch': f'ab/{cid}', 'commit': SHA}))
+        self.assertEqual(bad[0], 400, bad)                       # not what was pushed
+        code, res = self.call('/api/member/done', dict(body, knowledge_delivery={'branch': f'ab/{cid}',
+                                                                                 'commit': member_sha}))
+        self.assertEqual((code, res.get('knowledge_delivery')), (200, 'conflict'), res)
+        self.assertEqual(self.items()[cid]['state'], 'done')
+        posted = [i for i in self.items().values() if i['title'].startswith(f'[knowledge] 成员交卡 {cid}')]
+        self.assertEqual(len(posted), 1)
+        self.assertIn(knowtrees.member_ref('m-alice', cid), posted[0]['body'])
+
     def test_claim_heartbeat_done_with_branch_and_commit(self):
         cid = self.owner_card()
         self.assertEqual(self.call('/api/member/cards')[1]['ready'], [])     # not assigned yet

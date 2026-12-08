@@ -235,7 +235,10 @@ def _held(items, instance, item_id):
 def done(fdir, member, body):
     """Hand a held card in. body: id, instance, conclusion, result, the record fields (board_text.FIELDS), and
     branch + commit when the work is code: the branch pushed to GitHub (ab/R<id>...) and its full 40-char sha.
-    The record lands on the done event as `delivery` {member, branch, commit}; the merge queue reads it (R9045-2)."""
+    The record lands on the done event as `delivery` {member, branch, commit}; the merge queue reads it (R9045-2).
+    R12075: `knowledge_delivery` {branch: ab/<id>, commit} when the member pushed knowledge to the host's knowledge repository
+    (gitserve, their namespace): it becomes the card's card/<id> branch (knowtrees.take_member), merged into the
+    knowledge repository when the card takes effect, as a host card's is."""
     instance = instance_of(member, body.get('instance'))
     b = _board(fdir)
     it = _held(b.fold(), instance, body.get('id'))
@@ -272,15 +275,32 @@ def done(fdir, member, body):
             raise MemberApiError('commit: the full 40-character sha at the tip of that branch', 400)
         extra['delivery'] = {'member': member, 'branch': branch, 'commit': commit.lower()}
         extra['merge'] = merge_record(fdir, it, branch, commit.lower())
+    know = body.get('knowledge_delivery')       # not `knowledge`: that is the result field of the same name
+    if know is not None:
+        if not (isinstance(know, dict) and know.get('branch') == f'ab/{it["id"]}'
+                and isinstance(know.get('commit'), str) and SHA_RE.fullmatch(know['commit'].lower())):
+            raise MemberApiError(f'knowledge_delivery: {{branch: ab/{it["id"]}, commit: <the full sha you pushed>}}', 400)
     timing = timing_of(it, body.get('timing'))
     if timing:
         extra['timing'] = timing
+    out = {'id': it['id']}
+    if know is not None:       # R12075: before the done event, so the daemon finds card/<id> when it takes effect
+        from . import gitserve
+        from .daemon import knowtrees
+        ns = gitserve.namespace(member)
+        try:
+            out['knowledge_delivery'] = knowtrees.take_member(fdir, it['id'], ns, know['commit'])
+        except ValueError as e:
+            raise MemberApiError(f'knowledge: {e}', 400)
+        if out['knowledge_delivery'] == 'conflict':
+            b.post('request', it['to'], 'daemon', f'[knowledge] 成员交卡 {it["id"]} 的知识和主机原有的冲突',
+                   knowtrees.member_conflict_body(it['id'], ns), refs=[it['id']], modify=False)
     if fields is not None:
         ev = b.done(it['id'], instance, None, extra=extra)
-        return {'id': it['id'], 'seq': ev['seq'], 'delivery': extra.get('delivery')}
+        return dict(out, seq=ev['seq'], delivery=extra.get('delivery'))
     result = compose_fields(str(body.get('result') or ''), {k: body.get(k) or '' for k in FIELDS}, conclusion)
     ev = b.done(it['id'], instance, result, extra=extra)
-    return {'id': it['id'], 'seq': ev['seq'], 'delivery': extra.get('delivery')}
+    return dict(out, seq=ev['seq'], delivery=extra.get('delivery'))
 
 
 # R9045-4: an absolute path on the owner's machine (C:\..., C:/..., \\share\..., /Users/..., /home/...): a member

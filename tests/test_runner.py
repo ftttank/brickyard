@@ -138,7 +138,7 @@ class RunnerTest(ServerBase):
         self.assertLessEqual(rcfg.pop('agent_t'), time.time())
         self.assertEqual(rcfg, {'url': self.c.base, 'family': 'fam', 'token': self.tok, 'instance': f'alice-pc-{cid}',
                                 'clone': os.path.join(self.home, 'repo'), 'base': 'origin/master',
-                                'knowledge': os.path.join(self.home, 'knowledge-repo'),
+                                'knowledge': os.path.join(self.home, 'kwt', cid), 'knowledge_base': 'origin/master',
                                 'worktree': os.path.join(self.home, 'wt', cid)})
         self.assertNotIn(self.tok, json.dumps(env))                                  # the token is in the file only
         self.assertFalse(os.path.exists(path))                                       # and the file is gone
@@ -179,9 +179,45 @@ class RunnerTest(ServerBase):
         self.assertEqual(git(host, 'rev-parse', 'master'), master)
         self.assertNotIn(self.tok, git(os.path.join(self.home, 'repo'), 'config', '--list'))   # header, not config
 
+    def test_knowledge_the_card_writes_goes_to_the_host_and_lands_when_the_card_takes_effect(self):
+        """R12075: the agent writes knowledge in the card's own worktree of the knowledge clone (ab/<id>), `ab done`
+        commits what is left there and pushes it to the member's namespace on the host, the host makes it
+        card/<id>, and the daemon's knowtrees lands it; the member never writes the host's branch."""
+        from brickyard import knowledge as kn
+        from brickyard.daemon import knowtrees
+        krepo = os.path.join(self.fdir, '.brickyard')
+        git(self.tmp.name, 'init', '-q', '-b', 'master', krepo)
+        commit_file(krepo, 'knowledge/k.md', 'k\n', 'k')
+        kmaster = git(krepo, 'rev-parse', 'master')
+        cfg =runner.load_config(os.path.join(self.tmp.name, 'none.json'), dict(self.cfg, knowledge_repo=None))
+        cid = self.card()
+
+        def act(wt, c):
+            kwt = agent.remotes[-1][1]['knowledge']
+            commit_file(kwt, 'knowledge/new.md', 'learned\n', f'{c}: knowledge')
+            with open(os.path.join(kwt, 'knowledge', 'left.md'), 'w', encoding='utf-8') as fh:
+                fh.write('left\n')                      # not committed: ab done commits it
+            git(kwt, 'config', 'user.email', 't@t')
+            git(kwt, 'config', 'user.name', 't')
+        agent = FakeAgent(act)
+        r = runner.Runner(cfg, agent=agent, out=self.out.append)
+        self.run_once(r)
+        self.assertEqual(self.items()[cid]['state'], 'done', self.out)
+        kclone = os.path.join(self.home, 'knowledge-repo')
+        self.assertEqual(git(kclone, 'rev-parse', 'HEAD'), kmaster)         # the clone's checkout untouched
+        self.assertFalse(os.path.exists(os.path.join(self.home, 'kwt', cid)))
+        pushed = git(krepo, 'rev-parse', f'refs/namespaces/m-alice/refs/heads/ab/{cid}')
+        self.assertEqual(git(krepo, 'rev-parse', f'card/{cid}'), pushed)
+        self.assertEqual(git(krepo, 'rev-parse', 'master'), kmaster)        # not merged by the member
+        self.assertEqual(knowtrees.plan(self.fdir, self.items()), [(cid, knowtrees.LAND)])
+        self.assertEqual(knowtrees.land(self.fdir, cid)['status'], 'landed')
+        self.assertEqual(git(krepo, 'show', 'master:knowledge/new.md'), 'learned')
+        self.assertEqual(git(krepo, 'show', 'master:knowledge/left.md'), 'left')
+        self.assertEqual(knowtrees.branches(kn.knowledge_repo(self.fdir)), [])
+
     def test_knowledge_clone_is_pulled_at_each_card_and_read_by_ab(self):
         """R11202: the runner clones the knowledge repository, pulls it when a card starts, and the agent's
-        knowledge home (remote_home) is that clone."""
+        knowledge home (remote_home) is the card's worktree of that clone (R12075)."""
         seen = []
 
         def act(wt, c):
@@ -199,8 +235,9 @@ class RunnerTest(ServerBase):
         cid = self.card()
         self.run_once(r)
         self.assertEqual(self.items()[cid]['state'], 'done', self.out)
-        kclone = os.path.join(self.home, 'knowledge-repo').replace('\\', '/')
-        self.assertEqual(seen, [(kclone, ['k1.md', 'k2.md'])])
+        kwt = os.path.join(self.home, 'kwt', cid).replace('\\', '/')
+        self.assertEqual(seen, [(kwt, ['k1.md', 'k2.md'])])
+        self.assertFalse(os.path.exists(kwt))           # handed in: the card's knowledge worktree is gone
 
     def test_knowledge_pull_failure_is_shown_and_the_card_goes_on(self):
         r = self.runner(FakeAgent())

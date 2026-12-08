@@ -306,12 +306,32 @@ def delivery(cfg, item_id):
     return branch, sha
 
 
+def knowledge_delivery(cfg, item_id):
+    """R12075: the card's knowledge worktree (config `knowledge` on branch ab/<id>, `knowledge_base` its start; the
+    runner made it) -> the sha pushed to ab/<id> of the host's knowledge repository, None when the card wrote no
+    knowledge. What the agent left uncommitted there is committed for it (as the host does at done, R11131-1).
+    The host takes it into the knowledge repository; the member never writes its branch."""
+    kwt, kbase = cfg.get('knowledge'), cfg.get('knowledge_base')
+    if not (kwt and kbase and re.fullmatch(r'[A-Z]\d+', item_id)):
+        return None
+    if _git(kwt, 'status', '--porcelain'):
+        _git(kwt, 'add', '-A')
+        _git(kwt, 'commit', '-q', '-m', f'{item_id}: knowledge left uncommitted at done, committed by ab done')
+    if not _git(kwt, 'rev-list', '--max-count=1', f'{kbase}..HEAD'):
+        return None
+    from .gitserve import auth_env
+    # --force: ab/<id> is this member's own ref in their namespace on the host, rewritten only by this card's runs
+    _git(kwt, 'push', '--force', 'origin', f'HEAD:refs/heads/ab/{item_id}', env=auth_env(cfg['url'], cfg['token']))
+    return _git(kwt, 'rev-parse', 'HEAD')
+
+
 def done(cfg, item_id, path, js=False):
     item_id = item_id.strip().upper()
     t0 = time.time()
     f = _checks(cfg, item_id, path)
     t1 = time.time()
     branch, sha = delivery(cfg, item_id)
+    ksha = knowledge_delivery(cfg, item_id)
     # R10241-4: the member card's segments (the runner put pull_s and agent_t in the AB_REMOTE file)
     timing = {'checks_s': round(t1 - t0, 1), 'push_s': round(time.time() - t1, 1)}
     if isinstance(cfg.get('pull_s'), (int, float)):
@@ -321,8 +341,13 @@ def done(cfg, item_id, path, js=False):
     body = {'id': item_id, 'instance': cfg['instance'], 'fields': f, 'timing': timing}
     if branch:
         body.update(branch=branch, commit=sha)
+    if ksha:
+        body['knowledge_delivery'] = {'branch': f'ab/{item_id}', 'commit': ksha}
     res = call(cfg, '/api/member/done', body)
+    took = {'taken': 'the host merges it into the knowledge repository when the card takes effect',
+            'conflict': 'it conflicts with what the host had for this card: the host posted a card to merge it'}
     print(json.dumps(res, ensure_ascii=False) if js else
           f'done {item_id}' + (f' (delivered {branch} at {sha[:10]}: the host\'s merge queue fetches it)'
-                               if branch else ''))
+                               if branch else '')
+          + (f' (knowledge {ksha[:10]}: {took.get(res.get("knowledge_delivery"), res.get("knowledge_delivery"))})' if ksha else ''))
     return 0

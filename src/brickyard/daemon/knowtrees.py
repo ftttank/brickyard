@@ -137,6 +137,49 @@ def drop(plan_dir, iid, run=worktrees.git):
     return {'status': 'dropped' if ok else 'failed', 'files': [], 'output': msg}
 
 
+def member_ref(ns, iid):
+    """-> where a member's pushed knowledge branch of card `iid` is in the knowledge repository (gitserve: their
+    namespace `ns`, their ab/<id>)."""
+    return f'refs/namespaces/{ns}/refs/heads/ab/{iid}'
+
+
+def take_member(plan_dir, iid, ns, sha, run=worktrees.git):
+    """R12075 (R11547-1): a member hands card `iid` in with knowledge they pushed to the host's knowledge repository
+    (gitserve: lands in their namespace `ns` as ab/<iid>, never on its branch). It becomes the card's `card/<iid>`
+    branch, so it lands the way any card's does (plan / land: when the card takes effect, conflicts and the
+    repository's check go to a knowledge card). A `card/<iid>` already there (an earlier run of the card on the
+    host): the member's commit is merged into it in its worktree. -> 'taken' | 'conflict' (merge undone, the
+    member's commit stays in their namespace only). ValueError: no knowledge repository, or the pushed branch is
+    not at `sha`."""
+    repo = kn.knowledge_repo(plan_dir)
+    if not repo:
+        raise ValueError('this board has no knowledge repository to take knowledge into')
+    rc, got = run(['-C', repo, 'rev-parse', '--verify', '-q', member_ref(ns, iid) + '^{commit}'])
+    if rc != 0 or got.strip().lower() != sha.lower():
+        raise ValueError(f'the host has ab/{iid} of your knowledge clone at {got.strip()[:10] or "nothing"}, not '
+                         f'{sha[:10]}: push it again (`ab done` does)')
+    br = kn.CARD_BRANCH + iid
+    rc, _ = run(['-C', repo, 'rev-parse', '--verify', '-q', 'refs/heads/' + br])
+    if rc != 0:
+        rc, out = run(['-C', repo, 'branch', br, sha])
+        if rc != 0:
+            raise ValueError(f'git branch {br}: {out[-300:]}')
+        return 'taken'
+    rc, _ = run(['-C', repo, 'merge-base', '--is-ancestor', sha, 'refs/heads/' + br])
+    if rc == 0:
+        return 'taken'
+    path = ensure(plan_dir, iid, run)
+    ok, out = commit_left(path, iid, run)
+    if not ok:
+        raise ValueError(f'commit in {path}: {out[-300:]}')
+    rc, _ = run(['-C', path, 'merge', '--no-ff', '--no-edit', '-m', f'{iid}: knowledge the member pushed (R12075)',
+                 sha])
+    if rc != 0:
+        run(['-C', path, 'merge', '--abort'])
+        return 'conflict'
+    return 'taken'
+
+
 def conflict_body(repo, iid, files):
     """The knowledge-only card a conflicting merge goes to (posted once per card)."""
     return (f'卡 {iid} 的知识分支 {kn.CARD_BRANCH}{iid} 合进知识仓库 {repo} 时冲突（两张卡改了同一条知识）：'
@@ -144,6 +187,16 @@ def conflict_body(repo, iid, files):
             f'在你自己的知识工作目录里（brief 里写的 knowledge/ 所在的文件夹）运行 '
             f'`git -C <那个文件夹> merge {kn.CARD_BRANCH}{iid}`，按两边的意思合好这些条目并提交。'
             f'你的卡 done 后 daemon 把你的分支合进主干，{kn.CARD_BRANCH}{iid} 随之合入并删除。只改知识，不碰代码。')
+
+
+def member_conflict_body(iid, ns):
+    """R12075: the knowledge-only card when a member's pushed knowledge of `iid` conflicts with the card/<iid> the
+    host already had (take_member; posted by memberwork.done)."""
+    return (f'成员交卡 {iid} 时推来的知识（知识仓库里的 {member_ref(ns, iid)}）和主机上这张卡原有的知识分支 '
+            f'{kn.CARD_BRANCH}{iid} 冲突，已撤销合并，成员的那份暂时没进 {kn.CARD_BRANCH}{iid}。\n\n'
+            f'在卡 {iid} 的知识工作目录（计划文件夹下 _runtime/kwt/{iid}）里运行 `git merge {member_ref(ns, iid)}`，'
+            f'按两边的意思合好冲突的条目并提交；卡 {iid} 生效时 daemon 把 {kn.CARD_BRANCH}{iid} 合进知识主干。'
+            f'只改知识，不碰代码。')
 
 
 def rejected_body(repo, iid, problems):

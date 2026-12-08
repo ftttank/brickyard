@@ -263,11 +263,7 @@ class Repo:
             git(['merge', '--ff-only', f'origin/{self.base}'], cwd=self.path)
 
     def _has(self, ref):
-        try:
-            git(['rev-parse', '--verify', '--quiet', ref + '^{commit}'], cwd=self.path)
-            return True
-        except RunnerError:
-            return False
+        return _has(self.path, ref)
 
     def worktree(self, item_id):
         """-> the worktree path for card `item_id` on branch ab/<id>: kept from a run that stopped half way,
@@ -342,8 +338,9 @@ class Repo:
 
 class KnowledgeRepo:
     """R11202 (R11095-1b): the runner's clone of the family's knowledge repository (home/knowledge-repo), the
-    knowledge home (knowledge/, skills/) of its agents: remote.remote_home returns it. Read here; how a member's
-    new entries go back is a knowledge branch (R11131-1), not this class."""
+    knowledge home (knowledge/, skills/) of the runner's own briefs. R12075: a card's agent writes in a worktree of
+    its own (worktree: home/kwt/<id>, branch ab/<id>), never in the clone's checkout; its `ab done` pushes that
+    branch to the host (remote.knowledge_delivery), which takes it into the knowledge repository."""
 
     def __init__(self, url, home, env=None):
         self.url, self.home, self.env = url, home, env
@@ -363,6 +360,47 @@ class KnowledgeRepo:
             git(['fetch', '--prune', 'origin'], cwd=self.path, timeout=1800, env=self.env)
             git(['merge', '--ff-only', '@{u}'], cwd=self.path)
 
+    def base(self):
+        """-> origin/<the branch the clone has checked out> (the host's knowledge branch)."""
+        return 'origin/' + git(['rev-parse', '--abbrev-ref', 'HEAD'], cwd=self.path)
+
+    def worktree(self, item_id):
+        """R12075 -> (path, base) of card `item_id`'s knowledge worktree home/kwt/<id> on branch ab/<id>: kept from
+        a run that stopped half way, else from the local branch, else from the branch an earlier run pushed, else
+        from the base."""
+        branch, path = f'ab/{item_id}', os.path.join(self.home, 'kwt', item_id)
+        with self.lock:
+            base = self.base()
+            if os.path.isdir(path) and git(['rev-parse', '--abbrev-ref', 'HEAD'], cwd=path) == branch:
+                return path, base
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            git(['worktree', 'prune'], cwd=self.path)
+            if _has(self.path, f'refs/heads/{branch}'):
+                git(['worktree', 'add', path, branch], cwd=self.path)
+            else:
+                pushed = f'refs/remotes/origin/{branch}'
+                git(['worktree', 'add', '--no-track', '-b', branch, path,
+                     pushed if _has(self.path, pushed) else base], cwd=self.path)
+        return path, base
+
+    def drop(self, item_id):
+        """The card was handed in: its knowledge worktree and local branch go (the host has what it pushed)."""
+        with self.lock:
+            for args in (['worktree', 'remove', '--force', os.path.join(self.home, 'kwt', item_id)],
+                         ['branch', '-D', f'ab/{item_id}']):
+                try:
+                    git(args, cwd=self.path)
+                except RunnerError:
+                    pass
+
+
+def _has(repo, ref):
+    try:
+        git(['rev-parse', '--verify', '--quiet', ref + '^{commit}'], cwd=repo)
+        return True
+    except RunnerError:
+        return False
+
 
 # ------------------------------------------------------------------ the agent
 PKG_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # the folder brickyard is imported from
@@ -374,15 +412,18 @@ def ab_cmd():
     return (f'"{exe}"' if ' ' in exe else exe) + ' -m brickyard'
 
 
-def remote_cfg(cfg, inst, clone, worktree=None, knowledge=None, base=None):
+def remote_cfg(cfg, inst, clone, worktree=None, knowledge=None, base=None, knowledge_base=None):
     """-> the AB_REMOTE settings (brickyard.remote) for runner instance `inst`; `worktree` on a card's file,
-    `knowledge` = the knowledge clone (R11202) when the config names a knowledge_repo; `base` the branch the
-    clone resolved (Repo.base; R11349: none yet -> origin/HEAD, the remote's default branch)."""
+    `knowledge` = the knowledge clone (R11202) when the config names a knowledge_repo, on a card's file its
+    knowledge worktree and `knowledge_base` where that started (R12075); `base` the branch the clone resolved
+    (Repo.base; R11349: none yet -> origin/HEAD, the remote's default branch)."""
     b = base or cfg.get('base')
     out = {'url': cfg['url'], 'family': cfg['family'], 'token': cfg['token'], 'instance': inst,
            'clone': clone, 'base': f'origin/{b}' if b else 'origin/HEAD'}
     if knowledge:
         out['knowledge'] = knowledge
+    if knowledge and knowledge_base:
+        out['knowledge_base'] = knowledge_base
     if worktree:
         out['worktree'] = worktree
     return out
@@ -407,7 +448,10 @@ def setup_steps(cid, wt, base, scratch):
             f'Commit on ab/{cid} in that worktree, message starting `{cid}: `. Never push, switch branch or touch '
             f'master: `ab done {cid} --fields-file <file>` checks the result, pushes ab/{cid} (only that branch) '
             'when it has commits, and hands the card in; when it refuses, fix what it names and run it again. A '
-            'question that needs no change: commit nothing.']
+            'question that needs no change: commit nothing.',
+            f'Knowledge you write goes in the knowledge folder the brief names (this card\'s own worktree of the '
+            f'knowledge clone, branch ab/{cid}): commit it there; `ab done` pushes it to the host, which merges it '
+            'into the knowledge repository when the card takes effect.']
 
 
 def start_brief(card, cfg, rcfg, scratch):
@@ -493,6 +537,21 @@ class Runner:
 
     def knowledge_path(self):
         return self.knowledge.path if self.knowledge else None
+
+    def knowledge_worktree(self, cid):
+        """R12075 -> (folder, base) the card's agent reads and writes knowledge in: its own worktree of the knowledge
+        clone (KnowledgeRepo.worktree); (the clone, None) when that cannot be made (no clone yet: shown, the card
+        goes on reading what there is, and writes no knowledge back); (None, None) without a knowledge_repo."""
+        if not self.knowledge:
+            return None, None
+        if not os.path.isdir(os.path.join(self.knowledge.path, '.git')):
+            return self.knowledge.path, None        # pull_knowledge said why already
+        try:
+            return self.knowledge.worktree(cid)
+        except (RunnerError, OSError) as e:
+            self.say('knowledge', f'could not open a knowledge worktree for {cid}: {e} (the card goes on; knowledge '
+                                  'it writes is not sent back)')
+            return self.knowledge.path, None
 
     def pull_knowledge(self):
         """R11202: clone / update the knowledge clone. Failing (offline, no access yet) is shown, never stops a
@@ -800,8 +859,10 @@ class Runner:
             self.pull_knowledge()
             self.check_identity()
             wt = self.repo.worktree(cid)
+            kwt, kbase = self.knowledge_worktree(cid)
             # R10241-4: the segments the remote `ab done` hands in with the card (memberwork.TIMING)
-            rcfg = dict(remote_cfg(self.cfg, inst, self.repo.path, wt, self.knowledge_path(), base=self.repo.base),
+            rcfg = dict(remote_cfg(self.cfg, inst, self.repo.path, wt, kwt, base=self.repo.base,
+                                   knowledge_base=kbase),
                         pull_s=round(time.monotonic() - t0, 1))
             write_json(rpath, rcfg)
             scratch = os.path.join(self.home, 'scratch', cid)
@@ -837,6 +898,8 @@ class Runner:
                 raise RunnerError(f'the agent ended (exit {rc}) without handing it in (`ab done {cid}`); its '
                                   f'output ends: {tail.strip()[-300:]}')
             self.repo.drop(cid)
+            if kbase:
+                self.knowledge.drop(cid)
             if it.get('state') == 'done':
                 self.clear(f'card {cid}')
                 self.out(f'[{time.strftime("%H:%M:%S")}] {cid} handed in by its agent')
