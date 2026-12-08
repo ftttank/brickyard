@@ -155,14 +155,14 @@ function resDecided(c, kp) {
     ds.map(d => `<li>${md(d)}</li>`).join('')}</ul></details>` : '';
 }
 // R12148-3: the cause an item carries (the five fields of a fix, or why it is not one), folded like decided
-const CAUSE_LABELS = [['wrong', '错的是哪个判断'], ['first', '正确答案最早在谁手里'], ['lost', '为什么没传到判断那里'],
-                      ['delete', '改完要删掉什么'], ['repro', '现在会失败的复现']];
+const CAUSE_LABELS = [['wrong', 'wrong judgment'], ['first', 'who first knows the answer'], ['lost', 'why it did not get there'],
+                      ['delete', 'what the fix deletes'], ['repro', 'repro that fails now']];
 function resCause(c, kp) {
   const k = c.cause || {};
-  if (k.not_a_fix) return `<div class="muted small">不是修错：${md(k.not_a_fix)}</div>`;
+  if (k.not_a_fix) return `<div class="muted small">not a fix: ${md(k.not_a_fix)}</div>`;
   if (!k.wrong) return '';
-  return `<details class="resdecided"${resK(kp, 'cause-' + c.id)}><summary class="muted small">原因</summary><ul>${
-    CAUSE_LABELS.map(([f, l]) => `<li>${l}：${md(k[f] || '')}</li>`).join('')}</ul></details>`;
+  return `<details class="resdecided"${resK(kp, 'cause-' + c.id)}><summary class="muted small">cause</summary><ul>${
+    CAUSE_LABELS.map(([f, l]) => `<li>${l}: ${md(k[f] || '')}</li>`).join('')}</ul></details>`;
 }
 function resItems(items, self, kp) {
   const old = ['where', 'why', 'done'].filter(k => items.some(c => c[k]));
