@@ -691,7 +691,7 @@ def _waiting(snap, it):
         if o is not None:
             text += f' ({o["state"]}, {o["to"]}: {_clip(o["title"], 80)})'
         why = None
-        if kind == 'restart' and merge_status(snap, it) != 'missing':   # R818: when the restart happens
+        if kind == 'restart' and merge_status(snap, it) not in ('missing', 'unknown'):   # R818: when the restart happens
             why = restart_when(snap, it, ref)
             if merge_status(snap, it) == 'merging':   # the merge train in flight (proc=None: no hold part)
                 why = '；'.join(x for x in (restart_why(snap, None), why) if x)
@@ -711,7 +711,8 @@ def _waiting(snap, it):
     return {'since': w['t'], 'on': w['on'], 'pending': pending, 'verifying': verifying,
             'deadline_at': at, 'no_deadline': gated and at is None,
             'commit': w.get('commit'), 'result': w.get('note'),
-            'by': it.get('by'), 'missing': _wait_set(snap, 'missing', it), 'merge': merge_status(snap, it)}
+            'by': it.get('by'), 'missing': _wait_set(snap, 'missing', it), 'merge': merge_status(snap, it),
+            'unknown': _wait_set(snap, 'unknown', it) or None}     # R12137: why it cannot be told (red)
 
 
 def _hold_line(snap, h):
@@ -760,8 +761,10 @@ def merge_status(snap, it):
     running merge train) | queued (not on master yet: the merge queue takes it once its instance is idle) |
     missing (never landed, see R579) | None (no commit, or the daemon has not checked it yet)."""
     w = it.get('waiting') or {}
-    if not w.get('commit'):
+    if not (w.get('commit') or it.get('merge')):
         return None
+    if _wait_set(snap, 'unknown', it):     # R12137: nothing exact can be said: listed, never guessed
+        return 'unknown'
     if _wait_set(snap, 'missing', it):
         return 'missing'
     unmerged = _wait_set(snap, 'unmerged', it)
@@ -1016,7 +1019,8 @@ def queue_lines(snap):
 
 
 
-_MERGE_LABEL = {'merged': 'merged', 'merging': 'merging', 'queued': 'queued to merge', 'missing': 'commit not in master'}
+_MERGE_LABEL = {'merged': 'merged', 'merging': 'merging', 'queued': 'queued to merge', 'missing': 'commit not in master',
+                'unknown': 'cannot tell'}
 
 
 def wait_short(snap, it):
@@ -1031,7 +1035,7 @@ def wait_short(snap, it):
             extra = [f'commit {str(w["commit"])[:7]}'] if w.get('commit') else []
             if m in _MERGE_LABEL:
                 extra.append(_MERGE_LABEL[m])
-            if m != 'missing':   # R818: when it will restart (a missing commit never makes it live)
+            if m not in ('missing', 'unknown'):   # R818: when it will restart (a missing commit never makes it live)
                 extra.append(restart_when(snap, it, ref))
             bits.append(f'restart {ref}' + (f' ({", ".join(extra)})' if extra else ''))
         elif kind == 'child':

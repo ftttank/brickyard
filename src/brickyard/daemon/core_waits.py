@@ -114,12 +114,9 @@ class WaitSteps:
             self.reg.log(action(self.now, 'memory_snapshot', **res))
 
     def wait_commits(self):
-        """R579: a `restart:*` wait whose commit is not on the code repo's HEAD and has no rewrite (it never landed
-        itself: redone by a cherry-pick or a conflict fix in another branch) is matched to its twin on HEAD (same
-        author, author time, subject), else to the newest commit after the wait whose message starts with the
-        item's id; a match becomes a rewrite, so restart_waits settles it. Unmatched for WAIT_MISSING_AFTER:
-        listed in _runtime/wait_commits.json, which the console shows in red; if it is also on no branch (a
-        conflict fix dropped it with `rebase --skip`), the wait is released back to open with a note (R1963)."""
+        """R579 / R12137: where each `restart:*` wait's change stands (merged / unmerged / missing / unknown), by
+        the card's merge record and plain ancestry, in _runtime/wait_commits.json for the console; a card whose
+        branch was given up is released back to open (headclock.plan_wait_commits)."""
         if self.dry:
             return
         try:     # R10866: plan (reads, git) and write; the run loop plans in the head thread (headclock)

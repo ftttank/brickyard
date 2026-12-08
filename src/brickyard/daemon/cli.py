@@ -121,11 +121,11 @@ def mark_live(fdir, proc, started_t=None):
     try:
         b = Board(paths(fdir)['board'])
         if b.exists():
-            from .loaded import commit_loaded, current_head, with_dev
+            from .loaded import card_loaded, current_head
             rec = {'head': current_head()}         # the code this process just loaded (R331: by commit)
-            rec = with_dev(rec, fdir)              # R9157: a dev sha the run copy lacks is not loaded
+            # R12137: by the commit the card landed as (its merge record), plain ancestry
             n = b.resolve_restarts(proc, _now() if started_t is None else started_t,
-                                   loaded=lambda c: commit_loaded(c, rec) if rec['head'] else None)
+                                   loaded=lambda it: card_loaded(it, rec) if rec['head'] else None)
             if n:
                 print(f'{proc}: {n} item(s) waiting on this restart are live now', flush=True)
     except Exception as e:

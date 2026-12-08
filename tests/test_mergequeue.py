@@ -1753,9 +1753,10 @@ class DaemonMergeQueueTest(Base):
         self.board.wait(rid, a, ['restart:daemon'], 'merged\n怎么验证: x', commit=sha)
         return rid
 
-    def test_wait_on_a_commit_redone_in_another_branch_is_matched(self):
-        """R465 / R11095-4b: the waited-for change landed only as another commit (another sha, message and time):
-        its content is on master, so the wait counts it merged; no twin or item-id lookup."""
+    def test_wait_on_a_commit_redone_in_another_branch_is_not_guessed(self):
+        """R12137 (was R465 / R11095-4b): the waited-for change landed only as another commit with the same
+        content. Nothing on record says which commit that was, so it is not counted merged by its content: the
+        wait stays unmerged (and later 'missing'), until someone points it at the commit on master."""
         import time
         a, wt = self.started()
         self.now = time.time() - 100
@@ -1765,7 +1766,7 @@ class DaemonMergeQueueTest(Base):
         commit(self.repo, 'n.txt', 'new file\n', msg='someone else made the same change')
         self.tick_obj().wait_commits()
         st = mergequeue.load_wait_state(self.fam)
-        self.assertEqual((st['merged'], st.get('unmerged') or {}), ({r: [x[:7]]}, {}))
+        self.assertEqual((st['merged'], st.get('unmerged') or {}), ({}, {r: [x[:7]]}))
 
     def test_wait_not_on_master_shown_missing(self):
         import time
@@ -1794,26 +1795,34 @@ class DaemonMergeQueueTest(Base):
         self.assertIn('its commit is not on master', wait_short(snap, self.board.fold()[par]))
         self.assertEqual(_waiting(snap, self.board.fold()[r2])['merge'], 'missing')
 
-    def test_wait_on_a_dropped_commit_is_released_to_open(self):
-        """R1963: the waited-for commit was dropped (`rebase --skip` in a conflict fix): on no branch, never on
-        master. After the grace the wait is released back to open with a note, never settled to done."""
+    def test_wait_of_a_dropped_branch_is_released_to_open(self):
+        """R12137 (replaces R1963's "commit on no branch -> back to open"): a card waiting on a restart whose
+        branch was given up (merge record 'dropped') is released back to open with a note at once, never settled
+        to done; a commit on no branch alone (no merge record) is only listed, not released."""
         import time
         a, wt = self.started()
         self.now = time.time() - 100
         x = commit(wt, 's.txt', 's\n')
         git('-C', wt, 'reset', '--hard', '-q', 'HEAD~1')       # the branch no longer holds it
         r = self.waiting_item(a, x[:7])
-        self.tick_obj().wait_commits()
-        self.assertEqual(self.board.fold()[r]['state'], 'claimed')     # grace
         self.now += 3600
         t = self.tick_obj()
         t.wait_commits()
-        self.assertIn('wait_commit_lost_released', self.kinds(t.actions))
-        it = self.board.fold()[r]
+        self.assertEqual(self.board.fold()[r]['state'], 'claimed')
+        self.assertEqual(mergequeue.load_wait_state(self.fam)['missing'], {r: [x[:7]]})
+        r2 = self.board.post('request', 'scripts', 'user', 'y')['id']
+        self.board.claim(r2, 'scripts', a)
+        self.board.wait(r2, a, ['restart:daemon'], 'merged\n怎么验证: x', commit=x[:7],
+                        extra={'merge': {'repo': self.repo, 'base': 'master', 'branch': 'scripts/x', 'shas': [x]}})
+        self.board.drop_merge(r2, 'repair cancelled', 'daemon', 'auto')
+        t = self.tick_obj()
+        t.wait_commits()
+        self.assertIn('wait_dropped_released', self.kinds(t.actions))
+        it = self.board.fold()[r2]
         self.assertEqual(it['state'], 'open')
         self.assertFalse(it.get('waiting'))
-        self.assertTrue(any('rebase --skip' in (e.get('text') or '') for e in self.board.events()
-                            if e.get('id') == r and e.get('op') == 'note'))
+        self.assertTrue(any('已放弃合并' in (e.get('text') or '') for e in self.board.events()
+                            if e.get('id') == r2 and e.get('op') == 'note'))
 
     def test_wait_on_a_commit_rebased_by_a_running_train_is_kept(self):
         """R9163: a merge train rebases the branch (the waited sha is then on no branch): while an unmerged branch
@@ -1829,29 +1838,46 @@ class DaemonMergeQueueTest(Base):
         self.now += 3600
         t = self.tick_obj()
         t.wait_commits()
-        self.assertNotIn('wait_commit_lost_released', self.kinds(t.actions))
+        self.assertNotIn('wait_dropped_released', self.kinds(t.actions))
         self.assertEqual(self.board.fold()[r]['state'], 'claimed')
 
-    def test_wait_on_another_items_rebased_commit_is_kept_then_matched(self):
-        """R9602: R9299 waited on R9220's commit; a conflict fix rebased it onto an unmerged branch (the old sha on
-        no branch) and it was released as lost. By content (R11095-4b): kept while queued, merged once the
-        rebased commit lands."""
+    def test_rebased_card_is_kept_then_merged_by_its_landed_commit(self):
+        """R9602 / R12137: a waiting card's branch was rebased (its old sha on no branch): kept while queued; once
+        its merge record names the commit it landed as, the console counts it merged by that commit; a merged
+        record with no landed commit and an old sha not on master is listed as unknown (cannot tell)."""
         import time
         a, wt = self.started()
         self.now = time.time() - 100
-        x = commit(wt, 's.txt', 's\n', msg='R9999: the other item\'s change')
-        git('-C', wt, 'commit', '--amend', '-q', '-m', 'R9999: the other item\'s change (rebased)')
-        r = self.waiting_item(a, x[:10])
-        self.assertNotEqual(r, 'R9999')
+        x = commit(wt, 's.txt', 's\n', msg='R9999: the change')
+        git('-C', wt, 'commit', '--amend', '-q', '-m', 'R9999: the change (rebased)')
+        r = self.board.post('request', 'scripts', 'user', 'x')['id']
+        self.board.claim(r, 'scripts', a)
+        merge = {'repo': self.repo, 'base': 'master', 'branch': 'scripts/x', 'shas': [x]}
+        self.board.wait(r, a, ['restart:daemon'], 'merged\n怎么验证: x', commit=x[:10], extra={'merge': merge})
+        r2 = self.board.post('request', 'scripts', 'user', 'old record')['id']
+        self.board.claim(r2, 'scripts', a)
+        self.board.wait(r2, a, ['restart:daemon'], 'merged\n怎么验证: x', commit=x[:10], extra={'merge': dict(merge)})
         self.now += 3600
         t = self.tick_obj()
         t.wait_commits()
-        self.assertNotIn('wait_commit_lost_released', self.kinds(t.actions))
         self.assertEqual(self.board.fold()[r]['state'], 'claimed')
+        self.assertEqual(mergequeue.load_wait_state(self.fam)['unmerged'], {r: [x[:10]], r2: [x[:10]]})
         y = git('-C', wt, 'rev-parse', 'HEAD')
         git('-C', self.repo, 'merge', '--ff-only', '-q', y)
-        self.tick_obj().wait_commits()
-        self.assertEqual(mergequeue.load_wait_state(self.fam)['merged'], {r: [x[:10]]})
+        self.board.mark_merge(r, 'merged', landed=y)
+        self.board.mark_merge(r2, 'merged')
+        t = self.tick_obj()
+        t.wait_commits()
+        st = mergequeue.load_wait_state(self.fam)
+        self.assertEqual(st['merged'], {r: [y[:12]]})
+        self.assertIn(r2, st['unknown'])
+        self.assertIn('wait_commit_unknown', self.kinds(t.actions))
+        from brickyard.ui.views import Snapshot, _waiting, wait_short
+        snap = Snapshot(self.fam, now=self.now)
+        w2 = _waiting(snap, self.board.fold()[r2])
+        self.assertEqual(w2['merge'], 'unknown')
+        self.assertIn('no landed commit', w2['unknown'])
+        self.assertIn('cannot tell', wait_short(snap, self.board.fold()[r2]))
 
     def test_wait_merge_status_queued_then_merged(self):
         """R747: the console tells a waiting item whose commit is on master from one still waiting for the merge."""

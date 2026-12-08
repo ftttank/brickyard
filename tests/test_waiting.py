@@ -246,10 +246,12 @@ class WaitingTests(unittest.TestCase):
         fdir = self.tmp.name                         # the board is <family>/_board
         rid = self.user_item()
         child = self.b.post('request', 'other', 'w', 'the policy half', parent=rid)['id']
-        self.b.wait(rid, 'i1', ['children', 'restart:console'], 'merged abc\n' + V, commit='abc1234')
+        from brickyard.daemon.loaded import current_head
+        sha = current_head()[:7]          # R12137: a commit the restarted process has (an unknown one: can't tell)
+        self.b.wait(rid, 'i1', ['children', 'restart:console'], 'merged abc\n' + V, commit=sha)
         card = next(c for c in views.tasks(views.Snapshot(fdir, now=self.clock.t))['tasks'] if c['id'] == rid)
         self.assertIsNone(card['claim'])
-        self.assertEqual(card['waiting']['commit'], 'abc1234')
+        self.assertEqual(card['waiting']['commit'], sha)
         texts = [p['text'] for p in card['waiting']['pending']]
         self.assertTrue(any(t.startswith(f'handed on: {child}') or child in t for t in texts), texts)
         self.assertIn('restart of the console (merged code is loaded only then)', texts)
@@ -1059,11 +1061,11 @@ class WaitingTests(unittest.TestCase):
         sub = os.path.join(repo, 'pkg')                       # modules are relative to the package dir
         self.assertTrue(commit_loaded(b[:7], {'head': a, 'modules': ['b']}, repo=repo, pkg=sub))   # pkg/b != b
 
-    def test_commit_loaded_by_content_when_rebased(self):
-        """R373 / R11095-4b: the merge queue's rebase gives the waited sha a new one; the start HEAD that holds its
-        content has it loaded (no record of old -> new shas)."""
+    def test_rebased_card_is_loaded_by_its_landed_commit(self):
+        """R12137: the merge queue's rebase gives the waited sha a new one; the card's merge record names it
+        (`landed`) and plain ancestry decides. The old sha alone is never loaded (no trial merge by content)."""
         import subprocess
-        from brickyard.daemon.loaded import commit_loaded
+        from brickyard.daemon.loaded import card_loaded, commit_loaded
         repo, a, b = self._repo()
         g = lambda *x: subprocess.run(['git', '-C', repo] + list(x), capture_output=True, text=True,
                                       check=True).stdout.strip()
@@ -1076,8 +1078,41 @@ class WaitingTests(unittest.TestCase):
         g('rebase', '-q', b)                                  # what the train does: old is now on no branch
         new = g('rev-parse', 'HEAD')
         self.assertNotEqual(old, new)
-        self.assertTrue(commit_loaded(old[:7], {'head': new}, repo=repo))
-        self.assertFalse(commit_loaded(old[:7], {'head': b}, repo=repo))
+        self.assertFalse(commit_loaded(old[:7], {'head': new}, repo=repo))
+        card = {'waiting': {'commit': old[:7]}, 'merge': {'repo': repo, 'state': 'merged', 'landed': new}}
+        self.assertTrue(card_loaded(card, {'head': new}, repo=repo))
+        self.assertFalse(card_loaded(card, {'head': b}, repo=repo))
+
+    def test_restart_wait_of_a_waiting_card_meets_by_landed_and_releases_when_dropped(self):
+        """R12137: a card waiting on a restart with its branch recorded gets its merge record marked (with the
+        commit it landed as); the wait is met by that; can't tell keeps it waiting (no time fallback); a
+        dropped branch releases it back to open."""
+        repo, a, b = self._repo()
+        from brickyard.daemon.loaded import card_loaded
+        rid = self.user_item()
+        merge = {'repo': repo, 'base': 'master', 'branch': 'wl/x', 'shas': ['c' * 40]}
+        self.b.wait(rid, 'i1', ['restart:daemon'], 'done\n' + V, commit='c' * 7, extra={'merge': merge})
+        started = self.clock.t + 100                          # started after the wait: time alone would meet it
+        on_b = lambda it: card_loaded(it, {'head': b}, repo)
+        self.assertEqual(self.b.resolve_restarts('daemon', started, loaded=on_b), 0)    # pending: not loaded
+        self.b.mark_merge(rid, 'merged')                      # merged, no landed commit on record
+        self.assertEqual(self.b.resolve_restarts('daemon', started, loaded=on_b), 0)    # can't tell: waits
+        self.assertEqual(self.b.fold()[rid]['state'], 'claimed')
+        r2 = self.user_item()
+        self.b.wait(r2, 'i1', ['restart:daemon'], 'done\n' + V, commit='c' * 7, extra={'merge': dict(merge)})
+        self.b.mark_merge(r2, 'merged', landed=b)
+        self.assertEqual(self.b.fold()[r2]['merge']['landed'], b)
+        self.assertEqual(self.b.resolve_restarts('daemon', started, loaded=lambda it: card_loaded(it, {'head': a},
+                                                                                                   repo)), 0)
+        self.assertEqual(self.b.resolve_restarts('daemon', started, loaded=on_b), 1)
+        self.assertEqual(self.b.fold()[r2]['state'], 'done')
+        r3 = self.user_item()
+        self.b.wait(r3, 'i1', ['restart:daemon'], 'done\n' + V, commit='c' * 7, extra={'merge': dict(merge)})
+        self.b.drop_merge(r3, 'given up', 'daemon', 'auto')
+        self.assertEqual(self.b.release_dropped_waits(), [r3])
+        it = self.b.fold()[r3]
+        self.assertEqual(it['state'], 'open')
+        self.assertIn('已放弃合并', it['notes'][-1]['text'])
 
     def test_head_at_reads_the_branch_reflog(self):
         from brickyard.daemon.loaded import commit_loaded, head_at
@@ -1106,12 +1141,12 @@ class WaitingTests(unittest.TestCase):
         rid = self.user_item()
         started = self.clock.t - 100                        # the restart came first
         self.b.wait(rid, 'i1', ['restart:daemon'], 'merged b\n' + V, commit=b[:7])
-        from brickyard.daemon.loaded import commit_loaded
+        from brickyard.daemon.loaded import card_loaded
         old = {'head': a}
-        self.assertEqual(self.b.resolve_restarts('daemon', started, loaded=lambda c: commit_loaded(c, old, repo)), 0)
+        self.assertEqual(self.b.resolve_restarts('daemon', started, loaded=lambda it: card_loaded(it, old, repo)), 0)
         self.assertEqual(self.b.fold()[rid]['state'], 'claimed')                 # b not loaded: still waits
         new = {'head': b}
-        self.assertEqual(self.b.resolve_restarts('daemon', started, loaded=lambda c: commit_loaded(c, new, repo)), 1)
+        self.assertEqual(self.b.resolve_restarts('daemon', started, loaded=lambda it: card_loaded(it, new, repo)), 1)
         it = self.b.fold()[rid]
         self.assertEqual(it['state'], 'done')
         self.assertTrue(it['result'].endswith(V))
@@ -1153,7 +1188,8 @@ class WaitingTests(unittest.TestCase):
         self.b.wait(rid, 'i1', ['restart:console', 'restart:daemon'], 'merged\n' + V, commit='f3934e7')
         newer = {'daemon': lambda r: 1.0, 'console': lambda r: True}
         t = SimpleNamespace(dry=False, family_dir=fdir, board=self.b, now=self.clock.t, restart_code_newer=newer,
-                            commit_loaded=lambda c, rec: c == 'f3934e7', log=lambda what, **kw: None)
+                            card_loaded=lambda it, rec: it['waiting']['commit'] == 'f3934e7',
+                            log=lambda what, **kw: None)
         orig = console.is_running
         console.is_running = lambda r: True
         try:

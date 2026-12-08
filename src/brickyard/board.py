@@ -52,7 +52,7 @@ from .board_text import (  # noqa: F401
     answer_left_in_note, answer_taken, compose_result, delete_words, full_answer, direct_why, followups, has_recheck_line, host_tasks,
     is_question, is_user_task, knowledge_missing, late_user_notes, links, note_refs, question_owner, walk_links, round_questions, round_unanswered, subtree)
 from .board_waits import (  # noqa: F401
-    WaitFacts, _Already, _children_only, awaiting_merge, _holds_card, _mark_delivered, _still_waiting, answers_not_acted_on,
+    WaitFacts, _Already, _children_only, awaiting_merge, merge_tracked, _holds_card, _mark_delivered, _still_waiting, answers_not_acted_on,
     card_waits, check_undelivered, child_blocks, children_all_read, count_pattern_error, count_record_text,
     count_since, delivered_to, dep_met, dep_word, deps_done, merge_holds, merges_after, own_merge_start, pending_waits, unmet_deps, waiting_on,
     settled_result, shown_items, unread_answer, user_has_read, wait_deadline_at, wait_deadline_s, wait_gate,
@@ -889,20 +889,23 @@ class Board:
 
     def resolve_restarts(self, proc, started_t, loaded=None):
         """A `proc` process (daemon, console) started at `started_t` runs every commit merged before then:
-        meet its `restart:<proc>` waits. A wait that names its commit is met when `loaded(commit)` says the
-        process has it (True), whenever the wait was posted (board R331: the restart often comes first); False
-        keeps it waiting; None (can't tell) or no commit falls back to: posted before the start. -> how many."""
+        meet its `restart:<proc>` waits. A wait on a card with a commit or a merge record is met when
+        `loaded(card)` says the process has its change (True; loaded.card_loaded: the commit its branch landed
+        as), whenever the wait was posted (board R331: the restart often comes first); False keeps it waiting;
+        R12137: None (can't tell) keeps it too (the console lists it as such), never guessed by time. Only a wait
+        with neither (or no `loaded`) falls back to: posted before the start. -> how many."""
         key, n = f'restart:{proc}', 0
         for it in self.fold().values():
             w = it.get('waiting')
             if not (w and it['state'] == 'claimed' and key in w['on'] and key not in w['resolved']):
                 continue
-            verdict = loaded(w['commit']) if (loaded and w.get('commit')) else None
-            if verdict is False or (verdict is None and w['t'] > started_t):
+            judged = bool(loaded and (w.get('commit') or it.get('merge')))
+            verdict = loaded(it) if judged else None
+            if verdict is False or (verdict is None and (judged or w['t'] > started_t)):
                 continue
             ev = {'op': 'resolve', 'id': it['id'], 'on': key, 'instance': AUTO, 'started_t': started_t}
             if verdict:
-                ev['commit_loaded'] = w['commit']
+                ev['commit_loaded'] = (it.get('merge') or {}).get('landed') or w.get('commit')
             self.append(ev)
             n += 1
         if n:
@@ -990,32 +993,31 @@ class Board:
             n += 1
         return n
 
-    def release_lost_commit_waits(self, lost):
-        """R1963: `lost` = {item id: [shas]} — `restart:*` waits whose commit will never reach base (not on it,
-        no rewrite or redo found on it, on no branch any more: e.g. a conflict fix dropped it with
-        `rebase --skip` because another item had landed the same change). Such a wait can never be met, so it
-        is released back to `open` (like resolve_expired_waits, R2885), never settled to done: a fresh
-        instance checks whether the change is already on base by another commit (then done, naming it) or
-        redoes it. -> how many released."""
-        items, n = self.fold(), 0
-        for iid, shas in (lost or {}).items():
-            it = items.get(iid)
-            w = it and it.get('waiting')
-            if not (w and it['state'] == 'claimed'
+    def release_dropped_waits(self):
+        """R12137 (R12122-3; replaces R1963's "commit lost -> back to open", which waited for the commit object to
+        be pruned): a card waiting on a `restart:*` whose branch was given up (its merge record 'dropped': `ab merge
+        drop`, its repair card cancelled, its branch gone unmerged) can never go live by that branch, so the wait is
+        released back to `open`, never settled to done: a fresh instance checks whether the change is on base by
+        another commit (then done, naming it) or redoes it. -> the ids released."""
+        out = []
+        for it in self.fold().values():
+            w = it.get('waiting')
+            m = it.get('merge') or {}
+            if not (w and it['state'] == 'claimed' and m.get('state') == 'dropped'
                     and any(p.split(' ', 1)[0].startswith('restart:') for p in w.get('pending') or ())):
                 continue
             try:
-                self.append({'op': 'release', 'id': iid, 'instance': AUTO, 'drop_wait': True},
-                            lambda items, i=iid: _still_waiting(items, i))
+                self.append({'op': 'release', 'id': it['id'], 'instance': AUTO, 'drop_wait': True},
+                            lambda items, i=it['id']: _still_waiting(items, i))
             except Conflict:
                 continue
-            self.note(iid, f'等待的提交 {", ".join(s[:12] for s in shas)} 没有合并进主分支，也找不到它的改写或重做，'
-                           f'且已不在任何分支上（多半是合并冲突处理时被 rebase --skip 丢掉），所以 '
-                           f'{", ".join(w["pending"])} 永远等不到，已放回 open。接手的实例：先查主分支上是否已有别的提交'
-                           f'做了同样的事（git log --grep、看代码），有就 done 并写明是哪个提交；没有就重做。'
-                           f'原等待结果：{w.get("note") or ""}', instance=AUTO)
-            n += 1
-        return n
+            why = m.get('reason') or ''
+            self.note(it['id'], f'这张卡的分支 {m.get("branch") or "?"} 已放弃合并（{why}），所以 '
+                                f'{", ".join(w["pending"])} 永远等不到，已放回 open。接手的实例：先查主分支上是否已有别的提交'
+                                f'做了同样的事（git log --grep、看代码），有就 done 并写明是哪个提交；没有就重做。'
+                                f'原等待结果：{w.get("note") or ""}', instance=AUTO)
+            out.append(it['id'])
+        return out
 
     def settle(self):
         """Mark done every waiting item with nothing pending, its wait note as the result. A `resume` wait
@@ -1109,11 +1111,13 @@ class Board:
         `landed` (R12135): the commit on base the merge queue landed it as, recorded with 'merged' in the same
         event (the merge record's `landed`); None when the daemon only saw its content in base and no train
         of this daemon said which commit brought it.
+        R12137: a card still waiting (`ab wait` on a restart, with its branch recorded) is marked too: its
+        restart wait is judged by that landed commit (loaded.card_loaded).
         -> the follow-up item id, or None."""
         def check(items):
             it = _get(items, item_id)
             ok = ('pending', 'failed', 'dropped') if state == 'merged' else ('pending', 'failed')
-            if it['state'] != 'done' or (it.get('merge') or {}).get('state') not in ok:
+            if not merge_tracked(it) or (it.get('merge') or {}).get('state') not in ok:
                 raise Conflict(f'{item_id} is not awaiting a merge')
         if state == 'failed':
             self.append({'op': 'merge', 'id': item_id, 'instance': AUTO, 'state': 'failed', 'fix': fix}, check)
@@ -1148,7 +1152,7 @@ class Board:
         def check(items):
             it = _get(items, item_id)
             st = (it.get('merge') or {}).get('state')
-            if it['state'] != 'done' or st not in ('pending', 'failed'):
+            if not merge_tracked(it) or st not in ('pending', 'failed'):     # R12137: a waiting card's too
                 raise Conflict(f'{item_id} is not awaiting a merge'
                                + (f' (its merge is {st})' if st and it['state'] == 'done' else ''))
             if sup and sup not in items:

@@ -349,6 +349,23 @@ class DaemonMergeLandingTest(Base):
         self.assertEqual(git('-C', self.repo, 'branch', '--list', 'stale'), '')
         self.assertFalse(os.path.isdir(side))
 
+    def test_branch_of_a_card_merged_with_landed_goes_though_base_changed_its_lines_again(self):
+        """R12137: the card is merged with the commit it landed as; base then changed the same line, so merging the
+        branch would no longer be a no-op (content_in False: the branch was kept for good). The landed record
+        decides: every commit beyond base is one the card recorded, so the branch goes."""
+        rid, side, sha = self.side_card()
+        commit(self.repo, 'm.txt', 'master moved on\n')
+        git('-C', self.repo, 'cherry-pick', sha)                                   # it landed as another sha
+        landed = git('-C', self.repo, 'rev-parse', 'HEAD')
+        self.assertNotEqual(landed, sha)
+        commit(self.repo, 'c.txt', 'changed again\n', msg='a later card')
+        self.board.mark_merge(rid, 'merged', landed=landed)
+        from brickyard.daemon import worktrees
+        self.assertFalse(worktrees.content_in(self.repo, 'master', 'stale'))
+        acts = self.stale_tick(1300)
+        self.assertIn('stale_branch', self.kinds(acts))
+        self.assertEqual(git('-C', self.repo, 'branch', '--list', 'stale'), '')
+
     def test_other_content_under_its_id_does_not_count_but_a_dropped_card_turns_merged(self):
         """R11095-4: no item-id or patch-id rule: a commit that names the card but changes other things leaves it
         awaiting; a dropped card is judged by the same rule and turns merged once its content lands."""

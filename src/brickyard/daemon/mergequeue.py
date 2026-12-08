@@ -45,10 +45,10 @@ the item goes to someone else (owner still live) is it cherry-picked; then the o
 content is in base (worktrees.content_in).
 
 Whether a card, a branch or a lost train is merged has one rule (R11095-4, worktrees.content_in): merging it into
-base would change nothing. It holds however the change got there, so no record of rewritten shas is kept: a
-`restart:*` wait naming a pre-rebase sha, a Rewind of a rebased commit and the console's wait list use the same
-rule (R11095-4b: loaded.commit_loaded, headclock.plan_wait_commits, rewind.on_base). Waits whose commit is not in
-base are listed in `_runtime/wait_commits.json` for the console.
+base would change nothing. It holds however the change got there; a Rewind of a rebased commit uses it too
+(rewind.on_base). R12137: `restart:*` waits do not: they are judged by the commit the card's branch landed as
+(its merge record's `landed`) and plain ancestry (loaded.card_loaded, headclock.plan_wait_commits), and listed
+in `_runtime/wait_commits.json` for the console.
 """
 import json
 import os

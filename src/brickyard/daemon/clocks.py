@@ -182,12 +182,15 @@ def wake_base(fdir):
 
 def wait_token(items):
     """A digest of the waits a head step acts on (claimed cards waiting with a commit or a restart / merges gate):
-    a new or settled one counts as a head event (R10626: '或有新等待')."""
+    a new or settled one counts as a head event (R10626: '或有新等待'). R12137: so does a waiting card's merge
+    record marked merged / dropped (its restart wait is judged by the commit it landed as)."""
     h = hashlib.sha1()
     for it in sorted(items.values(), key=lambda i: i['seq']):
         w = it.get('waiting') if it.get('state') == 'claimed' else None
         if w:
-            h.update(repr((it['id'], w.get('commit'), w.get('pending'))).encode('utf-8', 'replace'))
+            m = it.get('merge') or {}
+            h.update(repr((it['id'], w.get('commit'), w.get('pending'), m.get('state'), m.get('landed'))
+                          ).encode('utf-8', 'replace'))
     return h.hexdigest()
 
 
@@ -234,7 +237,7 @@ def next_due(fdir, after):
 def due_moments(tick):
     """-> {step: the next moment it has work by the clock alone} (R10626: 等截止、额度续做、删除重试、未落地清理, and
     the next merge round), from what the tick has in memory; a step with nothing pending is left out."""
-    from ..board import awaiting_merge
+    from ..board import merge_tracked
     from ..board_waits import wait_deadline_at
     from .core_lib import RELEASE_RETRIES, RELEASE_RETRY_SECS
     out = {}
@@ -252,7 +255,8 @@ def due_moments(tick):
           and r.get('worktree_released') is False]
     if ts:
         out['release_retries'] = min(ts)
-    if any(awaiting_merge(it) for it in tick.items.values()):
+    if any(merge_tracked(it) and (it.get('merge') or {}).get('state') in ('pending', 'failed')
+           for it in tick.items.values()):     # R12137: a waiting card's branch too
         out['stale_merges'] = (tick.reg.data.get('stale_merge_t') or 0) + tick.STALE_EVERY
     rnd = tick.reg.data.get('merge_round')
     if isinstance(rnd, dict) and rnd.get('wait'):

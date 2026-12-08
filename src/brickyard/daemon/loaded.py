@@ -9,7 +9,9 @@ ancestor of the HEAD it started from:
   - the HEAD at its start time, read from the reflog of the checked-out branch of the repo it imports from
     (a ff-only merge into master is a reflog entry with its time).
 
-Every answer is True / False / None (cannot tell: no git, unknown sha, reflog too short); on None the board
+Every answer is True / False / None (cannot tell: no git, unknown sha, reflog too short). R12137: for a card the
+sha asked about is the commit its branch landed as (the merge record's `landed`), see card_loaded; on None the
+board keeps the wait and the console lists it as "cannot tell"; only a wait with no commit and no merge record
 falls back to comparing the wait's time with the process start.
 """
 import os
@@ -66,18 +68,12 @@ def current_head(start=PKG_DIR, run=None):
 
 
 def dev_repos(family_dir):
-    """The family's Code repos (policy worktrees), where a dev sha named in a restart wait is looked up when the
-    process runs a run copy (release.py) that does not have it yet."""
+    """The family's Code repos (policy worktrees): where wait_repo finds the repo a run copy (release.py) follows."""
     try:
         from ..publish import change_repos
         return [r for r, _b in change_repos(family_dir).values()]
     except Exception:
         return []
-
-
-def with_dev(rec, family_dir):
-    """-> rec plus `dev_repos` for commit_loaded."""
-    return dict(rec, dev_repos=dev_repos(family_dir)) if rec else rec
 
 
 def head_at(t, repo, run=None, limit=500):
@@ -203,69 +199,43 @@ def commits_since(rec, files, pkg=PKG_DIR, run=None, limit=20):
     return [x.strip()[:120] for x in out.splitlines() if x.strip()] if rc == 0 else []
 
 
-def commit_loaded(commit, rec, repo=None, run=None, pkg=PKG_DIR):
-    """-> True when every sha named in `commit` is in the code the process of `rec` started with, False when
-    one is not, None when that can't be told.
-    R2134: a sha merged after the start still counts when it is on the checked-out HEAD and nothing between the
-    start HEAD and it touched a file the process loaded (`modules`): e.g. a commit that changed only ui/static/
-    (read from disk on every request) or docs/. That process never goes stale for it, so it is never restarted,
-    and the wait would hang forever.
-    R11095-4b: "in the code it started with" is by content (worktrees.content_in on the start HEAD), so a sha the
-    merge queue's rebase rewrote, or a change redone in another commit, counts without a record of new shas."""
-    from .worktrees import content_in
-    run = run or _git
-    shas = SHA_RE.findall(str(commit or '').lower())
-    if not shas or not rec:
-        return None
-    repo = repo or repo_root(run=run)
-    head = rec.get('head')
-    if not head and repo and started(rec):
-        head = head_at(started(rec), repo, run)
-    if not head or not repo:
-        return None
-    verdict = True
-    for sha in shas:
-        look = repo
-        rc, _ = run(['-C', look, 'merge-base', '--is-ancestor', sha, head])    # the plain case, no merge needed
-        if rc not in (0, 1):                               # the run copy lacks `sha`: judge it where it is
-            look = _knows_both(sha, head, rec, run)
-            if look is None:
-                return None                                # no repo knows both (a sha of another project): can't tell
-            rc, _ = run(['-C', look, 'merge-base', '--is-ancestor', sha, head])
-        if rc != 0 and content_in(look, head, sha, run) is not True \
-                and not _untouched_since(sha, rec, repo, run, pkg, look):
-            verdict = False
-    return verdict
+# R12137 (R12122-2..4): whether a process loaded a card's change is plain git ancestry, never a guess by content.
+# The commit asked about is the one the merge queue landed the card as (its merge record's `landed`, R12135),
+# else the shas the wait names. Gone: the trial merge of a pre-rebase sha into the start HEAD (it said "not
+# loaded" forever once base changed the same lines again: R11190), the look-up of that old sha in other Code repos
+# (R11392), and "commit lost -> back to open". A card whose branch was given up is released by its 'dropped'
+# merge record (Board.release_dropped_waits); one nothing exact can be said about is listed as unknown.
+
+def _ancestor(sha, heads, repos, run):
+    """-> True when `sha` is an ancestor of one of `heads`, False when it is of none, judged in the first of `repos`
+    that has both; None when no repo has `sha` and a head (an unknown sha)."""
+    seen = False
+    for h in heads:
+        for r in dict.fromkeys(x for x in repos if x):
+            rc, _ = run(['-C', r, 'merge-base', '--is-ancestor', sha, h])
+            if rc == 0:
+                return True
+            if rc == 1:
+                seen = True
+                break
+    return False if seen else None
 
 
-def _knows_both(sha, head, rec, run):
-    """R11392: a Code repo of the family that has both `sha` and the start `head`, where a sha the run copy lacks is
-    judged (a run copy follows that repo, so its HEADs are there; the card's sha may be a pre-rebase branch commit
-    only the Code repo has). Same rule as in the run copy, by content: before (R9157), such a sha was always 'not
-    loaded', which hung every wait naming a rebased branch commit once R11209 dropped the old->new sha record.
-    None when no Code repo has both."""
-    for r in rec.get('dev_repos') or ():
-        if all(run(['-C', r, 'cat-file', '-e', f'{s}^{{commit}}'])[0] == 0 for s in (sha, head)):
-            return r
-    return None
+def _dev_head(repo, head, run):
+    """A run copy built as a mirror commit (R9163): 'Sync with upstream <dev sha>' -> the dev sha, else None."""
+    rc, subj = run(['-C', repo, 'log', '-1', '--format=%s', head])
+    m = _SYNC_RE.search(subj.strip()) if rc == 0 else None
+    return m.group(1) if m else None
 
 
-def _untouched_since(sha, rec, repo, run, pkg, look=None):
-    """`sha`'s content is on disk (in the checked-out HEAD of `repo`, R11095-4b) and its own change touches none of
-    the files in rec['modules'] -> True. `look`: the repo that has `sha` (R11392: a Code repo when the run copy
-    `repo` lacks it). Anything unknown -> False."""
-    from .worktrees import content_in
+def _untouched(rec, head, disk, repo, run, pkg):
+    """R2134: nothing between the start HEAD and the checked-out `disk` HEAD touched a file the process loaded
+    (`modules`): e.g. only ui/static/ (read per request) or docs/ changed. That process never goes stale, so it
+    runs the disk HEAD in effect. Anything unknown -> False."""
     mods = rec.get('modules')
     if not isinstance(mods, list) or not mods:
         return False
-    look = look or repo
-    disk = current_head(repo, run) if look != repo else 'HEAD'
-    if not disk:
-        return False
-    rc, _ = run(['-C', look, 'merge-base', '--is-ancestor', sha, disk])
-    if rc != 0 and content_in(look, disk, sha, run) is not True:
-        return False
-    rc, out = run(['-C', look, 'diff', '--name-only', sha + '^', sha])
+    rc, out = run(['-C', repo, 'diff', '--name-only', head, disk])
     if rc != 0:
         return False
     prefix = os.path.relpath(os.path.abspath(pkg), os.path.abspath(repo)).replace(os.sep, '/')
@@ -279,6 +249,84 @@ def _untouched_since(sha, rec, repo, run, pkg, look=None):
         # R5063: a RULE.md under actionrules/ (added, changed or deleted) when the process read them at import
         return rules and f.startswith(prefix) and _is_rule_md(f[len(prefix):])
     return not any(hit(f.strip()) for f in out.splitlines() if f.strip())
+
+
+def start_heads(rec, repo, run, pkg=PKG_DIR):
+    """-> the commits the process of `rec` runs in effect: the HEAD it started from (recorded, else from the reflog
+    at its start), the checked-out HEAD too when nothing between touched a file it loaded (R2134), and for each the
+    dev sha a mirror-built run copy names. [] when none is known."""
+    head = rec.get('head')
+    if not head and repo and started(rec):
+        head = head_at(started(rec), repo, run)
+    if not head or not repo:
+        return []
+    heads = [head]
+    disk = current_head(repo, run)
+    if disk and disk != head and _untouched(rec, head, disk, repo, run, pkg):
+        heads.append(disk)
+    return heads + [d for d in (_dev_head(repo, h, run) for h in heads) if d]
+
+
+def commit_loaded(commit, rec, repo=None, run=None, pkg=PKG_DIR, repos=()):
+    """-> True when every sha named in `commit` is an ancestor of the code the process of `rec` runs
+    (start_heads), False when one is not, None when that can't be told (no sha, no head, a sha no repo has).
+    Judged in `repos` (where the shas were made: the card's merge repo, its commit repos), then the process's."""
+    run = run or _git
+    shas = SHA_RE.findall(str(commit or '').lower())
+    if not shas or not rec:
+        return None
+    repo = repo or repo_root(run=run)
+    heads = start_heads(rec, repo, run, pkg)
+    if not heads:
+        return None
+    verdicts = [_ancestor(s, heads, list(repos) + [repo], run) for s in shas]
+    if any(v is False for v in verdicts):
+        return False
+    return None if None in verdicts else True
+
+
+def restart_target(it):
+    """-> (kind, shas): what a card's `restart:*` wait is checked by.
+      'landed'   its merge record names the commit base landed it as (R12135): the one sha asked about
+      'pending'  its branch has not landed yet (merge record pending / failed): not loaded, unless the shas the wait
+                 names are (a commit the wait was pointed at by hand, R12132)
+      'dropped'  its branch will never land as recorded: the wait is released (Board.release_dropped_waits)
+      'nolanded' merged, but no landed commit on record (an old record, or its content got in another way): the
+                 shas the wait names decide when they are loaded, else it can't be told
+      'commit'   no merge record (a commit made outside a worktree): the shas the wait names
+      None       neither a merge record nor a commit: the board's time rule (posted before the start)"""
+    m = it.get('merge') or {}
+    shas = SHA_RE.findall(str((it.get('waiting') or {}).get('commit') or '').lower())
+    st = m.get('state')
+    if m.get('landed') and st == 'merged':
+        return 'landed', [str(m['landed']).lower()]
+    if st in ('pending', 'failed', 'dropped'):
+        return st if st == 'dropped' else 'pending', shas
+    if st == 'merged':
+        return 'nolanded', shas
+    return ('commit', shas) if shas else (None, [])
+
+
+def card_repos(it):
+    """The repos a card's shas were made in: its merge record's, then those of its recorded commits."""
+    return [x for x in [(it.get('merge') or {}).get('repo')] + list((it.get('commits') or {}).keys()) if x]
+
+
+def card_loaded(it, rec, repo=None, run=None, pkg=PKG_DIR):
+    """R12137: -> True / False / None (can't tell): the process of `rec` runs the change of card `it` (see
+    restart_target). None only for 'nolanded' / 'commit' cards git can't place, and for a card with nothing to
+    check (None kind)."""
+    kind, shas = restart_target(it)
+    if kind is None or not rec:
+        return None
+    if kind == 'dropped':
+        return False
+    v = commit_loaded(' '.join(shas), rec, repo=repo, run=run, pkg=pkg, repos=card_repos(it)) if shas else None
+    if kind in ('landed', 'commit'):
+        return v
+    if kind == 'pending':
+        return v is True
+    return True if v is True else None             # 'nolanded'
 
 
 def running(rec):
@@ -295,9 +343,9 @@ def check_now(family_dir, board=None, run=None, alive=running, repo=None):
     b = board or Board(paths(family_dir)['board'])
     out = {}
     for proc, mod in (('daemon', selfrestart), ('console', console)):
-        rec = with_dev(mod.read_record(family_dir), family_dir)   # R8728: dev shas vs a run copy
+        rec = mod.read_record(family_dir)
         if rec and started(rec) and alive(rec):
-            n = b.resolve_restarts(proc, started(rec), loaded=lambda c, rec=rec: commit_loaded(c, rec, repo=repo, run=run))
+            n = b.resolve_restarts(proc, started(rec), loaded=lambda it, rec=rec: card_loaded(it, rec, repo=repo, run=run))
             if n:
                 out[proc] = n
     return out

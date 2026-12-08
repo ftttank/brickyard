@@ -211,33 +211,45 @@ class FollowTest(unittest.TestCase):
     def test_restart_wait_is_met_only_once_the_run_copy_has_the_sha(self):
         pkg = os.path.join(self.stable, 'src', 'brickyard')
         start = time.time()
-        rec = {'started_t': start, 'ctime': start, 'modules': ['core.py'], 'head': self.head(self.stable),
-               'dev_repos': [self.dev]}
+        rec = {'started_t': start, 'ctime': start, 'modules': ['core.py'], 'head': self.head(self.stable)}
         b = commit(self.dev, CORE, 'v = 2\n')                               # merged into dev, run copy not moved
-        self.assertFalse(loaded.commit_loaded(b, rec, repo=self.stable, pkg=pkg))
-        self.assertIsNone(loaded.commit_loaded(b, dict(rec, dev_repos=[]), repo=self.stable, pkg=pkg))   # can't tell
-        self.assertIsNone(loaded.commit_loaded('abcdef1234567', rec, repo=self.stable, pkg=pkg))        # unknown
+        dev = [self.dev]                                                    # where the card's commit was made
+        self.assertFalse(loaded.commit_loaded(b, rec, repo=self.stable, pkg=pkg, repos=dev))
+        self.assertIsNone(loaded.commit_loaded(b, rec, repo=self.stable, pkg=pkg))      # no repo has both: can't tell
+        self.assertIsNone(loaded.commit_loaded('abcdef1234567', rec, repo=self.stable, pkg=pkg, repos=dev))   # unknown
         self.assertEqual(self.follow()['status'], 'moved')
-        self.assertFalse(loaded.commit_loaded(b, rec, repo=self.stable, pkg=pkg))   # on disk, loaded file changed
+        self.assertFalse(loaded.commit_loaded(b, rec, repo=self.stable, pkg=pkg, repos=dev))   # loaded file changed
         self.assertTrue(loaded.commit_loaded(b, dict(rec, head=self.head(self.stable)), repo=self.stable, pkg=pkg))
 
-    def test_rebased_branch_sha_only_the_dev_repo_has_counts_by_content(self):
-        """R11392: the card names its branch commit; the merge queue rebased it onto master, so the run copy never
-        gets that sha. A process started on the merged head loaded it (by content, judged in the dev repo)."""
+    def test_rebased_card_is_judged_by_the_commit_it_landed_as(self):
+        """R12137: the card's wait names its branch commit; the merge queue rebased it onto master, so the run copy
+        never gets that sha. Its merge record's `landed` (the commit on master) decides, by plain ancestry: no trial
+        merge of the old sha, which said 'not loaded' forever once master changed the same lines again (R11190)."""
         pkg = os.path.join(self.stable, 'src', 'brickyard')
         git('-C', self.dev, 'checkout', '-q', '-b', 'card')
         branch = commit(self.dev, 'src/brickyard/feature.py', 'x = 1\n')
         git('-C', self.dev, 'checkout', '-q', 'master')
         commit(self.dev, CORE, 'v = 3\n')                                  # master moved on meanwhile
         git('-C', self.dev, 'cherry-pick', branch)                    # the rebase: a new sha on master
+        landed = self.head(self.dev)
+        commit(self.dev, 'src/brickyard/feature.py', 'x = 2\n')       # then master changed the same line again
         self.assertEqual(self.follow()['status'], 'moved')
         start = time.time()
-        rec = {'started_t': start, 'ctime': start, 'modules': ['core.py', 'feature.py'],
-               'head': self.head(self.stable), 'dev_repos': [self.dev]}
-        self.assertNotEqual(loaded._git(['-C', self.stable, 'cat-file', '-e', branch + '^{commit}'])[0], 0)
-        self.assertTrue(loaded.commit_loaded(branch, rec, repo=self.stable, pkg=pkg))
-        old = dict(rec, head=git('-C', self.stable, 'rev-parse', 'HEAD~2'))  # started before the merge
-        self.assertFalse(loaded.commit_loaded(branch, old, repo=self.stable, pkg=pkg))
+        rec = {'started_t': start, 'ctime': start, 'modules': ['core.py', 'feature.py'], 'head': self.head(self.stable)}
+        card = {'waiting': {'commit': branch[:7]},
+                'merge': {'repo': self.dev, 'state': 'merged', 'landed': landed, 'shas': [branch]}}
+        self.assertTrue(loaded.card_loaded(card, rec, repo=self.stable, pkg=pkg))
+        old = dict(rec, head=git('-C', self.stable, 'rev-parse', 'HEAD~3'))  # started before the merge
+        self.assertFalse(loaded.card_loaded(card, old, repo=self.stable, pkg=pkg))
+        # still awaiting its merge: not loaded; merged with no landed commit on record: can't tell (never guessed)
+        pending = dict(card, merge={'repo': self.dev, 'state': 'pending', 'shas': [branch]})
+        self.assertFalse(loaded.card_loaded(pending, rec, repo=self.stable, pkg=pkg))
+        nolanded = dict(card, merge={'repo': self.dev, 'state': 'merged', 'shas': [branch]})
+        self.assertIsNone(loaded.card_loaded(nolanded, rec, repo=self.stable, pkg=pkg))
+        # ... unless the wait was pointed at the commit on master by hand (R12132)
+        self.assertTrue(loaded.card_loaded(dict(nolanded, waiting={'commit': landed}), rec, repo=self.stable, pkg=pkg))
+        dropped = dict(card, merge={'repo': self.dev, 'state': 'dropped', 'shas': [branch]})
+        self.assertFalse(loaded.card_loaded(dropped, rec, repo=self.stable, pkg=pkg))
 
 
 if __name__ == '__main__':

@@ -52,6 +52,14 @@ def awaiting_merge(it):
     return st if it.get('state') == 'done' and st in ('pending', 'failed') else None
 
 
+def merge_tracked(it):
+    """R12137: the card's merge record is the daemon's to mark (merged with its landed commit / failed /
+    dropped): a done card's, and a card still waiting (`ab wait` with its branch recorded, e.g. on a restart),
+    whose restart wait is judged by the commit its branch landed as."""
+    return bool(it.get('merge')) and (it.get('state') == 'done'
+                                      or (it.get('state') == 'claimed' and bool(it.get('waiting'))))
+
+
 def count_pattern_error(pattern):
     """R2323: why `pattern` cannot drive a count: gate (missing, too long, not a regex) -> str, or None if ok."""
     if not pattern:

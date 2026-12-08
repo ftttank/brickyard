@@ -365,7 +365,7 @@ class Tick(WaitSteps, LifecycleSteps, StartSteps, HandoverSteps, WakeSteps, Cons
         inst = copy.deepcopy(self.reg.instances)
         # R12206: plan_merge_landings reads reg.data['deliveries'] (R12135); a view without `data` failed every plan
         data = {'deliveries': copy.deepcopy(self.reg.data.get('deliveries') or {})}
-        keep = {k: getattr(self, k) for k in ('code_repo', 'commit_loaded') if hasattr(self, k)}   # tests swap
+        keep = {k: getattr(self, k) for k in ('code_repo', 'card_loaded') if hasattr(self, k)}   # tests swap
         fdir, bpath, git, newer = self.family_dir, self.p['board'], self.git, dict(self.restart_code_newer)
 
         def make():

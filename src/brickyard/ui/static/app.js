@@ -751,6 +751,7 @@ const OLD_BUCKETS = { unread: 'needs_you', cancelled: 'done', queued: 'in_progre
 const MERGE_LABEL = {
   merged: ['merged', 'active', 'on master, loads at the next restart'], merging: ['merging', 'waiting', 'in this merge batch; goes into master once the full suite passes'],
   queued: ['queued to merge', 'question', 'not on master yet: the merge queue takes it once its instance is idle'], missing: ['not merged', 'error', 'not on master, and no rewritten or redone commit found'],
+  unknown: ['cannot tell', 'error', 'no exact record of the commit this card landed as: the daemon will not guess (R12137)'],
 };
 function mergeBadge(m) {
   const l = MERGE_LABEL[m];
@@ -892,6 +893,8 @@ function taskCard(t) {
       `<ul>${w.pending.map(p => `<li${p.held ? ' class="err"' : ''}>waiting on ${esc(p.text)}${p.progress ? ` <b>(${esc(p.progress)})</b>` : ''}${p.why ? ` <span class="why">· ${esc(p.why)}</span>` : ''}</li>`).join('') || '<li>nothing pending; settles on the next board write</li>'}</ul>` +
       // R579: the commit it waits for never reached master (and no rebased / redone copy of it was found)
       ((w.missing || []).length ? `<div class="err"><b>Awaited commit ${w.missing.map(s => `<code>${esc(s)}</code>`).join(', ')} is not on master</b>: not merged, and no rewritten or redone commit found; this item will not go live by itself</div>` : '') +
+      // R12137: nothing exact says whether the running code has this card's change: listed, never guessed
+      (w.unknown ? `<div class="err"><b>Cannot tell whether the running code has this change</b>: ${esc(w.unknown)}. It stays waiting until someone points the wait at the commit on master (<code>ab wait … --commit &lt;sha&gt;</code>)</div>` : '') +
       `</div>`);   // the result once live is the wait bubble in the thread (R654)
   }
   // R2917: sub-items (children, questions to you) sit in the thread at the time they were posted (views.task_thread

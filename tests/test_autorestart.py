@@ -80,8 +80,10 @@ class LoadedFilesTest(PkgCase):
         def run(args):
             if args[2] == 'merge-base':
                 return (1, '') if args[-1] == 'h0' else (0, '')
-            if args[2] == 'diff':
+            if args[2] == 'diff':                           # R12137: what changed from the start HEAD to disk
                 return 0, 'adapters/claude_code/runtime_claude.py\n'
+            if args[2:4] == ['rev-parse', 'HEAD']:
+                return 0, 'd' * 40                          # the checked-out HEAD holds the commit
             return 1, ''
         self.assertFalse(loaded.commit_loaded('abc1234', rec, repo=repo, run=run, pkg=pkg))
         rec['modules'] = ['board.py']                       # before R4408: the adapter was not listed
@@ -120,6 +122,8 @@ class LoadedFilesTest(PkgCase):
                 return (1, '') if args[-1] == 'h0' else (0, '')
             if args[2] == 'diff':
                 return 0, diff[0]
+            if args[2:4] == ['rev-parse', 'HEAD']:
+                return 0, 'd' * 40
             return 1, ''
         self.assertFalse(loaded.commit_loaded('abc1234', rec, repo=repo, run=run, pkg=pkg))
         self.assertTrue(loaded.commit_loaded('abc1234', {**rec, 'modules': ['board.py']}, repo=repo, run=run,

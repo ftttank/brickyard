@@ -442,14 +442,16 @@ default next to the repo; `name`, default `<repo>-wt-{short}`; `branch`, default
   (R11095-4, `worktrees.content_in`): merging it into base would change nothing (`git merge-tree`), however it
   got there; it judges awaiting and dropped cards (a drop only means "stop waiting"), lost trains, and whether
   an ended instance's worktree and branch go (`branch -D`; when its card is merged, uncommitted changes a
-  crashed instance left go too). The same rule judges `restart:*` waits (R11095-4b): the rebase rewrites shas,
-  but a wait naming the old sha is met once its content is in the code the process started with (start HEAD), and
-  Rewind reverts a recorded pre-rebase commit whose content is on base; no old -> new table is kept. A wait whose
-  commit's content is not on HEAD after 30 minutes is listed in `_runtime/wait_commits.json` and the console
-  shows it in red (R579), also on a parent card waiting on that child. If no branch holds its content either (a
-  conflict fix dropped it with `rebase --skip`), the wait can never be met: the item goes back to `open` with a note
-  (`wait_commit_lost_released`), never settled to done; the next instance closes it naming the commit that
-  landed the change, or redoes it (R1963).
+  crashed instance left go too). R12137: a `restart:*` wait is not judged by content. The card's merge record
+  carries the commit its branch landed as (`landed`, R12135; a card still waiting is marked too), and the wait is
+  met when that commit is an ancestor of the HEAD the process started from (plain `git merge-base
+  --is-ancestor`); a wait with no merge record (a commit outside a worktree) by the shas it names. A card whose
+  branch was given up (merge record `dropped`) goes back to `open` with a note (`wait_dropped_released`); one
+  nothing exact can be said about (merged before `landed` was recorded, or a sha no repo has) keeps waiting and
+  is listed as `unknown` in `_runtime/wait_commits.json`; the console shows it in red as "cannot tell"
+  (`wait_commit_unknown`). A branch whose cards are all merged with `landed` is deleted by that record (every
+  commit beyond base one they recorded), not by content. Rewind still reverts a recorded pre-rebase commit
+  whose content is on base.
   Logged as `merge_start`, `merged`, `merge_failed`, `merge_skipped`, `merge_lost`. With `merge_queue: false`
   landing stays with the instance (commit, `rebase <base>`, `merge --ff-only <branch>` in the main checkout,
   a right granted separately).

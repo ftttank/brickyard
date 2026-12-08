@@ -18,8 +18,8 @@ it (clocks.wake_token vs wake_base: `taken` is the seq the last tick applied).""
 import os
 import threading
 
-from ..board import Conflict, awaiting_merge
-from . import mergequeue, worktrees
+from ..board import Conflict, merge_tracked
+from . import mergequeue
 
 STEPS = ('merge_landings', 'wait_commits', 'restart_waits')     # in Tick.run's order (clocks.STEPS)
 INLINE = False          # tests: run the plans in the caller's thread
@@ -130,59 +130,66 @@ def apply(t, name, plan):
 
 
 # ------------------------------------------------------------------ wait_commits (R579, R1963, R9163, R9602)
+UNKNOWN_WHY = {
+    'nolanded': 'merged, but its merge record has no landed commit (merged before R12137, or its content got into '
+                'the base some other way), and the commit the wait names is not on it',
+    'landed': 'the commit it landed as is in no repo the daemon knows',
+    'commit': 'the commit the wait names is in no repo the daemon knows'}
+
+
 def plan_wait_commits(t):
-    """R11095-4b: a wait's commit is on base when its content is (worktrees.content_in on HEAD): rebased by the
-    train, cherry-picked with a conflict fixed or redone by another card alike; no rewrites, twins or item ids."""
+    """R12137 (R12122-2..4): where each `restart:*` wait's change stands, for the console, by the card's own record
+    and plain git ancestry (loaded.restart_target): 'merged' = its landed commit (or the commit the wait names) is
+    on base; 'unmerged' = its branch has not landed yet; 'missing' = a commit outside a worktree still not on base
+    WAIT_MISSING_AFTER after the wait; 'unknown' = {id: why} nothing exact can be said (shown as "cannot tell": the
+    wait is never met by a guess). Cards whose branch was given up are released by apply (release_dropped_waits).
+    Gone: the content trial merge and "commit on no branch -> back to open" (R1963)."""
     from . import loaded
     from .core_lib import WAIT_MISSING_AFTER
     waits = [it for it in t.board.fold().values()
-             if it['state'] == 'claimed' and (it.get('waiting') or {}).get('commit') and any(
+             if it['state'] == 'claimed' and ((it.get('waiting') or {}).get('commit') or it.get('merge')) and any(
                  p.split(' ', 1)[0].startswith('restart:') for p in it['waiting'].get('pending') or ())]
     # tests swap code_repo; R9163: on the run copy, the dev repo the waits' shas come from
     repo = waits and (getattr(t, 'code_repo', None) or loaded.wait_repo(t.family_dir, run=t.git))
-    missing, known = {}, {}
-    merged, unmerged = {}, {}       # R747: per item, for the console (已合并 / 等待合并)
-    for it in (waits if repo else ()):
+    missing, merged, unmerged, unknown = {}, {}, {}, {}     # R747: per item, for the console
+    dropped = False
+    base = repo and loaded.current_head(repo, t.git)        # a sha: 'HEAD' would mean another commit in a worktree
+    for it in (waits if base else ()):
         w = it['waiting']
-        for sha in loaded.SHA_RE.findall(str(w['commit']).lower()):
-            if sha not in known:
-                known[sha] = worktrees.content_in(repo, 'HEAD', sha, run=t.git) is True
-            if known[sha]:
-                merged.setdefault(it['id'], []).append(sha[:12])
-                continue
-            unmerged.setdefault(it['id'], []).append(sha[:12])
-            if t.now - (w.get('t') or t.now) >= WAIT_MISSING_AFTER:
-                missing.setdefault(it['id'], []).append(sha)
-
-    # R1963: missing and its content on no branch either (dropped by a `rebase --skip`): it can never land, so the
-    # wait is released back to open with a note. R9163: a train rebases the branch (the old sha itself is on no
-    # branch then), so a branch whose content holds the change means it is still on its way.
-    heads = None
-
-    def on_branch(s):    # an unknown object (pruned / never existed) is on no branch
-        nonlocal heads
-        if t.git(['-C', repo, 'cat-file', '-e', s + '^{commit}'])[0] != 0:
-            return False
-        if heads is None:
-            rc, out = t.git(['-C', repo, 'for-each-ref', '--no-merged', 'HEAD', '--format=%(refname)', 'refs/heads/'])
-            heads = out.split() if rc == 0 else False
-        if heads is False:
-            return True                         # can't tell: keep waiting
-        return any(worktrees.content_in(repo, h, s, run=t.git) is not False for h in heads)
-    lost = {iid: shas for iid, shas in missing.items() if not any(on_branch(s) for s in shas)}
-    return {'missing': missing, 'merged': merged, 'unmerged': unmerged, 'lost': lost}
+        kind, shas = loaded.restart_target(it)
+        if kind == 'dropped':
+            dropped = True
+            continue
+        if kind is None:
+            continue
+        on = loaded.commit_loaded(' '.join(shas), {'head': base}, repo=repo, run=t.git,
+                                  repos=loaded.card_repos(it)) if shas else None
+        if on is True:
+            merged[it['id']] = [s[:12] for s in shas]
+        elif kind == 'pending':
+            unmerged[it['id']] = [s[:12] for s in shas] or [(it.get('merge') or {}).get('branch') or '?']
+        elif kind == 'nolanded' or on is None:
+            unknown[it['id']] = UNKNOWN_WHY[kind]
+        else:           # 'landed' / 'commit' not on base (yet)
+            unmerged[it['id']] = [s[:12] for s in shas]
+            if kind == 'commit' and t.now - (w.get('t') or t.now) >= WAIT_MISSING_AFTER:
+                missing[it['id']] = shas
+    return {'missing': missing, 'merged': merged, 'unmerged': unmerged, 'unknown': unknown, 'dropped': dropped}
 
 
 def apply_wait_commits(t, p):
     old = mergequeue.load_wait_state(t.family_dir)
-    missing, merged, unmerged = p['missing'], p['merged'], p['unmerged']
-    if [old.get(k) or {} for k in ('missing', 'merged', 'unmerged')] != [missing, merged, unmerged]:
-        mergequeue.save_wait_state(t.family_dir, {'t': t.now, 'missing': missing, 'merged': merged,
-                                                  'unmerged': unmerged})
-        if missing and (old.get('missing') or {}) != missing:
-            t.log('wait_commit_missing', items=missing)
-    if p['lost'] and t.board.release_lost_commit_waits(p['lost']):     # re-checks each is still waiting
-        t.log('wait_commit_lost_released', items=p['lost'])
+    keys = ('missing', 'merged', 'unmerged', 'unknown')
+    if [old.get(k) or {} for k in keys] != [p.get(k) or {} for k in keys]:
+        mergequeue.save_wait_state(t.family_dir, dict({k: p.get(k) or {} for k in keys}, t=t.now))
+        if p['missing'] and (old.get('missing') or {}) != p['missing']:
+            t.log('wait_commit_missing', items=p['missing'])
+        if p.get('unknown') and (old.get('unknown') or {}) != p['unknown']:
+            t.log('wait_commit_unknown', items=p['unknown'])
+    if p.get('dropped'):
+        ids = t.board.release_dropped_waits()      # re-checks each is still waiting
+        if ids:
+            t.log('wait_dropped_released', items=ids)
 
 
 # ------------------------------------------------------------------ restart_waits (R300, R331, R373, R9157)
@@ -196,7 +203,7 @@ def plan_restart_waits(t):
     """-> {'procs': [(proc, start, {commit: loaded verdict})], 'logs'}: for each running daemon / console, the
     moment its code counts from and, for every wait on its restart that names a commit, whether it has it."""
     from . import loaded
-    base_loaded = getattr(t, 'commit_loaded', loaded.commit_loaded)       # tests swap
+    base_loaded = getattr(t, 'card_loaded', loaded.card_loaded)       # tests swap
     items = t.board.fold()
     out, logs = [], []
     for proc, find, running in _procs():
@@ -212,11 +219,10 @@ def plan_restart_waits(t):
             key, verdicts = f'restart:{proc}', {}
             for it in items.values():
                 w = it.get('waiting')
-                if w and it['state'] == 'claimed' and key in w['on'] and key not in w['resolved'] and w.get('commit'):
-                    if w['commit'] not in verdicts:
-                        # a sha the merge queue's rebase rewrote counts by its content (R373, R11095-4b); R9157: a
-                        # dev sha the run copy does not have yet is not loaded (looked up in the Code repos)
-                        verdicts[w['commit']] = base_loaded(w['commit'], loaded.with_dev(rec, t.family_dir))
+                if w and it['state'] == 'claimed' and key in w['on'] and key not in w['resolved'] \
+                        and (w.get('commit') or it.get('merge')):
+                    # R12137: by the commit its branch landed as (merge record), plain ancestry; None: can't tell
+                    verdicts[it['id']] = base_loaded(it, rec)
             out.append((proc, start, verdicts))
         except Exception as e:      # never fail a tick over this
             logs.append(('restart_waits_error', {'proc': proc, 'error': repr(e)[:200]}))
@@ -228,7 +234,7 @@ def apply_restart_waits(t, p):
         t.log(what, **kw)
     for proc, start, verdicts in p['procs']:
         try:    # a commit the plan did not look at (a wait posted since) keeps waiting until the next plan
-            n = t.board.resolve_restarts(proc, start, loaded=lambda c, v=verdicts: v.get(c, False))
+            n = t.board.resolve_restarts(proc, start, loaded=lambda it, v=verdicts: v.get(it['id'], False))
             if n:
                 t.log('restart_waits_met', proc=proc, n=n)
         except Exception as e:
@@ -241,9 +247,10 @@ def plan_merge_landings(t):
     commit base holds for it, or None: R12135). A dropped card is judged
     by the same rule (R11095-4: a drop only means "stop waiting"): merged once its content is in base."""
     items = t.board.fold()
-    cards = [it for it in items.values() if awaiting_merge(it) or (
-        it.get('state') == 'done' and (it.get('merge') or {}).get('state') == 'dropped'
-        and (it['merge'].get('shas') and it['merge'].get('repo')))]
+    # R12137: a card waiting (on a restart) with its branch recorded is marked too: its wait reads `landed`
+    cards = [it for it in items.values() if merge_tracked(it) and (
+        (it.get('merge') or {}).get('state') in ('pending', 'failed')
+        or ((it.get('merge') or {}).get('state') == 'dropped' and it['merge'].get('shas') and it['merge'].get('repo')))]
     marks = []
     if not cards:
         return {'marks': marks}
@@ -255,10 +262,13 @@ def plan_merge_landings(t):
                 or ((t.reg.data.get('deliveries') or {}).get(it['id']) or {}).get('state') == 'merging'):
             continue    # R12135: its train runs; merge_done / delivery_done mark it with the commit it landed as
         last = max((r.get('merge') or {} for r in recs), key=lambda x: x.get('t') or 0, default={})
-        since = (last.get('t') or 0) >= (it.get('closed_t') or 0)
-        # R12135: the commit base holds for it, from the train of its branch that ran after it closed; None when
-        # its content got into base some other way (no train of this daemon says which commit)
+        since = (last.get('t') or 0) >= (it.get('closed_t') or (it.get('waiting') or {}).get('t') or 0)
+        # R12135: the commit base holds for it, from the train of its branch that ran after it closed (or, still
+        # waiting, after its wait); None when its content got into base some other way (no train says which commit)
         landed = last.get('commit') if since and last.get('status') == 'merged' else None
+        if landed:      # R12137: the train landed it as `landed`: merged, by the record, not by its content
+            marks.append(('merged', it['id'], m.get('branch'), landed))
+            continue
         if m.get('state') == 'dropped':
             if mergequeue.card_merged(m['repo'], m.get('base') or 'HEAD', m['shas'], run=t.git):
                 marks.append(('merged', it['id'], m.get('branch'), landed))
