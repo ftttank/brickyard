@@ -352,11 +352,34 @@ RERERE = ['-c', 'rerere.enabled=true', '-c', 'rerere.autoUpdate=true']
 # it again ("{python}" = the daemon's Python), run in the worktree after the file is deleted. A rebase that
 # stops on conflicts in such files only is not handed back: they are made again from the merged code, staged,
 # and the rebase goes on; the full suite still compares against them. Any other file in conflict: as before.
+# R11634: an entry may also be a table `{ cmd = [...], keep = true }`: the command rewrites the file in place (a
+# generated part of a hand-written file, docs/daemon.md's settings table), so the file is not deleted first.
+# `ab done`'s precheck makes every such file again in the branch's worktree (precheck.regenerate_stale).
 REGEN_TIMEOUT = 600
+
+
+def _regen_entry(v):
+    """A `[tool.brickyard.regenerate]` value -> (command list, keep) or None when malformed."""
+    keep = False
+    if isinstance(v, dict):
+        keep, v = bool(v.get('keep')), v.get('cmd')
+    cmd = [v] if isinstance(v, str) else v
+    if isinstance(cmd, list) and cmd and all(isinstance(a, str) for a in cmd):
+        return [sys.executable if a == '{python}' else a for a in cmd], keep
+    return None
+
+
+def regen_keep(path):
+    """-> the declared paths whose command rewrites the file in place (`keep = true`): not deleted first."""
+    return {f for f, e in _regen_entries(path).items() if e[1]}
 
 
 def regen_config(path):
     """-> {repo-relative path: command list} declared in `path`/pyproject.toml, {} when none."""
+    return {f: e[0] for f, e in _regen_entries(path).items()}
+
+
+def _regen_entries(path):
     import tomllib
     try:
         with open(os.path.join(path, 'pyproject.toml'), 'rb') as fh:
@@ -370,29 +393,40 @@ def regen_config(path):
         return {}
     out = {}
     for k, v in r.items():
-        cmd = [v] if isinstance(v, str) else v
-        if isinstance(cmd, list) and cmd and all(isinstance(a, str) for a in cmd):
-            out[str(k).replace('\\', '/')] = [sys.executable if a == '{python}' else a for a in cmd]
+        e = _regen_entry(v)
+        if e:
+            out[str(k).replace('\\', '/')] = e
     return out
 
 
-def _regenerate(run, path, files, regen, done):
-    """Write `files` (keys of `regen`) again in the stopped rebase's worktree and stage them. -> None, or why not."""
-    for f in files:
-        p = os.path.join(path, f)
+def regen_file(path, f, cmd, keep=False):
+    """Make `f` (repo-relative) again in worktree `path` with `cmd`, deleted first unless `keep`.
+    -> None, or why not (the file may then be missing or half-written: the caller restores or hands back)."""
+    p = os.path.join(path, f)
+    if not keep:
         try:
             if os.path.exists(p):
                 os.remove(p)
         except OSError as e:
             return f'could not remove {f}: {e}'
-        rc, out = run_tests(regen[f], path, REGEN_TIMEOUT)      # its return code is not asked: only the file
-        try:
-            with open(p, encoding='utf-8', errors='replace') as fh:
-                text = fh.read()
-        except OSError:
-            return f'{" ".join(regen[f])} did not write {f} (exit {rc}): {out[-500:]}'
-        if '\n<<<<<<< ' in '\n' + text:
-            return f'{f} still has conflict markers after {" ".join(regen[f])}'
+    rc, out = run_tests(cmd, path, REGEN_TIMEOUT)      # its return code is not asked: only the file
+    try:
+        with open(p, encoding='utf-8', errors='replace') as fh:
+            text = fh.read()
+    except OSError:
+        return f'{" ".join(cmd)} did not write {f} (exit {rc}): {out[-500:]}'
+    if '\n<<<<<<< ' in '\n' + text:
+        return f'{f} still has conflict markers after {" ".join(cmd)}'
+    return None
+
+
+def _regenerate(run, path, files, regen, done):
+    """Write `files` (keys of `regen`) again in the stopped rebase's worktree and stage them. -> None, or why not."""
+    keep = regen_keep(path)
+    for f in files:
+        why = regen_file(path, f, regen[f], f in keep)
+        if why:
+            return why
         rc, out = run(['-C', path, 'add', '--', f])
         if rc != 0:
             return f'git add {f}: {out[-300:]}'

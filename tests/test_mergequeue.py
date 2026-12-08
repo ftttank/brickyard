@@ -346,6 +346,7 @@ class RegenerateTest(unittest.TestCase):
     def test_config_read_from_pyproject(self):
         regen = mergequeue.regen_config(self.repo)
         self.assertEqual(regen, {'base.txt': [sys.executable, 'gen.py']})
+        self.assertEqual(mergequeue.regen_keep(self.repo), set())
         self.assertEqual(mergequeue.regen_config(self.tmp.name), {})          # no pyproject.toml
 
     def test_this_repo_regenerates_the_brief_baseline(self):

@@ -11,6 +11,8 @@ It runs, in one pytest call:
   3. R9754-3: the files of the tests the merge queue last saw fail on this branch (merge_failed());
 The merge queue runs the same selection on the whole train before its full suite (mergequeue.quick).
 and before that `node --check` on each changed .js file (skipped with a note when node is not installed).
+First of all (R11634) the files the repo makes from its code (`[tool.brickyard.regenerate]` in pyproject.toml)
+are made again in the worktree; one that changed fails the precheck at once, left rewritten for the instance to commit.
 Exit 1 when anything fails, 2 when the repo or base cannot be read, else 0 (also when the tests did not finish within
 the time limit and showed no failure so far, R8424: not recorded as a pass; the merge queue's full suite decides)."""
 import os
@@ -192,6 +194,45 @@ def run_pytest(repo, targets, timeout=600):
     return run_tests(default_test_cmd() + list(targets), repo, timeout=timeout)
 
 
+def _read_text(p):
+    try:
+        with open(p, encoding='utf-8', errors='replace') as fh:   # universal newlines: a CRLF checkout is the same
+            return fh.read()
+    except OSError:
+        return None
+
+
+def regenerate_stale(repo):
+    """R11634: make every file `[tool.brickyard.regenerate]` declares (the brief baseline, docs/daemon.md's
+    settings table) again from this worktree's code, with the merge queue's own code (mergequeue.regen_file).
+    -> (changed, notes): the files that came out different, left rewritten in the worktree for the instance to
+    commit; notes on a generator that could not write its file (the old file is put back, nothing refused: the
+    tests that compare against it still run)."""
+    from .daemon import mergequeue as mq
+    keep = mq.regen_keep(repo)
+    changed, notes = [], []
+    for f, cmd in sorted(mq.regen_config(repo).items()):
+        p = os.path.join(repo, f)
+        try:
+            with open(p, 'rb') as fh:
+                raw = fh.read()
+        except OSError:
+            raw = None
+        why = mq.regen_file(repo, f, cmd, f in keep)
+        if why:
+            notes.append(f'regenerate: {why.splitlines()[0][:300]}; left as it was')
+            if raw is not None:
+                with open(p, 'wb') as fh:
+                    fh.write(raw)
+            continue
+        if _read_text(p) != (None if raw is None else raw.decode('utf-8', 'replace').replace('\r\n', '\n')):
+            changed.append(f)
+        elif raw is not None:
+            with open(p, 'wb') as fh:        # the same text: keep the file's own bytes (line endings)
+                fh.write(raw)
+    return changed, notes
+
+
 def fingerprint(repo):
     """The content of the working tree (tracked + untracked, not ignored) as a git tree id: a precheck or a pytest
     run that passed on the same fingerprint need not run again (R240, R9588). R10301: by content, not by commit
@@ -317,8 +358,18 @@ def check(repo, base, list_only=False):
            '  tests:  ' + (' '.join(pl['tests']) or '-'),
            '  failed in the merge queue last time: ' + (' '.join(pl['failed']) or '-'),
            '  node --check: ' + (' '.join(pl['js']) or '-')]
+    from .daemon.mergequeue import regen_config
+    regen = sorted(regen_config(repo))
+    out.append('  regenerate: ' + (' '.join(regen) or '-'))
     if list_only:
         return 0, out
+    if regen:
+        stale, notes = regenerate_stale(repo)
+        out += notes
+        if stale:
+            # R11634: found here, not after the merge queue's full suite (R10878, R10879); the instance commits
+            return 1, out + [f'FAILED regenerate: {f} was out of date with the code; it is written again in the '
+                             f'worktree now: commit it with your change' for f in stale] + ['precheck: FAILED']
     failed = False
     bad, note = node_check(repo, pl['js'])
     if note:

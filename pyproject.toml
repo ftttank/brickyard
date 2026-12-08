@@ -42,9 +42,12 @@ brickyard = "brickyard.cli:main"
 brickyard-runner = "brickyard.runner:main"   # R9179: a member's runner for a shared board
 
 # R7221: files made from the code; a merge-queue rebase that conflicts only in these regenerates them
-# (the file is deleted first; "{python}" = the daemon's Python) instead of handing the branch back
+# (the file is deleted first unless `keep = true`: the command rewrites it in place; "{python}" = the daemon's
+# Python) instead of handing the branch back. R11634: `ab done`'s precheck makes them again too and refuses when
+# one changed, so a branch carries them up to date.
 [tool.brickyard.regenerate]
 "tests/data/brief_baseline.txt" = ["{python}", "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests/test_brief_baseline.py"]
+"docs/daemon.md" = { cmd = ["{python}", "-m", "brickyard.daemon.policydoc"], keep = true }
 
 [tool.setuptools.packages.find]
 where = ["src"]

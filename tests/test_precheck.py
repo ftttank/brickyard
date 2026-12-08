@@ -100,7 +100,52 @@ class PrecheckTests(unittest.TestCase):
         pl = precheck.plan(self.repo, 'master')
         self.assertEqual(pl['failed'], ['tests/test_other.py'])          # test_eta.py is picked anyway; gone.py is gone
         self.assertEqual(pl['tests'], ['tests/test_eta.py', 'tests/test_other.py'])
-        self.assertIn('tests/test_other.py', precheck.check(self.repo, 'master', list_only=True)[1][-2])
+        self.assertIn('tests/test_other.py', precheck.check(self.repo, 'master', list_only=True)[1][-3])
+
+    def test_stale_regenerated_files_are_written_and_refused(self):
+        """R11634: a file `[tool.brickyard.regenerate]` declares that is out of date with the code fails the
+        precheck at once (not the merge queue's full suite, R10878), rewritten in the worktree for a commit."""
+        self.w('pyproject.toml', '[tool.brickyard.regenerate]\n"base.txt" = ["{python}", "gen.py"]\n'
+                                 '"doc.md" = { cmd = ["{python}", "doc.py"], keep = true }\n'
+                                 '"broken.txt" = ["{python}", "-c", "0"]\n')
+        self.w('src.txt', 'v1\n')
+        self.w('gen.py', "open('base.txt', 'w').write('made from ' + open('src.txt').read())\n")
+        # keep: rewrites the generated part of a hand-written file in place (it fails if the file was deleted)
+        self.w('doc.py', "t = open('doc.md').read().split('--')[0]\n"
+                         "open('doc.md', 'w').write(t + '--' + open('src.txt').read())\n")
+        self.w('base.txt', 'made from v1\n')
+        self.w('doc.md', 'by hand\n--v1\n')
+        self.w('broken.txt', 'kept\n')
+        git(self.repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'add', '-A')
+        git(self.repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'gen')
+        self.w('src.txt', 'v2\n')
+        with mock.patch.object(precheck, 'run_pytest', return_value=(0, '1 passed')) as rp, \
+                mock.patch.object(precheck, 'node_check', return_value=([], '')):
+            rc, out = precheck.check(self.repo, 'master')
+            self.assertEqual(rc, 1, out)
+            self.assertEqual([x.split(' was ')[0] for x in out if x.startswith('FAILED regenerate')],
+                             ['FAILED regenerate: base.txt', 'FAILED regenerate: doc.md'])
+            self.assertTrue(any('did not write broken.txt' in x for x in out), out)
+            rp.assert_not_called()                                         # refused before the tests
+            with open(os.path.join(self.repo, 'base.txt')) as fh:
+                self.assertEqual(fh.read(), 'made from v2\n')
+            with open(os.path.join(self.repo, 'doc.md')) as fh:
+                self.assertEqual(fh.read(), 'by hand\n--v2\n')
+            with open(os.path.join(self.repo, 'broken.txt')) as fh:
+                self.assertEqual(fh.read(), 'kept\n')                      # a generator that failed: put back
+            self.w('src.txt', 'v3\n')
+            why = precheck.gate({'AB_WORKTREE': self.repo, 'AB_WORKTREE_BASE': 'master'}) or ''
+            self.assertIn('not done: precheck failed', why)
+            self.assertIn('FAILED regenerate: doc.md', why)
+            rc, out = precheck.check(self.repo, 'master')                  # now up to date: the tests run
+            self.assertEqual(rc, 0, out)
+            rp.assert_called()
+
+    def test_this_repo_regenerates_the_settings_table_in_place(self):
+        from brickyard.daemon import mergequeue
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        self.assertIn('docs/daemon.md', mergequeue.regen_config(root))
+        self.assertEqual(mergequeue.regen_keep(root), {'docs/daemon.md'})   # a hand-written file: never deleted
 
     def test_picked_file_drops_its_guard(self):
         self.w('tests/test_board.py', 'class BoardTests: pass  # changed\n')
