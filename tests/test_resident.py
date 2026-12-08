@@ -84,8 +84,10 @@ class ResidentBase(unittest.TestCase):
         self.rt = self.runtime()
 
     def runtime(self, **kw):
+        # R11656: http_timeout 3600, not the 5 s default: under the loaded full suite a slow /health answer
+        # became Unreachable, so alive() read False before the turn ended and health() said ok None.
         opts = dict(protocol_spec=self.protocol, protocol_options=self.protocol_options, ports=0,
-                    log_dir=os.path.join(self.tmp.name, 'logs'), stop_grace=3, stop_wait=5)
+                    log_dir=os.path.join(self.tmp.name, 'logs'), stop_grace=3, stop_wait=5, http_timeout=3600)
         opts.update(kw)
         return ResidentRuntime(**opts)
 
