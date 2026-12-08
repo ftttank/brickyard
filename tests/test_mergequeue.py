@@ -291,7 +291,7 @@ a = open('skill_a.txt', encoding='utf-8').read()
 b = open('skill_b.txt', encoding='utf-8').read()
 with open('base.txt', 'w', encoding='utf-8', newline='\\n') as fh:
     fh.write('A: ' + a + 'B: ' + b + 'sha: ' + hashlib.sha256((a + b).encode()).hexdigest() + '\\n')
-sys.exit(1)      # like tests/test_brief_baseline.py: writes the file and fails that run
+sys.exit(1)      # like tests/test_briefs.py::Baseline: writes the file and fails that run
 '''
 REGEN_TOML = '[tool.brickyard.regenerate]\n"base.txt" = ["{python}", "gen.py"]\n'
 
@@ -354,7 +354,8 @@ class RegenerateTest(unittest.TestCase):
         regen = mergequeue.regen_config(root)
         cmd = regen['tests/data/brief_baseline.txt']
         self.assertEqual(cmd[0], sys.executable)
-        self.assertTrue(os.path.isfile(os.path.join(root, cmd[-1])))
+        self.assertEqual(cmd[-1], 'tests/test_briefs.py::Baseline')       # R11636: a class of the briefs tests
+        self.assertTrue(os.path.isfile(os.path.join(root, cmd[-1].split('::')[0])))
 
     def test_two_skill_edits_both_land(self):
         a, b = self.infos

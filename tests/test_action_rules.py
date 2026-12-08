@@ -548,7 +548,7 @@ class FamilyScope(unittest.TestCase):
 
 class StartSkills(unittest.TestCase):
     """R2049: the start brief is the skills with `trigger: start` and nothing else (the texts word for word:
-    tests/test_brief_baseline.py)."""
+    tests/test_briefs.py, Baseline)."""
     POL, CMDS = {'require_approval': ['irreversible']}, {'ab': 'ab', 'handoff': 'hb'}
 
     def skill(self, front='part: step\n', body='Say {workload}.', trigger='trigger: start\n'):

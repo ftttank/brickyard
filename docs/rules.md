@@ -101,7 +101,7 @@ per rule; the reasons and history live here (R3180).
   (one folder `src/brickyard/actionrules/jit/<topic>/RULE.md`: brief words, moment, trigger, text;
   `tests/test_action_rules.py`); one every item needs is a start skill (a folder `principle/start-<name>` with
   `trigger: start`; without `no handoff` in its `if:` rotation successors get it too) with its marker in
-  `briefs.HEADLESS_MUST` (`tests/test_briefs_headless.py` checks start_brief and
+  `briefs.HEADLESS_MUST` (`tests/test_briefs.py` checks start_brief and
   peer_brief); never only in a .md file. Keep it short: a rule the tools already enforce (`ab done`/`ab wait`
   refusals, the permission layer) gets at most one clause; a rule for some items goes in only when the claimed
   item needs it (an `if:` on a fact, e.g. `modify no`: the item's `modify:` line, R3556, where
@@ -119,7 +119,7 @@ per rule; the reasons and history live here (R3180).
   its own skills, nor see another family's.
 - Single source (R3173, R3177, R3180): headless instances follow the brief, and only point at the rules files, so a
   rule that lived only in `rules_claude.md` (e.g. R2642) went unseen and the two copies drifted. Now the brief
-  holds every headless rule (`briefs.HEADLESS_MUST`, checked by `tests/test_briefs_headless.py`). R111: the
+  holds every headless rule (`briefs.HEADLESS_MUST`, checked by `tests/test_briefs.py`). R111: the
   brief no longer points at any rules file (the rare-case items carry their how-to in their body; `ab proc add`
   is `actionrules.PROC_RULE`, shown when a background process starts, R574), and `rules_claude.md` is gone. R1305: `rules_interactive.md`
   (board rules, ingress, Jobs, 85% rotation for interactive sessions) is gone too, with the two hooks meant to

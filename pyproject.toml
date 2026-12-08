@@ -46,7 +46,7 @@ brickyard-runner = "brickyard.runner:main"   # R9179: a member's runner for a sh
 # Python) instead of handing the branch back. R11634: `ab done`'s precheck makes them again too and refuses when
 # one changed, so a branch carries them up to date.
 [tool.brickyard.regenerate]
-"tests/data/brief_baseline.txt" = ["{python}", "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests/test_brief_baseline.py"]
+"tests/data/brief_baseline.txt" = ["{python}", "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests/test_briefs.py::Baseline"]
 "docs/daemon.md" = { cmd = ["{python}", "-m", "brickyard.daemon.policydoc"], keep = true }
 
 [tool.setuptools.packages.find]

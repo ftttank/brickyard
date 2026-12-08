@@ -72,21 +72,20 @@ class PrecheckTests(unittest.TestCase):
 
     def test_rule_md_brings_the_brief_tests(self):
         # R2551: a skill's RULE.md (start-* or any trigger) runs the start-brief tests, not just files naming RULE.md.
-        for t in ('test_briefs_headless.py', 'test_briefs_flush.py', 'test_brief_baseline.py',
-                  'test_action_rules.py', 'test_handoff.py', 'test_mentions.py'):
+        for t in ('test_briefs.py', 'test_action_rules.py', 'test_handoff.py', 'test_mentions.py'):
             self.w('tests/' + t, "X = 'RULE.md'\n" if t == 'test_mentions.py' else '\n')
         git(self.repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'add', '-A')
         git(self.repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'tests')
         git(self.repo, 'branch', '-f', 'master', 'HEAD')               # the test files are base, not changes
         self.w('src/brickyard/actionrules/proc/RULE.md', '---\ntrigger: proc\n---\nchanged\n')
-        want = ['tests/test_action_rules.py', 'tests/test_brief_baseline.py', 'tests/test_briefs_flush.py',
-                'tests/test_briefs_headless.py', 'tests/test_handoff.py', 'tests/test_mentions.py']
+        want = ['tests/test_action_rules.py', 'tests/test_briefs.py', 'tests/test_handoff.py',
+                'tests/test_mentions.py']
         self.assertEqual(precheck.plan(self.repo, 'master')['tests'], want)
-        with mock.patch.object(precheck, 'run_pytest', return_value=(1, 'FAILED tests/test_briefs_headless.py::x\n'
+        with mock.patch.object(precheck, 'run_pytest', return_value=(1, 'FAILED tests/test_briefs.py::x\n'
                                                                         '1 failed')) as rp, \
                 mock.patch.object(precheck, 'node_check', return_value=([], '')):
             why = precheck.gate({'AB_WORKTREE': self.repo, 'AB_WORKTREE_BASE': 'master'})
-        self.assertIn('FAILED tests/test_briefs_headless.py::x', why)
+        self.assertIn('FAILED tests/test_briefs.py::x', why)
         self.assertTrue(set(want) <= set(rp.call_args[0][1]))
         self.w('docs/RULE.md', 'not a skill\n')                       # a RULE.md elsewhere: name mapping only
         os.remove(os.path.join(self.repo, 'src', 'brickyard', 'actionrules', 'proc', 'RULE.md'))

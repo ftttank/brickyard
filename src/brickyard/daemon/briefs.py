@@ -4,7 +4,7 @@ R2049: the start brief has no text of its own here. It is the start skills (bric
 `trigger: start`), put together by `actionrules.compose`; this module only works out, for one start, the facts
 their `if:` lines ask about and the values their bodies name (`_start`). A change of wording is made in the
 skill's RULE.md; a new way to cut the brief to the item is a fact here (actionrules.FACTS) plus an `if:` there.
-tests/test_brief_baseline.py holds every brief word for word. R2084: the one-turn instructions (wake, rotate,
+tests/test_briefs.py (Baseline) holds every brief word for word. R2084: the one-turn instructions (wake, rotate,
 its flush step) are skills too, the sent skills `daemon-*` (`_sent`).
 
 Neutral: product-specific setup steps come from the runtime (`setup_steps`), command names from
@@ -41,7 +41,7 @@ def headless_rules(pol, cmds, board_root, workload, plan_dir, list_asks=True, ab
 
 
 # The brief is the only source of the rules a headless instance follows (R111): headless instances read no rules
-# file. tests/test_briefs_headless.py checks that every HEADLESS_MUST marker appears in start_brief and peer_brief.
+# file. tests/test_briefs.py checks that every HEADLESS_MUST marker appears in start_brief and peer_brief.
 ANSWER_RULE = actionrules.RULES['start-answer']['body']
 
 # R574: plan edits, background processes, refused steps, commit/tests and waiting for an answer are Just-in-time

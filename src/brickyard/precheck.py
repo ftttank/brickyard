@@ -81,13 +81,13 @@ def _module_patterns(rel):
 SPLIT_FACADES = ('src/brickyard/ui/views.py',     # R3058: split into views_*.py, re-exported by views.py
                  'src/brickyard/daemon/core.py')  # R11632: Tick's steps split into core_*.py mixins
 
-BRIEF_TESTS = ('tests/test_brief_baseline.py', 'tests/test_action_rules.py', 'tests/test_handoff.py')
+BRIEF_TESTS = ('tests/test_briefs.py', 'tests/test_action_rules.py', 'tests/test_handoff.py')
 
 
 def _brief_tests(tests):
     """R2551: the tests that check the composed start brief sentence by sentence. A RULE.md does not name them, so the
     name-based mapping missed them and a skill edit passed here but failed the merge queue (R2429)."""
-    return {t for t in tests if t in BRIEF_TESTS or re.fullmatch(r'tests/test_briefs_\w+\.py', t)}
+    return {t for t in tests if t in BRIEF_TESTS}
 
 
 def tests_for(rel, tests):
