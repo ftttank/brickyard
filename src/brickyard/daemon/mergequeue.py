@@ -1351,8 +1351,14 @@ def _same(a, b):
 
 def card_merged(repo, base, shas, run=worktrees.git):
     """-> True when the content of every one of `shas` is in `base` (content_in); False for no shas or when git
-    cannot tell for one of them (an unknown sha: nothing shows it landed)."""
-    return bool(shas) and all(worktrees.content_in(repo, base, s, run) is True for s in shas)
+    cannot tell for one of them (an unknown sha: nothing shows it landed). Only the shas no other recorded one
+    contains are checked (merge-base --independent): an earlier commit whose lines the card's own later commit
+    changed again conflicts with base on its own, though the card landed (R11914: R11635 dropped that way)."""
+    if not shas:
+        return False
+    rc, out = run(['-C', repo, 'merge-base', '--independent', *shas])
+    tips = out.split() if rc == 0 and out.strip() else shas
+    return all(worktrees.content_in(repo, base, s, run) is True for s in tips)
 
 
 def branches(repo, run=worktrees.git):

@@ -264,6 +264,17 @@ class MergeBranchTest(unittest.TestCase):
         self.assertFalse(mergequeue.card_merged(self.repo, 'master', [new, 'deadbeef' * 5]))
         self.assertFalse(mergequeue.card_merged(self.repo, 'master', []))
 
+    def test_card_merged_when_its_later_commit_rewrote_its_earlier_one(self):
+        """R11914: a card's first commit, whose line its own second commit changed again, conflicts with base on
+        its own after the card landed rebased; the card still counts merged."""
+        one = commit(self.wt, 'b.txt', 'one\n')
+        two = commit(self.wt, 'b.txt', 'two\n')
+        commit(self.repo, 'c.txt', 'c\n')
+        git('-C', self.wt, 'rebase', '-q', 'master')
+        git('-C', self.repo, 'merge', '--ff-only', '-q', git('-C', self.wt, 'rev-parse', 'HEAD'))
+        self.assertIs(worktrees.content_in(self.repo, 'master', one), False)
+        self.assertTrue(mergequeue.card_merged(self.repo, 'master', [one, two]))
+
     def test_release_drops_uncommitted_changes_only_when_told(self):
         tip = commit(self.wt, 'b.txt', 'b\n')
         git('-C', self.repo, 'merge', '--ff-only', '-q', tip)
