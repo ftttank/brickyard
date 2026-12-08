@@ -367,6 +367,8 @@ class Board:
                 rec = {'t': e['t'], 'seq': e['seq'], 'text': e.get('text') or '', 'from': e.get('by'),
                        'child': e.get('child')}
                 (it['child_results'] if e.get('child') else it['notes']).append(rec)
+                if e.get('cause'):            # R12158: the cause written before the card's first code edit
+                    it['cause'] = dict(e['cause'], t=e['t'], seq=e['seq'])
                 # R3386: something new on a finished card (a late child result, another family's reply)
                 # makes it unread for the user again; a note the user wrote themselves does not.
                 # R10192: unread for every person again (members too: member:<name>, and one who joined after
@@ -861,6 +863,25 @@ class Board:
             if it.get('state') == 'claimed' and it.get('instance') == instance:   # its holder acting on it
                 self.ack_answers(item_id, instance)
         return out
+
+    def record_cause(self, item_id, cause, by, instance):
+        """R12158 (R12148-2): the cause of the change the card is about to make (causegate.clean: the five fields of
+        a fix, or `not_a_fix` with why), written by the instance holding the card before its first code edit. It is
+        a note on the card in the recorded words (the console shows it at its time) carrying the fields; fold keeps
+        the last as `cause`, which opens causegate. -> the event."""
+        from .causegate import cause_text, clean
+        try:
+            c = clean(cause)
+        except ValueError as e:
+            raise BoardError(f'not recorded: {e}') from None
+
+        def check(items):
+            it = _get(items, item_id)
+            if it['state'] != 'claimed' or (instance and instance != AUTO and it.get('instance') != instance):
+                raise Conflict(f'{item_id} is not a card you are working on ({it["state"]}); its holder records '
+                               'its cause')
+        return self.append({'op': 'note', 'id': item_id, 'text': cause_text(c), 'by': by, 'instance': instance,
+                            'cause': c}, check)
 
     def resolve_restarts(self, proc, started_t, loaded=None):
         """A `proc` process (daemon, console) started at `started_t` runs every commit merged before then:

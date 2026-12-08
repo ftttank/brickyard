@@ -1,8 +1,8 @@
 """R9589: the one entry for every Claude Code hook of a daemon instance. It dispatches by event and tool to
 the hooks that used to be separate processes, and merges their answers:
 
-  PreToolUse   plan_write_guard (Write), modify_guard (Write/Edit/MultiEdit/NotebookEdit, when the instance has
-               a board), action_rules_hook (the moments said before a call)
+  PreToolUse   plan_write_guard (Write), modify_guard and brickyard.causegate (Write/Edit/MultiEdit/NotebookEdit,
+               when the instance has a board), action_rules_hook (the moments said before a call)
   PostToolUse  action_rules_hook (the moments after a call + file_knowledge), handoff_hook's checkpoint (every
                tool, when $AB_ROTATE_TOKENS is set)
 
@@ -63,6 +63,11 @@ def _parts(data, env, guard):
                 return modify_guard.decide(data, guard['board'], guard['instance'], guard.get('family_dir'),
                                            guard.get('plan_dir'))
             jobs.append(mg)
+
+            def cg():    # R12158: a card's first code edit waits for its cause (brickyard.causegate)
+                from brickyard import causegate
+                return causegate.decide(data, guard)
+            jobs.append(cg)
     if event in ('PreToolUse', 'PostToolUse'):
         def ar():
             import action_rules_hook

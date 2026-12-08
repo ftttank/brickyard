@@ -258,6 +258,13 @@ Every start gets a self-contained brief (written to `_runtime/briefs/<instance>-
   authorized or not (R4096): the hook refuses writes into it and the adapter denies `git -C <ref>` add, commit,
   checkout, restore, apply, stash, reset, switch, merge, rebase, cherry-pick, revert, am, rm, mv
   (`reference_rules`). Clone, fetch, pull and deleting the whole folder are not refused by this.
+- Cause gate (R12158, R12148-2): the same hook, for an instance whose held card may modify. Its first file write
+  inside a code repo or worktree (the modify guard's list, minus `knowledge/`, `_scratch/`, the board) is refused
+  until the card has a cause on record: `ab cause <id> --wrong --first --lost --delete --repro` (the wrong judgment,
+  who first knew the right answer, why it did not get there, what the change deletes, a reproduction that fails
+  now) or `ab cause <id> --not-a-fix "<why>"`. It is a note on the card in those words, so the console shows it
+  with its time next to the result and commits; the folded item keeps it as `cause` (`brickyard/causegate.py`).
+  A parked card (waiting), no card held, writes outside code and shell writes are not gated; it fails open.
 - Rules for one moment of work (R574): `action_rules_hook.py`, in the same `--settings`. PostToolUse: the first
   edit of `task_plan.md`/`progress.md` (topic `plan`), a background process (`proc`), the first code change or
   `git commit` (`commit`), the first change of a `.md` under the plan's `knowledge/` (`knowledge`, R531: the

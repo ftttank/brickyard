@@ -32,6 +32,7 @@ class DispatchTests(unittest.TestCase):
         rec = self.calls.append
         ps = [mock.patch('plan_write_guard.decide', lambda d, e: rec('pwg') or self.pwg),
               mock.patch('modify_guard.decide', lambda d, b, i, f, p: rec(('mg', b, i, f, p)) or self.mg),
+              mock.patch('brickyard.causegate.decide', lambda d, g: rec('cg') or None),
               mock.patch('action_rules_hook.decide', lambda d, e: rec('ar') or self.ar),
               mock.patch('handoff_hook.checkpoint_text', lambda tp, ids, lim, env: rec(('cp', lim)) or self.cp)]
         for p in ps:
@@ -44,9 +45,9 @@ class DispatchTests(unittest.TestCase):
 
     def test_which_parts_run(self):
         self.run_('PreToolUse', 'Write')
-        self.assertEqual(self.calls, ['pwg', ('mg', 'B', 'I', 'F', 'P'), 'ar'])
+        self.assertEqual(self.calls, ['pwg', ('mg', 'B', 'I', 'F', 'P'), 'cg', 'ar'])
         self.run_('PreToolUse', 'Edit')
-        self.assertEqual(self.calls, [('mg', 'B', 'I', 'F', 'P'), 'ar'])
+        self.assertEqual(self.calls, [('mg', 'B', 'I', 'F', 'P'), 'cg', 'ar'])
         self.run_('PreToolUse', 'Edit', guard=None)            # no board: no modify guard
         self.assertEqual(self.calls, ['ar'])
         self.run_('PreToolUse', 'Bash')

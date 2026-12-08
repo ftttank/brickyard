@@ -221,6 +221,17 @@ def _parser():
     s.add_argument('--text', required=True)
     s.add_argument('--child', metavar='FAMILY:ID', help='R3350: the note is that card\'s result (a hand-made '
                    'post-back of a cross-family card; the console shows "result of FAMILY:ID")')
+    s = sub.add_parser('cause', help='R12158: before your card\'s first code edit, record why the code is wrong '
+                       '(the five fields) or --not-a-fix and why; until then its code edits are refused. Shown on '
+                       'the card word for word with its time')
+    s.add_argument('id')
+    s.add_argument('--wrong', help='which judgment gives the wrong answer, for what input')
+    s.add_argument('--first', help='who first knows the right answer for sure, at which moment')
+    s.add_argument('--lost', help='why that answer does not reach the judgment (never kept, deleted, guessed instead)')
+    s.add_argument('--delete', help='what the change removes (the guess, special case or fallback it makes unneeded)')
+    s.add_argument('--repro', help='a test or command that fails now, and its failing output')
+    s.add_argument('--not-a-fix', dest='not_a_fix', metavar='WHY', help='this card fixes nothing wrong (a new '
+                   'feature, a change the user asked for): why; instead of the five fields')
     s = sub.add_parser('recheck', help='R4612: `ab recheck cancel <id> --reason TEXT`: withdraw a closed card\'s '
                        'pending recheck (what it counts can no longer move); notes why and who on the card, '
                        'wakes no worker, posts no recheck card')
@@ -636,6 +647,10 @@ def main(argv=None):
             return _out(a, ev, f'{a.id} settled: done')
         if a.cmd == 'note':
             return _out(a, b.note(a.id, a.text, wl, inst, child=a.child), f'noted on {a.id}')
+        if a.cmd == 'cause':
+            c = {k: getattr(a, k) for k in ('wrong', 'first', 'lost', 'delete', 'repro', 'not_a_fix')}
+            return _out(a, b.record_cause(a.id, c, wl, inst),
+                        f'{a.id}: cause recorded (shown on the card with its time); its code edits are open now')
         if a.cmd == 'recheck':
             return _out(a, b.cancel_recheck(a.id, a.reason, wl, inst),
                         f'{a.id}: recheck cancelled; noted on the card (no recheck card will be posted)')

@@ -73,6 +73,9 @@ def item_lines(it, items=None):
         if isinstance(tr, dict) and tr:
             out.append(f'{k}: ' + ' '.join([str(tr.get('how') or '?')]
                                            + [f'{a}={b}' for a, b in tr.items() if a != 'how']))
+    if it.get('cause'):                     # R12158 (causegate): its code edits are open; the words are its note
+        out.append(f'cause: recorded in note {it["cause"].get("seq")}'
+                   + (' (not a fix)' if it['cause'].get('not_a_fix') else ''))
     if timing_text(it.get('timing')):       # R10241-4: a member's card, segment by segment
         out.append(f'member timing: {timing_text(it["timing"])}')
     w = it.get('waiting')
