@@ -20,9 +20,9 @@ another's commit (and in its Rewind). With `worktrees` in policy.json the daemon
   bors / GitLab merge train: one branch, no redo in a second worktree that the first one is left behind by.
   `rerere.enabled` is set on the repo then, so a resolved conflict is replayed when it comes back.
 - end (stopped / failed, not handed to a successor): removed (`worktree remove` + `branch -D`) only when its
-  branch's content is in base (content_in, R11095-4) and it has no uncommitted changes, or the card its
-  instance worked on is done and merged (then uncommitted changes go with it); otherwise kept, and the user is
-  told.
+  branch's content is in base (content_in, R11095-4) and it has no uncommitted changes, or every card its
+  instance worked on is settled: done and merged, or cancelled (R12436; then uncommitted changes go with it,
+  saved first as a patch under _runtime/patches for PATCH_KEEP_DAYS); otherwise kept, and the user is told.
 The daemon itself runs the git commands: an instance can't (`git worktree` is outside its tools).
 """
 import os
@@ -123,10 +123,42 @@ def brief_note(info, merge_queue=False, fix=None, family=None):
     return actionrules.compose(facts, values, family, skills=BRIEF_SKILLS)
 
 
-def release(info, run=git, dirty_ok=False):
+PATCH_KEEP_DAYS = 30   # R12436: how long a saved patch of dropped uncommitted changes is kept
+
+
+def save_patch(info, dest, run=git, now=None):
+    """R12436: before uncommitted changes are deleted with their worktree, keep them as a patch file in `dest`
+    (untracked files too: `add -A`, then `diff --cached --binary HEAD`; `git apply --index <file>` on the same base
+    brings them back). Patches older than PATCH_KEEP_DAYS in `dest` are pruned here. -> (path, None) or
+    (None, why): the caller keeps the worktree when nothing could be saved."""
+    import time
+    now = now or time.time()
+    path = info['path']
+    try:
+        os.makedirs(dest, exist_ok=True)
+        for f in os.listdir(dest):
+            p = os.path.join(dest, f)
+            if f.endswith('.patch') and os.path.getmtime(p) < now - PATCH_KEEP_DAYS * 86400:
+                os.remove(p)
+    except OSError as e:
+        return None, f'patch folder {dest}: {e}'
+    rc, out = run(['-C', path, 'add', '-A'])
+    if rc != 0:
+        return None, f'git add -A failed: {out[-200:]}'
+    name = (info.get('branch') or os.path.basename(path)).replace('/', '-').replace('\\', '-')
+    out_file = _posix(os.path.join(dest, f'{name}-{time.strftime("%Y%m%d-%H%M%S", time.localtime(now))}.patch'))
+    rc, out = run(['-C', path, 'diff', '--cached', '--binary', f'--output={out_file}', 'HEAD'])
+    if rc != 0 or not os.path.isfile(out_file):
+        return None, f'git diff failed: {out[-200:]}'
+    return out_file, None
+
+
+def release(info, run=git, dirty_ok=False, patch_dir=None):
     """At the end of an instance. -> (removed, message). Removed when its branch's content is in base
     (content_in). Uncommitted changes keep it, unless `dirty_ok` (R11095-4: the caller knows the card the
-    instance worked on is done and merged, so what a crashed instance left uncommitted is of no use: it goes)."""
+    instance worked on is done and merged, so what a crashed instance left uncommitted is of no use: it goes;
+    R12436: or every card it worked on was cancelled). With `patch_dir`, those changes are saved there first
+    (save_patch); when that fails the worktree is kept."""
     path, repo = info['path'], info['repo']
     if not os.path.isdir(path):
         return True, f'worktree {path} is already gone'
@@ -140,12 +172,18 @@ def release(info, run=git, dirty_ok=False):
         return False, f'kept worktree {path}: {dirty} uncommitted change(s) on {info["branch"]}'
     if not in_base(info, run):
         return False, f'kept worktree {path}: branch {info["branch"]} has commits not merged into {info["base"]}'
+    saved = ''
+    if dirty and patch_dir:
+        patch, why = save_patch(info, patch_dir, run)
+        if not patch:
+            return False, f'kept worktree {path}: {dirty} uncommitted change(s), patch not saved: {why}'
+        saved = f', saved as {patch}'
     rc, out = run(['-C', repo, 'worktree', 'remove'] + (['--force'] if dirty else []) + [path])
     if rc != 0:
         return False, f'kept worktree {path}: git worktree remove failed: {out[-200:]}'
     rc, out = run(['-C', repo, 'branch', '-D', info['branch']])     # its content is in base (content_in)
     tail = '' if rc == 0 else f' (branch {info["branch"]} not deleted: {out[-120:]})'
-    what = f'{dirty} uncommitted change(s) dropped, its card merged' if dirty else 'clean'
+    what = f'{dirty} uncommitted change(s) dropped{saved}' if dirty else 'clean'
     return True, f'removed worktree {path} ({what}, its content in {info["base"]}){tail}'
 
 
@@ -228,10 +266,17 @@ def drop_shell(info, run=git):
     return True, f'removed worktree {path} (a {what} left by an earlier remove; branch in {info["base"]}){tail}'
 
 
-def discard(info, run=git):
+def discard(info, run=git, patch_dir=None):
     """R3292: the user chose to throw away a cancelled task's branch: remove its worktree (uncommitted changes
-    too) and delete the branch. -> (removed, message)."""
+    too) and delete the branch. -> (removed, message). R12436: uncommitted changes are saved to `patch_dir` first
+    (the branch's commits are not: the user chose to drop them)."""
     path, repo = info['path'], info['repo']
+    if patch_dir and os.path.isdir(path) and not is_shell(path):
+        rc, out = run(['-C', path, 'status', '--porcelain'])
+        if rc == 0 and out.strip():
+            patch, why = save_patch(info, patch_dir, run)
+            if not patch:
+                return False, f'kept worktree {path}: patch of its uncommitted changes not saved: {why}'
     if os.path.isdir(path):
         rc, out = run(['-C', repo, 'worktree', 'remove', '--force', path])
         if rc != 0:

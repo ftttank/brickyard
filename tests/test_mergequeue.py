@@ -281,10 +281,25 @@ class MergeBranchTest(unittest.TestCase):
         write(os.path.join(self.wt, 'b.txt'), 'left by a crashed instance\n')
         ok, msg = worktrees.release(self.info)
         self.assertFalse(ok, msg)                                              # kept: nobody said its card merged
-        ok, msg = worktrees.release(self.info, dirty_ok=True)
+        write(os.path.join(self.wt, 'new.txt'), 'untracked too\n')
+        pdir = os.path.join(self.tmp.name, 'patches')
+        old = os.path.join(pdir, 'old.patch')
+        write(old, 'x')
+        os.utime(old, (1, 1))                                                  # past PATCH_KEEP_DAYS: pruned
+        ok, msg = worktrees.release(self.info, dirty_ok=True, patch_dir=pdir)
         self.assertTrue(ok, msg)
         self.assertIn('uncommitted', msg)
         self.assertFalse(os.path.exists(self.wt))
+        # R12436: the dropped changes are kept as a patch that brings them back
+        self.assertFalse(os.path.exists(old))
+        patch = [os.path.join(pdir, f) for f in os.listdir(pdir)]
+        self.assertEqual(len(patch), 1)
+        self.assertIn(os.path.basename(patch[0]), msg)
+        git('-C', self.repo, 'apply', '--index', patch[0])
+        with open(os.path.join(self.repo, 'new.txt'), encoding='utf-8') as fh:
+            self.assertEqual(fh.read(), 'untracked too\n')
+        with open(os.path.join(self.repo, 'b.txt'), encoding='utf-8') as fh:
+            self.assertEqual(fh.read(), 'left by a crashed instance\n')
 
     def test_content_redone_elsewhere_counts_as_landed(self):
         tip = commit(self.wt, 'b.txt', 'b\n')
@@ -1552,6 +1567,68 @@ class DaemonMergeQueueTest(Base):
         self.board.done(q, 'console', 'merge: 仍然合并')
         self.assertIn('merged', self.kinds(self.acts(3)))
         self.assertEqual(git('-C', self.repo, 'log', '--format=%s', '-1', 'master'), 'edit b.txt')
+
+    def patches(self):
+        d = os.path.join(self.fam, '_runtime', 'patches')
+        return [os.path.join(d, f) for f in os.listdir(d)] if os.path.isdir(d) else []
+
+    def test_cancel_with_only_uncommitted_changes_drops_it(self):
+        """R12436 (user's pick in R12459): cancelled mid-work, nothing committed: the worktree goes at once (its
+        changes saved as a patch), no discard/merge question."""
+        a, wt = self.started()
+        ev = self.board.post('request', 'scripts', 'user', 'posted by mistake')
+        self.board.claim(ev['id'], 'scripts', a)
+        write(os.path.join(wt, 'b.txt'), 'half done\n')
+        self.board.cancel(ev['id'], 'console', reason='cancelled in the console')
+        self.assertIn('cancel_stop', self.kinds(self.tick()))
+        rec = self.inst(a)
+        self.assertFalse(os.path.exists(wt))
+        self.assertIs(rec['worktree_released'], True)
+        self.assertFalse(rec['cancelled']['hold'])
+        self.assertNotIn('ask', rec['cancelled'])
+        self.assertEqual(git('-C', self.repo, 'branch', '--list', rec['worktree']['branch']), '')
+        self.assertEqual(len(self.patches()), 1)
+
+    def stopped_half_done(self):
+        """An instance is stopped (R7214: its card goes back to the queue) with uncommitted changes and no commit."""
+        first = self.board.post('request', 'scripts', 'user', 'posted by mistake')['id']
+        self.tick()
+        a = self.rt.started()[-1]['instance']
+        wt = self.inst(a)['worktree']['path']
+        write(os.path.join(wt, 'b.txt'), 'half done\n')
+        self.rt.finish(a)
+        self.tick()                                                         # its turn ended (Stop waits for that)
+        t = self.tick_obj()
+        t.stop_paused(t.reg.instances[a], 'the user picked Stop')         # what Stop in a stuck check does
+        t.save()
+        self.acts(2)
+        self.assertEqual(self.inst(a)['state'], 'stopped')
+        b = self.board.fold()[first].get('instance')
+        self.assertNotIn(b, (None, a))                                      # a fresh instance redoes the card
+        self.assertTrue(os.path.isdir(wt))                                  # its card is not settled: kept
+        return a, wt, first, b
+
+    def test_stopped_then_cancelled_half_done_goes(self):
+        """R12436 (R12459): Stop first, the card cancelled after: the half-done worktree goes, patch saved."""
+        a, wt, first, b = self.stopped_half_done()
+        self.assertEqual(self.patches(), [])
+        self.board.cancel(first, 'console', reason='posted by mistake')
+        acts = self.acts(3)
+        self.assertFalse(os.path.exists(wt), (self.inst(a), acts))
+        self.assertEqual(len(self.patches()), 1)
+
+    def test_stopped_then_redone_and_merged_half_done_goes(self):
+        """R12436: Stop, another instance redid the card and it merged: the old half-done worktree goes."""
+        a, wt, first, b = self.stopped_half_done()
+        wt_b = self.inst(b)['worktree']
+        sha = commit(wt_b['path'], 'b.txt', 'redone\n', msg=f'{first}: redone')
+        self.board.done(first, b, 'redone', extra={'merge': dict(wt_b, shas=[sha])})
+        self.rt.finish(b)
+        self.acts(3)
+        self.assertEqual(self.board.fold()[first]['merge']['state'], 'merged')
+        acts = self.acts(2)
+        self.assertFalse(os.path.exists(wt), ([x for x in acts if x.get('instance') == a], self.inst(a)))
+        self.assertEqual(len(self.patches()), 1)
 
     def test_own_cancel_does_not_stop_the_instance(self):
         a, wt = self.started()

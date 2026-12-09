@@ -243,7 +243,7 @@ class HandoverSteps:
                 self.log('cancelled_branch', instance=rec['id'], choice=key, reason='dry run')
                 continue
             if key == 'discard':
-                removed, msg = worktrees.discard(rec['worktree'], run=self.git)
+                removed, msg = worktrees.discard(rec['worktree'], run=self.git, patch_dir=self.patch_dir())
                 rec['worktree_released'] = removed
                 c['hold'] = not removed
             elif key == 'merge':

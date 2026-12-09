@@ -255,7 +255,11 @@ class Tick(WaitSteps, LifecycleSteps, StartSteps, HandoverSteps, WakeSteps, Cons
             pred.pop('worktree_to')   # a successor that never got going: the worktree stays with its predecessor
             rec['worktree_to'] = pred['id']
             return
-        removed, msg = worktrees.release(wt, run=self.git)
+        # R12436 (user's pick in R12459): a task cancelled mid-work whose branch has only uncommitted changes (no
+        # commits of its own) goes now, its changes saved as a patch; commits on it still ask the user
+        hold = (rec.get('cancelled') or {}).get('hold')
+        removed, msg = worktrees.release(wt, run=self.git, dirty_ok=bool(hold),
+                                         patch_dir=self.patch_dir() if hold else None)
         rec['worktree_released'] = removed
         self.log('worktree', workload=rec['workload'], instance=rec['id'], ok=removed, reason=msg)
         if self.retry_later(rec, removed, msg) and not (rec.get('cancelled') or {}).get('hold'):
@@ -270,6 +274,11 @@ class Tick(WaitSteps, LifecycleSteps, StartSteps, HandoverSteps, WakeSteps, Cons
             return    # the merge queue lands it (R373), then removes the worktree
         if not removed:
             self.kept_notice(rec, msg)
+
+    def patch_dir(self):
+        """R12436: where uncommitted changes are saved (worktrees.save_patch) before a worktree is dropped with
+        them; kept worktrees.PATCH_KEEP_DAYS."""
+        return os.path.join(runtime_dir(self.family_dir), 'patches')
 
     def kept_notice(self, rec, msg):
         wt = rec['worktree']

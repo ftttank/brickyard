@@ -399,15 +399,12 @@ class MergeSteps:
         info = dict(wt, test=cfg.get('test'), test_timeout=cfg.get('test_timeout'))
         state, tip = mergequeue.precheck(info, run=self.git)
         m = rec.get('merge') or {}
-        # R11095-4: the card this instance worked on is done and merged: what a crashed instance left uncommitted
-        # is of no use and goes with the worktree (release still requires the branch's content in base)
-        cards = [i for i in self.items.values() if (i.get('merge') or {}).get('branch') == wt.get('branch')]
-        dirty_ok = (state == 'dirty' and bool(cards)
-                    and all(i['state'] == 'done' and i['merge'].get('state') == 'merged' for i in cards))
+        dirty_ok = state == 'dirty' and rec['state'] in ('stopped', 'failed') and self.half_done_spent(rec)
         if dirty_ok:
             state, tip = 'nothing', mergequeue._sha(self.git, info['repo'], info['branch'])
         if state == 'nothing' and rec['state'] in ('stopped', 'failed') and m.get('kept_tip', '-') != tip:
-            removed, msg = worktrees.release(wt, run=self.git, dirty_ok=dirty_ok)
+            removed, msg = worktrees.release(wt, run=self.git, dirty_ok=dirty_ok,
+                                             patch_dir=self.patch_dir() if dirty_ok else None)
             rec['worktree_released'] = removed
             self.retry_later(rec, removed, msg)
             if not removed:
@@ -428,6 +425,21 @@ class MergeSteps:
                     and mergequeue._sha(self.git, info['repo'], info['base']) == m.get('base_sha')):
                 return None
         return dict(info, tip0=tip)
+
+    def half_done_spent(self, rec):
+        """-> True when what rec's ended instance left uncommitted is of no use, so it may go with its worktree
+        (worktrees.release still requires the branch's commits in base, and saves a patch first). Its cards: the
+        ones handed in on its branch (merge.branch), the one the daemon claimed for it at start (preclaimed), the
+        ones still marked as its (instance). All of them must be settled: done and merged (R11095-4; R12436: also
+        when another instance redid the card after a Stop), or cancelled (R12436, the user's pick in R12459: a card
+        posted by mistake, stopped first and cancelled after). No card known: kept."""
+        br = (rec.get('worktree') or {}).get('branch')
+        cards = [i for i in self.items.values()
+                 if (br and (i.get('merge') or {}).get('branch') == br) or i.get('instance') == rec['id']
+                 or i['id'] == rec.get('preclaimed')]
+        return bool(cards) and all(
+            i['state'] == 'cancelled' or (i['state'] == 'done' and (i.get('merge') or {}).get('state') == 'merged')
+            for i in cards)
 
     def merge_recover(self, rec, m):
         """R579: the process that ran rec's merge is gone (the daemon restarted itself mid-merge). When the branch
