@@ -550,7 +550,7 @@ def main(argv=None):
                     raise _field_refusal(b, a.cmd, 'conclusion', f'conclusion {bad} (R6927).')
                 folded = b.fold()
                 bad = not a.has_checklist and is_discuss(folded.get(a.id)) and (
-                    'is missing: a Plan card hands in its things to do, or `[]` and why in `explain`')
+                    'is missing: a Plan card hands in what the user has settled, or `[]` when nothing is yet')
                 if bad:
                     raise _field_refusal(b, a.cmd, 'checklist', f'checklist {bad} (R8584).')
                 if folded.get(a.id):     # R8586: the nearest list it builds on: each item copied or dropped

@@ -202,6 +202,14 @@ class HeadlessMustTests(unittest.TestCase):
             self.assertIn('the question that keeps it claimed', other)
             self.assertNotIn("in your result's `explain` and hand it in", other)
 
+    def test_plan_checklist_holds_only_what_the_user_settled(self):   # R12670-1: no full plan, no own choices
+        b = self.item_brief('modify: discuss (talk it through)')
+        self.assertIn('only what the user has settled', b)
+        self.assertIn('may be partial or empty', b)
+        self.assertIn('the card where the user said it', b)
+        self.assertNotIn('everything still to do', b)
+        self.assertNotIn('the choices this or an earlier round settled', b)
+
     def test_rules_part_names_no_item_and_joins_to_the_brief(self):   # R4334
         wt = {'info': {'repo': '/r', 'path': '/r-wt-1', 'branch': 'ab/1', 'base': 'master'},
               'merge_queue': True, 'fix': None}
