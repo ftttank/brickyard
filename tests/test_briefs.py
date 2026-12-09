@@ -143,7 +143,9 @@ class HeadlessMustTests(unittest.TestCase):
         # not the steps taken, and no card-internal refs like "given 1" (~165 chars, every kind): each limit up by 170.
         # R8581 (the user, R8577 item 6): the `--result` line says what the body holds and that this card's own
         # conclusion, basis and to-do list are not retold (~110 chars, every kind): each limit up by 120.
-        limits = {'authorized': 7380, 'none': 7600, 'unknown': 7710, 'unauthorized': 7460}
+        # R12642 (the user asked why R12632 proposed a patch): the unauthorized step points at `ab rules root-cause`
+        # before a proposal, since the root-cause hook only fires on an edit (~90 chars): that limit up by 100.
+        limits = {'authorized': 7380, 'none': 7600, 'unknown': 7710, 'unauthorized': 7560}
         for kind, limit in limits.items():
             pre = {'id': 'R1', 'hints': [], 'answers': False, 'lines': []}
             if kind == 'unknown':
@@ -217,7 +219,9 @@ class HeadlessMustTests(unittest.TestCase):
         b = self.item_brief('id: R1', 'modify: no (not authorized …)', answers=False)
         for want in (self.UNAUTH, 'change no code, process files, family skills', 'done <id> --qa',
                      'write what you would change and how in `explain`', 'ticking Allow changes with the answer',
-                     self.NEEDS):
+                     self.NEEDS,
+                     # R12642: a proposal is a change too, and the root-cause hook never fires without an edit
+                     '`ab rules root-cause`'):
             self.assertIn(want, b)
         for gone in (self.SELF_SORT, self.LIVE, 'intent', 'restart:daemon'):
             self.assertNotIn(gone, b)
