@@ -11,7 +11,9 @@ Child (stdin one JSON per line, stdout one JSON per line):
 Text commands: CRASH (exit 3 mid-turn), GATE <path> (wait until the file exists: the test releases the turn,
 R11189), HANG (never finishes), ENV (reply with
 AB_INSTANCE, cwd and whether PYTHONPATH is set), BG (after `done`, an unsolicited extra turn costing 0.5),
-JOBS / JOBS0 (before `done`, {"ev": "jobs", "jobs": 2 / 0}: background jobs left running).
+JOBS / JOBS0 (before `done`, {"ev": "jobs", "jobs": 2 / 0}: background jobs left running), REFUSED <t> (after
+`done`, a turn of its own the plan limit refused, resetting at epoch t), NOTIFY (then three results that ran no
+turn: num_turns 0, no cost, and a "marker" event).
 On end of input it exits 0 (after `--exit-delay` seconds, for the graceful-stop tests). `--start-gate <path>`:
 a slow start that reads nothing from stdin until the file exists (R11189: the test releases it, no sleep).
 """
@@ -80,7 +82,8 @@ class EchoProtocol:
                 total = ev.get('total', 0.0)
                 t.update(ended=True, ok=not ev.get('error'), error=ev.get('error'), result=ev.get('text'),
                          context_pct=ev.get('ctx'), cost_usd=round(total - state.get('total', 0.0), 6),
-                         session=ev.get('session'))
+                         session=ev.get('session'), num_turns=ev.get('num_turns'),
+                         plan_usage_pct=ev.get('plan_usage_pct'), plan_usage_resets_t=ev.get('plan_usage_resets_t'))
                 state['total'] = total
         return t
 
@@ -150,6 +153,11 @@ def main():
             total += 0.5
             out(ev='work', turn=turn, background=True)
             out(ev='done', turn=turn, text='background finished', total=total, ctx=10.0 * turn, session=a.instance)
+        if 'REFUSED' in text:   # R12554: a turn of its own the plan limit refused (resets at the number after it)
+            resets = float(text.split('REFUSED', 1)[1].split()[0])
+            out(ev='work', turn=turn, background=True)
+            out(ev='done', turn=turn, text='', total=total, ctx=10.0 * turn, session=a.instance, num_turns=1,
+                error="You've hit your 5-hour limit", plan_usage_pct=100.0, plan_usage_resets_t=resets)
         if 'NOTIFY' in text:   # R12552: per failed background agent, a result that ran no turn and cost nothing
             for _ in range(3):
                 out(ev='done', turn=turn, text='', total=total, ctx=10.0 * turn, session=a.instance, num_turns=0)

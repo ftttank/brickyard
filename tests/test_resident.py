@@ -518,6 +518,59 @@ class DaemonResidentTests(ResidentBase):
         self.assertTrue(failed and 'launch not confirmed' in failed[0]['reason'])
         wait_until(lambda: not pid_alive(st['pid']))          # found through the placeholder and stopped
 
+    def refused_then_notices(self, resets):
+        """R12554: the first turn ends ok, then the agent's own turn is refused by the plan limit and three empty
+        results follow (claude's per-failed-agent notices: success, num_turns 0, no cost). -> the instance record
+        after the tick that judged them; it must be cut off by the limit, not cleared by the notices."""
+        self.board.cancel(self.item['id'], 'ui', reason='replaced by the one below')
+        self.item = self.board.post('request', 'scripts', 'user', f'fix it REFUSED {resets} NOTIFY')
+        self.tick()
+        rec = self.only(hold=False)
+        h = rec['handle']
+        self.settle(h)
+        wait_until(lambda: 'notified' in ''.join(read(p) for p in glob.glob(os.path.join(h['dir'], 'turn-*.jsonl'))))
+        self.tick()     # records the end of our turn (its health is asked while the turn still counts as running)
+        self.tick()     # judges the agent's own turns since, from its health
+        rec = Registry(self.fam).instances[rec['id']]
+        self.assertEqual((rec['state'], rec.get('limit_cut')), ('active', True))
+        self.assertEqual(Registry(self.fam).data['plan_limit']['until'], resets)
+        return rec
+
+    def test_own_turn_refused_then_empty_notices_resumes_after_the_reset(self):   # R12554 (R12547 + R12552)
+        resets = self.now + 3600
+        rec = self.refused_then_notices(resets)
+        hl = self.rt.health(rec['handle'])
+        self.assertEqual((hl['unsolicited_turns'], hl['unsolicited_last']['ok']), (1, False))   # notices not counted
+        self.tick()
+        self.assertEqual(Registry(self.fam).instances[rec['id']]['turn']['n'], 1)   # nothing while the window holds
+        self.now = resets
+        acts = self.tick()
+        self.assertIn('send', [a['action'] for a in acts])
+        rec = Registry(self.fam).instances[rec['id']]
+        self.assertEqual((rec['turn']['n'], rec.get('limit_cut')), (2, None))
+        self.assertIn('cut off by the plan usage limit', read(os.path.join(rec['handle']['dir'], 'turn-2.prompt.md')))
+
+    def test_own_turn_refused_then_empty_notices_moves_to_a_switched_account(self):   # R12554 (R1686)
+        acct = ['a']
+        self.rt.account = lambda: acct[0]
+        self.rt.account_names = lambda: ['a', 'b']
+        rec = self.refused_then_notices(self.now + 3 * 3600)
+        self.assertEqual(rec['account'], 'a')
+        self.tick()
+        self.assertEqual(len(Registry(self.fam).instances), 1)       # a is selected and over its limit: held
+        acct[0] = 'b'                                                # the user switches
+        self.tick()
+        insts = Registry(self.fam).instances
+        old = insts[rec['id']]
+        self.assertEqual(old['state'], 'stopped')
+        succ = insts[old['successor']]
+        self.assertEqual((succ['account'], succ['state']), ('b', 'active'))
+        self.assertNotEqual(self.board.fold()[self.item['id']].get('instance'), rec['id'])   # released by hand_on
+        self.assertIn('reclaim --latest', read(os.path.join(succ['handle']['dir'], 'turn-1.prompt.md')))
+        ho = [json.dumps(i) for i in self.board.fold().values() if 'cut off by the plan usage limit' in json.dumps(i)]
+        self.assertEqual(len(ho), 1)                                 # the hand-off it reclaims: names item and switch
+        self.assertIn(self.item['id'], ho[0])
+
     def test_console_attach_and_sessions_view_go_through_the_port(self):
         from brickyard.ui import actions, views
         self.tick()
