@@ -418,7 +418,9 @@ class Supervisor:
                 return
             self.bg_turns += 1
             # R9960: the host judges this turn too (a plan-limit refusal here left the instance cut off unseen)
-            self.bg_last = {k: tele.get(k) for k in ('error', 'plan_usage_pct', 'plan_usage_resets_t', 'session')}
+            # R12547: with what it ran (num_turns, cost_usd), so an empty notice clears no plan-limit cut
+            self.bg_last = {k: tele.get(k) for k in ('error', 'plan_usage_pct', 'plan_usage_resets_t', 'session',
+                                                     'num_turns', 'cost_usd')}
             self.bg_last.update(ok=tele.get('ok', True) is not False, n=self.bg_turns, ended_t=self.bg_t)
             self.log('unsolicited_turn', cost_usd=tele.get('cost_usd'), ok=tele.get('ok'))
 

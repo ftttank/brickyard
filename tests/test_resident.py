@@ -592,6 +592,11 @@ class ClaudeResidentTests(ResidentBase):
         self.assertEqual(rc.telemetry_from_events([r2], st)['cost_usd'], 0.5)
         t3 = rc.telemetry_from_events([r3], st)
         self.assertEqual((t3['cost_usd'], t3['tokens']), (0.9, 6))
+        # R12547: a subagent's failure notice says it ran nothing; a result without the field says nothing
+        notice = {'type': 'result', 'subtype': 'success', 'num_turns': 0, 'total_cost_usd': 2.5}
+        self.assertEqual((rc.telemetry_from_events([notice], st)['num_turns'],
+                          rc.telemetry_from_events([notice], st)['cost_usd']), (0, 0.0))
+        self.assertIsNone(rc.telemetry_from_events([r1], {}).get('num_turns'))
         # per-turn mode (--resume carries the old total): the per-result figure wins too
         self.assertEqual(rc.parse_output(json.dumps(r3))['cost_usd'], 0.9)
         self.assertEqual(rc.parse_output(json.dumps(r2))['cost_usd'], 1.5)

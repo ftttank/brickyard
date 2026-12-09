@@ -248,6 +248,23 @@ class BackgroundTests(OperatorBase):
         self.assertNotIn('limit_cut', self.rec(a))
         self.assertFalse(self.reg().data.get('plan_limit'))
 
+    def test_empty_notices_after_the_refusal_keep_the_cut(self):   # R12547 (R6914 sat on another family)
+        a = self.started_idle(keep_claim=True)
+        sent = len(self.rt.sent(a))
+        resets = self.rec(a)['turn']['ended_t'] + 30 * 60
+        self.own_turn_refused(a, resets)
+        self.tick()
+        self.assertTrue(self.rec(a).get('limit_cut'))
+        last = self.rt.health_of[a]['unsolicited_last']   # then a subagent's failure notice: 'success', ran nothing
+        last.update(ok=True, error=None, num_turns=0, cost_usd=0, n=2, ended_t=last['ended_t'] + 0.1)
+        self.tick()
+        self.assertTrue(self.rec(a).get('limit_cut'))
+        self.now = resets + 1
+        self.tick()
+        new = self.rt.sent(a)[sent:]
+        self.assertEqual(len(new), 1)
+        self.assertIn('cut off by the plan usage limit', new[0]['text'])
+
     def test_question_to_the_user_open_is_waiting(self):
         a = self.started_idle(keep_claim=True)
         q = self.board.post('request', 'user', 'scripts', 'which one?', instance=a)['id']

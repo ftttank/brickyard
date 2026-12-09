@@ -148,7 +148,11 @@ class LifecycleSteps:
         if last.get('session'):
             rec['handle']['session'] = last['session']
         if last.get('ok', True):
-            rec.pop('limit_cut', None)
+            # R12547: a subagent's failure notice ends 'success' having run nothing (0 turns, no cost); 15 of
+            # them right after a refusal cleared the cut, so neither the switch nor the reset woke R6914's
+            # instance. Only a turn that ran shows the limit is gone (no num_turns: a supervisor before R12547).
+            if last.get('num_turns') is None or last['num_turns'] > 0 or (last.get('cost_usd') or 0) > 0:
+                rec.pop('limit_cut', None)
             return
         if not hit_plan_limit(last):
             return

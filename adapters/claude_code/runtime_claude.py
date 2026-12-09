@@ -497,6 +497,9 @@ def telemetry_from_events(objs, state=None):
                         tele['model_unavailable'] = True   # R1336: the account may not use --model's model
                     elif _EFFORT_REFUSED.search(o['result']):
                         tele['effort_unavailable'] = True  # R4221: --effort's level is not taken here
+            if isinstance(o.get('num_turns'), int):
+                # R12547: a subagent's failure notice is a result too, 'success' with 0 turns: it ran nothing
+                tele['num_turns'] = (tele.get('num_turns') or 0) + o['num_turns']
             usd, tok = _since_last(o)
             total = o.get('total_cost_usd')
             if usd is not None:                 # per-result figure: these add up
