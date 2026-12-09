@@ -6,6 +6,7 @@ starts is stopped by that test.
 
 Run: python -m unittest discover -s tests -v   (from the repo root)
 """
+import glob
 import http.client
 import json
 import os
@@ -251,6 +252,18 @@ class SupervisorTests(ResidentBase):
         h = self.rt.send(h, 'next', self.wd, {})
         t = self.settle(h)
         self.assertEqual((t['cost_usd'], t['unsolicited_usd']), (0.75, 0.5))   # the background turn is billed
+
+    def test_empty_results_are_not_background_turns(self):
+        """R12552: claude's per-failed-agent notification (success, num_turns 0, no cost) is no turn of its own:
+        it neither counts in unsolicited_turns nor replaces unsolicited_last; a real one after it still does."""
+        h = self.start()
+        self.settle(h)
+        h = self.rt.send(h, 'BG then NOTIFY', self.wd, {})
+        self.settle(h)
+        wait_until(lambda: 'notified' in ''.join(read(p) for p in glob.glob(os.path.join(h['dir'], 'turn-*.jsonl'))))
+        hl = self.rt.health(h)
+        self.assertEqual((hl['unsolicited_turns'], hl['unsolicited_last']['n']), (1, 1))
+        self.assertIsNotNone(hl['unsolicited_t'])
 
     def test_background_jobs_left_running_count_as_busy_once_the_turn_ends(self):
         h = self.start()

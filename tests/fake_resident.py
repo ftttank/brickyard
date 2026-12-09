@@ -150,6 +150,10 @@ def main():
             total += 0.5
             out(ev='work', turn=turn, background=True)
             out(ev='done', turn=turn, text='background finished', total=total, ctx=10.0 * turn, session=a.instance)
+        if 'NOTIFY' in text:   # R12552: per failed background agent, a result that ran no turn and cost nothing
+            for _ in range(3):
+                out(ev='done', turn=turn, text='', total=total, ctx=10.0 * turn, session=a.instance, num_turns=0)
+            out(ev='marker', text='notified')
     if a.exit_delay:
         time.sleep(a.exit_delay)
     sys.exit(0)

@@ -405,17 +405,32 @@ class Supervisor:
         self.state.setdefault('_extra', []).append(ev)
         self.bg_t = _now()
         if self.protocol.turn_ended(ev):
-            self.bg_turns += 1
             try:
                 tele = self.protocol.telemetry(self.state.pop('_extra'), self.state) or {}
             except Exception as e:
                 tele = {'error': repr(e)}
             if tele.get('cost_usd'):
                 self.carry_usd += float(tele['cost_usd'])
+            if self.empty_result(ev, tele):
+                # R12552: an agent CLI may print one such result per failed background agent (a task notification:
+                # success, num_turns 0, no cost); it ran no turn, so it neither counts nor replaces bg_last
+                self.log('unsolicited_empty_result')
+                return
+            self.bg_turns += 1
             # R9960: the host judges this turn too (a plan-limit refusal here left the instance cut off unseen)
             self.bg_last = {k: tele.get(k) for k in ('error', 'plan_usage_pct', 'plan_usage_resets_t', 'session')}
             self.bg_last.update(ok=tele.get('ok', True) is not False, n=self.bg_turns, ended_t=self.bg_t)
             self.log('unsolicited_turn', cost_usd=tele.get('cost_usd'), ok=tele.get('ok'))
+
+    @staticmethod
+    def empty_result(ev, tele):
+        """A turn-ending event that ran no model turn: num_turns 0 (from telemetry, else on the event itself),
+        succeeded and cost nothing. An error or plan-limit refusal is never empty (R9960 must see it)."""
+        nt = tele.get('num_turns')
+        if nt is None and isinstance(ev, dict):
+            nt = ev.get('num_turns')
+        return (nt == 0 and tele.get('ok', True) is not False and not tele.get('error')
+                and not tele.get('cost_usd') and (tele.get('plan_usage_pct') or 0) < 100)
 
     def open_turn_file(self, n):
         if self.turn_fh:
