@@ -250,6 +250,7 @@ class MergeSteps:
         try:
             self._stale_marks()
             self._stale_branches()
+            self._orphan_worktrees()
         except Exception as e:          # never fail a tick over this
             self.log('stale_merges_error', error=repr(e)[:200])
 
@@ -333,6 +334,47 @@ class MergeSteps:
                     r['worktree_released'] = True
                 self.changed = True
             self.log('stale_branch', repo=repo, branch=br, ok=ok, reason=msg)
+
+    ORPHAN_AGE = 3600       # R12496: a worktree folder this old with no record is not one a tick is still starting
+
+    def _orphan_worktrees(self):
+        """R12496: an instance worktree git lists but no instance record names: the tick that created it failed
+        before the record was saved (12-08: 13 of them, after tick_errors), so release / _stale_branches / the
+        console's Leftover worktrees never see it. Removed with its branch when its folder and branch carry the
+        workload's worktree name pattern (worktrees.config), no instance record (any state) and no card's merge
+        record names it, it is older than ORPHAN_AGE, has no uncommitted or untracked file, and its content is in
+        base (content_in). Anything else is left alone."""
+        raw = read_policy_raw(self.family_dir)
+        raw = raw if isinstance(raw, dict) else {}
+        cfgs = {}
+        for wl in self.wls:
+            cfg = worktrees.config(self.pol, raw, wl)
+            if cfg:
+                cfgs.setdefault(os.path.normcase(cfg['repo']), []).append((wl, cfg))
+        if not cfgs:
+            return
+        paths = {os.path.normcase(os.path.normpath(r['worktree']['path']))
+                 for r in self.reg.instances.values() if (r.get('worktree') or {}).get('path')}
+        branches = {r['worktree'].get('branch') for r in self.reg.instances.values() if r.get('worktree')}
+        branches |= {(it.get('merge') or {}).get('branch') for it in self.items.values()}
+        for pats in cfgs.values():
+            repo = pats[0][1]['repo']
+            for path, br in worktrees.listed(repo, run=self.git):
+                cfg = next((c for wl, c in pats if worktrees.named_like(c, wl, path, br)), None)
+                if not cfg or br in branches or os.path.normcase(os.path.normpath(path)) in paths:
+                    continue
+                try:
+                    if self.now - os.path.getmtime(path) < self.ORPHAN_AGE:
+                        continue
+                except OSError:
+                    continue
+                rc, out = self.git(['-C', path, 'status', '--porcelain'])
+                if rc != 0 or out.strip():
+                    continue
+                if worktrees.content_in(repo, cfg['base'], br, run=self.git) is not True:
+                    continue
+                ok, msg = mergequeue.drop_branch(repo, br, run=self.git)
+                self.log('orphan_worktree', repo=repo, branch=br, path=path, ok=ok, reason=msg)
 
     def merge_round_open(self):
         """R837 (policy merge_cadence): -> True when a train may start now. One train per round at most: the next

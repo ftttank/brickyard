@@ -231,6 +231,41 @@ def registered(repo, path, run=git):
                for l in out.splitlines() if l.startswith('worktree '))
 
 
+def listed(repo, run=git):
+    """-> [(path, branch)] of repo's worktrees that are on a branch (the main checkout excluded); [] when git
+    cannot list them."""
+    rc, out = run(['-C', repo, 'worktree', 'list', '--porcelain'])
+    if rc != 0:
+        return []
+    rows, cur, main = [], None, None
+    for line in out.splitlines():
+        if line.startswith('worktree '):
+            cur = line[len('worktree '):].strip()
+            main = main or cur
+        elif line.startswith('branch refs/heads/') and cur and cur != main:
+            rows.append((cur, line[len('branch refs/heads/'):].strip()))
+    return rows
+
+
+def named_like(cfg, wl, path, branch):
+    """R12496: -> True when `path` and `branch` are what create() makes for some instance of `wl` under `cfg`
+    (folder in cfg['dir'] named cfg['name'], branch cfg['branch'], {short} = 8 hex digits, the same in both)."""
+    import re
+
+    def pat(tmpl):
+        parts = re.split(r'(\{short\}|\{workload\})', tmpl)
+        return ''.join('(?P<s>[0-9a-f]{8})' if p == '{short}' and i == parts.index('{short}')
+                       else '(?P=s)' if p == '{short}' else re.escape(wl) if p == '{workload}' else re.escape(p)
+                       for i, p in enumerate(parts))
+    if '{short}' not in cfg['name'] or '{short}' not in cfg['branch']:
+        return False
+    if os.path.normcase(os.path.normpath(os.path.dirname(path))) != os.path.normcase(os.path.normpath(cfg['dir'])):
+        return False
+    mn = re.fullmatch(pat(cfg['name']), os.path.basename(os.path.normpath(path)))
+    mb = re.fullmatch(pat(cfg['branch']), branch or '')
+    return bool(mn and mb and mn.group('s') == mb.group('s'))
+
+
 def drop_shell(info, run=git):
     """R5430: release what an interrupted `worktree remove` left (is_shell): `worktree prune` (git's record of a
     worktree whose files are gone), delete the empty folder, delete the branch when its changes are in base.

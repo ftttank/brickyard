@@ -233,6 +233,17 @@ class ReleaseTest(unittest.TestCase):
         kept, _ = rc.unauthorized_rules(allow, {'AB_PLAN_DIR': plan, 'AB_FAMILY_DIR': fam})
         self.assertEqual([t for t in kept if t.startswith('Edit(')], mine)
 
+    def test_named_like_matches_only_what_create_makes(self):
+        # R12496: the orphan sweep removes only folders/branches named as create() names them, same id in both
+        cfg = worktrees.config({}, {'worktrees': {'w': {'repo': '/c/code/brickyard'}}}, 'w')
+        d = cfg['dir']
+        self.assertTrue(worktrees.named_like(cfg, 'w', os.path.join(d, 'brickyard-wt-0123abcd'), 'w/0123abcd'))
+        self.assertFalse(worktrees.named_like(cfg, 'w', os.path.join(d, 'brickyard-wt-0123abcd'), 'w/99999999'))
+        self.assertFalse(worktrees.named_like(cfg, 'w', os.path.join(d, 'brickyard-wt-0123abcd'), 'x/0123abcd'))
+        self.assertFalse(worktrees.named_like(cfg, 'w', os.path.join(d, 'brickyard-wt-main'), 'w/main'))
+        self.assertFalse(worktrees.named_like(cfg, 'w', os.path.join(d, 'sub', 'brickyard-wt-0123abcd'),
+                                              'w/0123abcd'))
+
 
 class DaemonWorktreeTest(Base):
     backlog = ('scripts',)     # R7216: an instance starts only with a ready item

@@ -392,6 +392,35 @@ class DaemonMergeLandingTest(Base):
         self.assertNotEqual(git('-C', self.repo, 'branch', '--list', 'keep'), '')  # an unrecorded commit on it
         self.assertTrue(os.path.isdir(side2))
 
+    # ---- R12496: a worktree the daemon made but whose instance record a failed tick never saved
+    def orphan(self, short, name=None):
+        """A worktree named as the daemon names one for `scripts` (repo-wt-<short>, scripts/<short>), no record."""
+        path = os.path.join(self.tmp.name, name or f'repo-wt-{short}')
+        git('-C', self.repo, 'worktree', 'add', '-q', '-b', f'scripts/{short}', path, 'master')
+        return path
+
+    def test_orphan_worktree_clean_and_in_base_goes(self):
+        path = self.orphan('0123abcd')
+        acts = self.stale_tick(1300)
+        self.assertIn('orphan_worktree', self.kinds(acts))
+        self.assertFalse(os.path.isdir(path))
+        self.assertEqual(git('-C', self.repo, 'branch', '--list', 'scripts/0123abcd'), '')
+
+    def test_orphan_worktree_with_work_young_or_named_otherwise_stays(self):
+        dirty = self.orphan('11111111')
+        with open(os.path.join(dirty, 'new.txt'), 'w', encoding='utf-8') as fh:
+            fh.write('untracked work\n')
+        ahead = self.orphan('22222222')
+        commit(ahead, 'x.txt', 'x\n', msg='a commit not in master')
+        young = self.orphan('33333333')
+        other = self.orphan('44444444', name='someone-else-55555555')     # not the configured folder name
+        self.now += 1300
+        os.utime(young, (self.now, self.now))
+        acts = self.tick(advance=0)
+        self.assertNotIn('orphan_worktree', self.kinds(acts))
+        for p in (dirty, ahead, young, other):
+            self.assertTrue(os.path.isdir(p), p)
+
 
 class MergeHoldTest(unittest.TestCase):
     """R9806: a card held 2h+ by an awaiting-merge card (console red line, naming it)."""
