@@ -125,26 +125,32 @@ class GitServeTest(ServerBase):
         self.assertIn('holds no card', p.stderr)
 
     def test_refusals(self):
+        # R12659: every check names its step and carries git's stderr / the HTTP body, so a failure in the full
+        # run (where only the last 1000 characters of output are kept) says which step and why
         env = dict(self.env, GIT_CONFIG_COUNT='0')          # no token
-        self.assertNotEqual(git(self.tmp.name, 'ls-remote', self.code, env=env, check=False).returncode, 0)
+        p = git(self.tmp.name, 'ls-remote', self.code, env=env, check=False)
+        self.assertNotEqual(p.returncode, 0, f'no token: ls-remote succeeded: {p.stdout!r}')
         members.revoke(self.fdir, 'alice')
-        self.assertNotEqual(git(self.tmp.name, 'ls-remote', self.code, env=self.env, check=False).returncode, 0)
+        p = git(self.tmp.name, 'ls-remote', self.code, env=self.env, check=False)
+        self.assertNotEqual(p.returncode, 0, f'revoked token: ls-remote succeeded: {p.stdout!r}')
 
-        def get(path, headers):
+        def check(step, path, headers, want):
             req = urllib.request.Request(self.url + path, headers=headers)
             try:
                 with urllib.request.urlopen(req, timeout=10) as r:
-                    return r.status
+                    code, body = r.status, r.read(300)
             except urllib.error.HTTPError as e:
+                code, body = e.code, e.read(300)
                 e.close()
-                return e.code
+            self.assertEqual(code, want, f'{step}: {body!r}')
         auth = {'Authorization': 'Bearer ' + self.bob, 'X-AB-Member': '1'}
-        self.assertEqual(get('/git/fam/code/info/refs?service=git-upload-pack', {'Authorization': auth['Authorization']}), 403)   # the owner
-        self.assertEqual(get('/git/fam/code/info/refs', auth), 403)                       # the dumb protocol
-        self.assertEqual(get('/git/fam/code/objects/info/packs', auth), 404)
-        self.assertEqual(get('/git/fam/code/info/refs?service=git-upload-pack', auth), 200)
+        refs = '/git/fam/code/info/refs?service=git-upload-pack'
+        check('the owner', refs, {'Authorization': auth['Authorization']}, 403)
+        check('the dumb protocol', '/git/fam/code/info/refs', auth, 403)
+        check('a dumb file path', '/git/fam/code/objects/info/packs', auth, 404)
+        check('member bob', refs, auth, 200)
         members.disable(self.fdir)
-        self.assertEqual(get('/git/fam/code/info/refs?service=git-upload-pack', auth), 403)  # cooperate off
+        check('cooperate off', refs, auth, 403)
 
     def test_namespace_names(self):
         self.assertEqual(gitserve.namespace('alice'), 'm-alice')
