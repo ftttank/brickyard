@@ -123,19 +123,10 @@ Every start gets a self-contained brief (written to `_runtime/briefs/<instance>-
   (`handoff show --latest`, `reclaim --latest`). One task per instance (fixed, for every instance; the
   `worker_one_task` switch is gone since R5253): the daemon stops an instance whose turn ended while it holds no claim and has posted no hand-off, so the next
   item gets a fresh instance (~30k context) instead of one carrying every earlier task. An instance that keeps
-  an item claimed (waiting on the user) stays. Exception (R4353, policy `quote_resume_hot`, default on): an
-  instance whose turn closed a card from the user stays **warm** for up to `cold_wake_idle_s` (5 min) when its
-  context is under `cold_wake_tokens` (60k), the same bar as the cold wake below, taken the other way round
-  (log `warm`). Ordinary wakes, replies and reconcile points pass it by. If the user Quotes that card
-  meanwhile (a ready card from the user whose refs name it), `hot_quotes` (before the proposals) claims the
-  new card for the warm instance and sends it to that session as its next turn (`quote` turn: the card in
-  full, no Thread so far, since the conversation has it), and no new instance starts (log
-  `quote_resume … its session goes on`). A worktree whose branch has nothing unlanded is fast-forwarded to
-  base first. A card that needs another kind of instance (it may modify but the instance has no worktree or
-  the other way round, R3556; another model or effort; the branch being merged) goes to a fresh instance as
-  before (log `quote_fresh … but <why>`). A warm instance stops when its window runs out (stop reason `kept warm
-  for a Quote of R…, none came`) or as soon as other ready work cannot start because of it (Max / `max_total`).
-  `quote_resume_hot: false` turns this off.
+  an item claimed (waiting on the user) stays. A Quote of a card is new work like any other: a fresh instance
+  takes it, its brief carrying the Thread so far (R12617 removed the R4353 exception that kept a finished
+  instance warm for 5 minutes and sent the Quote to its session; `actions.jsonl` lines `warm`, `quote_resume`
+  and `quote_fresh` before it are history).
   - What a privileged session used to do is ordinary work or code: **routing** is code (the console router's
     `@workload` prefix, else the top-level workload, R2837; "the top-level workload" means that workload's queue, whoever is free claims it); **splitting** is done by the
     worker who claims the item (it posts the parts that stand alone with `--parent` and runs `wait --on
@@ -673,7 +664,6 @@ R4805: there is no per-family `<family>/policy.json`; a file of that name is nei
 | `rotate_attempts` | 2 | Rotation | Rotation turns without a hand-off before the successor starts from the plan alone. |
 | `cold_wake_idle_s` | 300 | Rotation | A wake for an instance idle this many seconds (the conversation cache lives 5m) ... |
 | `cold_wake_tokens` | 60000 | Rotation | ... with at least this much context goes to a fresh successor instead; empty = off. |
-| `quote_resume_hot` | true | Rotation | A Quote of a card a worker just finished goes to that worker's session while it is warm (idle under cold_wake_idle_s, context under cold_wake_tokens) instead of a fresh instance. |
 | `interval` | `5m` | Timing | Safety-net tick of the daemon: every step runs this often; between them a tick runs only when something happened (a board change, a turn end, a commit, a due moment). Read when `daemon run` starts. |
 | `poke_poll` | `0.5s` | Timing | How often the daemon checks for a newly posted item between ticks; 0 or empty = off. Read when `daemon run` starts. |
 | `watchdog_stale` | `30m` | Timing | The watchdog restarts a daemon stuck in one step for this long. At least 3 intervals. A daemon whose process is gone is restarted at once; a long step under this only shows in the console (R10370-1). |
@@ -700,7 +690,8 @@ R4805: there is no per-family `<family>/policy.json`; a file of that name is nei
 | `memory_snapshot_root` | adapter default | file only | R1172: the daemon commits `<root>/*/memory/**` to a local git repo at `<root>` (the adapter names it), at most every `memory_snapshot_every`. First run: `git init` + a `.gitignore` that keeps only `<project>/memory/` (transcripts are never scanned). Each run: `git add -A`, then every staged path must be `.gitignore` or `<dir>/memory/…`, else the index is reset and the action log gets `memory_snapshot` `status: refused`; otherwise one commit `memory snapshot <date>`. No remote, no push, files never changed; no change = no commit. `false` / `""` = off; `$AB_MEMORY_SNAPSHOT=0` turns off only the adapter default (the test suite sets it). |
 | (removed) `max_per_workload` | — | — | R3732: with one workload per family it repeated the spec's Max column and `max_total`; the spec's Max column is the per-workload cap. A `max_per_workload` key left in a policy file is ignored. |
 | (removed) `wake` | — | — | R5216: the `reply` / `work` / `reconcile` / `note` switches are gone: the `work` wake (new ready work to an idle instance) no longer exists and the other wakes are always on. A `wake` key left in a policy file is ignored. |
-| (removed) `worker_one_task` | — | — | R5253 (user answer R5218): one task per instance is fixed: every instance stops after a turn that leaves it no claim, except a warm one kept for a Quote (`quote_resume_hot`). A `worker_one_task` key left in a policy file is ignored. |
+| (removed) `worker_one_task` | — | — | R5253 (user answer R5218): one task per instance is fixed: every instance stops after a turn that leaves it no claim. A `worker_one_task` key left in a policy file is ignored. |
+| (removed) `quote_resume_hot` | — | — | R12617 (user answer R12613): a Quote no longer goes on in the session of the worker that just finished the quoted card; it always gets a fresh instance with the Thread so far, and a worker that is done stops at once instead of waiting up to 5 minutes for a Quote. A `quote_resume_hot` key left in a policy file is ignored. |
 | (removed) `stop_handoff` | — | — | R7214 (user answer R7181): no hand-off turn on pause; the stopped instance's cards go back to the queue. A `stop_handoff` key left in a policy file is ignored. |
 | (removed) `preclaim` | — | — | R7216 (user answer R7182): a fresh instance always starts with an item the daemon claimed for it and is not started when none can be claimed; the `false` mode (the instance looks in the inbox and claims by itself) is gone, and so are the start skills that told it to. A `preclaim` key left in a policy file is ignored. |
 | (removed) `eta_check` | — | — | R11095-6: no check card and no "stop it?" question for a stuck item any more (they were mostly false alarms under load and loaded the machine further); a stuck item is only red in the console, with Attach / Stop. A `eta_check` key left in a policy file is ignored. |

@@ -42,27 +42,8 @@ class LifecycleSteps:
         for rec in self.reg.active():
             if rec['turn'].get('running') or rec.get('merging') or not self.done_worker(rec):
                 continue
-            if self.warm(rec):
-                continue     # R4353: kept for a Quote of the card it just closed
-            self.finish(rec, 'stopped', 'idle with no claim held (one task per instance)'
-                        + (f'; kept warm for a Quote of {rec["warm"]}, none came' if rec.get('warm') else ''))
+            self.finish(rec, 'stopped', 'idle with no claim held (one task per instance)')
             self.changed = True
-
-    def warm(self, rec):
-        """R4353 (policy quote_resume_hot): -> the id of the user's card this idle, claimless instance closed, while
-        a Quote of that card may still go to its session instead of a fresh instance; else None. Warm = the same
-        bar as cold() the other way round: its turn ended under cold_wake_idle_s ago (the conversation cache is
-        still there) and its context is under cold_wake_tokens. Only a card from the user: only those get quoted."""
-        idle_s, tok = self.pol.get('cold_wake_idle_s'), self.pol.get('cold_wake_tokens')
-        ended = (rec.get('turn') or {}).get('ended_t')
-        if (self.dry or not self.pol.get('quote_resume_hot') or not idle_s or not tok or not ended
-                or rec['kind'] != 'long' or rec['state'] != 'active' or rec['turn'].get('running')
-                or rec.get('limit_cut') or rec.get('last_error') or (rec.get('context_tokens') or 0) >= tok
-                or self.now - ended >= idle_s):
-            return None
-        done = [i for i in self.items.values() if i['state'] == 'done' and i.get('done_instance') == rec['id']
-                and i.get('from') in HUMAN]
-        return max(done, key=lambda i: i.get('closed_t') or 0)['id'] if done else None
 
     def ended_while_down(self, rec):
         """First tick of a `run` (R464): a turn whose process is gone without a result was not a failed turn: it
@@ -245,14 +226,6 @@ class LifecycleSteps:
             self.finish(rec, 'failed', f'{rec["fails"]} failed turns in a row: {rec["last_error"]}')
             return
         if self.done_worker(rec):
-            card = self.warm(rec)
-            if card:   # R4353: a Quote of the card it just closed goes on in this session (hot_quotes)
-                rec['warm'] = card
-                self.log('warm', workload=rec['workload'], instance=rec['id'],
-                         reason=f'kept up to {self.pol["cold_wake_idle_s"] // 60}m for a Quote of {card} (context '
-                                f'{(rec.get("context_tokens") or 0) / 1000:.0f}k < '
-                                f'{self.pol["cold_wake_tokens"] / 1000:.0f}k)')
-                return
             # one task, one fresh context (R299), for every instance (R345: no resident role): the next ready item
             # gets a new instance, not this one's history
             self.finish(rec, 'stopped', 'turn ended with no claim held (one task per instance)')

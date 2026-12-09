@@ -59,18 +59,6 @@ class ActionRulesHook(unittest.TestCase):
         self.assertIsNotNone(self.call('Write', file_path=os.path.join(self.plan, 'progress.md'),
                                        env=dict(self.env, AB_INSTANCE='i2')))
 
-    def test_marker_keeps_the_digest_of_the_text_given(self):
-        """R4375: the daemon reads it back (actionrules.changed_given) before a Quote goes to a warm session."""
-        from brickyard import actionrules
-        self.call('Edit', file_path=os.path.join(self.plan, 'task_plan.md'))
-        with open(os.path.join(self.state, actionrules.marker_name('i1.plan')), encoding='utf-8') as fh:
-            self.assertEqual(fh.read(), actionrules.digest(actionrules.RULES['plan']))
-        self.assertEqual(actionrules.changed_given('i1', state_dir=self.state), [])
-        with open(os.path.join(self.state, actionrules.marker_name('i1.plan')), 'w', encoding='utf-8') as fh:
-            fh.write('an older digest')
-        self.assertEqual(actionrules.changed_given('i1', state_dir=self.state), ['plan'])
-        self.assertEqual(actionrules.changed_given('i2', state_dir=self.state), [])
-
     def test_knowledge_edit_in_the_main_checkout_is_sent_to_the_card_home(self):
         """R11131-1: with a card knowledge worktree as home, an edit in the knowledge repository's main checkout
         is the wrong copy (the daemon is its one writer); the hook says where it belongs. The card's own copy gets

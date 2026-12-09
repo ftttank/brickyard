@@ -37,7 +37,6 @@ SWEEP_S = 300.0     # the safety net's period at least (R10596): a policy `inter
 
 # (step, triggers) in the order Tick.run runs them (R10596: the order inside a group is kept)
 STEPS = (
-    ('hot_quotes', {BOARD, CONTROL}),
     ('proposals', ALWAYS),                                   # dispatch: what every tick is for
     ('rotations', {TURN, CONTROL}),
     ('cancelled_claims', {BOARD, CONTROL}),

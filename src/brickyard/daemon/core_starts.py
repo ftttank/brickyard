@@ -11,8 +11,7 @@ from .. import knowledge as kn
 from . import briefs, worktrees
 from .policy import CLASS_OF_KIND
 from .registry import plan_limit_current, runtime_dir
-from .core_lib import (ACTUATED_KINDS, DEFAULT_ACCOUNT, MODEL_BLOCK_S, RESIDENT_KEYS, _posix, _slim_preclaim,
-                       plan_dir_for)
+from .core_lib import (ACTUATED_KINDS, DEFAULT_ACCOUNT, MODEL_BLOCK_S, RESIDENT_KEYS, _posix, plan_dir_for)
 
 
 class StartSteps:
@@ -385,8 +384,6 @@ class StartSteps:
         else:
             want = max(w['desired'], 1, p['detail'].get('count', 1))
         n_new = max(0, want - have)
-        if wl in self.hot_taken:   # R4353: reconcile counted the Quote a warm session took this tick as ready
-            n_new = min(n_new, len(self.ready(wl)))
         if n_new == 0:
             return   # already satisfied (e.g. the registry knows instances reconcile can't see yet)
         if self.plan_limit():
@@ -455,7 +452,7 @@ class StartSteps:
     def do_point(self, p, by_user):
         """unblock / stale: wake an idle daemon instance of the workload about that item."""
         wl = p['workload']
-        recs = [r for r in self.reg.active(wl) if r['state'] == 'active' and not r.get('warm')]   # R4353
+        recs = [r for r in self.reg.active(wl) if r['state'] == 'active']
         idle = [r for r in recs if not r['turn'].get('running')]
         if not recs:
             if p['kind'] == 'stale' and by_user and self.give_back(p['subject']):
@@ -702,11 +699,6 @@ class StartSteps:
                 rec['worktree_from'] = src['id']
         if ro:      # R3556: no worktree, so no branch: the merge queue and the worktree clean-up pass it by
             rec['unauthorized'] = ro
-        # R4375: what its rules were built from, and their fingerprint (quote_misfit: changed -> no Quote to it)
-        rec['rules_args'] = {'setup': list(setup or []), 'plan_dir': _posix(plan_dir), 'has_ho': bool(has_ho),
-                             'preclaim': _slim_preclaim(pre), 'worktree': wt_brief,
-                             'modify': self.ro_word(ro, pre) if ro else None}
-        rec['rules_print'] = self.rules_print(wl, rec['rules_args'])
         if self.dry:
             cmd = self.rt.describe_start(inst, wl, first, workdir, env, name, lim)
             self.log('start', workload=wl, instance=inst, name=name, reason=reason, cmd=cmd, brief=brief)

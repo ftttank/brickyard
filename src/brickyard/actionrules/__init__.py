@@ -108,11 +108,9 @@ the path classes mean on this machine. A new topic = a new folder (tests/test_ac
 all of it). `ab rules <topic>` prints the same text: the way to it for a runtime without hooks, and for an
 instance that wants it before the moment. Neutral: no product names here; the hooks live with the adapter.
 """
-import hashlib
 import os
 import re
 import sys
-import tempfile
 
 from ..frontmatter import front_matter    # the repo's one front matter reader (flat keys, `- item` lists)
 
@@ -443,55 +441,9 @@ def rules_of(family=None):
     return dict(sorted({**RULES, **own}.items(), key=lambda kv: (kv[1]['order'], kv[0])))
 
 
-# R4375: which moment skills an instance was given, and in what version. The runtime's hook (the adapter's
-# action_rules_hook.first_time) leaves one marker file per instance and topic here, holding digest() of the text
-# it gave; the daemon reads them back (changed_given) before it sends a Quote to a warm session.
-GIVEN_DIR = os.path.join(tempfile.gettempdir(), 'brickyard-action-rules')
-
-
 def marker_name(key):
-    """The marker file's name for `key` (`<instance>.<topic>`)."""
+    """The name of the runtime hook's once-per-instance marker file for `key` (`<instance>.<topic>`)."""
     return re.sub(r'[^A-Za-z0-9_.-]', '_', key)[:120] or 'x'
-
-
-def digest(rule):
-    """A short fingerprint of what an instance is given of a skill (its `head:` sentence and its body)."""
-    return hashlib.sha1(((rule.get('head') or '') + '\n' + (rule.get('body') or '')).encode('utf-8')).hexdigest()[:16]
-
-
-def on_disk(family=None):
-    """rules_of as the files are now (RULES is read once per process; a hook reads the files on every call)."""
-    try:
-        own = family_skills_dir(family)
-        rs = dict(load())
-        if own and os.path.isdir(own):
-            rs.update(load(own, family=family_name(family)))
-        return rs
-    except (OSError, ValueError):
-        return rules_of(family)
-
-
-def changed_given(inst, family=None, state_dir=None):
-    """R4375 -> [topic] of the moment skills `inst` was given whose text changed since (it holds the old text in its
-    conversation). A marker without a digest (written before R4375) cannot tell: not counted."""
-    sd = state_dir or GIVEN_DIR
-    try:
-        names = set(os.listdir(sd))
-    except OSError:
-        return []
-    out = []
-    for topic, r in on_disk(family).items():
-        name = marker_name(f'{inst}.{topic}')
-        if name not in names:
-            continue
-        try:
-            with open(os.path.join(sd, name), encoding='utf-8') as fh:
-                old = fh.read().strip()
-        except OSError:
-            continue
-        if old and old != digest(r):
-            out.append(topic)
-    return out
 
 
 def topics_of(family=None):

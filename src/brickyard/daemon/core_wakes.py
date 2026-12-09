@@ -94,7 +94,7 @@ class WakeSteps:
         whose inbox hook shows it."""
         by_wl = {}
         for rec in self.reg.active():
-            if rec['state'] == 'active' and rec['kind'] == 'long' and not rec.get('warm'):   # R4353: Quotes only
+            if rec['state'] == 'active' and rec['kind'] == 'long':
                 by_wl.setdefault(rec['workload'], []).append(rec)
         for wl, recs in sorted(by_wl.items()):
             wrec = self.reg.wl(wl)
@@ -209,7 +209,7 @@ class WakeSteps:
         # answer (its poster, or the holder of an item it names: asker()), not whenever the workload has any
         live = {}
         for r in self.reg.active():
-            if r['kind'] == 'long' and r['state'] == 'active' and not r.get('warm'):   # R4353: wakes() skips it too
+            if r['kind'] == 'long' and r['state'] == 'active':
                 live.setdefault(r['workload'], set()).add(r['id'])
         humans = set(self.view.get('human') or ()) | set(HUMAN)
         ended = {}   # item id -> time of its last done / cancel

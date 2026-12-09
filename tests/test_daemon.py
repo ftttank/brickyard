@@ -83,8 +83,7 @@ class Base(unittest.TestCase):
 
     def write_policy(self, **kw):
         # most tests exercise other mechanics with Desired as a warm instance count; PeerTests turn R345 on.
-        kw = dict({'scale_by_backlog': False,
-                   'quote_resume_hot': False}, **kw)   # R4353: QuoteResumeHotTests turn it on
+        kw = dict({'scale_by_backlog': False}, **kw)
         write_family_policy(self.fam, kw)
 
     def hold(self, inst, wl='scripts', **kw):
@@ -1587,135 +1586,27 @@ class PeerTests(Base):   # R345: every instance is a peer; instances follow the 
         self.assertEqual(self.reg().data['instances'][inst]['state'], 'stopped')
 
 
-class QuoteResumeHotTests(Base):   # R4353: a Quote of a just-finished card goes to that warm session
+class QuoteFreshTests(Base):   # R12617: the warm-session Quote (R4353) is gone: a Quote always gets a fresh instance
     rows = ('| scripts | long | ai | running | 3 | | |',)
     policy = {'max_total': 3, 'max_concurrent_turns': 3, 'usd_per_day': 10.0, 'scale_by_backlog': True,
-              'quote_resume_hot': True}
+              'quote_resume_hot': True}    # a key left in an old policy file is ignored
 
-    def _finished(self, ctx, modify=None):
-        """A user's card done by a fresh instance whose turn ended at `ctx` context tokens -> (instance, card)."""
-        rid = self.board.post('request', 'scripts', 'user', 'first ask', modify=modify)['id']
+    def test_quote_of_a_just_finished_card_gets_a_fresh_instance(self):
+        rid = self.board.post('request', 'scripts', 'user', 'first ask')['id']
         self.tick()
         (inst,) = [c['instance'] for c in self.rt.started()]
-        self.assertEqual(self.board.fold()[rid]['instance'], inst)      # preclaimed for it
         self.board.done(rid, inst, result='the answer')
-        self.rt.finish(inst, context_tokens=ctx)
+        self.rt.finish(inst, context_tokens=30000)       # small context, just ended: once kept warm, now not
         self.tick()
-        return inst, rid
-
-    def _quote(self, rid, modify=None):
-        return self.board.post('request', 'scripts', 'user', 'and what about this', refs=[rid], modify=modify)['id']
-
-    def acts(self, what):
-        return [e for e in read_jsonl(os.path.join(self.fam, '_runtime', 'actions.jsonl')) if e['action'] == what]
-
-    def test_hot_quote_goes_to_the_warm_session(self):
-        inst, rid = self._finished(30000)
-        rec = self.reg().data['instances'][inst]
-        self.assertEqual((rec['state'], rec.get('warm')), ('active', rid))   # kept, not stopped
-        self.assertIn(f'for a Quote of {rid}', self.acts('warm')[-1]['reason'])
-        q = self._quote(rid)
-        self.tick()
-        self.assertEqual(len(self.rt.started()), 1)                      # no new instance
-        (msg,) = self.rt.sent(inst)
-        self.assertIn(f'the user quoted {rid}', msg['text'])
-        self.assertIn(f'id: {q}', msg['text'])                           # the new card in full
-        self.assertIn('and what about this', msg['text'])
-        self.assertNotIn('Thread so far', msg['text'])                   # the session already holds it
-        it = self.board.fold()[q]
-        self.assertEqual((it['state'], it['instance']), ('claimed', inst))
-        rec = self.reg().data['instances'][inst]
-        self.assertEqual((rec['state'], rec.get('warm'), rec['quoted']), ('active', None, [q]))
-        (line,) = self.acts('quote_resume')
-        self.assertIn(f'{q} quotes {rid}: its session goes on', line['reason'])
-        self.board.done(q, inst, result='more')                          # warm again: a Quote chain goes on
-        self.rt.finish(inst, context_tokens=35000)
-        self.tick()
-        self.assertEqual(self.reg().data['instances'][inst].get('warm'), q)
-        self.tick(advance=6 * M)                                          # no Quote came: it ends as any worker
-        self.assertEqual(self.reg().data['instances'][inst]['state'], 'stopped')
-
-    def test_cold_quote_gets_a_fresh_instance(self):
-        inst, rid = self._finished(30000)
-        self.tick(advance=5 * M)                                          # past cold_wake_idle_s: the cache is gone
         rec = self.reg().data['instances'][inst]
         self.assertEqual(rec['state'], 'stopped')
-        self.assertIn(f'kept warm for a Quote of {rid}, none came', rec['stop_reason'])
-        q = self._quote(rid)
+        self.assertNotIn('warm', rec)
+        q = self.board.post('request', 'scripts', 'user', 'and what about this', refs=[rid])['id']
         self.tick()
         self.assertEqual(self.rt.sent(inst), [])
         self.assertEqual(len(self.rt.started()), 2)
         self.assertEqual(self.board.fold()[q]['instance'], self.rt.started()[1]['instance'])
         self.assertIn('Thread so far', self.rt.started()[1]['brief'])
-        # a large context is never kept warm
-        big, _ = self._finished_again(80000)
-        self.assertEqual(self.reg().data['instances'][big]['state'], 'stopped')
-
-    def _finished_again(self, ctx):
-        rid = self.board.post('request', 'scripts', 'user', 'another ask')['id']
-        self.tick(advance=6 * M)
-        inst = self.board.fold()[rid]['instance']
-        self.board.done(rid, inst, result='x')
-        self.rt.finish(inst, context_tokens=ctx)
-        self.tick()
-        return inst, rid
-
-    def test_authorization_mismatch_gets_a_fresh_instance(self):
-        inst, rid = self._finished(30000, modify=False)                  # read-only instance, no worktree
-        self.assertEqual(self.reg().data['instances'][inst].get('unauthorized'), rid)
-        q = self._quote(rid, modify=True)                                 # the Quote authorizes changes
-        self.tick()
-        self.assertEqual(self.rt.sent(inst), [])
-        self.assertEqual(len(self.rt.started()), 2)
-        self.assertEqual(self.board.fold()[q]['instance'], self.rt.started()[1]['instance'])
-        (line,) = self.acts('quote_fresh')
-        self.assertIn('the card may modify and this instance has no worktree', line['reason'])
-
-    def test_changed_rules_get_a_fresh_instance(self):
-        """R4375: the rules it started with changed (here: the family got a start skill of its own) -> no Quote to
-        it."""
-        inst, rid = self._finished(30000)
-        skill = os.path.join(self.fam, 'skills', 'start-house-rule')
-        os.makedirs(skill)
-        with open(os.path.join(skill, 'RULE.md'), 'w', encoding='utf-8') as fh:
-            fh.write('---\norder: 150\nbrief: a house rule\nstale_if: never\npart: step\ntrigger: start\n---\n'
-                     'Say hello first.\n')
-        q = self._quote(rid)
-        self.tick()
-        self.assertEqual(self.rt.sent(inst), [])
-        self.assertEqual(len(self.rt.started()), 2)
-        self.assertEqual(self.board.fold()[q]['instance'], self.rt.started()[1]['instance'])
-        (line,) = self.acts('quote_fresh')
-        self.assertIn('its rules changed since it started', line['reason'])
-
-    def test_changed_moment_skill_gets_a_fresh_instance(self):
-        """R4375: a moment skill the hook gave it (marker with a digest) has another text now -> no Quote to it;
-        the same text -> it goes on."""
-        from brickyard import actionrules
-        given = os.path.join(self.fam, '_given')
-        os.makedirs(given)
-        inst, rid = self._finished(30000)
-        with open(os.path.join(given, actionrules.marker_name(f'{inst}.commit')), 'w', encoding='utf-8') as fh:
-            fh.write(actionrules.digest(actionrules.RULES['commit']))
-        with open(os.path.join(given, actionrules.marker_name(f'{inst}.plan')), 'w', encoding='utf-8') as fh:
-            fh.write('0123456789abcdef')                                  # an older text of `plan`
-        with mock.patch.object(actionrules, 'GIVEN_DIR', given):
-            self.assertEqual(actionrules.changed_given(inst, self.fam), ['plan'])
-            q = self._quote(rid)
-            self.tick()
-        self.assertEqual(self.rt.sent(inst), [])
-        self.assertEqual(self.board.fold()[q]['instance'], self.rt.started()[1]['instance'])
-        (line,) = self.acts('quote_fresh')
-        self.assertIn('the moment skill(s) it was given changed since: plan', line['reason'])
-
-    def test_off_by_policy(self):
-        self.write_policy(**dict(self.policy, quote_resume_hot=False))
-        inst, rid = self._finished(30000)
-        self.assertEqual(self.reg().data['instances'][inst]['state'], 'stopped')
-        self._quote(rid)
-        self.tick()
-        self.assertEqual(self.rt.sent(inst), [])
-        self.assertEqual(len(self.rt.started()), 2)
 
 
 class RotationByTokensTests(Base):

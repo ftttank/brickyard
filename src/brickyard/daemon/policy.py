@@ -53,10 +53,6 @@ DEFAULT_POLICY = {
     'cold_wake_tokens': 60000,       # ... with at least this much context goes to a fresh successor (daemon-written
                                      # hand-off) instead: rewriting 60k at the 5m write price ($5/M) is ~$0.30, the
                                      # middle of a fresh start's $0.2-0.4. null: off
-    'quote_resume_hot': True,        # R4353: a worker that just closed a user's card stays up to cold_wake_idle_s
-                                     # (context under cold_wake_tokens); a Quote of that card goes to its session
-                                     # (cache still warm, it remembers the round) instead of a fresh instance.
-                                     # false: off (every Quote gets a fresh instance + Thread so far)
     # R5253 (user answer R5218=Y): worker_one_task is gone. An instance always ends after a turn that leaves it no
     # claim (one task, one fresh context, R299/R345); a key left in a policy file is ignored.
     # R7216 (user answer R7182=A): preclaim is gone as a switch. A fresh instance always starts with an item the
@@ -175,9 +171,6 @@ POLICY_PANEL = {
                            'cache lives 5m) ...', min=0),
     'cold_wake_tokens': _p('Rotation', 'int', '... with at least this much context goes to a fresh successor '
                            'instead; empty = off.', nullable=True, min=0),
-    'quote_resume_hot': _p('Rotation', 'bool', 'A Quote of a card a worker just finished goes to that worker\'s '
-                           'session while it is warm (idle under cold_wake_idle_s, context under cold_wake_tokens) '
-                           'instead of a fresh instance.'),
     'interval': _p('Timing', 'duration', 'Safety-net tick of the daemon: every step runs this often; between them '
                    'a tick runs only when something happened (a board change, a turn end, a commit, a due moment).',
                    applies='restart'),
@@ -262,7 +255,10 @@ REMOVED_DOC = {
     'wake': 'R5216: the `reply` / `work` / `reconcile` / `note` switches are gone: the `work` wake (new ready work '
             'to an idle instance) no longer exists and the other wakes are always on.',
     'worker_one_task': 'R5253 (user answer R5218): one task per instance is fixed: every instance stops after a '
-                       'turn that leaves it no claim, except a warm one kept for a Quote (`quote_resume_hot`).',
+                       'turn that leaves it no claim.',
+    'quote_resume_hot': 'R12617 (user answer R12613): a Quote no longer goes on in the session of the worker that '
+                        'just finished the quoted card; it always gets a fresh instance with the Thread so far, and a '
+                        'worker that is done stops at once instead of waiting up to 5 minutes for a Quote.',
     'stop_handoff': 'R7214 (user answer R7181): no hand-off turn on pause; the stopped instance\'s cards go back '
                     'to the queue.',
     'preclaim': 'R7216 (user answer R7182): a fresh instance always starts with an item the daemon claimed for it '
@@ -296,8 +292,6 @@ PANEL_WHEN = {
                                   'merge_cadence is on: restarts happen in the gap after a merge round'),
     'cold_wake_idle_s': lambda get: (None if _on(get('cold_wake_tokens')) else
                                      'cold wake is off (cold_wake_tokens empty)'),
-    'quote_resume_hot': lambda get: (None if _on(get('cold_wake_tokens')) and _on(get('cold_wake_idle_s')) else
-                                     'needs cold_wake_idle_s and cold_wake_tokens (its warm window)'),
 }
 
 TEMPLATE = {

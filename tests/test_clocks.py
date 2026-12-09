@@ -33,9 +33,9 @@ class GatedTickTests(Base):
 
     def test_first_tick_runs_every_step_then_a_quiet_tick_skips_the_event_steps(self):
         first = self.gtick()
-        self.assertTrue({'wait_commits', 'restart_waits', 'merge_landings', 'kept_procs', 'hot_quotes'} <= first)
+        self.assertTrue({'wait_commits', 'restart_waits', 'merge_landings', 'kept_procs', 'cancelled_claims'} <= first)
         quiet = self.gtick()
-        self.assertFalse(quiet & set(GIT_HEAVY + ('hot_quotes', 'wakes', 'rotations', 'denials')), quiet)
+        self.assertFalse(quiet & set(GIT_HEAVY + ('cancelled_claims', 'wakes', 'rotations', 'denials')), quiet)
         self.assertIn('proposals', quiet)          # dispatch runs in every tick
         self.assertIn('compact_board', quiet)      # self-timed upkeep keeps its own period
 
@@ -44,7 +44,7 @@ class GatedTickTests(Base):
         self.gtick()
         self.board.post('request', 'user', 'scripts', 'a question')
         ran = self.gtick()
-        self.assertTrue({'hot_quotes', 'wakes', 'orphan_replies', 'user_waits', 'gate_waits'} <= ran, ran)
+        self.assertTrue({'cancelled_claims', 'wakes', 'orphan_replies', 'user_waits', 'gate_waits'} <= ran, ran)
         self.assertFalse(ran & {'wait_commits', 'restart_waits', 'kept_procs', 'denials'}, ran)
 
     def test_sweep_runs_every_step(self):

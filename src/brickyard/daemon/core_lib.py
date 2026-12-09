@@ -118,18 +118,4 @@ def _posix(p):
     return p.replace('\\', '/') if p else p
 
 
-def _slim_preclaim(pre):
-    """R4375: the part of a preclaimed item the rules may depend on, small enough to keep in the registry (the
-    item's lines up to its body, not the body or its Thread so far)."""
-    if not pre:
-        return None
-    head = []
-    for ln in pre.get('lines') or []:
-        if ln.startswith('---'):
-            break
-        head.append(ln)
-    return {k: v for k, v in dict(pre, lines=[ln for ln in head if ln.startswith('modify: ')]).items()
-            if k in ('id', 'lines', 'hints', 'more', 'full', 'answers')}
-
-
 ENDED_WITH_HOST = '随宿主进程结束（守护进程不在时）'   # R464: the user's wording; shown as the stop reason

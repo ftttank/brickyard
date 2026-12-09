@@ -35,7 +35,7 @@ if os.path.join(REPO, 'src') not in sys.path:
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
-STATE_DIR = os.path.join(tempfile.gettempdir(), 'brickyard-action-rules')   # = actionrules.GIVEN_DIR
+STATE_DIR = os.path.join(tempfile.gettempdir(), 'brickyard-action-rules')
 PLAN_FILES = ('task_plan.md', 'progress.md')
 
 
@@ -169,20 +169,13 @@ def topics_of(data, env):
     return list(out.items())
 
 
-def first_time(key, state_dir=None, note=''):
-    """True once per key (instance + topic): a marker file remembers it was shown. `note` (R4375): the digest of
-    the text given, kept in the marker, so the daemon can tell the instance holds an old version
-    (actionrules.changed_given) and not hand it a Quote."""
+def first_time(key, state_dir=None):
+    """True once per key (instance + topic): a marker file remembers it was shown."""
     from brickyard.actionrules import marker_name
     sd = state_dir or STATE_DIR
     try:
         os.makedirs(sd, exist_ok=True)
-        fd = os.open(os.path.join(sd, marker_name(key)), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-        try:
-            if note:
-                os.write(fd, note.encode('utf-8'))
-        finally:
-            os.close(fd)
+        os.close(os.open(os.path.join(sd, marker_name(key)), os.O_CREAT | os.O_EXCL | os.O_WRONLY))
         return True
     except FileExistsError:
         return False
@@ -200,7 +193,7 @@ def decide(data, env=None, state_dir=None):
     rs = actionrules.rules_of(fam)
     for key, plan in topics_of(data, env):
         topic, _, part = key.partition('#')     # R6087: `<topic>#<n>`, one trigger line of an `each` topic
-        if inst and not first_time(f'{inst}.{key}', state_dir, actionrules.digest(rs[topic])):
+        if inst and not first_time(f'{inst}.{key}', state_dir):
             continue
         text = (f'[brickyard] {rs[topic]["head"]} (shown once):\n'
                 + actionrules.text(topic, plan.replace('\\', '/').rstrip('/') if plan else None,

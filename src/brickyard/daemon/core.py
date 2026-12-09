@@ -39,8 +39,8 @@ max_concurrent_turns count every family next to this one (R3143, registry.siblin
 
 Where the steps live (R11632): this file keeps Tick's state, the shared helpers (log/hold/save, budget, turn
 slots, worktree release) and run(); each block is a mixin next to it: 1/2/6 observe, status, stopping in
-core_lifecycle.py; 3/4 proposals and starting instances in core_starts.py; 5/5b/6b rotation, cancelled, Quote to a
-warm session in core_handover.py; 7-7d wakes, orphans, kept, eta in core_wakes.py; 8/9 console restarts and
+core_lifecycle.py; 3/4 proposals and starting instances in core_starts.py; 5/5b rotation and cancelled work in
+core_handover.py; 7-7d wakes, orphans, kept, eta in core_wakes.py; 8/9 console restarts and
 denials in core_console.py; waits settling and housekeeping in core_waits.py; the merge train, deliveries and
 landings in core_merges.py; cooperation and cloud sync in core_cloud.py. Module-level helpers and constants
 shared by them are in core_lib.py (re-exported here).
@@ -64,7 +64,7 @@ from .core_handover import HandoverSteps
 from .core_lib import (ACTUATED_KINDS, DEFAULT_ACCOUNT, DENIALS_V, ENDED_WITH_HOST, MAX_FAILS,  # noqa: F401
                        MAX_HEALTH_MISSES, MODEL_BLOCK_S, PLAN_LIMIT_FALLBACK, RELEASE_RETRIES, RELEASE_RETRY_SECS,
                        RESIDENT_KEYS, WAIT_MISSING_AFTER, Busy, _looks_like_question, _mentions, _posix, _reply_hint,
-                       _slim_preclaim, _span, _unpicked, _user_pending, hit_plan_limit, plan_dir_for, project_root)
+                       _span, _unpicked, _user_pending, hit_plan_limit, plan_dir_for, project_root)
 from .core_lifecycle import LifecycleSteps
 from .core_merges import MergeSteps
 from .core_starts import StartSteps
@@ -98,7 +98,6 @@ class Tick(WaitSteps, LifecycleSteps, StartSteps, HandoverSteps, WakeSteps, Cons
         self.board_root = _posix(self.board.root)
         self.changed = False
         self.dry_starts = 0
-        self.hot_taken = set()                   # R4353: workloads where a warm session took a Quote this tick
         self.console_restart = console.restart   # tests swap this out
         self.console_code_newer = console.code_newer
         self.console_changed = console.changed   # auto_restart (R397)
