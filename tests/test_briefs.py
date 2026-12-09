@@ -178,6 +178,16 @@ class HeadlessMustTests(unittest.TestCase):
         self.assertIn('`"checklist"', self.item_brief('modify: discuss (talk it through)'))
         self.assertNotIn('--checklist', self.item_brief('modify: yes (the user authorized it)'))
 
+    def test_plan_step_asks_root_cause_before_items(self):
+        # R12698-1: a Plan round answered the four questions only at hand-in, after the items were set, and marked a
+        # rule rewrite for an instance's wrong choice `not_a_fix` (R12670 item 3): the step names them up front
+        b = self.item_brief('modify: discuss (talk it through)')
+        step = b.index("Your item's `modify:` line is `discuss`")
+        cause = b.index('`ab rules root-cause`', step)
+        self.assertLess(cause, b.index('What you hand in is the `checklist`', step))
+        self.assertIn('changing that text is a fix, never `not_a_fix`', b)
+        self.assertIn('copied from the four answers you wrote in `explain` before listing items', b)
+
     def test_rules_part_names_no_item_and_joins_to_the_brief(self):   # R4334
         wt = {'info': {'repo': '/r', 'path': '/r-wt-1', 'branch': 'ab/1', 'base': 'master'},
               'merge_queue': True, 'fix': None}
