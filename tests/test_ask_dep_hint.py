@@ -21,6 +21,16 @@ def test_question_to_user_reminds_after():
     assert '--after R200' in h
 
 
+def test_question_card_of_a_plan_card_is_told_to_cancel_and_ask_in_the_result():
+    # R12670-3 (R12704): a Plan card asks in its result; a question card it opened anyway gets no wait/authorize lines
+    items = dict(ITEMS, R201={'to': 'user', 'from': 'cse', 'state': 'open', 'kind': 'request', 'discuss': True})
+    h = ask_dep_hint(items, 'R201', 'user', 'cse', 'which?', '', [])
+    assert 'ab cancel R201' in h and "result's `explain`" in h
+    assert '--after R201' not in h and 'Allow changes' not in h
+    plain = ask_dep_hint(ITEMS, 'R200', 'user', 'cse', 'which?', '', [])
+    assert 'ab cancel' not in plain and 'Allow changes' in plain
+
+
 def test_task_naming_open_question_without_after_is_flagged():
     h = ask_dep_hint(ITEMS, 'R198', 'cse', 'cse', 'run Jev + LLM', 'needs the answer to R199', [])
     assert 'R199' in h and '--after R199' in h

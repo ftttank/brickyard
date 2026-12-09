@@ -327,11 +327,14 @@ def ask_dep_hint(items, new_id, to, wl, title, body, after):
     it = items.get(new_id) or {}
     if to in HUMAN:   # R574: what the start brief used to say about questions is printed here, when one is asked
         unblock = it.get('type') == 'unblock'
-        question = not unblock and it.get('kind', 'request') == 'request'
+        asked = not unblock and it.get('kind', 'request') == 'request'
+        # R12670-3 (R12704): a Plan card asks in its result, not with a question card: that one gets only the
+        # `discuss` line (cancel it), none of the lines on waiting for or authorizing with the answer
+        question = asked and not it.get('discuss')
         return actionrules.posted('ask', {'unblock': unblock, 'question': question,
                                           'no-option': question and not it.get('options'),
-                                          'grant': question and not it.get('discuss'),     # R7652
-                                          'discuss': question and bool(it.get('discuss'))}, {'new-id': new_id})
+                                          'grant': question,
+                                          'discuss': asked and bool(it.get('discuss'))}, {'new-id': new_id})
     asks = [r for r in dict.fromkeys(_RID.findall(f'{title}\n{body or ""}'))
             if r not in after and r != new_id and (items.get(r) or {}).get('to') in HUMAN
             and items[r].get('from') == wl and items[r].get('state') not in ('done', 'cancelled')]

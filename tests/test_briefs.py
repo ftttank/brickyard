@@ -188,6 +188,20 @@ class HeadlessMustTests(unittest.TestCase):
         self.assertIn('changing that text is a fix, never `not_a_fix`', b)
         self.assertIn('copied from the four answers you wrote in `explain` before listing items', b)
 
+    def test_a_plan_card_asks_in_its_result_not_with_a_question_card(self):
+        """R12670-3 (R12698, R12704): a Plan card has nothing half-done waiting on an answer; the user answers by
+        Quoting its result. Its brief has no question-card command and no "question that keeps it claimed"; the
+        other kinds keep both (the user left `modify: no` as it is, R12704)."""
+        plan = self.item_brief('modify: discuss (talk it through)')
+        self.assertNotIn('--kind request', plan)
+        self.assertNotIn('the question that keeps it claimed', plan)
+        self.assertIn("in your result's `explain`", plan)
+        for line in ('modify: yes (the user authorized it)', 'modify: no (not authorized)'):
+            other = self.item_brief(line)
+            self.assertIn('--kind request', other)
+            self.assertIn('the question that keeps it claimed', other)
+            self.assertNotIn("in your result's `explain` and hand it in", other)
+
     def test_rules_part_names_no_item_and_joins_to_the_brief(self):   # R4334
         wt = {'info': {'repo': '/r', 'path': '/r-wt-1', 'branch': 'ab/1', 'base': 'master'},
               'merge_queue': True, 'fix': None}

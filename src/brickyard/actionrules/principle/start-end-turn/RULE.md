@@ -5,4 +5,4 @@ stale_if: the daemon ends a worker's turn by itself after `done`/`wait`, or done
 part: step
 trigger: start
 ---
-One item per instance: after `done`/`wait` (or the question that keeps it claimed), end your turn.
+One item per instance: after `done`/`wait`{if modify yes|no|none} (or the question that keeps it claimed){end}, end your turn.

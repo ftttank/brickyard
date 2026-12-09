@@ -32,11 +32,12 @@ def _hb(cmds, board_root, workload):
     return f'{cmds["handoff"]} --board "{board_root}" --as {workload}'
 
 
-def headless_rules(pol, cmds, board_root, workload, plan_dir, list_asks=True, ab=None):
+def headless_rules(pol, cmds, board_root, workload, plan_dir, list_asks=True, ab=None, modify='none'):
     """The closing block of every brief (the start skill `start-headless`), as lines. The list of what needs the
-    user appears here only when the brief has no sort step of its own (`list_asks`: successors)."""
+    user appears here only when the brief has no sort step of its own (`list_asks`: successors). `modify`: as
+    _start has it (R12670-3: a Plan card, 'discuss', asks in its result instead of with a question card)."""
     asks = agent_rules(pol) if list_asks else []
-    return actionrules.render('start-headless', {'asks': bool(asks)},
+    return actionrules.render('start-headless', {'asks': bool(asks), 'modify': modify},
                               {'ab': ab or _ab(cmds, board_root, workload), 'asks': '; '.join(asks)})[0].split('\n')
 
 

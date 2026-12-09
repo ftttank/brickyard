@@ -176,7 +176,8 @@ FACTS = {
     'no-option': '(ask) that question has no `--option`',
     'grant': '(ask) that question can authorize changes (the user ticks Allow changes with the answer): the card '
              'it is asked for is not a Plan (R7652)',
-    'discuss': '(ask) that question is asked for a Plan card (R7652): its answer authorizes nothing',
+    'discuss': '(ask) the post is a question card asked for a Plan card (R7652): a Plan card asks in its result '
+               'instead (R12670-3), so `question` is not set for it',
     'unanswered': '(ask) the post is a task that names questions of this workload the user has not answered, '
                   'without `--after` on them',
     'first-part': '(split) the post is the first item with this `--parent`',
