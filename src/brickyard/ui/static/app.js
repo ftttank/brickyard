@@ -1899,7 +1899,7 @@ function userprefsEditHtml(u) {
     <div class="adapter-row"><span class="small">Explanations</span> ${radio('result', 'In the result')} ${radio('file', 'May go in a separate file')}</div>
     <div class="small">Workers ask you first when a step…</div>
     <div class="small">${boxes}</div>
-    <div class="muted small">Read-only here (any local program can call this page's save): change it by hand in config.toml, key <span class="mono">ask_user_for</span>.</div>
+    <div class="muted small">Read-only here (any local program can call this page's save): change it by hand in your config.toml, key <span class="mono">ask_user_for</span>.</div>
     <div class="small">More about how to write to you</div>
     <textarea id="userprefs-style" rows="3" placeholder="${esc(u.default_style || '')}" style="width:100%;box-sizing:border-box">${esc(v.style && v.style !== u.default_style ? v.style : '')}</textarea>
     <div class="adapter-row"><button id="userprefs-save" class="small" title="Saves config.toml; applies to instances started after the save">Save</button>
