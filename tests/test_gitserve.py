@@ -2,6 +2,7 @@
 remotes under the console's address, member token in a header, a namespace per member, push only held cards."""
 import http.client
 import os
+import select
 import subprocess
 import sys
 import threading
@@ -182,17 +183,22 @@ class GitServeTest(ServerBase):
                     c.putheader(k, v)
                 c.endheaders()
                 conns.append(c)
-            while True:      # until the other server is full: a further request there gets 503
-                req = urllib.request.Request(
-                    f'http://{host}:{port}/git/fam/code/info/refs?service=git-upload-pack', headers=auth)
-                try:
-                    with urllib.request.urlopen(req) as r:
-                        r.read()
-                except urllib.error.HTTPError as e:
-                    e.close()
-                    if e.code == 503:
-                        break
+            # R13362: wait until the held fetches hold every slot, and only then ask for the 503. A request sent
+            # before that can take the last slot first (the held fetches take theirs in server threads, later
+            # under load): that held fetch is answered 503 and the slots never fill. A held fetch answered at all
+            # fails the test here instead of waiting for a full server that never comes.
+            while other.git_slots._value:
+                for c in conns:
+                    if select.select([c.sock], [], [], 0)[0]:
+                        r = c.getresponse()
+                        self.fail(f'a held fetch was answered {r.status}: {r.read(300)!r}')
                 time.sleep(0.05)
+            req = urllib.request.Request(
+                f'http://{host}:{port}/git/fam/code/info/refs?service=git-upload-pack', headers=auth)
+            with self.assertRaises(urllib.error.HTTPError) as cm:
+                urllib.request.urlopen(req).close()
+            cm.exception.close()
+            self.assertEqual(cm.exception.code, 503, 'the other server with every slot held')
             p = git(self.tmp.name, 'ls-remote', self.code, env=self.env, check=False)
             self.assertEqual(p.returncode, 0, f'this server while the other is full: {p.stderr[-500:]!r}')
         finally:
