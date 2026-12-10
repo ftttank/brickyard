@@ -1882,7 +1882,7 @@ async function saveGoal() {
     m.textContent = !r.changed ? 'Nothing to save: the Goal is unchanged' : r.commit ? `Saved (${r.id}, commit ${r.commit.slice(0, 8)})` : `Saved (${r.id}; not a git repo, so not committed)`;
   } catch (e) { m.className = 'small warn'; m.textContent = e.message; }
 }
-<<<<<<< HEAD
+// R13678: style is the user's extra notes (empty by default), copied word for word into every brief
 // R2458/R13679: the user's [user] preferences as fixed controls, no TOML shown. POST /api/userprefs sets only
 // language / explain_in / style; "what only you decide" (ask_user_for) is shown read-only: that POST is
 // reachable by any local process, so the guard is changed by hand in config.toml (userprefs.EDITABLE).
