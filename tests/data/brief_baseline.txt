@@ -1,111 +1,111 @@
 ========== start item=nopre answers=yes plan=noplan pol=full cmds=long
-sha256:61582cc7fc9ccaf5b21b8c294a5d00cf0374aadcabd9e9c34e12a6f981f40749
+sha256:6e0c9e210a296476bdde9c9693b76abb4d2ecdf1aaf437bb9e85b9dae963cf85
 ========== start item=nopre answers=yes plan=noplan pol=full cmds=bare
-sha256:993494004dd4702fc92745be2f511789c8a6da35e4b41fbeb6ccdf73ea1dd4b2
+sha256:082c7a725a5545caa17f4e3ec4b9c3ab3bba87a4b8349c3f284bb33b55f5e6eb
 ========== start item=nopre answers=yes plan=noplan pol=loop cmds=long
-sha256:8537f81820dcda69d960a1a75b15212c405b9dda182e35acc60110490e1789e5
+sha256:07342ed3f51e51cd0275a8642108047391190c151a22ee577d2b01e066ec7db8
 ========== start item=nopre answers=yes plan=noplan pol=loop cmds=bare
-sha256:58452d3dd24583f058bbfd06a1230fc1fc711357ac755700a72b4e91224216ad
+sha256:2be66279ee8e09a6054f70ebfba5fc4738ab96800befd1f31434d91364bcfe83
 ========== start item=nopre answers=yes plan=noplan pol=empty cmds=long
-sha256:5975c36b0493e7de21f74bd5f26fc241d2949dcf23288b245a22aca5bd4e4747
+sha256:1d80138421be6cf330ed310ee32fb6fa909498eba9227043eeb31dc3aaffdc2f
 ========== start item=nopre answers=yes plan=noplan pol=empty cmds=bare
-sha256:94bf8aa075763a3480bc2c783431ffb62e02b7176793689dea74f3c9efd0e7ba
+sha256:c96dd92d854f5bdb3029292842538892bc3e8f96f3ac3f008f8438ffb99ea332
 ========== start item=nopre answers=yes plan=know pol=full cmds=long
-sha256:9aa1cc09f5156cf46fa0473d10719deb5c26465c4e0e162415c38831faffea21
+sha256:a47a8e1b9699d151ab0e93121a4bbb733db19d47600cd1a221e0f22bb89edf9f
 ========== start item=nopre answers=yes plan=know pol=full cmds=bare
-sha256:5bff8e71eb096bdd315846b4b170d5dd97e0679a6d33bb5e339afedc23ef72f3
+sha256:73c19116598a15ffc67ed49fbe05c4c1fdf24199c7cab4fd7050e09f8f530223
 ========== start item=nopre answers=yes plan=know pol=loop cmds=long
-sha256:755d7adb767a80b656852870176ced3478638f1d9010544bce8837cbbee16a5b
+sha256:8d4bfeca65475199a7077a946c158b767919012283b016d393b83f55fbad255f
 ========== start item=nopre answers=yes plan=know pol=loop cmds=bare
-sha256:834e394161729e06691ebe6e281395932ccbf05f019a9e6ba48ab438d8c9caf8
+sha256:cf81af9304a30e52c83d1bcd731906ce3f6a5fe2ee313424d75b6a3e21d8d159
 ========== start item=nopre answers=yes plan=know pol=empty cmds=long
-sha256:630ccafc7089b5856c69a46bedc8db7a73cd5cd65680f4b234ee64806bf1066d
+sha256:7b6e61cb5d1398efe7547a5bf35cca6c9b8d76f747f928c2438e7a815cb9393c
 ========== start item=nopre answers=yes plan=know pol=empty cmds=bare
-sha256:0e01518d5fac7d2b8d683d5d6f1bc8473f69110aea0d8ad36d464e9d2560abd2
+sha256:3fb89965406587049f270823562be9d61e78f6d9156a94348a75962babd61736
 ========== start item=nopre answers=yes plan=flat pol=full cmds=long
-sha256:6ccff7cd1744e845f8498139fbb475d7fb1d6a9eef0734336e574975d6867c2d
+sha256:5648d77b69907bf42f9a0644e1428b4b72929f5269f8e351b8d3a0c08444f8c0
 ========== start item=nopre answers=yes plan=flat pol=full cmds=bare
-sha256:8ad17b12655a6ac91c3bb7d146c7a856ca6c8d81e4620ba40c95b4d0208124bb
+sha256:d7318f82164c83b81b58087b02713b73b8202dec8dc32665676bc8a88b280976
 ========== start item=nopre answers=yes plan=flat pol=loop cmds=long
-sha256:8ae5ce37ab6cc992e7f98d1740fd64d74c5d4d9dbe80dbde6b91833d9373cefb
+sha256:fda13a5a7c1117dc589bcc587c3c5753f88a462bf7b9f41f0a8834e937d81941
 ========== start item=nopre answers=yes plan=flat pol=loop cmds=bare
-sha256:603c0e24004da93541073b7568edd95332467229bdcde8b1e85585226744cc56
+sha256:4890c755a47139755d5b76ad96865a50c39e52087282af374eef7bafcbde1e97
 ========== start item=nopre answers=yes plan=flat pol=empty cmds=long
-sha256:e943045546f3bdece3b25db2f305b03f717440aa79dd273a99e7e8cf19a2f8ab
+sha256:854ae52c8d62a6ba2cb1d97f1ff2305fad049e09a9ce9c8f199dc3bdfd9acc13
 ========== start item=nopre answers=yes plan=flat pol=empty cmds=bare
-sha256:fad24f1c2496124282c82294d6a98f728b1476852b074adf47707a6eb1770c68
+sha256:257d6a572852f7998fa5cc8302e2e5851a0adc000218b83f46381d0042fadd39
 ========== start item=nopre answers=yes plan=princ pol=full cmds=long
-sha256:0056d8b4ea9d901f31acb11d65c810ca21405ed0fe19ac9fae0c1e1fb4ce2c60
+sha256:52e496aa562a644c7f1f09e4bc754dbb85d194ead4b34eff64ffce7cdf271a94
 ========== start item=nopre answers=yes plan=princ pol=full cmds=bare
-sha256:7f2efb3ea5a249c3b5e312f0eac674d43b873124c3b72cc258ea807d1e40ae0b
+sha256:de30a348a83c53ef681f89d9f0b235945e8c4d1383d2cbf9c587d5eeab32082c
 ========== start item=nopre answers=yes plan=princ pol=loop cmds=long
-sha256:f0e031214ba87ae2c894fbc1fdbf5cda342903cf364e4c04d9e42713367bb246
+sha256:6372ada48348e3846011d6ecf029bb694997778baae085102f78ead96cf2a32e
 ========== start item=nopre answers=yes plan=princ pol=loop cmds=bare
-sha256:c3d953d05f48a61cda4890506fcbd6c68b13e091b851c6241a7b096bf9fa4c02
+sha256:8983f666e88dd29fb69afb1e3c1a07540b8bc910733abe4613b22d219c6972a2
 ========== start item=nopre answers=yes plan=princ pol=empty cmds=long
-sha256:230ddaca3f1288999e3f9c27c6d88957b18fe0c083b7465a29f5a0084fa7ea34
+sha256:739c2d79c380018909e2afff6be31d90b373e92ccc85e5327aa8ec45ccc515b1
 ========== start item=nopre answers=yes plan=princ pol=empty cmds=bare
-sha256:7f77650008e492e0dc37c102d8fede15f9847cb956f4d5d83a9dac8054d07831
+sha256:1beb2eac2e750413e6f630e17d13c3811f8eba8f29bc58906435f90e78152070
 ========== start item=nopre answers=no plan=noplan pol=full cmds=long
-sha256:61582cc7fc9ccaf5b21b8c294a5d00cf0374aadcabd9e9c34e12a6f981f40749
+sha256:6e0c9e210a296476bdde9c9693b76abb4d2ecdf1aaf437bb9e85b9dae963cf85
 ========== start item=nopre answers=no plan=noplan pol=full cmds=bare
-sha256:993494004dd4702fc92745be2f511789c8a6da35e4b41fbeb6ccdf73ea1dd4b2
+sha256:082c7a725a5545caa17f4e3ec4b9c3ab3bba87a4b8349c3f284bb33b55f5e6eb
 ========== start item=nopre answers=no plan=noplan pol=loop cmds=long
-sha256:8537f81820dcda69d960a1a75b15212c405b9dda182e35acc60110490e1789e5
+sha256:07342ed3f51e51cd0275a8642108047391190c151a22ee577d2b01e066ec7db8
 ========== start item=nopre answers=no plan=noplan pol=loop cmds=bare
-sha256:58452d3dd24583f058bbfd06a1230fc1fc711357ac755700a72b4e91224216ad
+sha256:2be66279ee8e09a6054f70ebfba5fc4738ab96800befd1f31434d91364bcfe83
 ========== start item=nopre answers=no plan=noplan pol=empty cmds=long
-sha256:5975c36b0493e7de21f74bd5f26fc241d2949dcf23288b245a22aca5bd4e4747
+sha256:1d80138421be6cf330ed310ee32fb6fa909498eba9227043eeb31dc3aaffdc2f
 ========== start item=nopre answers=no plan=noplan pol=empty cmds=bare
-sha256:94bf8aa075763a3480bc2c783431ffb62e02b7176793689dea74f3c9efd0e7ba
+sha256:c96dd92d854f5bdb3029292842538892bc3e8f96f3ac3f008f8438ffb99ea332
 ========== start item=nopre answers=no plan=know pol=full cmds=long
-sha256:9aa1cc09f5156cf46fa0473d10719deb5c26465c4e0e162415c38831faffea21
+sha256:a47a8e1b9699d151ab0e93121a4bbb733db19d47600cd1a221e0f22bb89edf9f
 ========== start item=nopre answers=no plan=know pol=full cmds=bare
-sha256:5bff8e71eb096bdd315846b4b170d5dd97e0679a6d33bb5e339afedc23ef72f3
+sha256:73c19116598a15ffc67ed49fbe05c4c1fdf24199c7cab4fd7050e09f8f530223
 ========== start item=nopre answers=no plan=know pol=loop cmds=long
-sha256:755d7adb767a80b656852870176ced3478638f1d9010544bce8837cbbee16a5b
+sha256:8d4bfeca65475199a7077a946c158b767919012283b016d393b83f55fbad255f
 ========== start item=nopre answers=no plan=know pol=loop cmds=bare
-sha256:834e394161729e06691ebe6e281395932ccbf05f019a9e6ba48ab438d8c9caf8
+sha256:cf81af9304a30e52c83d1bcd731906ce3f6a5fe2ee313424d75b6a3e21d8d159
 ========== start item=nopre answers=no plan=know pol=empty cmds=long
-sha256:630ccafc7089b5856c69a46bedc8db7a73cd5cd65680f4b234ee64806bf1066d
+sha256:7b6e61cb5d1398efe7547a5bf35cca6c9b8d76f747f928c2438e7a815cb9393c
 ========== start item=nopre answers=no plan=know pol=empty cmds=bare
-sha256:0e01518d5fac7d2b8d683d5d6f1bc8473f69110aea0d8ad36d464e9d2560abd2
+sha256:3fb89965406587049f270823562be9d61e78f6d9156a94348a75962babd61736
 ========== start item=nopre answers=no plan=flat pol=full cmds=long
-sha256:6ccff7cd1744e845f8498139fbb475d7fb1d6a9eef0734336e574975d6867c2d
+sha256:5648d77b69907bf42f9a0644e1428b4b72929f5269f8e351b8d3a0c08444f8c0
 ========== start item=nopre answers=no plan=flat pol=full cmds=bare
-sha256:8ad17b12655a6ac91c3bb7d146c7a856ca6c8d81e4620ba40c95b4d0208124bb
+sha256:d7318f82164c83b81b58087b02713b73b8202dec8dc32665676bc8a88b280976
 ========== start item=nopre answers=no plan=flat pol=loop cmds=long
-sha256:8ae5ce37ab6cc992e7f98d1740fd64d74c5d4d9dbe80dbde6b91833d9373cefb
+sha256:fda13a5a7c1117dc589bcc587c3c5753f88a462bf7b9f41f0a8834e937d81941
 ========== start item=nopre answers=no plan=flat pol=loop cmds=bare
-sha256:603c0e24004da93541073b7568edd95332467229bdcde8b1e85585226744cc56
+sha256:4890c755a47139755d5b76ad96865a50c39e52087282af374eef7bafcbde1e97
 ========== start item=nopre answers=no plan=flat pol=empty cmds=long
-sha256:e943045546f3bdece3b25db2f305b03f717440aa79dd273a99e7e8cf19a2f8ab
+sha256:854ae52c8d62a6ba2cb1d97f1ff2305fad049e09a9ce9c8f199dc3bdfd9acc13
 ========== start item=nopre answers=no plan=flat pol=empty cmds=bare
-sha256:fad24f1c2496124282c82294d6a98f728b1476852b074adf47707a6eb1770c68
+sha256:257d6a572852f7998fa5cc8302e2e5851a0adc000218b83f46381d0042fadd39
 ========== start item=nopre answers=no plan=princ pol=full cmds=long
-sha256:0056d8b4ea9d901f31acb11d65c810ca21405ed0fe19ac9fae0c1e1fb4ce2c60
+sha256:52e496aa562a644c7f1f09e4bc754dbb85d194ead4b34eff64ffce7cdf271a94
 ========== start item=nopre answers=no plan=princ pol=full cmds=bare
-sha256:7f2efb3ea5a249c3b5e312f0eac674d43b873124c3b72cc258ea807d1e40ae0b
+sha256:de30a348a83c53ef681f89d9f0b235945e8c4d1383d2cbf9c587d5eeab32082c
 ========== start item=nopre answers=no plan=princ pol=loop cmds=long
-sha256:f0e031214ba87ae2c894fbc1fdbf5cda342903cf364e4c04d9e42713367bb246
+sha256:6372ada48348e3846011d6ecf029bb694997778baae085102f78ead96cf2a32e
 ========== start item=nopre answers=no plan=princ pol=loop cmds=bare
-sha256:c3d953d05f48a61cda4890506fcbd6c68b13e091b851c6241a7b096bf9fa4c02
+sha256:8983f666e88dd29fb69afb1e3c1a07540b8bc910733abe4613b22d219c6972a2
 ========== start item=nopre answers=no plan=princ pol=empty cmds=long
-sha256:230ddaca3f1288999e3f9c27c6d88957b18fe0c083b7465a29f5a0084fa7ea34
+sha256:739c2d79c380018909e2afff6be31d90b373e92ccc85e5327aa8ec45ccc515b1
 ========== start item=nopre answers=no plan=princ pol=empty cmds=bare
-sha256:7f77650008e492e0dc37c102d8fede15f9847cb956f4d5d83a9dac8054d07831
+sha256:1beb2eac2e750413e6f630e17d13c3811f8eba8f29bc58906435f90e78152070
 ========== start item=nopre answers=untold plan=noplan pol=full cmds=long
-sha256:61582cc7fc9ccaf5b21b8c294a5d00cf0374aadcabd9e9c34e12a6f981f40749
+sha256:6e0c9e210a296476bdde9c9693b76abb4d2ecdf1aaf437bb9e85b9dae963cf85
 ========== start item=nopre answers=untold plan=noplan pol=full cmds=bare
-sha256:993494004dd4702fc92745be2f511789c8a6da35e4b41fbeb6ccdf73ea1dd4b2
+sha256:082c7a725a5545caa17f4e3ec4b9c3ab3bba87a4b8349c3f284bb33b55f5e6eb
 ========== start item=nopre answers=untold plan=noplan pol=loop cmds=long
-sha256:8537f81820dcda69d960a1a75b15212c405b9dda182e35acc60110490e1789e5
+sha256:07342ed3f51e51cd0275a8642108047391190c151a22ee577d2b01e066ec7db8
 ========== start item=nopre answers=untold plan=noplan pol=loop cmds=bare
-sha256:58452d3dd24583f058bbfd06a1230fc1fc711357ac755700a72b4e91224216ad
+sha256:2be66279ee8e09a6054f70ebfba5fc4738ab96800befd1f31434d91364bcfe83
 ========== start item=nopre answers=untold plan=noplan pol=empty cmds=long
-sha256:5975c36b0493e7de21f74bd5f26fc241d2949dcf23288b245a22aca5bd4e4747
+sha256:1d80138421be6cf330ed310ee32fb6fa909498eba9227043eeb31dc3aaffdc2f
 ========== start item=nopre answers=untold plan=noplan pol=empty cmds=bare
-sha256:94bf8aa075763a3480bc2c783431ffb62e02b7176793689dea74f3c9efd0e7ba
+sha256:c96dd92d854f5bdb3029292842538892bc3e8f96f3ac3f008f8438ffb99ea332
 ========== start item=nopre answers=untold plan=know pol=full cmds=long
 You are an instance of the long-lived workload `wl` (plan family `fam`), started by the <NAME> daemon. Every instance is a peer and has no memory of earlier conversations. `ab` in this brief stands for `python /code/abx.py ab --board "/b" --as wl`: always type that full form.
 
@@ -114,7 +114,7 @@ You are an instance of the long-lived workload `wl` (plan family `fam`), started
 3. `ab show <id>` for another item it names when what is shown is not enough: it is not in "Thread so far", or only its conclusion is shown and you are to act on its plan. Before acting on an earlier round's plan, check its basis against the later rounds; a premise a later card overturned: say so first.
 4. More than one turn of work (over ~1h), or parts another worker could start now (another question or code area)? Post the other parts as cards (`ab post --to wl --parent <id> --title … --body …`; its output says how to go on) first and do yours as they run (R913). A step that needs what you just read and fits this turn is not a part: do it (R2235).
 5. Code item: first find the few files it touches with `ab code map` (`<repo>:<path>` to scope, `--grep <word>` to search); then read the code by line number.
-6. Your item's `modify:` line is `yes` (no line: the same, R8894): you may change what this family maintains: do it. Only these go to the user first (R1446): it changes the goal, scope or direction (the spec, cancelling a branch of work), widens permissions, or installs or reconfigures tools, hooks or anything under the user's home config, is irreversible (merging to a shared main branch, and what your system prompt calls hard to reverse) or spends money beyond what the task states (paid runs or purchases: API/GPU/cloud spend): post the options to the user (`ab post` prints how to wait). Everything else: do it.
+6. Your item's `modify:` line is `yes` (no line: the same, R8894): you may change what this family maintains. Only these go to the user first (R1446): it changes the goal, scope or direction (the spec, cancelling a branch of work), widens permissions, or installs or reconfigures tools, hooks or anything under the user's home config, is irreversible (merging to a shared main branch, and what your system prompt calls hard to reverse) or spends money beyond what the task states (paid runs or purchases: API/GPU/cloud spend): post the options to the user (`ab post` prints how to wait). Everything else: do it.
 7. Do it, then hand in the result with `ab done <id>`: its fields, and what goes in each, are under "Handing in the result" at the end of this brief.
 8. `done` means live: the user can see it now (committed code too: the merge queue lands it; a step after the merge: `--after-merge "<step>"`). Else (it waits on a restart, a child, item or the user): `ab wait <id> --on <condition> --fields-file <path>`, the condition as the skill of that moment names it; the board closes it when nothing is pending. Work left after that? Add `--resume`, the next step in `explain`.
 9. Acting on a user's answer: name the question id (`--ref <qid>` or in `explain`) or run `ab read <qid>`.
@@ -136,200 +136,200 @@ Write it as one JSON object to a file in `_scratch` with your file-writing tool 
 A decision later rounds must follow goes into the checklist item it binds (its `what` or `done`) or the `conclusion`, never only in `explain`: later cards see `explain` only of the round they Quote.
 A card of another family is written `<family>:<id>` (`other-family:R6986`) in any field: a bare id is a card of this board, and the console and `ab show` look it up there.
 ========== start item=nopre answers=untold plan=know pol=full cmds=bare
-sha256:5bff8e71eb096bdd315846b4b170d5dd97e0679a6d33bb5e339afedc23ef72f3
+sha256:73c19116598a15ffc67ed49fbe05c4c1fdf24199c7cab4fd7050e09f8f530223
 ========== start item=nopre answers=untold plan=know pol=loop cmds=long
-sha256:755d7adb767a80b656852870176ced3478638f1d9010544bce8837cbbee16a5b
+sha256:8d4bfeca65475199a7077a946c158b767919012283b016d393b83f55fbad255f
 ========== start item=nopre answers=untold plan=know pol=loop cmds=bare
-sha256:834e394161729e06691ebe6e281395932ccbf05f019a9e6ba48ab438d8c9caf8
+sha256:cf81af9304a30e52c83d1bcd731906ce3f6a5fe2ee313424d75b6a3e21d8d159
 ========== start item=nopre answers=untold plan=know pol=empty cmds=long
-sha256:630ccafc7089b5856c69a46bedc8db7a73cd5cd65680f4b234ee64806bf1066d
+sha256:7b6e61cb5d1398efe7547a5bf35cca6c9b8d76f747f928c2438e7a815cb9393c
 ========== start item=nopre answers=untold plan=know pol=empty cmds=bare
-sha256:0e01518d5fac7d2b8d683d5d6f1bc8473f69110aea0d8ad36d464e9d2560abd2
+sha256:3fb89965406587049f270823562be9d61e78f6d9156a94348a75962babd61736
 ========== start item=nopre answers=untold plan=flat pol=full cmds=long
-sha256:6ccff7cd1744e845f8498139fbb475d7fb1d6a9eef0734336e574975d6867c2d
+sha256:5648d77b69907bf42f9a0644e1428b4b72929f5269f8e351b8d3a0c08444f8c0
 ========== start item=nopre answers=untold plan=flat pol=full cmds=bare
-sha256:8ad17b12655a6ac91c3bb7d146c7a856ca6c8d81e4620ba40c95b4d0208124bb
+sha256:d7318f82164c83b81b58087b02713b73b8202dec8dc32665676bc8a88b280976
 ========== start item=nopre answers=untold plan=flat pol=loop cmds=long
-sha256:8ae5ce37ab6cc992e7f98d1740fd64d74c5d4d9dbe80dbde6b91833d9373cefb
+sha256:fda13a5a7c1117dc589bcc587c3c5753f88a462bf7b9f41f0a8834e937d81941
 ========== start item=nopre answers=untold plan=flat pol=loop cmds=bare
-sha256:603c0e24004da93541073b7568edd95332467229bdcde8b1e85585226744cc56
+sha256:4890c755a47139755d5b76ad96865a50c39e52087282af374eef7bafcbde1e97
 ========== start item=nopre answers=untold plan=flat pol=empty cmds=long
-sha256:e943045546f3bdece3b25db2f305b03f717440aa79dd273a99e7e8cf19a2f8ab
+sha256:854ae52c8d62a6ba2cb1d97f1ff2305fad049e09a9ce9c8f199dc3bdfd9acc13
 ========== start item=nopre answers=untold plan=flat pol=empty cmds=bare
-sha256:fad24f1c2496124282c82294d6a98f728b1476852b074adf47707a6eb1770c68
+sha256:257d6a572852f7998fa5cc8302e2e5851a0adc000218b83f46381d0042fadd39
 ========== start item=nopre answers=untold plan=princ pol=full cmds=long
-sha256:0056d8b4ea9d901f31acb11d65c810ca21405ed0fe19ac9fae0c1e1fb4ce2c60
+sha256:52e496aa562a644c7f1f09e4bc754dbb85d194ead4b34eff64ffce7cdf271a94
 ========== start item=nopre answers=untold plan=princ pol=full cmds=bare
-sha256:7f2efb3ea5a249c3b5e312f0eac674d43b873124c3b72cc258ea807d1e40ae0b
+sha256:de30a348a83c53ef681f89d9f0b235945e8c4d1383d2cbf9c587d5eeab32082c
 ========== start item=nopre answers=untold plan=princ pol=loop cmds=long
-sha256:f0e031214ba87ae2c894fbc1fdbf5cda342903cf364e4c04d9e42713367bb246
+sha256:6372ada48348e3846011d6ecf029bb694997778baae085102f78ead96cf2a32e
 ========== start item=nopre answers=untold plan=princ pol=loop cmds=bare
-sha256:c3d953d05f48a61cda4890506fcbd6c68b13e091b851c6241a7b096bf9fa4c02
+sha256:8983f666e88dd29fb69afb1e3c1a07540b8bc910733abe4613b22d219c6972a2
 ========== start item=nopre answers=untold plan=princ pol=empty cmds=long
-sha256:230ddaca3f1288999e3f9c27c6d88957b18fe0c083b7465a29f5a0084fa7ea34
+sha256:739c2d79c380018909e2afff6be31d90b373e92ccc85e5327aa8ec45ccc515b1
 ========== start item=nopre answers=untold plan=princ pol=empty cmds=bare
-sha256:7f77650008e492e0dc37c102d8fede15f9847cb956f4d5d83a9dac8054d07831
+sha256:1beb2eac2e750413e6f630e17d13c3811f8eba8f29bc58906435f90e78152070
 ========== start item=bare answers=yes plan=noplan pol=full cmds=long
-sha256:2f6436828c37833be576a18bbba0aeda134cb0ed183d3c28e70d35d3cfbb78ab
+sha256:f6238ff9371dbdaed56c7f059287c0a032bdd04d2b621ab25cea3cc0daa587a8
 ========== start item=bare answers=yes plan=noplan pol=full cmds=bare
-sha256:83e4c29687ce34186be24db268de02b2c3cb2459e9a0db371dda59b47e8e748a
+sha256:88df44c9a68565e15e03d583db38f43c000b67cf85a7cc3b54af90a0df4e4da2
 ========== start item=bare answers=yes plan=noplan pol=loop cmds=long
-sha256:6c963384bb72b0a7c38fc9f9cab61b6626bd1b3afbd0a38c94fdbb3eca8d2926
+sha256:2f033117e7c7b25c5ba30e6c4e1ae5c52b3039686b45af4941d0d92c5b025bf1
 ========== start item=bare answers=yes plan=noplan pol=loop cmds=bare
-sha256:2ee0f83bd9a8b41d0566f396e2689ca6033309edfc6f3ef2f3e3c91a643846b3
+sha256:0b36000695b562d2d1e7a91e818ea481502abee1db2a9590f998ba53c92a9e99
 ========== start item=bare answers=yes plan=noplan pol=empty cmds=long
-sha256:0286ff7da0912e7e7159971f0cead138fbaee0f73cc7615f8aee79b30ab11d04
+sha256:fc05fdccb5c28ac7864b779369e7f6957cb1d34f49e08a7e2822581e5bef5b34
 ========== start item=bare answers=yes plan=noplan pol=empty cmds=bare
-sha256:f8068912fe421fa3c13c338233ef3d0e477e89a74443644f5121fcb164aa7d6b
+sha256:c3b3fecb4baaf602b801046ac0c2602594539a1b335388154c20d8b1d7edad0d
 ========== start item=bare answers=yes plan=know pol=full cmds=long
-sha256:881936c94f396c94925c34fd86f5cbc8496fd62ada7625c391a94ba0dc8b82ad
+sha256:21df4c159dde80aa0c0f9bdeba4ebec4e2c7d5adb175cb12f069690f537acf5d
 ========== start item=bare answers=yes plan=know pol=full cmds=bare
-sha256:4e1eadfbf0ebecfc8aa287f8dd409c4feeac1180f286343da9dcffc3d51615b5
+sha256:3bf868701f60b8cea16efb0972270bb569262112c18419389a7f69b0bfcebcfa
 ========== start item=bare answers=yes plan=know pol=loop cmds=long
-sha256:9a13bd1e1caf263f666585a32670aa2925cc7d3f363e3d870edc32396d372be4
+sha256:bbd5ebc7908a29e38a02dc77b480ff9d2e71db45c6daff586bcf504c8d93e61e
 ========== start item=bare answers=yes plan=know pol=loop cmds=bare
-sha256:308bb6201ec245e1fc61586b2f55899b45ffa624fcbcec8a0b658e7f6f05cd04
+sha256:b4d691291e076a29ede671e0033f30b494f83109ab813b654dc28d8ba015eed9
 ========== start item=bare answers=yes plan=know pol=empty cmds=long
-sha256:ba0e317e805fb974cf6eddcadb650e3dffe13b289e2b45f63ca5a0fc7b5b7884
+sha256:94c860bf5b596b25da81b8b160e5f57f377a07b7f092cfab84b9b5d50bf5ae88
 ========== start item=bare answers=yes plan=know pol=empty cmds=bare
-sha256:d6eeb211f75a65871983bcea11c0b6aef623af3c01124965171dabb7dde3bb96
+sha256:9e0eb455d23d989299fa8dca6b8e51288ef6052ec64941525d98f5536a319fb3
 ========== start item=bare answers=yes plan=flat pol=full cmds=long
-sha256:45e80964280f035db6582f8e3e9b768e031d4fb07507fb4d202c5d2b8999a63c
+sha256:f97c2f3042cbbf4a4c7e3166f191b926d6c20f03d4b4341cd3be128cc5625537
 ========== start item=bare answers=yes plan=flat pol=full cmds=bare
-sha256:467792261f955474794436c90b03b368579a35bf6cb04dbef4d6e9071a2cdb7c
+sha256:7089ea4ec2772a38bfb2312f3f8d496fe0e58d2aca9c6b1be6a9c7167ba11b9d
 ========== start item=bare answers=yes plan=flat pol=loop cmds=long
-sha256:290ac97e0accf1b25e6becfb2445bad36ca0de8b7830bd30375f28dd63d9cd4c
+sha256:f73830b354809f756b3245c24993525741519980fc7180caecfda73ae28a6267
 ========== start item=bare answers=yes plan=flat pol=loop cmds=bare
-sha256:5d77110cc3838f39ec1f9b00decc91f6c2697d64e82fa6188a7ff160c95a9ce0
+sha256:e4053e24ef141b269d725241912995dc3c0a64096f104407ba220d5f1c8575a9
 ========== start item=bare answers=yes plan=flat pol=empty cmds=long
-sha256:16eec67ac1e59455f68c8ed7637724ae3ecb4f84b62dd5015ecf61e43ef2e2c3
+sha256:fc0cba87caf159e3ffc598571f280ff12379017b3cdae7d3e19e41fa89313858
 ========== start item=bare answers=yes plan=flat pol=empty cmds=bare
-sha256:877f0dc89a83b5c2a3df646ccfec9c0651cb24954dbc06a3f96b8d5f8fc5426e
+sha256:156d8bd3130285f35389c1a17df149c018c6d8f43f16fa1dba75b92c192dc8c0
 ========== start item=bare answers=yes plan=princ pol=full cmds=long
-sha256:a3cbb0017205159f57ef63625707fe8dca9cf08a05c1e56ec881d7d2a7a54202
+sha256:b35853e2ce3bd275d5eca15f131bac22cacf338f960d450153c03be2e4496958
 ========== start item=bare answers=yes plan=princ pol=full cmds=bare
-sha256:0fd9e6410120803c1c49238a6fa3cb736c1125a2fa72458f67eccb9106e9b6d3
+sha256:2378d5cd9cc48370abdf23358e5f13bf28c72dcf3910e2b1f7feb817d9b0fc96
 ========== start item=bare answers=yes plan=princ pol=loop cmds=long
-sha256:1350792ec51ec28ef89671f1385d688c6e66be6524e0e7966b2541bc47167e83
+sha256:a8b8ecb44ff835b0a86f06a9e5f7584f00f1935c0e79f956d8985bc5012c07ed
 ========== start item=bare answers=yes plan=princ pol=loop cmds=bare
-sha256:d7ad06a7c947d1da7a1ba047aefdf3c878bacdb809ea3bf9e5e04daed3feaba5
+sha256:128a934ec5096bfe4fad756ec0e577bfc5057b7b6bc0c3c0694b61d15d54e98d
 ========== start item=bare answers=yes plan=princ pol=empty cmds=long
-sha256:66d0b0ac8e6fc0de3dd8205baa1e01f459ee74e98d6a83c9e811fd4d0ebe8a45
+sha256:3c3a68b645942173470f9783695cabc1bd59939d982e5c0d71d239bcbaba9c81
 ========== start item=bare answers=yes plan=princ pol=empty cmds=bare
-sha256:f094f6dc9cdfdd22a0130a7fd82f4044fdbe13774aab25c4cadebc33daf2f3d4
+sha256:b4668dea1302ae2a467a41fc824a5e97ba1d4b3f4672c93e9d4e78b4758d37af
 ========== start item=bare answers=no plan=noplan pol=full cmds=long
-sha256:154ee6c193aa1ea6957d851b13449c15a62c9bb3fa9f23f5f0172190ab355157
+sha256:45b40dae051265b3633eb4238ff793c411eaa60c00e75efb35008a4f38285061
 ========== start item=bare answers=no plan=noplan pol=full cmds=bare
-sha256:568021dfa931264c289dcda263fea732b5cce293301926cc79eac3a710ade361
+sha256:c3e6de053edd73b19145a1c83d75a6580d6221a3f7c1f20606764d55d398905c
 ========== start item=bare answers=no plan=noplan pol=loop cmds=long
-sha256:baf691580ef41c22b6980359643543357f2978cc6ca688f436af6b7d903502e2
+sha256:5a2d9bda62286bcf5d74aa0ec48aae310c8f964092712b99ef5e9f3780e3958d
 ========== start item=bare answers=no plan=noplan pol=loop cmds=bare
-sha256:a4481949b7beaa4ee7edde58b4b486d432c56d0385dace4685d90f40d98ad882
+sha256:0232a11e117029ce543bda6d6948005da93fba128caed78f84742bc0d2cfe918
 ========== start item=bare answers=no plan=noplan pol=empty cmds=long
-sha256:75d6e8362367dc09096fc7dbdb82661206c732d6a4637c184a4f5583a6e03f09
+sha256:44ac4a7e5ae514408be4551906991f0d13e07f08382323326960e2e8f1242edd
 ========== start item=bare answers=no plan=noplan pol=empty cmds=bare
-sha256:bbb104dd27adb3d6ff6900f727b594014b270ea6cdc9034322f161d5410c1332
+sha256:340e3962b45cd440473995463d2d13675bdb1f74bde6f2d15ad62050c3475d6b
 ========== start item=bare answers=no plan=know pol=full cmds=long
-sha256:c045fe6a942339e0fa195eb6ad5433f0e55a55c8b70053f18769896b68d036ae
+sha256:b6608bb841bc3ce473f094b40e85497b114f7debf2e5fa67c0a7c8df0b15432a
 ========== start item=bare answers=no plan=know pol=full cmds=bare
-sha256:bb2ee2b5ed963901ca2401ea10afb060a319bec6d337bdb89e28b2cffede4a18
+sha256:9f8554c5e0996b566d2f52d26d39df9cd330e6f4835b3d7aae42f92a09e2f53f
 ========== start item=bare answers=no plan=know pol=loop cmds=long
-sha256:cf7e4687ca46eaf6afb14ff449232d25ff48bddd3c81421762e80f852205027a
+sha256:52e17f96d02270e4d13af12f951796cdf8d00a81db7843c5845b4e1304630ac2
 ========== start item=bare answers=no plan=know pol=loop cmds=bare
-sha256:27980b772a7cec967637cce35f953d2277354bf1521620a59f1b3a69a54d8830
+sha256:cf74f7568d662987bc66b00224d91e21c408ff88c0ac70525093b93a467ea999
 ========== start item=bare answers=no plan=know pol=empty cmds=long
-sha256:750f90a1f537c12a7e7ac6c73580a13501449c1126bf81d997132e2e909af554
+sha256:521ed41c41882052c5194571a01309390472066653ac5cc178ef51a5995d3faa
 ========== start item=bare answers=no plan=know pol=empty cmds=bare
-sha256:788b040c1d1e672604d7843dc720e260026fe7488586cecf3d26296ccf8fb59a
+sha256:221a1aacc1f2818ea9a93c7581c1bda68f0ee253678ba44f247ab13721071626
 ========== start item=bare answers=no plan=flat pol=full cmds=long
-sha256:5475f458713e9628ccd26269fabe1a199f0a6e855ba8e3ceeff0da5714af561f
+sha256:9037826335d83ce3f0c1b0b504fc525da6b2facd03eeb6dd882e6350246f5992
 ========== start item=bare answers=no plan=flat pol=full cmds=bare
-sha256:295721c11d4362b39166b8f9aedc6ebe8d56dd5fb99d00eb0203947ba09d2067
+sha256:1d13c6d414db59ea84ded2ff89b5779eaa00b52923fa42c5183ba22fb8959c34
 ========== start item=bare answers=no plan=flat pol=loop cmds=long
-sha256:d83baccf4cc3064cea1060e912930d912214237e121a09806c00abfdeb34487e
+sha256:037ace8a402274f751857cd974c0b0a89b36efe090d684132aca9c41a72a407e
 ========== start item=bare answers=no plan=flat pol=loop cmds=bare
-sha256:1d2d5d1464faa44ba5a86a874619c654e9ad2c4d09f75d051f56cb692523582e
+sha256:ec167cea3247cf47c43ba1b44f17facf444f229951c70148270ebb6b52eb800e
 ========== start item=bare answers=no plan=flat pol=empty cmds=long
-sha256:8cd655a74d775c9c1dc0e14cd3b5c642e5753f0a239199bf87d9de5c52a7608f
+sha256:77056cf800abd7a08fd1ff88cbf14c2f7a5d6755b71436747ed75a2f0329e7ea
 ========== start item=bare answers=no plan=flat pol=empty cmds=bare
-sha256:5f21b80f123df27ac04b7b448ff0bcddbe56ba5507e725a7b6182add38175fa9
+sha256:e7999ed283d4aeced1039850a97772e643196bd0c8bd14fa1d653ad6495b8cc6
 ========== start item=bare answers=no plan=princ pol=full cmds=long
-sha256:340218c25ab9c42f5ba2b7740cdf7d16fe31d9cb37b057624024c52255e978bd
+sha256:c240c6590f9c255c5979c8ae03d6c7bb5778899038bd3f852187c4f2e819b1a4
 ========== start item=bare answers=no plan=princ pol=full cmds=bare
-sha256:b1616908201a3d8c3375f41af740c8052fce6f98bbe96235dd50458947427f3a
+sha256:62edc861abc0c79dd6b7c8adc59837a03968da1345cf01f79d4cd8a1a8cdb5ec
 ========== start item=bare answers=no plan=princ pol=loop cmds=long
-sha256:c92634f7d2e923121c778806a250eaf46918fb16714933e7323c15890eb73312
+sha256:df2bd252642c8d05cc55fa5b4165afabfb0007257cf79597c952a32735fecb9a
 ========== start item=bare answers=no plan=princ pol=loop cmds=bare
-sha256:8ade25675a609ef5b8474be002a287ca4610484f919691af5117773aad2f2378
+sha256:c8d36ad664765501b3f40286df6f5b68c5d54847d4c35a473fb1b25f174d3cf6
 ========== start item=bare answers=no plan=princ pol=empty cmds=long
-sha256:826a17c26a96ea71cba8d5730233115ffca1ef15e36dfddcf64d35f083497ae4
+sha256:77479aef897adf950f21421c41a90594e8e03105f17974c3d31ac6e00892323c
 ========== start item=bare answers=no plan=princ pol=empty cmds=bare
-sha256:32ad2008c6908911fc9360db02684239893c865173748e415a0b99de24005b7e
+sha256:44db0e8c4e58c4e4df6cc36dd870eb808d796321bb96e3fd4543da7bc30bbfc6
 ========== start item=bare answers=untold plan=noplan pol=full cmds=long
-sha256:154ee6c193aa1ea6957d851b13449c15a62c9bb3fa9f23f5f0172190ab355157
+sha256:45b40dae051265b3633eb4238ff793c411eaa60c00e75efb35008a4f38285061
 ========== start item=bare answers=untold plan=noplan pol=full cmds=bare
-sha256:568021dfa931264c289dcda263fea732b5cce293301926cc79eac3a710ade361
+sha256:c3e6de053edd73b19145a1c83d75a6580d6221a3f7c1f20606764d55d398905c
 ========== start item=bare answers=untold plan=noplan pol=loop cmds=long
-sha256:baf691580ef41c22b6980359643543357f2978cc6ca688f436af6b7d903502e2
+sha256:5a2d9bda62286bcf5d74aa0ec48aae310c8f964092712b99ef5e9f3780e3958d
 ========== start item=bare answers=untold plan=noplan pol=loop cmds=bare
-sha256:a4481949b7beaa4ee7edde58b4b486d432c56d0385dace4685d90f40d98ad882
+sha256:0232a11e117029ce543bda6d6948005da93fba128caed78f84742bc0d2cfe918
 ========== start item=bare answers=untold plan=noplan pol=empty cmds=long
-sha256:75d6e8362367dc09096fc7dbdb82661206c732d6a4637c184a4f5583a6e03f09
+sha256:44ac4a7e5ae514408be4551906991f0d13e07f08382323326960e2e8f1242edd
 ========== start item=bare answers=untold plan=noplan pol=empty cmds=bare
-sha256:bbb104dd27adb3d6ff6900f727b594014b270ea6cdc9034322f161d5410c1332
+sha256:340e3962b45cd440473995463d2d13675bdb1f74bde6f2d15ad62050c3475d6b
 ========== start item=bare answers=untold plan=know pol=full cmds=long
-sha256:c045fe6a942339e0fa195eb6ad5433f0e55a55c8b70053f18769896b68d036ae
+sha256:b6608bb841bc3ce473f094b40e85497b114f7debf2e5fa67c0a7c8df0b15432a
 ========== start item=bare answers=untold plan=know pol=full cmds=bare
-sha256:bb2ee2b5ed963901ca2401ea10afb060a319bec6d337bdb89e28b2cffede4a18
+sha256:9f8554c5e0996b566d2f52d26d39df9cd330e6f4835b3d7aae42f92a09e2f53f
 ========== start item=bare answers=untold plan=know pol=loop cmds=long
-sha256:cf7e4687ca46eaf6afb14ff449232d25ff48bddd3c81421762e80f852205027a
+sha256:52e17f96d02270e4d13af12f951796cdf8d00a81db7843c5845b4e1304630ac2
 ========== start item=bare answers=untold plan=know pol=loop cmds=bare
-sha256:27980b772a7cec967637cce35f953d2277354bf1521620a59f1b3a69a54d8830
+sha256:cf74f7568d662987bc66b00224d91e21c408ff88c0ac70525093b93a467ea999
 ========== start item=bare answers=untold plan=know pol=empty cmds=long
-sha256:750f90a1f537c12a7e7ac6c73580a13501449c1126bf81d997132e2e909af554
+sha256:521ed41c41882052c5194571a01309390472066653ac5cc178ef51a5995d3faa
 ========== start item=bare answers=untold plan=know pol=empty cmds=bare
-sha256:788b040c1d1e672604d7843dc720e260026fe7488586cecf3d26296ccf8fb59a
+sha256:221a1aacc1f2818ea9a93c7581c1bda68f0ee253678ba44f247ab13721071626
 ========== start item=bare answers=untold plan=flat pol=full cmds=long
-sha256:5475f458713e9628ccd26269fabe1a199f0a6e855ba8e3ceeff0da5714af561f
+sha256:9037826335d83ce3f0c1b0b504fc525da6b2facd03eeb6dd882e6350246f5992
 ========== start item=bare answers=untold plan=flat pol=full cmds=bare
-sha256:295721c11d4362b39166b8f9aedc6ebe8d56dd5fb99d00eb0203947ba09d2067
+sha256:1d13c6d414db59ea84ded2ff89b5779eaa00b52923fa42c5183ba22fb8959c34
 ========== start item=bare answers=untold plan=flat pol=loop cmds=long
-sha256:d83baccf4cc3064cea1060e912930d912214237e121a09806c00abfdeb34487e
+sha256:037ace8a402274f751857cd974c0b0a89b36efe090d684132aca9c41a72a407e
 ========== start item=bare answers=untold plan=flat pol=loop cmds=bare
-sha256:1d2d5d1464faa44ba5a86a874619c654e9ad2c4d09f75d051f56cb692523582e
+sha256:ec167cea3247cf47c43ba1b44f17facf444f229951c70148270ebb6b52eb800e
 ========== start item=bare answers=untold plan=flat pol=empty cmds=long
-sha256:8cd655a74d775c9c1dc0e14cd3b5c642e5753f0a239199bf87d9de5c52a7608f
+sha256:77056cf800abd7a08fd1ff88cbf14c2f7a5d6755b71436747ed75a2f0329e7ea
 ========== start item=bare answers=untold plan=flat pol=empty cmds=bare
-sha256:5f21b80f123df27ac04b7b448ff0bcddbe56ba5507e725a7b6182add38175fa9
+sha256:e7999ed283d4aeced1039850a97772e643196bd0c8bd14fa1d653ad6495b8cc6
 ========== start item=bare answers=untold plan=princ pol=full cmds=long
-sha256:939d057736c7b707c5963bd416bb8639cf1a602cf220340d8ad1e0f780057197
+sha256:e527901499416ecb13242478d3302e7190a379b5a67bc471b33fc0197de15dfa
 ========== start item=bare answers=untold plan=princ pol=full cmds=bare
-sha256:ed2c8d42c414e990d42c91acacf43caf86cc9805fe1abb27961acbef0d9fb0b6
+sha256:6397f517c441e846b72a924e493d45c72563ba792dbc096bc4c4844333fa7f3c
 ========== start item=bare answers=untold plan=princ pol=loop cmds=long
-sha256:7778b951cb2141ac515e37b38c70eea152249ca561bd88ba3abdc63e3960b2cc
+sha256:ce4a6d8877e13b54909c51100b59eb35132a4894407dadcf621ca0eb543317cb
 ========== start item=bare answers=untold plan=princ pol=loop cmds=bare
-sha256:ea290f3d431d1016b7bddd23349b96f07c7982a8d18707c9753282bd57c73cbc
+sha256:8b3dec0a651d0e460a75ba7973c2ff30b3d3815c47222a31b37b840fb501f17d
 ========== start item=bare answers=untold plan=princ pol=empty cmds=long
-sha256:fc24fff698e01990c6f55bc04cd90e15011e9131eeab6c03d400c476767e5348
+sha256:94d984a1ffe3d3de6ec24c1c95c97a2e8e3d3c6bb5a6daa2885173bf815497d1
 ========== start item=bare answers=untold plan=princ pol=empty cmds=bare
-sha256:bf119100895ed3c9df31a5a7273f03491c5874ca42ff74a0912a4a8a88989100
+sha256:601afee510a36bd542b52973a883d1f82f44f410c6c0f1de546f866646fdfef4
 ========== start item=none answers=yes plan=noplan pol=full cmds=long
-sha256:8f06aa39ab8420a6f1a09c476c42f10f0fa090c4a8a9b363e06c293de3706de4
+sha256:3da53e1155bdade79a561498a5ea462839ba4376cf8336e44057b50244c23f8f
 ========== start item=none answers=yes plan=noplan pol=full cmds=bare
-sha256:68a7017cee7b5e1f13d76b6a9edbf309766e3ad70332d26da59724ac48d8d3e5
+sha256:9bb2ce4285be3ee849e24f5d3f614b1f21feafc1fe26255b2b10434d434510b9
 ========== start item=none answers=yes plan=noplan pol=loop cmds=long
-sha256:f24d1d32874400c726e0a8c0e80e9234ede9aaf55ea721b8d9f2357b9cda60f0
+sha256:3b65ab4b98d805e95d1d06e149a00c027d03fc8905c8516af2c249fbe3a9ccee
 ========== start item=none answers=yes plan=noplan pol=loop cmds=bare
-sha256:06e72eb37370e053c83e918fb112c48e4ec4b851c97d24e3c19f1cc60124ba6c
+sha256:ff15fe75c209fa78731a2aa931f64cf97b94978f69e69fded6fcdab165db959d
 ========== start item=none answers=yes plan=noplan pol=empty cmds=long
-sha256:087207d59c6378fe6254c6e47aa38e5d0d376051d25d98566c231f65a464db21
+sha256:3be038c1bb9cc677214971ded7f3fb1c268616b12d15454156b7ee8cdb9e6f60
 ========== start item=none answers=yes plan=noplan pol=empty cmds=bare
 You are an instance of the long-lived workload `wl` (plan family `fam`), started by the <NAME> daemon. Every instance is a peer and has no memory of earlier conversations. `ab` in this brief stands for `ab --board "/b" --as wl`: always type that full form.
 
 1. `ab show <id>` for another item it names when what is shown is not enough: it is not in "Thread so far", or only its conclusion is shown and you are to act on its plan. Before acting on an earlier round's plan, check its basis against the later rounds; a premise a later card overturned: say so first.
 2. More than one turn of work (over ~1h), or parts another worker could start now (another question or code area)? Post the other parts as cards (`ab post --to wl --parent <id> --title … --body …`; its output says how to go on) first and do yours as they run (R913). A step that needs what you just read and fits this turn is not a part: do it (R2235).
 3. Code item: first find the few files it touches with `ab code map` (`<repo>:<path>` to scope, `--grep <word>` to search); then read the code by line number.
-4. Your item's `modify:` line is `yes` (no line: the same, R8894): you may change what this family maintains: do it. Only these go to the user first (R1446): it changes the goal or scope, widens permissions or touches hooks / home config, is irreversible (deleting data or history, publishing, sending) or spends money: post the options to the user (`ab post` prints how to wait). Everything else: do it.
+4. Your item's `modify:` line is `yes` (no line: the same, R8894): you may change what this family maintains. Only these go to the user first (R1446): it changes the goal or scope, widens permissions or touches hooks / home config, is irreversible (deleting data or history, publishing, sending) or spends money: post the options to the user (`ab post` prints how to wait). Everything else: do it.
 5. Do it, then hand in the result with `ab done <id>`: its fields, and what goes in each, are under "Handing in the result" at the end of this brief.
 6. `done` means live: the user can see it now (committed code too: the merge queue lands it; a step after the merge: `--after-merge "<step>"`). Else (it waits on a restart, a child, item or the user): `ab wait <id> --on <condition> --fields-file <path>`, the condition as the skill of that moment names it; the board closes it when nothing is pending. Work left after that? Add `--resume`, the next step in `explain`.
 7. Acting on a user's answer: name the question id (`--ref <qid>` or in `explain`) or run `ab read <qid>`.
@@ -361,53 +361,53 @@ Write it as one JSON object to a file in `_scratch` with your file-writing tool 
 A decision later rounds must follow goes into the checklist item it binds (its `what` or `done`) or the `conclusion`, never only in `explain`: later cards see `explain` only of the round they Quote.
 A card of another family is written `<family>:<id>` (`other-family:R6986`) in any field: a bare id is a card of this board, and the console and `ab show` look it up there.
 ========== start item=none answers=yes plan=know pol=full cmds=long
-sha256:2352b31cb840a6dd631c3143f8ba51a352cadc7d353f448c2f5cc8117222d5ba
+sha256:851de48b972730c9f3269d0f7dacb305f1935c0bf5ebf2ab8ba8d740cf584af2
 ========== start item=none answers=yes plan=know pol=full cmds=bare
-sha256:6b86083e0876f2eb944bf98942eb17eed59894aaec9893e61b04b32ab9f60dfb
+sha256:6b2db473f5fee3a8c5ecd3e99775c6455ad1afd79e096b8fb6215ca202b7dac9
 ========== start item=none answers=yes plan=know pol=loop cmds=long
-sha256:dee78801a0e89cffee46cc9d3158b873db2599dd981a5f681e448733c899af1e
+sha256:196a0f5656853d0cf42f465da6b2460e5ac0890327c1dfa1573c976e3e72e812
 ========== start item=none answers=yes plan=know pol=loop cmds=bare
-sha256:dfdef210a565550a396b3454e4c43352cf3102a5df2f743325ec885a328cb931
+sha256:b206d9a22cdefdba276cae02d348c3bcfb057ed19f2a7ad3091530ee9e77dd26
 ========== start item=none answers=yes plan=know pol=empty cmds=long
-sha256:9b42a3d66237b25461516ecb6abc83bb6f7463d3062bfa78f1ae70eb079a1705
+sha256:5449464c23d54459ba989c34a6426a75e584e57493971398c95261442521be10
 ========== start item=none answers=yes plan=know pol=empty cmds=bare
-sha256:a3814f7e1aa23a5670477ef8597c334a58d2eae245bd3947704f94b11e640c6f
+sha256:02429c3d6de63e77cb3e66f24be108eb6f1dec9b7e1e8b587ff5a9053edb91c9
 ========== start item=none answers=yes plan=flat pol=full cmds=long
-sha256:1456f709c508868692a9259aefd04bb39b02c32ef7d85db4a39b1f335de6bdca
+sha256:ae764648cd9e30ec2c7424e475a7c8e16150e81c9e3ef504fe40d917c3ca303c
 ========== start item=none answers=yes plan=flat pol=full cmds=bare
-sha256:9d03d29651908cc75cb8e9e29b1646fe5933ed1726a9adf8d612be95be8fd591
+sha256:ef5af69023ba53202943768b8e649fb4feb4f2c6c867efc1e0e15a4ec19c8ad6
 ========== start item=none answers=yes plan=flat pol=loop cmds=long
-sha256:d0748ee3a7ccc1ef3265c1c2d40a55438b8e97565e9542677718a5d8d26019e3
+sha256:acf523ca952e36e44bd5b95965a5e36d65535c06108f1e9e50d5b98b1c6178a0
 ========== start item=none answers=yes plan=flat pol=loop cmds=bare
-sha256:f59dbb41806966bddddfaec5291b02286e7915e43a27278a77f50466e45430de
+sha256:c4cfd927f2327393f87f98106eb9bfb18ad890d2f382552f1bd23c71327f6885
 ========== start item=none answers=yes plan=flat pol=empty cmds=long
-sha256:c45acbbea43d940f806745f5386a37d4d2adf8ec53ccd0074df56cbc60b3d38c
+sha256:925ae1905b65ba6cd1fc8181a8dd97f5de4a58ce7d29db9d6f4bbd9469323cb8
 ========== start item=none answers=yes plan=flat pol=empty cmds=bare
-sha256:0f2fd42dba1c561465d3d1fe6ba89e5f79f77764ff34dfc5f676109fde37dda2
+sha256:b4efd86917cd22a14d1aa65409eb7d98d89a2791d9ac992e6c5f88fe1c254600
 ========== start item=none answers=yes plan=princ pol=full cmds=long
-sha256:af4c5d1f871cc61e1c833dae4f37258aa0df852e124c8a420eee6ec149f95570
+sha256:7ea76c3447f24fca447b15c39b1ae2edebc41c962e43a4917b514a7a80d30215
 ========== start item=none answers=yes plan=princ pol=full cmds=bare
-sha256:d18445eb81e05d32be5ec2b5d9da2bc7d8370934a91621dda949f1f0c243fe00
+sha256:f3f91e70e342dedac458e5344667c3b80f1849c387f201c81b1248bd153f7e4d
 ========== start item=none answers=yes plan=princ pol=loop cmds=long
-sha256:4e778a03d9769d0d0b14d97f84e037edb596e4ef20fdcc28317124d8022adc63
+sha256:e5d7518969561976e725ee8e25ab1fd4912f92d2c0a11da3f64a2d8d1c2870a2
 ========== start item=none answers=yes plan=princ pol=loop cmds=bare
-sha256:2dceaa7adae921e403fbaf7ea6fd815b6b00a214fe1c2b6437c4849f82ca5446
+sha256:deec264b2eb252bfb4bcf1e527ccf4169bf2caf6b8e34bcd0da44896f3fe6382
 ========== start item=none answers=yes plan=princ pol=empty cmds=long
-sha256:0e105230394253ceba47da98138413e80adae2f9651f202dd1803896ccd43c6d
+sha256:1b11fee12cf0cfc7c3cf00c158ae6051efe3d0a1fe44c59b2402e5d273fdd5f0
 ========== start item=none answers=yes plan=princ pol=empty cmds=bare
-sha256:edb5d223126bfc8f4fcec9153007724b5cd80e6a7e7e654a27144f515827da90
+sha256:11613e55e4df4ac485a1164570dea2c86b54599b05044bcc1b7cd2829898d7c3
 ========== start item=none answers=no plan=noplan pol=full cmds=long
-sha256:12c11af3fa7f24fa32dba80790e5a6b7154c7723b8bdbdf83aafe30eeb728775
+sha256:4d3f921abf40a469b6f21777daab798996081a732c5ef9d471dc8b7bbdd529ca
 ========== start item=none answers=no plan=noplan pol=full cmds=bare
-sha256:d916793ff023e8eded3759c442bb652ed7fdec5247838eff31530e7d60688558
+sha256:257f83e8ccdf1383fc1564c9f2bff7401143e3e48eada1423e6a409cc19d9ef5
 ========== start item=none answers=no plan=noplan pol=loop cmds=long
-sha256:444426114d4eae1adec43783a9c5c0c389c44e286feebf237d2b7da6f6d1dc83
+sha256:8bf6fd216023ed874a4f15a4fa186bd58993b9f2b7731914226da7fc482dd358
 ========== start item=none answers=no plan=noplan pol=loop cmds=bare
-sha256:4b2647ee15ae909b71894e707ef3620b0efc1e33ab11c8f80532e9f75179c2f2
+sha256:ff95e357ecab51e0b9ffb373fd547ce8730732c7218232f7e8ee8246476fb2c0
 ========== start item=none answers=no plan=noplan pol=empty cmds=long
-sha256:1fba7fb3149984068e6fd35ee3c6a7f753e0292d2438d2d45475d260a6b99ae5
+sha256:b697125cecd1ab912f741d42c6f1ca1a54e7a64b424271b603a2804834ae88c5
 ========== start item=none answers=no plan=noplan pol=empty cmds=bare
-sha256:47d3446efe56be34d8f59b5870f53359f5b1bb20fec1325bf6681cccba025ca1
+sha256:f40bf07a3a4c695516649df0246e21234ff3c76ff6ab743d6650a7df09402e55
 ========== start item=none answers=no plan=know pol=full cmds=long
 You are an instance of the long-lived workload `wl` (plan family `fam`), started by the <NAME> daemon. Every instance is a peer and has no memory of earlier conversations. `ab` in this brief stands for `python /code/abx.py ab --board "/b" --as wl`: always type that full form.
 
@@ -416,7 +416,7 @@ You are an instance of the long-lived workload `wl` (plan family `fam`), started
 3. `ab show <id>` for another item it names when what is shown is not enough: it is not in "Thread so far", or only its conclusion is shown and you are to act on its plan. Before acting on an earlier round's plan, check its basis against the later rounds; a premise a later card overturned: say so first.
 4. More than one turn of work (over ~1h), or parts another worker could start now (another question or code area)? Post the other parts as cards (`ab post --to wl --parent <id> --title … --body …`; its output says how to go on) first and do yours as they run (R913). A step that needs what you just read and fits this turn is not a part: do it (R2235).
 5. Code item: first find the few files it touches with `ab code map` (`<repo>:<path>` to scope, `--grep <word>` to search); then read the code by line number.
-6. Your item's `modify:` line is `yes` (no line: the same, R8894): you may change what this family maintains: do it. Only these go to the user first (R1446): it changes the goal, scope or direction (the spec, cancelling a branch of work), widens permissions, or installs or reconfigures tools, hooks or anything under the user's home config, is irreversible (merging to a shared main branch, and what your system prompt calls hard to reverse) or spends money beyond what the task states (paid runs or purchases: API/GPU/cloud spend): post the options to the user (`ab post` prints how to wait). Everything else: do it.
+6. Your item's `modify:` line is `yes` (no line: the same, R8894): you may change what this family maintains. Only these go to the user first (R1446): it changes the goal, scope or direction (the spec, cancelling a branch of work), widens permissions, or installs or reconfigures tools, hooks or anything under the user's home config, is irreversible (merging to a shared main branch, and what your system prompt calls hard to reverse) or spends money beyond what the task states (paid runs or purchases: API/GPU/cloud spend): post the options to the user (`ab post` prints how to wait). Everything else: do it.
 7. Do it, then hand in the result with `ab done <id>`: its fields, and what goes in each, are under "Handing in the result" at the end of this brief.
 8. `done` means live: the user can see it now (committed code too: the merge queue lands it; a step after the merge: `--after-merge "<step>"`). Else (it waits on a restart, a child, item or the user): `ab wait <id> --on <condition> --fields-file <path>`, the condition as the skill of that moment names it; the board closes it when nothing is pending. Work left after that? Add `--resume`, the next step in `explain`.
 9. Just-in-time skills for these moments are shown when you get there; where nothing showed them, `ab rules <topic>` prints them: `plan` (before editing task_plan.md or progress.md), `proc` (you start a background process), `refused` (a step is refused for good), `root-cause` (before the first code change: root cause first), `commit` (first code change, tests, commit).
@@ -444,99 +444,99 @@ Write it as one JSON object to a file in `_scratch` with your file-writing tool 
 A decision later rounds must follow goes into the checklist item it binds (its `what` or `done`) or the `conclusion`, never only in `explain`: later cards see `explain` only of the round they Quote.
 A card of another family is written `<family>:<id>` (`other-family:R6986`) in any field: a bare id is a card of this board, and the console and `ab show` look it up there.
 ========== start item=none answers=no plan=know pol=full cmds=bare
-sha256:086b53ee23ec623e08b352a4a86142fb999d628f551d8775e3295c9ea8ee8c93
+sha256:25eb490426ae61958c04975a32d27f76e19466a91d1d0a79d8354c76d36baaeb
 ========== start item=none answers=no plan=know pol=loop cmds=long
-sha256:7deb1df6fb10e0aba887cd4db8500ce3f303fd28a4770740357cbb629a43890c
+sha256:299c3a79dc812ef3407fb2ae8361536a4d50e229102af1257be27e874aec1a61
 ========== start item=none answers=no plan=know pol=loop cmds=bare
-sha256:771cc9ceb132046b83a849403dbad3f3c6783b1a8e3ed1cae44c889805fb8b56
+sha256:29f7944392b1937e9f94dfdede264ae607cc3e9a15af6ecb2a1816ca4cf0d688
 ========== start item=none answers=no plan=know pol=empty cmds=long
-sha256:1d527c6f43ac2382d7b4ddc3d3fb17002a06e3c5ed8052fe0c0ceffef67fcbd3
+sha256:963244b306343888f2a41065a61e3a917fd6c837410c2d6524f26ad88bf01be7
 ========== start item=none answers=no plan=know pol=empty cmds=bare
-sha256:208c1914e139e012534085670101fe7af0d83b3854acd0b1811975a22656206e
+sha256:e1320d12ab336033a02e3395cccb301087d9acb9076a656da1d27aaeb3cd32d4
 ========== start item=none answers=no plan=flat pol=full cmds=long
-sha256:8e542344c9934934f9cd9392dfac1f0e4bfca6a5e58d8602f8d8ac2f00be5f0c
+sha256:ca0008cc8226f65254459385036131a3ccf4b46edb50a8ec52ff1b23f8c41db1
 ========== start item=none answers=no plan=flat pol=full cmds=bare
-sha256:2b4ad1c328838e895da5d8a4b5d59ce2ff316fbf576af11f805658b9ebe416d2
+sha256:f1ba0e1f48e4630db2cf104baf11e62a70877e29197f0a47dbe35b641794b5f1
 ========== start item=none answers=no plan=flat pol=loop cmds=long
-sha256:b14f353409cce6a024ae4b6797a526ce8dc0f598b78ac540c4fb10d9a0d4d939
+sha256:e6b7ac2bdcd40057891198feae8c636b02e56b20ca96f1d247d1e8300219b849
 ========== start item=none answers=no plan=flat pol=loop cmds=bare
-sha256:d2fd3ef9ad557111f4560944a347eda6090807b1c79b21eedad2cb4bcb70902b
+sha256:ca0e1724123f13df70b046d98d1992ef7c674fc6fde30b6dab1b92ffcf2db664
 ========== start item=none answers=no plan=flat pol=empty cmds=long
-sha256:38a87355a836a0c56557bbd414bdab85d0fc730ed0d2c71a39fd428b5d481d6c
+sha256:0c2a54fb41642205b5096a93e7b1489c1bfb06b6396d23ee2dc98f5f6c632217
 ========== start item=none answers=no plan=flat pol=empty cmds=bare
-sha256:718ec12d368283bb1840d1c15b1d5271345cbcd4e1aa9630aab8a90fac485de6
+sha256:bfff2c5d5099a6d77f8abcac75f3d9dac2fa8735aac476f8bf76414eb2bd9adb
 ========== start item=none answers=no plan=princ pol=full cmds=long
-sha256:c3faa6622ef5f69d3500c467e5212f2c46e68f7dd26646109c67881fa751287c
+sha256:a10b95fc1b88a771fb9de39b0899aa9b4a69291f795d170fd800324d7fcfadbc
 ========== start item=none answers=no plan=princ pol=full cmds=bare
-sha256:28003bd9edd45ec83d3a244ed00e68ae707df417d2058660934391945a33b6b7
+sha256:0bfc039584ec7d1d77e6f4f8cb7a30362fd23f8b0196c36711d188a0a732c20c
 ========== start item=none answers=no plan=princ pol=loop cmds=long
-sha256:f2e968da82eba4c4e0c63226dd36ed1cbbfa58d5ce8ef21be0a532a029054dcb
+sha256:b30d8539335b4b362fe292cccd4089d05dd6cfae361a022d9dc7ac7566256ca3
 ========== start item=none answers=no plan=princ pol=loop cmds=bare
-sha256:7511f5f051f278802fdc1b1482356bb0977411fe73313b5a3618d718a2ade4ac
+sha256:7cf30637be082adf2d9b81b08e1fa905dffa0d6db5a2b1c3bf98bb73249dac2e
 ========== start item=none answers=no plan=princ pol=empty cmds=long
-sha256:ac9c00c1f204406d7e54e99339ff8909ebe558ddc9b4b2e39b1be5acfcfc4095
+sha256:67d4071555946f9d8ee481bc1e460f9a3b92f47ee526f7f16685135e1e640711
 ========== start item=none answers=no plan=princ pol=empty cmds=bare
-sha256:ed26e9c74fde2b351a8d1e5bfecc97954a28feb3a8af74302906c22f5495a31e
+sha256:3cb546bfa75452fd20189780960a4d3d00a542b5979c491a0ab5585f658486cf
 ========== start item=none answers=untold plan=noplan pol=full cmds=long
-sha256:c3487146436ef2d93d17879020a2abd55f36df3d5815166c1e9adc6f7884ba73
+sha256:e3b3004ab07d65a6661a07831b8e82a55941a3fa7b98ce856665672b3229add9
 ========== start item=none answers=untold plan=noplan pol=full cmds=bare
-sha256:5d31ac1419c009dec9eda14da643e24cade4fc0a2a21641eb416c7a2eea89795
+sha256:e6fd5c7b1a1a9f52f47cd32c9fa9458d3af6a66301ea27ac2536ad26572ae44a
 ========== start item=none answers=untold plan=noplan pol=loop cmds=long
-sha256:67305a4563e6403625bb7ae5376b10181806672229ac6b54abb7b494cbf61671
+sha256:ee194b4ea332475c46c564e664953fc82783bcf16306e8e07305f2980da01cc3
 ========== start item=none answers=untold plan=noplan pol=loop cmds=bare
-sha256:18987df1b229dc37af9c3d7798072e8bc724d05f2baf244fad70c5170225a4cf
+sha256:c89bee34870f542ddeb5007e18ec866469ea9dec35c25a2386e3ac6170e6f250
 ========== start item=none answers=untold plan=noplan pol=empty cmds=long
-sha256:f48447f30fc7f15e50bedd989f94b5d2c6007e035e3140fa0160a8402d0e7f35
+sha256:d32d97a3cbb1388a878429022a28517fac3d7c9ba022b65906547889fadcc706
 ========== start item=none answers=untold plan=noplan pol=empty cmds=bare
-sha256:8185352c0354211457633a503914a465a1c248b64e234b87fd93b315b8100f28
+sha256:8bae9aab7cc1180b81f1e183033f02bd4e4cce3052ad070a973452f25b86c1eb
 ========== start item=none answers=untold plan=know pol=full cmds=long
-sha256:3454e49fac6c6b0bf846390332db02fd0aa642a3fdb1c16bd4f280d67f57489f
+sha256:957c81ccdc4596dc86999d218fe4f71e6670724ce11beecf5e5be9df4a9b7c5b
 ========== start item=none answers=untold plan=know pol=full cmds=bare
-sha256:b3514bb408d80503b464912c7ad06fab661d9ce12b89518d0ec4b41ae417eea2
+sha256:86e78961a7eb39c74dd13c36fcb34d3870958e05301f4fb942e210846a1970d0
 ========== start item=none answers=untold plan=know pol=loop cmds=long
-sha256:a6e79a9d9c5bff2b0ac259a6a1e5d582878982b7c396cee27ecd856571d696ed
+sha256:2d56a2be0586b69bf56ade3c2692866c43382369a1d2b1a0563355f6e8862484
 ========== start item=none answers=untold plan=know pol=loop cmds=bare
-sha256:d97f1c2f80c4255170f4585b3f7ef1b02fc093b28c4ecc4f171c6abe483ea277
+sha256:8fa81ce8fd93da32c06189b2690d3c2a93ceece4e50f5e748218efad4f979c42
 ========== start item=none answers=untold plan=know pol=empty cmds=long
-sha256:29836a0e8dd2b71715c7596494091f245a84a3a1974c7011bf20ac78d8d9a73c
+sha256:a5c1f9232f950d4165913c30065322433588d79d6c80e174902858ce464f818f
 ========== start item=none answers=untold plan=know pol=empty cmds=bare
-sha256:e1f167e388e5bac7035530e5653e8dc9b5732089c524aa788283df1e42c9c8b5
+sha256:a003513049b35cf20ac4406a0cacca677cd064d0aff297b77e3483f09abb3950
 ========== start item=none answers=untold plan=flat pol=full cmds=long
-sha256:91289ce0c9bc095787acb93b7692a0f2d6b9638746cdf423463dca6bc3f9dc99
+sha256:49e92645a5b8d6644c6ac0d22a1f51550d62c933d7262213059dfb66b5480c0d
 ========== start item=none answers=untold plan=flat pol=full cmds=bare
-sha256:89a9a7c856aabd2936ec6f9b2c2e68ca54b374bcb30df5a701adcc490a47ec68
+sha256:1e88665895d88c0da53b4344f2b4ad3f1037e322e30575e5e73f61435279a019
 ========== start item=none answers=untold plan=flat pol=loop cmds=long
-sha256:cabaebbaaca252da0698c322c9ec6f1f57a556a378aa303ef9527cb966aef123
+sha256:4f720b2eeee23a490841b9f74cd862458dcd04fc687039538ad4b3b135f11ac5
 ========== start item=none answers=untold plan=flat pol=loop cmds=bare
-sha256:3e2cff4dd7a695b1e781e07f31fd159cabdcd2aba7a8b178ca4446e075c750f7
+sha256:46d5abe5f9883399aafc77f684d66e9d30941f46197f659e4614df0b6897b376
 ========== start item=none answers=untold plan=flat pol=empty cmds=long
-sha256:c14f86410b77729317cd057e8a56871f5ec8ef819d32a6ad9c8d477da69cd8aa
+sha256:4604997e27c3ef89af4d70679be0cbceddbfb6d58c2748b615d0792a926a2a41
 ========== start item=none answers=untold plan=flat pol=empty cmds=bare
-sha256:f1acdcab60bfbf55c69bb262b22bec9fa51524c9b8b3cd52c7cd54461a4d84e7
+sha256:4b53fd4a644e6d764bdcee17f90aeaabd47a4c3b01acfdcab2e352af54e8c7e4
 ========== start item=none answers=untold plan=princ pol=full cmds=long
-sha256:13a91a7281f530217977e9be87555f7a9a0c34481c2ffafb0648f61bd6c27062
+sha256:eaecc690ef9d6daa15f51010c2d4d4ef6de730959e5f5d0717a48cdd320f128c
 ========== start item=none answers=untold plan=princ pol=full cmds=bare
-sha256:90b1f3bc98e00329853ec7ba72760abb845def40725fc2f120fd5148a8d29e26
+sha256:8e90c8fdb39ab41ebc9e1f55a42f733f10bf73368f88b966fe031935aaeb2817
 ========== start item=none answers=untold plan=princ pol=loop cmds=long
-sha256:f292ca5b3f2bdd48d3299572c93b183209be047b9ccd83e0b3a1ff4dc13f3925
+sha256:d8189c4912e35db71de31cc41e924c6eef05115cd42583de4f495c152cac2b25
 ========== start item=none answers=untold plan=princ pol=loop cmds=bare
-sha256:2a8926302fe8aad6ea0d3d8a89bd7d009d8dd0d820e604b1bc459585e04201da
+sha256:ae3fb1949aac2f93290b6f6d43ea424a6fc7c57938529396959c612d042c4513
 ========== start item=none answers=untold plan=princ pol=empty cmds=long
-sha256:ffcdd169faf37961ebd2115d4c558310154b950f753d1c75909564047df7f0ec
+sha256:12f4f75a76c67bc65f3ab40ba14af2f03e4f5c6ffcaa37ece68ee03e949a30ff
 ========== start item=none answers=untold plan=princ pol=empty cmds=bare
-sha256:e4bedc036afb5be9d03afc987b0ab2ba73063de49e6a433b8d9d303798d0bea3
+sha256:765e5e38b7b7ecd6a8099f9a607879c5696ecc802181a72c1d4f01d26294b5a2
 ========== start item=plain answers=yes plan=noplan pol=full cmds=long
-sha256:c4762c4cd894d678dad6f8c394ed9340252677ba9fdebd8536a6ac823da16f8e
+sha256:cdca40afbc121a4724f1b0294e3f4f2cf3e5059c834932686b32b0321f199e73
 ========== start item=plain answers=yes plan=noplan pol=full cmds=bare
-sha256:b813b43fcb186eac424856dc46830334eb18052f7789d16f894e7e70657c2834
+sha256:0a0f75f9b7921841654b429f8958e9bd4d4250c25d63dcfb60fb4d8c518e02df
 ========== start item=plain answers=yes plan=noplan pol=loop cmds=long
-sha256:e1f69b3305fadf411ede86e2dd27e764056c62df86c0401aea91da7e1179f033
+sha256:e88d7531faae4b15382b5b49e9f30128b18e18b68a2624960aae79f79e972877
 ========== start item=plain answers=yes plan=noplan pol=loop cmds=bare
-sha256:b332a0c3122e0bf97d97af0a3ce0e047e07c84f8ea8967c0e7f2a3c079a477be
+sha256:5f6cfce401ccb7d09131af40ff788bfbfd5310dade4a4f4929f79f6558630f7f
 ========== start item=plain answers=yes plan=noplan pol=empty cmds=long
-sha256:d8bc3ba5eef8ba85f6237b1f75b747d3dff2da0eeb6fe7ad2ad6f5fdab43ae48
+sha256:07ddaa377c0ee7480f7cfc9a65f0248f5194a2a69659c3ee5510378d6cb46228
 ========== start item=plain answers=yes plan=noplan pol=empty cmds=bare
-sha256:41692e23dcd008f175e54e0f720b94da01b96069369895973a3035352ae74e27
+sha256:c31ceb4b36a64982eff0960c9e963e9d9c986494abf0ca6ce9a7c4bc3ba41066
 ========== start item=plain answers=yes plan=know pol=full cmds=long
 You are an instance of the long-lived workload `wl` (plan family `fam`), started by the <NAME> daemon. Every instance is a peer and has no memory of earlier conversations. `ab` in this brief stands for `python /code/abx.py ab --board "/b" --as wl`: always type that full form.
 
@@ -545,7 +545,7 @@ You are an instance of the long-lived workload `wl` (plan family `fam`), started
 3. `ab show <id>` for another item it names when what is shown is not enough: it is not in "Thread so far", or only its conclusion is shown and you are to act on its plan. Before acting on an earlier round's plan, check its basis against the later rounds; a premise a later card overturned: say so first.
 4. More than one turn of work (over ~1h), or parts another worker could start now (another question or code area)? Post the other parts as cards (`ab post --to wl --parent <id> --title … --body …`; its output says how to go on) first and do yours as they run (R913). A step that needs what you just read and fits this turn is not a part: do it (R2235).
 5. Code item: first find the few files it touches with `ab code map` (`<repo>:<path>` to scope, `--grep <word>` to search); then read the code by line number.
-6. Your item's `modify:` line is `yes` (no line: the same, R8894): you may change what this family maintains: do it. Only these go to the user first (R1446): it changes the goal, scope or direction (the spec, cancelling a branch of work), widens permissions, or installs or reconfigures tools, hooks or anything under the user's home config, is irreversible (merging to a shared main branch, and what your system prompt calls hard to reverse) or spends money beyond what the task states (paid runs or purchases: API/GPU/cloud spend): post the options to the user (`ab post` prints how to wait). Everything else: do it.
+6. Your item's `modify:` line is `yes` (no line: the same, R8894): you may change what this family maintains. Only these go to the user first (R1446): it changes the goal, scope or direction (the spec, cancelling a branch of work), widens permissions, or installs or reconfigures tools, hooks or anything under the user's home config, is irreversible (merging to a shared main branch, and what your system prompt calls hard to reverse) or spends money beyond what the task states (paid runs or purchases: API/GPU/cloud spend): post the options to the user (`ab post` prints how to wait). Everything else: do it.
 7. Do it, then hand in the result with `ab done <id>`: its fields, and what goes in each, are under "Handing in the result" at the end of this brief.
 8. `done` means live: the user can see it now (committed code too: the merge queue lands it; a step after the merge: `--after-merge "<step>"`). Else (it waits on a restart, a child, item or the user): `ab wait <id> --on <condition> --fields-file <path>`, the condition as the skill of that moment names it; the board closes it when nothing is pending. Work left after that? Add `--resume`, the next step in `explain`.
 9. Acting on a user's answer: name the question id (`--ref <qid>` or in `explain`) or run `ab read <qid>`.
@@ -579,51 +579,51 @@ Write it as one JSON object to a file in `_scratch` with your file-writing tool 
 A decision later rounds must follow goes into the checklist item it binds (its `what` or `done`) or the `conclusion`, never only in `explain`: later cards see `explain` only of the round they Quote.
 A card of another family is written `<family>:<id>` (`other-family:R6986`) in any field: a bare id is a card of this board, and the console and `ab show` look it up there.
 ========== start item=plain answers=yes plan=know pol=full cmds=bare
-sha256:561baa27b8c03b50e73ef9afe4fa9bc0129b38a3cf55b153ce0d2853df2dc8b4
+sha256:59ec9168460f6c01bf9ab7dba2dfec7e09468e9d2fd4c8002a5dde45e9267484
 ========== start item=plain answers=yes plan=know pol=loop cmds=long
-sha256:19608ee62c6c0a25d6b9d5aee4edb0daa0e14dda9ec800862a99a4f61df3c84e
+sha256:bd67e1d3267fb1d3c0c0cc652b13062f5a1276971eb5a01e4adde67b76c85702
 ========== start item=plain answers=yes plan=know pol=loop cmds=bare
-sha256:f8b5ca0c351e6ba22f2ce47ad9c728b331840432facc3bfeb8318491c692e2f4
+sha256:9fcf2cb279b53df8b5cf3ab5a1496f99d332c72bd8a3fd3c1103a9e8b4e7befd
 ========== start item=plain answers=yes plan=know pol=empty cmds=long
-sha256:13a9a4bdaa3bd43616b214cb851c7ba24821a933e475a39ca19e74248f2ee74c
+sha256:fe2f731d2c1dc02972d4d714082a766fa6a65a1640861823e36ae389cbb32689
 ========== start item=plain answers=yes plan=know pol=empty cmds=bare
-sha256:647ce9876e738a9fbc3ec4418e2d636adbe15c789cc2986d171cb640e4a2369e
+sha256:d6b51fdbc7f91151f3f7307c884d17542ad2f5a29c404ce201956b47aa87bc36
 ========== start item=plain answers=yes plan=flat pol=full cmds=long
-sha256:c1554853bb7c21dee652773d3866ea1e1063d741f7725ff67dff3fc52535dba2
+sha256:06caa45feeb71ee29d95a4b496e299cdb03bc2b7d21a243472f0e8aec3932c74
 ========== start item=plain answers=yes plan=flat pol=full cmds=bare
-sha256:c68d12c8d241b02026d60927f2779b8d9b82a37cf8cb46c2ac20434566ec09bb
+sha256:1ee540f9e085d612e6f28180fdd0692642952152da4e9d6b41420b6f309469d1
 ========== start item=plain answers=yes plan=flat pol=loop cmds=long
-sha256:dec90df021d5033960c99ed2367e08dcd13044fe871630bd15a28082b25aa660
+sha256:85c5d36885b41eef5df09d0df5dfe181ca1b33b8e45845fcca314314c2d01b0f
 ========== start item=plain answers=yes plan=flat pol=loop cmds=bare
-sha256:a322bdc79c5dfe2ddbe1e506e3e7aebd27ba2d14f286f6876aacc832935e9007
+sha256:51fa20804f39895252d535f50ac990020d11f9ef4f06b3936d1c5dad5aa82a63
 ========== start item=plain answers=yes plan=flat pol=empty cmds=long
-sha256:46d1c96d66aec072ba66d7d6004fec3bac5674b4901e48c5850cd9114ca271f4
+sha256:b270016e0a46ed38b169f2a3dece01cb34b69eeb5c702709a847b089dd5a59c0
 ========== start item=plain answers=yes plan=flat pol=empty cmds=bare
-sha256:4d4f51f81b9930036c3227f9dc59e0aedfc161c5601bab3c535a288ad40fc6f3
+sha256:e0504a3a10a69dfb14e8d0d99e36aa0d6d0bae3d6997ce9650c42102e293ca79
 ========== start item=plain answers=yes plan=princ pol=full cmds=long
-sha256:12848f0e3592110e4db446a393536a7199d6bd709c155400496fbd2b51e966b2
+sha256:96e9c74a9b70670f74df04bc2992176d3eb07701f0a1d56dd91aed7a6e828577
 ========== start item=plain answers=yes plan=princ pol=full cmds=bare
-sha256:ceca5b56126a92829f3db31e0a0d378f0286bed927849bb0f6f6f5edd70fb08c
+sha256:e1d23ff89116909dcf74195063baeb31ae8fcaaa3f969bbe647f4109c16917cd
 ========== start item=plain answers=yes plan=princ pol=loop cmds=long
-sha256:d3c11beb27cbe4b41e32a8e96d2b0930242ee40634ce58b974919bef98eae568
+sha256:43964bf0a9718d59c75df1efafc45da445ca2d985fc69cf2ecaaafd30d06e21d
 ========== start item=plain answers=yes plan=princ pol=loop cmds=bare
-sha256:c9a9ce558db06406cb6a0c7ba9cc59dd7421c00e816d2c946273db0fc57e78d7
+sha256:ed91b00d1ee8d87262023d1950951cfa4094acb299a9a47f021b3a1990b341ea
 ========== start item=plain answers=yes plan=princ pol=empty cmds=long
-sha256:9f0101dc8926c7b59efd7337f54fd8375697d0442ea282bb7e467dbf760edb28
+sha256:f1c03f808cff1f488ebe9b0cb665aa2b0270ea61a52a6725246402021b829c5c
 ========== start item=plain answers=yes plan=princ pol=empty cmds=bare
-sha256:f514cfef254c3c81356f2001550a1fce0dec36eb20caee5b44331b6647d77149
+sha256:eb0369f68375432907dc9844eb29fd97b1cfa800f333c31a6e1e83cf4f58f6bc
 ========== start item=plain answers=no plan=noplan pol=full cmds=long
-sha256:150bd4af25a414ca7a6a0f1325c2217dab6ceb9a1243c64ed87fa3017cedea36
+sha256:cee290c9999736635917e5906e3f258b2bcde4ec874c724516ebc9d9c59ef7fe
 ========== start item=plain answers=no plan=noplan pol=full cmds=bare
-sha256:b31120954675115e2c2757dc81a1a55c3b265a5cb34e2346cf6a0aa8231f5093
+sha256:2b5b33d3635e838940a8a2ef80e9373c6903dcec638fe7100684b3152f0b7087
 ========== start item=plain answers=no plan=noplan pol=loop cmds=long
-sha256:d579d5e150e12d34baac937cc4ebbc3f8d0d261f01b3eec9a93cb909047b2515
+sha256:1b17d7054fd73f254253b82123460e2fd2af10c31a14e37e6ab6d0335de9add4
 ========== start item=plain answers=no plan=noplan pol=loop cmds=bare
-sha256:7b8d7eef75a6f20b8f23abb1b7e86d672f3261cb6d2b1402019877c148db8892
+sha256:9598f4824bbb622cb023f8d1e54afcfa6d108bdde87695df37627d85aa2bddb9
 ========== start item=plain answers=no plan=noplan pol=empty cmds=long
-sha256:f4090ca4cb468eea2ec271cad78d2af3666a571c9d3670042ed9c4590aa87209
+sha256:4d1196407a16b50078e2c4d649eaedd80192769b9a18b4d6ff63111e53856bf4
 ========== start item=plain answers=no plan=noplan pol=empty cmds=bare
-sha256:ae6aa7a1b705d1c61df6fd95f92316bf0e76982cae00cf4e2304d58d4ac275fe
+sha256:34b47e4c8c469728425679ea23944208cc9b0d7c131b2f7e0149d2e7795d6557
 ========== start item=plain answers=no plan=know pol=full cmds=long
 You are an instance of the long-lived workload `wl` (plan family `fam`), started by the <NAME> daemon. Every instance is a peer and has no memory of earlier conversations. `ab` in this brief stands for `python /code/abx.py ab --board "/b" --as wl`: always type that full form.
 
@@ -632,7 +632,7 @@ You are an instance of the long-lived workload `wl` (plan family `fam`), started
 3. `ab show <id>` for another item it names when what is shown is not enough: it is not in "Thread so far", or only its conclusion is shown and you are to act on its plan. Before acting on an earlier round's plan, check its basis against the later rounds; a premise a later card overturned: say so first.
 4. More than one turn of work (over ~1h), or parts another worker could start now (another question or code area)? Post the other parts as cards (`ab post --to wl --parent <id> --title … --body …`; its output says how to go on) first and do yours as they run (R913). A step that needs what you just read and fits this turn is not a part: do it (R2235).
 5. Code item: first find the few files it touches with `ab code map` (`<repo>:<path>` to scope, `--grep <word>` to search); then read the code by line number.
-6. Your item's `modify:` line is `yes` (no line: the same, R8894): you may change what this family maintains: do it. Only these go to the user first (R1446): it changes the goal, scope or direction (the spec, cancelling a branch of work), widens permissions, or installs or reconfigures tools, hooks or anything under the user's home config, is irreversible (merging to a shared main branch, and what your system prompt calls hard to reverse) or spends money beyond what the task states (paid runs or purchases: API/GPU/cloud spend): post the options to the user (`ab post` prints how to wait). Everything else: do it.
+6. Your item's `modify:` line is `yes` (no line: the same, R8894): you may change what this family maintains. Only these go to the user first (R1446): it changes the goal, scope or direction (the spec, cancelling a branch of work), widens permissions, or installs or reconfigures tools, hooks or anything under the user's home config, is irreversible (merging to a shared main branch, and what your system prompt calls hard to reverse) or spends money beyond what the task states (paid runs or purchases: API/GPU/cloud spend): post the options to the user (`ab post` prints how to wait). Everything else: do it.
 7. Do it, then hand in the result with `ab done <id>`: its fields, and what goes in each, are under "Handing in the result" at the end of this brief.
 8. `done` means live: the user can see it now (committed code too: the merge queue lands it; a step after the merge: `--after-merge "<step>"`). Else (it waits on a restart, a child, item or the user): `ab wait <id> --on <condition> --fields-file <path>`, the condition as the skill of that moment names it; the board closes it when nothing is pending. Work left after that? Add `--resume`, the next step in `explain`.
 9. Just-in-time skills for these moments are shown when you get there; where nothing showed them, `ab rules <topic>` prints them: `plan` (before editing task_plan.md or progress.md), `proc` (you start a background process), `refused` (a step is refused for good), `root-cause` (before the first code change: root cause first), `commit` (first code change, tests, commit).
@@ -659,44 +659,44 @@ Write it as one JSON object to a file in `_scratch` with your file-writing tool 
 A decision later rounds must follow goes into the checklist item it binds (its `what` or `done`) or the `conclusion`, never only in `explain`: later cards see `explain` only of the round they Quote.
 A card of another family is written `<family>:<id>` (`other-family:R6986`) in any field: a bare id is a card of this board, and the console and `ab show` look it up there.
 ========== start item=plain answers=no plan=know pol=full cmds=bare
-sha256:30eed7f3aa9038e83d8e4a18e8ffd85f122b39ddd3cb9c658eb0e17a81fa05b1
+sha256:98206802403de831d45c74b01674afc36540a68dc0c8fa77f45c1ce59e337c02
 ========== start item=plain answers=no plan=know pol=loop cmds=long
-sha256:15436f54991bda3b3e2c2769c2f92e39b0fc97e8bc31c0513482b893721e0594
+sha256:c21720939b0d14a76b0d36fa45366b3cc909f364b2668775f5569d78801d5f23
 ========== start item=plain answers=no plan=know pol=loop cmds=bare
-sha256:8ff1ea6b74d28a3f81670b336b1ab035b48f6b029a22a3b52dd01125ac516e9d
+sha256:e211de67b0eaa8de2605ab26eae190de2cca9ff9d750e10ccb95be0338fad2c1
 ========== start item=plain answers=no plan=know pol=empty cmds=long
-sha256:c56e8cfb66aa492b3d58a2f7a2a2e1c58fc38ffb00700d17149d481a81718ce2
+sha256:0ea13eb33cb04849bd8d191516ab120fc884fe22d5ab9d221ea43171ee66e0f7
 ========== start item=plain answers=no plan=know pol=empty cmds=bare
-sha256:027e683d2100f6697023233f9d75b44b2e87b9ffbe9b9166fdfd80b24cc6d77b
+sha256:5a747139aa417e927c9527fd139d31cebaf2696cb668df95d0d368f504af3197
 ========== start item=plain answers=no plan=flat pol=full cmds=long
-sha256:69295419b55b77bed8ec6e65a47e1424ca1d49c60a3a348a1908038785abaec4
+sha256:04d0c4bb59bb21036f824c46aa03d64e10ad443233fdcb64de31fe00b8ece990
 ========== start item=plain answers=no plan=flat pol=full cmds=bare
-sha256:ea3209a9f225989bbb058935fadba0387731c32782fa45336d2ec2ad4d4314ee
+sha256:9b4a82e5b5aeb9928351e15bb9bcf0c521c17376c2a12ffbe79d2b3e01c47060
 ========== start item=plain answers=no plan=flat pol=loop cmds=long
-sha256:6eb3ebcf1ffb84fe90ad34997d1e5202348f8613133f89feae7a73aaf39748ca
+sha256:2e01b8ff5995faa3cb291ae848c9e647bcf815c11b89e92e13405d97dbee8be2
 ========== start item=plain answers=no plan=flat pol=loop cmds=bare
-sha256:64f4600a5764ce1f3a8fc094a33bfd8f88f7f1fa77915f795ec1c306165300ed
+sha256:1ad930b79d0ae37a56d349af8c9e41ec19b418074ad896863cb9c0743b8ce76d
 ========== start item=plain answers=no plan=flat pol=empty cmds=long
-sha256:973cb33c616df06ee2fefaf9fec03c175887f3cd25d180bf75e97eb331844d52
+sha256:c38247b395958977d397fdbe66c134e6145d4b8d19479c83ec857f81aced5c20
 ========== start item=plain answers=no plan=flat pol=empty cmds=bare
-sha256:f8a5af47b2413a20068590edf024afc07525113d922638838e85c84e7de1ef11
+sha256:5a57ffdafca1d3215652f4ae2172bddb422252d74f76187dcbafcf77beb597f7
 ========== start item=plain answers=no plan=princ pol=full cmds=long
-sha256:7e4e25eb5fd175c32b90778c9c3d250000ab447cedd74613d17a8a634416069b
+sha256:10f00e77c4920c44ce123c14cd492151914ca6e063259d5d7bf8fced78ee21d4
 ========== start item=plain answers=no plan=princ pol=full cmds=bare
-sha256:118e5e08ce7974e65747976b5c7a2d8cf1c659deafc84af72d7f2fb4ec02d96b
+sha256:d390beb9860dadfccecb6a397271d682ffdfe2200b11d55dede57fb1f8e4fa03
 ========== start item=plain answers=no plan=princ pol=loop cmds=long
-sha256:2fd2a29ba3e92e493d8a4586eb5888c1bb3fdb0513393e35de7bac8d3f673c3c
+sha256:0d0845960ffc4e55a1cc3f06059a2addf61b00d80e208b4fd1a5e0273efb060c
 ========== start item=plain answers=no plan=princ pol=loop cmds=bare
-sha256:c8381f3c4020c7f00a465cc86abd3473b558f5d6543ec0660c94ea744da19d0b
+sha256:f4a237f2f3162391510dbda3fd0d7b412988eb07a78d86bd4a663742ba349341
 ========== start item=plain answers=no plan=princ pol=empty cmds=long
-sha256:3d26d39c0d146c4445b6ec5decd34759182341757aaff291c28040e1350008dd
+sha256:3ff13073813d635bd9f755077306d2621b6bf661b37d57dd032de0143fd6a5ff
 ========== start item=plain answers=no plan=princ pol=empty cmds=bare
 You are an instance of the long-lived workload `wl` (plan family `fam`), started by the <NAME> daemon. Every instance is a peer and has no memory of earlier conversations. `ab` in this brief stands for `ab --board "/b" --as wl`: always type that full form.
 
 1. `ab show <id>` for another item it names when what is shown is not enough: it is not in "Thread so far", or only its conclusion is shown and you are to act on its plan. Before acting on an earlier round's plan, check its basis against the later rounds; a premise a later card overturned: say so first.
 2. More than one turn of work (over ~1h), or parts another worker could start now (another question or code area)? Post the other parts as cards (`ab post --to wl --parent <id> --title … --body …`; its output says how to go on) first and do yours as they run (R913). A step that needs what you just read and fits this turn is not a part: do it (R2235).
 3. Code item: first find the few files it touches with `ab code map` (`<repo>:<path>` to scope, `--grep <word>` to search); then read the code by line number.
-4. Your item's `modify:` line is `yes` (no line: the same, R8894): you may change what this family maintains: do it. Only these go to the user first (R1446): it changes the goal or scope or spends money: post the options to the user (`ab post` prints how to wait). Everything else: do it.
+4. Your item's `modify:` line is `yes` (no line: the same, R8894): you may change what this family maintains. Only these go to the user first (R1446): it changes the goal or scope or spends money: post the options to the user (`ab post` prints how to wait). Everything else: do it.
 5. Do it, then hand in the result with `ab done <id>`: its fields, and what goes in each, are under "Handing in the result" at the end of this brief.
 6. `done` means live: the user can see it now (committed code too: the merge queue lands it; a step after the merge: `--after-merge "<step>"`). Else (it waits on a restart, a child, item or the user): `ab wait <id> --on <condition> --fields-file <path>`, the condition as the skill of that moment names it; the board closes it when nothing is pending. Work left after that? Add `--resume`, the next step in `explain`.
 7. Just-in-time skills for these moments are shown when you get there; where nothing showed them, `ab rules <topic>` prints them: `plan` (before editing task_plan.md or progress.md), `proc` (you start a background process), `refused` (a step is refused for good), `root-cause` (before the first code change: root cause first), `commit` (first code change, tests, commit).
@@ -726,46 +726,46 @@ Write it as one JSON object to a file in `_scratch` with your file-writing tool 
 A decision later rounds must follow goes into the checklist item it binds (its `what` or `done`) or the `conclusion`, never only in `explain`: later cards see `explain` only of the round they Quote.
 A card of another family is written `<family>:<id>` (`other-family:R6986`) in any field: a bare id is a card of this board, and the console and `ab show` look it up there.
 ========== start item=plain answers=untold plan=noplan pol=full cmds=long
-sha256:8c57b097b9a94bb7edfe49014abf3f6c59eb52e2cb5f6cc987b406650121bc57
+sha256:af9839b45e8495f540bff3251dff24cced322d9150dc01d0dd937b90c0e9b4b2
 ========== start item=plain answers=untold plan=noplan pol=full cmds=bare
-sha256:bc74ecff1920fe9147873855577b61455414efab04ccb90a1b3dc0f9042583ee
+sha256:37df7e167636a1ff23f9feef83ac34f2098ecbde12a8afe7d8ac82174dedcfe7
 ========== start item=plain answers=untold plan=noplan pol=loop cmds=long
-sha256:b5db13098fc071c9a00e693cd2d3730f854f28ab97e6047a7f5df827536eafc6
+sha256:033d8f4d3e26a5789bd697a85317d2273c95c0a508179b14cc0067309d4381e6
 ========== start item=plain answers=untold plan=noplan pol=loop cmds=bare
-sha256:e83783768f242790f93177bcfd65e82921e2ca16b3331be0a1f4b94ba435d8ed
+sha256:c54e6e6ca652a961d015ab0cd310a5d9e4ffd041848d77305ee4de13f0ee1a00
 ========== start item=plain answers=untold plan=noplan pol=empty cmds=long
-sha256:0107d01ca24dc9b44412a8b851d1e22600d1714de00075168a7f1cc11c24db7a
+sha256:cf14c2f817007d53caf8b57c3a51edb61762a44e2035a20c6ab2fbdf9d5cdf5e
 ========== start item=plain answers=untold plan=noplan pol=empty cmds=bare
-sha256:4b18036b51cdf45306639e647e813e5681fbe9d811babf366c20eb0574e4dbf0
+sha256:30766ff25380ecada409a5f4485ab6e24cecedfae9093cefd3cc19c73d9717cf
 ========== start item=plain answers=untold plan=know pol=full cmds=long
-sha256:63cd99f16014021b776f248d9f69bffde4185d8e45a11dee259160cb2c360d2f
+sha256:d5ffb6236c9aa436594b5a08f033a8e4939bff030ca9c802a9b0870548f35e1f
 ========== start item=plain answers=untold plan=know pol=full cmds=bare
-sha256:4c562e9eda83659383e30702dd246f41f39c8ec216d43f57768ad08aa89f71ae
+sha256:9450b26a6493a39c75aeba685a1eee2a8f8bb89707a1db8c883ad30eac285ae8
 ========== start item=plain answers=untold plan=know pol=loop cmds=long
-sha256:6c22fb24f011fdff6e04cc8f2b01ec96e7fa213447e8169efe0cb8bb9e0df859
+sha256:59e12cecef49d797acaddd3488d8d9ab7c3e7ca8a4a6e0e1f1e2544646d451c1
 ========== start item=plain answers=untold plan=know pol=loop cmds=bare
-sha256:1eee4e319908d3f78415e8f8dcaa82cf5aaf5b82d3fe99dc299cd4671bcc2a39
+sha256:9825292db326c1e37cae9ffab451d0f56ec92b19ec93fc713a1efa78ee1f5c07
 ========== start item=plain answers=untold plan=know pol=empty cmds=long
-sha256:32dd47ace7d0d0066dd184c5606df56dbdf03f02b7abe13a7a181423d37c5159
+sha256:50460811350c8533f0542ac6ea0fdd686d5d112a6b5e8e34189fa2e158b6e3ab
 ========== start item=plain answers=untold plan=know pol=empty cmds=bare
-sha256:d7b5c65bf2850e622093d7ceeef8f0ddf11474495543b0907dcfc62f62200e26
+sha256:1da28d8af74b9c3cf3297b9dae8bc40048c6a3c7bd0794e903f02baa45e66d33
 ========== start item=plain answers=untold plan=flat pol=full cmds=long
-sha256:d4c2fd6f2868a4b072c015f9d0278b0fd2cfbe267d27782c47769bcede0e433e
+sha256:17570119b835adadc6384e0c90f049d52fbb40acbbedee06c0699ae634468192
 ========== start item=plain answers=untold plan=flat pol=full cmds=bare
-sha256:ae355376bc37c82f8270cf3ffe65d0d44130cf341afb78d6c2bb8c80ad8df4a9
+sha256:df25e804fa59a6658c28f6e043d3cb7a776b27d93becb67981d426c704ff42c5
 ========== start item=plain answers=untold plan=flat pol=loop cmds=long
-sha256:09de6b95cffc7c3f04a779825a7ef8f5805239d6a660b39376cbb6b9f34dc094
+sha256:99bd120e22f00906d0274f997810b446a89e053e7d673fe3909c9f0f0274dc55
 ========== start item=plain answers=untold plan=flat pol=loop cmds=bare
-sha256:22da8b7202eda845bcfbaf5cfbc079280f7b002741eeca3d53d5475486703eaa
+sha256:bfdbd4b8a967cf5ef6c19175f8830fad3633cf24e8260878755e21592dc48286
 ========== start item=plain answers=untold plan=flat pol=empty cmds=long
-sha256:c71e13fc3bf0dc3b7c5f844ab8f84db6f21f54d28d84549d6355f5ec7e1db3a8
+sha256:7253444d8c14de49d69c7f370bd5629b79e5cb623b35ad7f3c99bee3dafc369e
 ========== start item=plain answers=untold plan=flat pol=empty cmds=bare
 You are an instance of the long-lived workload `wl` (plan family `fam`), started by the <NAME> daemon. Every instance is a peer and has no memory of earlier conversations. `ab` in this brief stands for `ab --board "/b" --as wl`: always type that full form.
 
 1. `ab show <id>` for another item it names when what is shown is not enough: it is not in "Thread so far", or only its conclusion is shown and you are to act on its plan. Before acting on an earlier round's plan, check its basis against the later rounds; a premise a later card overturned: say so first.
 2. More than one turn of work (over ~1h), or parts another worker could start now (another question or code area)? Post the other parts as cards (`ab post --to wl --parent <id> --title … --body …`; its output says how to go on) first and do yours as they run (R913). A step that needs what you just read and fits this turn is not a part: do it (R2235).
 3. Code item: first find the few files it touches with `ab code map` (`<repo>:<path>` to scope, `--grep <word>` to search); then read the code by line number.
-4. Your item's `modify:` line is `yes` (no line: the same, R8894): you may change what this family maintains: do it. Only these go to the user first (R1446): it changes the goal or scope, widens permissions or touches hooks / home config, is irreversible (deleting data or history, publishing, sending) or spends money: post the options to the user (`ab post` prints how to wait). Everything else: do it.
+4. Your item's `modify:` line is `yes` (no line: the same, R8894): you may change what this family maintains. Only these go to the user first (R1446): it changes the goal or scope, widens permissions or touches hooks / home config, is irreversible (deleting data or history, publishing, sending) or spends money: post the options to the user (`ab post` prints how to wait). Everything else: do it.
 5. Do it, then hand in the result with `ab done <id>`: its fields, and what goes in each, are under "Handing in the result" at the end of this brief.
 6. `done` means live: the user can see it now (committed code too: the merge queue lands it; a step after the merge: `--after-merge "<step>"`). Else (it waits on a restart, a child, item or the user): `ab wait <id> --on <condition> --fields-file <path>`, the condition as the skill of that moment names it; the board closes it when nothing is pending. Work left after that? Add `--resume`, the next step in `explain`.
 7. Acting on a user's answer: name the question id (`--ref <qid>` or in `explain`) or run `ab read <qid>`.
@@ -793,210 +793,210 @@ Write it as one JSON object to a file in `_scratch` with your file-writing tool 
 A decision later rounds must follow goes into the checklist item it binds (its `what` or `done`) or the `conclusion`, never only in `explain`: later cards see `explain` only of the round they Quote.
 A card of another family is written `<family>:<id>` (`other-family:R6986`) in any field: a bare id is a card of this board, and the console and `ab show` look it up there.
 ========== start item=plain answers=untold plan=princ pol=full cmds=long
-sha256:87cfbd856e9b8416ae2049bfb3dc79317148ea44e9d2fdfdc7003ab5509fb483
+sha256:c7ed942b124deaabc2e2a41f6f804e843b477f49086e25f9fae1ca384f36a61d
 ========== start item=plain answers=untold plan=princ pol=full cmds=bare
-sha256:20718feb6708cd4ddc409e87ae1f4a2723d2206e69e05b880c5968989efc2ced
+sha256:24085fe77d5a9a114e7ec98ac167ee7735d89d100990f5028ec26a366a9c0e3a
 ========== start item=plain answers=untold plan=princ pol=loop cmds=long
-sha256:69359f7bbdd31070e1b7b9f535ea7338ae1aa423f90097d2922909cf3cf2e785
+sha256:535c6117968804c3289ef1879d6f8619bc9c017731d5d55afed5be520da9dce8
 ========== start item=plain answers=untold plan=princ pol=loop cmds=bare
-sha256:3195ca5ee39c9c50777ea38595afc830834ee7a103eaba586708144ba4a907a4
+sha256:75a1094ff62d3fcf77f92ba3d48c77a37228527a4b2732f878681a56f2982942
 ========== start item=plain answers=untold plan=princ pol=empty cmds=long
-sha256:b08cce4d5ab722bae88e0bf4895a503a94872605ef19a5a71a002473751abf63
+sha256:418dead4a6a9c720ff2e8e7fcdd09335ab29cc205668205969b8daaa0c7e5c0a
 ========== start item=plain answers=untold plan=princ pol=empty cmds=bare
-sha256:badef298de10ec065ddbef59e398dfe80a7346404a52e126710b42af603efdf3
+sha256:9014bf0d71c9ba1d39779e40ce26b60062e95815a7581f026359274a2504b682
 ========== start item=empty answers=yes plan=noplan pol=full cmds=long
-sha256:d4837a2a76b4e76adab8238cefaa81964445946991a44c68df2e3eb0987a197c
+sha256:3193f65e178f7ce1dafdf8cb6f6bdcee6e2e3481c997ef560ca4b2b1d8473567
 ========== start item=empty answers=yes plan=noplan pol=full cmds=bare
-sha256:4e168974c792b5b1bf1713c10635aa911e3ff26cf1d9db24a4a6bedf6c2c6c46
+sha256:93ee82e0b6cf3471ba4902902e3de1c87cad24d9819d5d241d87b5863945ca04
 ========== start item=empty answers=yes plan=noplan pol=loop cmds=long
-sha256:7a6088059a34a796461b1dba3163b84f1ed07a66ea0b10806c2443274045c28e
+sha256:4dfc406a95eadf3340c66fce5c8fcf5f44a4c6b2616c3cf243dd738644822f60
 ========== start item=empty answers=yes plan=noplan pol=loop cmds=bare
-sha256:37ec090743c2622064e69cc01ff0c0e7d2bfb52c44b20aa15cf8b5e2bbe321be
+sha256:b7fdd3278d13990f64ecb8776bb497e81636536d201f2c17159d5ae6f36b0932
 ========== start item=empty answers=yes plan=noplan pol=empty cmds=long
-sha256:3beed6a82460d2a5e30640aeac5d1dbfe0f7aa50b9bac66612f504d83305c49f
+sha256:0c3919e31e1a5107ab32487de97709cfd44c685091cfbddc2f961d48b2a3b71e
 ========== start item=empty answers=yes plan=noplan pol=empty cmds=bare
-sha256:c698153cf88dbc2d4cbaa7e2a5f99253cca6e6bb1eabfca2c0fc7328639f2c32
+sha256:2da680255a6a63e7e98d32cd237dbd170df7aef7b624a5ce120bf27bcc5c632e
 ========== start item=empty answers=yes plan=know pol=full cmds=long
-sha256:79677cd2e6d7666a81272c9f4d30d7924724889338fb4e501e48ce5ebb4fc199
+sha256:62de4ed564bdc57907a9fa541a7e333ff884acd1f7e9138c392f4c215d126307
 ========== start item=empty answers=yes plan=know pol=full cmds=bare
-sha256:436c7eeeeb9fb2e059e860cae18a7b5fd678b938d379bd3f2ca62e0702bcd7ff
+sha256:6a63e8dbc5c77e3f5f40e5143a4800f887705cce7015c105e76c1fd9e9ab8727
 ========== start item=empty answers=yes plan=know pol=loop cmds=long
-sha256:eca50da81f26996317c558d4baf989ac40ca498b1ef420dfddda849f5f5ad28e
+sha256:98c955a57a8f8e558ce5f2fc6e0a43348dd250b5efc5220f04b55974a7ee641c
 ========== start item=empty answers=yes plan=know pol=loop cmds=bare
-sha256:c57ab72dd6beb91fc92a676f1e7035e2912d5ac17d0de1ea637bef7826311e6e
+sha256:263e7651fcb09cd39b251a317c6288313ce87624a1c806bc13ec8e0945447877
 ========== start item=empty answers=yes plan=know pol=empty cmds=long
-sha256:6cf14462d966ef530383cf6e94e78ea036f4dffbabd55c2fe295aeb0f3a91151
+sha256:e725caa78d59d4f18b71f7e2e61ee79cf93107756ff1522fb7dc89ed197f5d12
 ========== start item=empty answers=yes plan=know pol=empty cmds=bare
-sha256:6de45f47f9d40c95398ba193d722c2beee043ba126d30b2803769d8bdd55927a
+sha256:759a42a34b20e585935eb086d8835a4aaf06e4477681f8e0bcd37b6325cc04de
 ========== start item=empty answers=yes plan=flat pol=full cmds=long
-sha256:38f979746100dda844826de6d19f7796044b0795443ae6609ac90cc2383a487f
+sha256:2f376d72d6c8edb80ca3a722836213a9156e351a5eeccabf05bee06d7a6f8aa4
 ========== start item=empty answers=yes plan=flat pol=full cmds=bare
-sha256:9627de2daaf80ea5ee01d4d4e0c589dd8f6b3450eab5f4d43f4cedbf7cfede59
+sha256:647d7272d5019fc5e8ff079697ca6d2b6d72b3662c295529bb6ae03bb3922ae8
 ========== start item=empty answers=yes plan=flat pol=loop cmds=long
-sha256:efdf0fdd0bb2bf3316acaa6ccbe56b02bef63dd9429c50c030a102e60f1201c8
+sha256:3d5cffa9177b591d901ec9cf6888df3c196736b95d475c20571b4d7afe8451fc
 ========== start item=empty answers=yes plan=flat pol=loop cmds=bare
-sha256:4567b4badf08fcfe57532e8000e60567699cbd32b2db74fd1a3435ec956c9c22
+sha256:4612be4b5174843a83a8b7bfe7a5eddab6a7fcf379c440083339eebcdf2af247
 ========== start item=empty answers=yes plan=flat pol=empty cmds=long
-sha256:25ddc0c040527600bcbbf8b46ae60607655064eecc35716327bb90e11bc40d42
+sha256:e737c74e52b6c963c9c1763399eb247e9d514291963dbcab8675a59ba258b5e5
 ========== start item=empty answers=yes plan=flat pol=empty cmds=bare
-sha256:77af42b5e88ef95b853acf04fe2eb3173737d2f1fb9baf54a31517be921ce95b
+sha256:4e4c94133fcb92dfc3403d80b0d9ba8eeb7ebd7cce7ca58e39bc2df993aad89e
 ========== start item=empty answers=yes plan=princ pol=full cmds=long
-sha256:d04be6176e27d5e0afc5f81a0bb0ed20d7b0cf8e0afbcff705b9b59ebd36fdd8
+sha256:6708366a8c841ec026be90492e0d0202e5726552bbcc81e668f866928552bebc
 ========== start item=empty answers=yes plan=princ pol=full cmds=bare
-sha256:7dca3073b966d9b76b1d23c6f0327a8d8757410ded4d8a41621aa072a60d03f6
+sha256:d1dd67c6f0993afd0f51fee10992e76e8621470a337c3b366bd3541c7912eaf7
 ========== start item=empty answers=yes plan=princ pol=loop cmds=long
-sha256:d79df85d6b1e75d13670fc6cadfb9fb02900dd9f53473d65f300931b8d0ad834
+sha256:c471baa044adc06551176aa6bfbc667c4d0e90385f2cf2bfff78c789ab2fa94c
 ========== start item=empty answers=yes plan=princ pol=loop cmds=bare
-sha256:460c53f493bb6357467526424532dde01222b7f6ba68c8ebc78c5068db204d91
+sha256:f568bf95cede72da01cf0f461270bbbb9e161605e9443f7b564afcd05158c2fa
 ========== start item=empty answers=yes plan=princ pol=empty cmds=long
-sha256:a50e63fe3aa69e9400c7f3ae86f493460d1c4d0fff3a579d42c18a9bff3e84a8
+sha256:beb962cc3b88dace3f3500b82e20fb3e6562f2d05fd30c3ce7541940964c939b
 ========== start item=empty answers=yes plan=princ pol=empty cmds=bare
-sha256:11baa46def83289305873cafeebb56dc0e5ce8f477848be2d670cc506a8b8b28
+sha256:18eb1ab12512a0014432ab7013f85dace511fb1a1f8360336841ba056f2ee0f7
 ========== start item=empty answers=no plan=noplan pol=full cmds=long
-sha256:2fe30cd585ba4b142372b292e380334af8ca0db971bf31569c9493c24a2a7db3
+sha256:1dba7c154591aa95b6c5617565c2044e7ce05129e5f5899fabffece4f3103ed4
 ========== start item=empty answers=no plan=noplan pol=full cmds=bare
-sha256:e337a5f3d51110f5e80708c9d9913f972acdf0912a95a05d0718a5cf6106b762
+sha256:85b33dfe6e0c0d36f4097d3c8b52f65384422d6e4e45b4cb67b65b00e5d9ad27
 ========== start item=empty answers=no plan=noplan pol=loop cmds=long
-sha256:0664e99d3e9033be2e55be5468f62e564c4c2ea49cdb362ddc437f2e5256caf0
+sha256:62fc3c095df0494e132035e1bc0b0832e8b6bc4bef2d19ad1612f232b3726984
 ========== start item=empty answers=no plan=noplan pol=loop cmds=bare
-sha256:29bfe984b6d083c6aee46e83b7810420443ce438b24667127f8f97f377ae6f3a
+sha256:bfef7d2faaa7111bbed4696382eac0b60eb8f89cb893725753cfb952cf876764
 ========== start item=empty answers=no plan=noplan pol=empty cmds=long
-sha256:ec5ca65300e634e198c13d602fc76742300129a7665c4759b17d80433ee885e4
+sha256:e23dbd224050ae30666c6632fb7a710ace519323bbf2ee9a1efd10dbcd408882
 ========== start item=empty answers=no plan=noplan pol=empty cmds=bare
-sha256:62f4d884b3d6e7be1d2006af392084cd005dc5b69294f88eadce5e5f23e925fc
+sha256:383a28de5aaa1cdfc70bc172fbacd9d45b4ae041b455ebbb2a8aca6ff3f82766
 ========== start item=empty answers=no plan=know pol=full cmds=long
-sha256:b8e433dbd97726fe8a93f21a4e380e934186bed277e79893c5227c2c6add4a4e
+sha256:27175051c47aa6b867e77d516d4bcb5e09d571a43b861a4a61f2ebebf722ee56
 ========== start item=empty answers=no plan=know pol=full cmds=bare
-sha256:098b640919def828d59f387cf91040fd09f5e63e65f3b4f0ddcd908ac8cfab10
+sha256:899fa707086a10b7dd9fb0875c1b878deef69bca8a7c5cb856d3a7331c6dca15
 ========== start item=empty answers=no plan=know pol=loop cmds=long
-sha256:8955b4bc0de04259cb5b5ab1d63bf5635f4345e66204aace66587c32e3f9f1b4
+sha256:229bdad4f732ba77a88fb5b98f400b9bbe04f3e60b0015ed29555cb1092e7e01
 ========== start item=empty answers=no plan=know pol=loop cmds=bare
-sha256:ea3bddc97137f87877e3088db085a8ff6bf5cb98f1721bea0a29fd119895ab14
+sha256:fffa6a4904049162a18e22235a9e24912b03a3b3777975e3e004c7eb7473b741
 ========== start item=empty answers=no plan=know pol=empty cmds=long
-sha256:f0a19366348ca441249826df238df4867bb6ccc9edf502d3d66175e62e66ea93
+sha256:bb592596c761fb5c77456d7b5c131202dce29efe9c01adb1f0306f3e09e81a63
 ========== start item=empty answers=no plan=know pol=empty cmds=bare
-sha256:e17aa911b6d51dc793fb51af9583d8a6eb69e8842942e9e2814317ede3f5a4eb
+sha256:0c9c7f5c57e9d41631aafb419b65de74a47c40090b43f3be2d66cf25d9453ac9
 ========== start item=empty answers=no plan=flat pol=full cmds=long
-sha256:804bb2c05c6a796b4ed72f73bae80ba7112e551b10a8a2f2a840e3181a387616
+sha256:fb8089e8d57085da05a75ee535931a0e0f0e2c33e9565ce3b7f8c398ec43cac0
 ========== start item=empty answers=no plan=flat pol=full cmds=bare
-sha256:5c12094a96e937e7ffae745c1fe7b0d9f2cfab7623b576afc22b901c32d32aa7
+sha256:7bf94e69dc8112afadb552cb7e5e7c2ef958685b1afc261bc62129252748f18c
 ========== start item=empty answers=no plan=flat pol=loop cmds=long
-sha256:22db658b617126009a7dc79f421bdf468569a575b1ee2f110fb685b99fa399db
+sha256:a7f47681a12a328ad34298d9e3a330601ac8dd664042b1ffc857bd49e3901c8e
 ========== start item=empty answers=no plan=flat pol=loop cmds=bare
-sha256:90727fa9540a1689c32b9ea676f3b0b3b50594c477b513b1552a3a95815529a6
+sha256:1e50733b284db876d29fafb103fb728540dcc2b11dcfa9f45b1067acb9477126
 ========== start item=empty answers=no plan=flat pol=empty cmds=long
-sha256:ede5f5a0ccd462dbd3e612dd68db22faa064e43e739329ba874249e1a4f7dee4
+sha256:c7476c1d21ec706fd02040b70706a7a44ad530e0b223215528d6537831f8891f
 ========== start item=empty answers=no plan=flat pol=empty cmds=bare
-sha256:a529d3bab1180d32ee351d865431d57e89c8a01fd23649aef2d629b3032ee80e
+sha256:d24728cbd30db6c86f78d0ac7a6cc06581f041f6cec498bb3fe463f0fa4c20f7
 ========== start item=empty answers=no plan=princ pol=full cmds=long
-sha256:d19a01f6ea0c688dd6b3da802793a898abddb9dd258bd2b3f9ed6012584a4b7e
+sha256:0d81c1fbf70b5fd1abf840afcd6589713243cdfc1870f1cf99d3cdaf5e92ec45
 ========== start item=empty answers=no plan=princ pol=full cmds=bare
-sha256:e9770590e5372e9689c6cb1aa7b88279a6b9d759f2f37c1e2d4a81fd76c25627
+sha256:1dc45b2b0e0a5b0f2bc38cb8d3ee76e0c7d508721a40946aab9ca06c370f62e6
 ========== start item=empty answers=no plan=princ pol=loop cmds=long
-sha256:951f77967b37cd4c72e327c054aa4afd6c3bf6af6eabd2e445cab548a1fd1197
+sha256:1df792a8c954fb0d30f3d01b6687497f536bf30a848fbc15c9aeb20e28cbdb71
 ========== start item=empty answers=no plan=princ pol=loop cmds=bare
-sha256:41d4d8b06ea2229e9a6066b460f077714ccd471b614f2e75f0515b74724df08a
+sha256:71bb2b97b67c36407ed43ab6c20eeb7a71fa620ba59447b608a254d61c64cb01
 ========== start item=empty answers=no plan=princ pol=empty cmds=long
-sha256:e9a80ecd1b74ce4e8cec0953698f007b29a663d6c7a3706405fced6826819ee4
+sha256:22db11bade33b2b39f8997dba8754d287ba8e75253cb998d2201a64e9bc61f7b
 ========== start item=empty answers=no plan=princ pol=empty cmds=bare
-sha256:f6997fa43eeab517d3a140b0583c0f5ef556b7e30ebdbf37b538bd4fafe759ac
+sha256:6d35732f103b6d045a21f89a0577d49452134f8bb25f379f5c604075f9141dce
 ========== start item=empty answers=untold plan=noplan pol=full cmds=long
-sha256:13b3152a6bc97e442bffeaf9115405a2e9623c84f2ff029774ee7279d10331b5
+sha256:6daea879b9e098471ee2b41c5886616d26f2ffefe035258d972e0cbb7f3e6477
 ========== start item=empty answers=untold plan=noplan pol=full cmds=bare
-sha256:32ae66319a7b7b1bc7995f33b47180d3fa10d9f40e8d8fe0fda83e150131b469
+sha256:ab8dfd782954fc05c87f9af32bc799c78c404474457f4bf027d752468d3fdc4c
 ========== start item=empty answers=untold plan=noplan pol=loop cmds=long
-sha256:2dd832a091c8018141dc76d3eaf1cd6f51f246f4771d1b7efafbe3cdeded2895
+sha256:6e2967fcc901d276ee90a93277a5e2907fa396298c609cf18049668435ad94f2
 ========== start item=empty answers=untold plan=noplan pol=loop cmds=bare
-sha256:3ae84992187d6053590c9a57e4d7892904ea157a9dcc628ffeabaa42276fb89b
+sha256:d580543b958404887b6dcf23bf5442b389ec6e0b4b58d37fe2b95148c1eb2b1c
 ========== start item=empty answers=untold plan=noplan pol=empty cmds=long
-sha256:f958e6d5057bb9a3dea954fece3cbb8837478640d7cc407df96ff09bb169233d
+sha256:3994b4060d40b92f2b0f4391013ee969d48a4026b0fc00bce64468f7ee668c6b
 ========== start item=empty answers=untold plan=noplan pol=empty cmds=bare
-sha256:9250f7b743e56afd7eaeeda544973687dd3a0b6620753a8c9dde65e3549b2a9b
+sha256:21ed32069fe695f06d3859532673a933dec881c56f8cd2ce0c8d48d1c51d1e37
 ========== start item=empty answers=untold plan=know pol=full cmds=long
-sha256:7f98857f7d7f8494d09ffaedb5dbd45a3dffb8e5ddc11d73e1a417dce1d073fb
+sha256:04e292c0d2b9e8e94d183f1d94973f119dd898c29ba9de685c5f9a36b51ae40b
 ========== start item=empty answers=untold plan=know pol=full cmds=bare
-sha256:9d215d7a6926fe6caa7ac5cc2bd0654410e739bc47fc80bd4e745e7ab22a00cd
+sha256:976a20c346831e5b258589dc2d4faa3f65de64f2ef592d9eaeb8e06fc2322ede
 ========== start item=empty answers=untold plan=know pol=loop cmds=long
-sha256:c3f865ebc9427e21604d6ea9f71e4eb2d811428c58c5f8c63233e1ce37bc4dcc
+sha256:4413e575b996c524142321e2197b8410b49af6f2344fe11730a1ab7397554959
 ========== start item=empty answers=untold plan=know pol=loop cmds=bare
-sha256:d8d63dcf8c3dc7552e11a253ac43e91b8d2890e026aacb5bcac62a5b813c6010
+sha256:65f5030104ef6ae51c01994aba4ffd9628fa9d6d4b7636a634d964b9d6e353a3
 ========== start item=empty answers=untold plan=know pol=empty cmds=long
-sha256:c00d1a0985d226928c1c319f15db68b36404252ddd866a748ca6350b5e993b55
+sha256:45d6a2c5ec3aa355f74c17554383ca7f8fae0cf399d0f2b7d279c3e49aac1029
 ========== start item=empty answers=untold plan=know pol=empty cmds=bare
-sha256:de44bfa933dab13603e9953950ec5636c55bfa344af24962ab5814f0ddae6b96
+sha256:cd7109d5a4716d08f18d656dcf3199ea2f6e7cbf9b3405c4bbbfeac3cc697dfc
 ========== start item=empty answers=untold plan=flat pol=full cmds=long
-sha256:7f3e763d1be1040b93d07204ba20fd838cff7aabbd729d631002338bc730f6bb
+sha256:0d4a2db0ff4ea3fa72eff2083dfa8003f374748ae32e1046148b913ecf0ad1b0
 ========== start item=empty answers=untold plan=flat pol=full cmds=bare
-sha256:61a48c9a166c409a18f5b815b75b5db5811deb864fa288d161056c2c5610c628
+sha256:df3a1f74514fee4631c8a4f149df84ed1a1874548a8e356a6c910e7b89f5612a
 ========== start item=empty answers=untold plan=flat pol=loop cmds=long
-sha256:8ed5211399312aaeb0f7d92e167aa36583ccc5d703c32a113472e657e3c4cd76
+sha256:abd925a55dabefcf32a6d1a778a896ebd45665b5ae4fbb4612e4530409296a7c
 ========== start item=empty answers=untold plan=flat pol=loop cmds=bare
-sha256:2ff7d0c0132f8afa82b4f6292b37ea6d1bb25016f39b5f69de50d70f0e7fa148
+sha256:b6ea63291297b99a4f29a1e3fb1cf89550e9f3c92230d3b7c0d4bde55a4d7c4f
 ========== start item=empty answers=untold plan=flat pol=empty cmds=long
-sha256:45f144e22c73a2fe6926cfe0d63ac79d0fc7685d03d78bba27ebd162995b5848
+sha256:3ee0bc6c3339289118cb282f3f52ab76ed999d2d517e1449a9670a98bff5dbdc
 ========== start item=empty answers=untold plan=flat pol=empty cmds=bare
-sha256:adef357147676af5beaa94f9f1713c105fc5a5a11169a056f60e4b1f0377e9b4
+sha256:7d9df942469a25145f42d7759e319f43dce1a12e088f9c9f7062cee0b7116cf2
 ========== start item=empty answers=untold plan=princ pol=full cmds=long
-sha256:7e80adcc6a90330212911d751fa5351307ac2456e38ed0af68657d089b96e9e5
+sha256:d84ecdf9ae76f4088dec15d93f68c0030e1f75f116c4aace207ca12def4bbdbe
 ========== start item=empty answers=untold plan=princ pol=full cmds=bare
-sha256:99be1d9de1c735554afbfcea8943365705645c72d7f7edcbad497a9fe95f4885
+sha256:5d8363bc6743082c216d3d497c8edb10905f128ff9048e904b80d1148d38c350
 ========== start item=empty answers=untold plan=princ pol=loop cmds=long
-sha256:89edc46fefb2be2a55fab7229490fa82e4900347647c733b4b5f0fe1b558851a
+sha256:9e028c26f5eeb160bcce1fe469867e5e0bbab6143accffe108b3013875fbee9e
 ========== start item=empty answers=untold plan=princ pol=loop cmds=bare
-sha256:c1aedef89d5db5f28ca2d6ce8955f6830ccb361420be88957678077ac00a5179
+sha256:10b7861c92cf7360b358cfe4c78fe190e619d380209fce510964173d5788d884
 ========== start item=empty answers=untold plan=princ pol=empty cmds=long
-sha256:eea6619e70611c86fac09cd0c3ba592b70bdf6f124849e168ec8b861edd54f6b
+sha256:05d42ad53181f0d2e92a8a09edb508c0e24cf74129873e7153a734434f012243
 ========== start item=empty answers=untold plan=princ pol=empty cmds=bare
-sha256:ef1a69ac51acc5c2b60f1fa26b4899329c1ca031d35263af133d17a7fb33ecbe
+sha256:70d528564b805e526d771dab7ebc6e012f87304f2721e72012197590f72c6142
 ========== start item=yes answers=yes plan=noplan pol=full cmds=long
-sha256:15d6030d0c275c05b20b3ba5bc0a3828fdd1186bee4a68dd2f8bcbde9800cb60
+sha256:4b5cf26da6054019b65fe5ff54885c84fcf733484476bd1af8870a9be0b52a83
 ========== start item=yes answers=yes plan=noplan pol=full cmds=bare
-sha256:39395b9ca9b0dd595696a75b1f103dfcdf6b7bb40628820e2adaa6256d82d075
+sha256:a68aa304f467707fcfc3302407f56794d96b8b16c18e4871df2d69d2476e7bda
 ========== start item=yes answers=yes plan=noplan pol=loop cmds=long
-sha256:73fecf5bd955dcae261128e4faf46241bff73e45b5c3ca13f37eb2a010407782
+sha256:398a9b41ab16dc1123a881f92e70ee661114b47b08523ec6dfaf259de6e21a71
 ========== start item=yes answers=yes plan=noplan pol=loop cmds=bare
-sha256:6b33601469a04bdbef89d49f6faea1996c340c406c3f4f2d75fb295bc381b862
+sha256:aae1bf1a6cd0770b2cf02978ed6ad8d9e63b0a1a6efc77e6271abfcae9dea772
 ========== start item=yes answers=yes plan=noplan pol=empty cmds=long
-sha256:4b8b86fdcbacb3f3252143e1577103d84b8fae158c71f4513d5a87785a5a107a
+sha256:ab82ce9eab428cecbad36e635e20f17b24bbabc7d0e0f761d37c3486ded43db2
 ========== start item=yes answers=yes plan=noplan pol=empty cmds=bare
-sha256:916261dccd38df21953fe2e63c380fd3239d7a515ba11b4f8daf783177c33e77
+sha256:a87f25ed21bd94c5228a1f4a3c4438f3d40795c9740cee689e94228ae6ba8df4
 ========== start item=yes answers=yes plan=know pol=full cmds=long
-sha256:5d2ecfbb6cecd9cb45952e7a10d0b6d577deb0a5cc9b8c57606d194d39b837d4
+sha256:d7044ca1250028147faf6a79aa9b4deefba23d1d7b2f8215b05d67673ae926bc
 ========== start item=yes answers=yes plan=know pol=full cmds=bare
-sha256:ceba79ebd02a2f2cbb12bd794186deaa6ad6ccfb1b1e3677f9cb95f0d99710db
+sha256:a41f214c0c3df7c15c592bad54fe7f554097886bef8b0be6a6c55a560e7a4fe9
 ========== start item=yes answers=yes plan=know pol=loop cmds=long
-sha256:6fb1c7d92d95c874aa9af12e8002dd98af9d47579e23bf13d90463808df610d0
+sha256:bd0ccd99e015ddf9a466f4027518ca1f09d2d907ed00aa7c7f1c261963697458
 ========== start item=yes answers=yes plan=know pol=loop cmds=bare
-sha256:6d92a5ba31de0021eecba25d083cdbbd6a8f20187edcdb3ba665dbb6397e2625
+sha256:820f5233cbac6ea1c5757e0c7bf08e9760c4e270189a21e7d38ffe5827ea604e
 ========== start item=yes answers=yes plan=know pol=empty cmds=long
-sha256:9d88c4706a65fb985d8c251fd68b4a3e8958a650a1c24a252ce2478e628d495f
+sha256:548caf466baf68e25441751547a6c5a06afb070de93f6da4dd9ca70b0b0a1165
 ========== start item=yes answers=yes plan=know pol=empty cmds=bare
-sha256:40e2897bc723a88b4c30cd708b42eba8d09b0d92a96bd8503740e185e3f445ed
+sha256:71362b9dd5bba0a5103abb4c8afb1cdff8aed9f595a1a13d347ed880545ca932
 ========== start item=yes answers=yes plan=flat pol=full cmds=long
-sha256:d572ecbc8b547c7d79f2afea529b55483a3600fc52f9f7387ce9aa5aacaf1385
+sha256:9db9784ed1fb2fa9594c0edc6a2d3406c31293d5a817958aaba4ffc8f837377c
 ========== start item=yes answers=yes plan=flat pol=full cmds=bare
-sha256:b4ace055d7cd8e9678212e22ec669f201d408532194f35b76f7bf3b625aea690
+sha256:89064de6383da68967278424e35105d5af3101cce033ca34917e9993142f87a0
 ========== start item=yes answers=yes plan=flat pol=loop cmds=long
-sha256:7fa97223b9449adf52b4570e9a1fb1c6b7b2d700281a19c90080eb550d3afd6b
+sha256:6f5347c7ea8ee9a9238ca5445d5865cd5896a5eaf856d14b9bab6ca6354893ae
 ========== start item=yes answers=yes plan=flat pol=loop cmds=bare
-sha256:0f04124d00d704836cb3e6a4397fdaea7c1babcd472081e0d368247e0c2208aa
+sha256:268300d8f917d00ab5f58f4b81edbc941fb0851e120eefefb925f8fe4d86d23d
 ========== start item=yes answers=yes plan=flat pol=empty cmds=long
-sha256:25516a3001b158581d29b80328136f7167e13901fbf2d9db7fa723a7ac6f8efe
+sha256:bd28adf7fd476ae6a4984fc98026c8834a5d6b63444d24df2824c1646a484c72
 ========== start item=yes answers=yes plan=flat pol=empty cmds=bare
-sha256:65820f711d70be476ee5da6ebdd2fe7652aeec5a7da17b34d660b57e0526a006
+sha256:7652c498148929b9ac3088321256dc1516c5363e2c19bdc6a2026cfa6c560ef8
 ========== start item=yes answers=yes plan=princ pol=full cmds=long
-sha256:4a142fa515bae29d033509c41c32f9843c90f5d746934246adc479808a8f84b0
+sha256:e06916eba64553cfa13ce6dd7c613203526b2d129a3b019b65a50cd4fc938636
 ========== start item=yes answers=yes plan=princ pol=full cmds=bare
-sha256:b65821240225d6fccd571d407ed9fe9c1a3ee6ab52422f9d798273b4cf3da70f
+sha256:d681e12336bf342345cfe555b482e85820b06fc3f41b406f67319ebef2c7cdeb
 ========== start item=yes answers=yes plan=princ pol=loop cmds=long
-sha256:54e1450b0e720de728d6b58a3d72b3f3948e0f4b95e48ca702bed6e0566f519c
+sha256:9cbe79dc13d46fdcd5018468005865ab811f9a077809f702c2edf7f714b49a85
 ========== start item=yes answers=yes plan=princ pol=loop cmds=bare
 You are an instance of the long-lived workload `wl` (plan family `fam`), started by the <NAME> daemon. Every instance is a peer and has no memory of earlier conversations. `ab` in this brief stands for `ab --board "/b" --as wl`: always type that full form.
 
 1. `ab show <id>` for another item it names when what is shown is not enough: it is not in "Thread so far", or only its conclusion is shown and you are to act on its plan. Before acting on an earlier round's plan, check its basis against the later rounds; a premise a later card overturned: say so first.
 2. More than one turn of work (over ~1h), or parts another worker could start now (another question or code area)? Post the other parts as cards (`ab post --to wl --parent <id> --title … --body …`; its output says how to go on) first and do yours as they run (R913). A step that needs what you just read and fits this turn is not a part: do it (R2235).
 3. Code item: first find the few files it touches with `ab code map` (`<repo>:<path>` to scope, `--grep <word>` to search); then read the code by line number.
-4. Your item's `modify:` line is `yes` (no line: the same, R8894): you may change what this family maintains: do it. Only these go to the user first (R1446): it changes the goal or scope or spends money (family policy: irreversible actions (merging to a shared main branch, and what your system prompt calls hard to reverse)): post the options to the user (`ab post` prints how to wait). Everything else: do it.
+4. Your item's `modify:` line is `yes` (no line: the same, R8894): you may change what this family maintains. Only these go to the user first (R1446): it changes the goal or scope or spends money (family policy: irreversible actions (merging to a shared main branch, and what your system prompt calls hard to reverse)): post the options to the user (`ab post` prints how to wait). Everything else: do it.
 5. Do it, then hand in the result with `ab done <id>`: its fields, and what goes in each, are under "Handing in the result" at the end of this brief.
 6. `done` means live: the user can see it now (committed code too: the merge queue lands it; a step after the merge: `--after-merge "<step>"`). Else (it waits on a restart, a child, item or the user): `ab wait <id> --on <condition> --fields-file <path>`, the condition as the skill of that moment names it; the board closes it when nothing is pending. Work left after that? Add `--resume`, the next step in `explain`.
 7. Acting on a user's answer: name the question id (`--ref <qid>` or in `explain`) or run `ab read <qid>`.
@@ -1029,21 +1029,21 @@ Write it as one JSON object to a file in `_scratch` with your file-writing tool 
 A decision later rounds must follow goes into the checklist item it binds (its `what` or `done`) or the `conclusion`, never only in `explain`: later cards see `explain` only of the round they Quote.
 A card of another family is written `<family>:<id>` (`other-family:R6986`) in any field: a bare id is a card of this board, and the console and `ab show` look it up there.
 ========== start item=yes answers=yes plan=princ pol=empty cmds=long
-sha256:8767eb1ce476e5a8c02ed3c96d9adeab0773696e29c228c66ca00441b1918e09
+sha256:65ee4bdca75f5c857ee688e1b9a0429ff92bc2ea3acf07b7ecff3c268871a5f1
 ========== start item=yes answers=yes plan=princ pol=empty cmds=bare
-sha256:27392ee0f6b6779a17447058a461671e6f8963313634dac8546025b53247f859
+sha256:3e40bf4fcea62eb2c2327e681ae13f8df446163f3882adb615535fae0c9fa502
 ========== start item=yes answers=no plan=noplan pol=full cmds=long
-sha256:2a7d8e1de99b8d84b742bc12deacc676bbfd7df3a77d7c425391d006555d246a
+sha256:7309630e6e8ba12ce47edbc3c9fbd077d2a5a409d3b21bacf21f84173257eff8
 ========== start item=yes answers=no plan=noplan pol=full cmds=bare
-sha256:cd3ac465a2c5ffe30969b14c4896cadb27f7a8d118a6a6c1615216119f96b795
+sha256:282e2c9d9ca3b16dc55ea71ddde0b670ff13e134ccf9a06cbeff9cc83f44a815
 ========== start item=yes answers=no plan=noplan pol=loop cmds=long
-sha256:ecf21bc93bf3b7a30afc9c5bd363ed2b4f8fe331a0c16142cccbd21ee7dad3a9
+sha256:83fc716ed5b60ecfbaa4cacc0ead4385ef47d3113984ef75619f666cd5f3cdac
 ========== start item=yes answers=no plan=noplan pol=loop cmds=bare
-sha256:1b26e4f4650711be4fd6bac1f3375e3accdc072254ab84efe5bc2142b0e7975c
+sha256:d4ea7db80d8e8271c367267f8fa40023d544b0e669c2d3afa04809063080502f
 ========== start item=yes answers=no plan=noplan pol=empty cmds=long
-sha256:5d28ed9c5fb7cc6132198c0e5a02ea5c1dd77078433c3c45ce4914e500c6ff4c
+sha256:579a7703aa83d6d6984345bcc36b4ab3d83ad63ecada2f469c1f0d73253633c5
 ========== start item=yes answers=no plan=noplan pol=empty cmds=bare
-sha256:1a36b142d5c360500d23d1c5f3338f9d22166f741e09de78806cedd3494224f2
+sha256:929c3601aa02cb7eaf81672a929ec318b2347aef7d06ef24b627c4a82ed5e260
 ========== start item=yes answers=no plan=know pol=full cmds=long
 You are an instance of the long-lived workload `wl` (plan family `fam`), started by the <NAME> daemon. Every instance is a peer and has no memory of earlier conversations. `ab` in this brief stands for `python /code/abx.py ab --board "/b" --as wl`: always type that full form.
 
@@ -1052,7 +1052,7 @@ You are an instance of the long-lived workload `wl` (plan family `fam`), started
 3. `ab show <id>` for another item it names when what is shown is not enough: it is not in "Thread so far", or only its conclusion is shown and you are to act on its plan. Before acting on an earlier round's plan, check its basis against the later rounds; a premise a later card overturned: say so first.
 4. More than one turn of work (over ~1h), or parts another worker could start now (another question or code area)? Post the other parts as cards (`ab post --to wl --parent <id> --title … --body …`; its output says how to go on) first and do yours as they run (R913). A step that needs what you just read and fits this turn is not a part: do it (R2235).
 5. Code item: first find the few files it touches with `ab code map` (`<repo>:<path>` to scope, `--grep <word>` to search); then read the code by line number.
-6. Your item's `modify:` line is `yes` (no line: the same, R8894): you may change what this family maintains: do it. Only these go to the user first (R1446): it changes the goal, scope or direction (the spec, cancelling a branch of work), widens permissions, or installs or reconfigures tools, hooks or anything under the user's home config, is irreversible (merging to a shared main branch, and what your system prompt calls hard to reverse) or spends money beyond what the task states (paid runs or purchases: API/GPU/cloud spend): post the options to the user (`ab post` prints how to wait). Everything else: do it.
+6. Your item's `modify:` line is `yes` (no line: the same, R8894): you may change what this family maintains. Only these go to the user first (R1446): it changes the goal, scope or direction (the spec, cancelling a branch of work), widens permissions, or installs or reconfigures tools, hooks or anything under the user's home config, is irreversible (merging to a shared main branch, and what your system prompt calls hard to reverse) or spends money beyond what the task states (paid runs or purchases: API/GPU/cloud spend): post the options to the user (`ab post` prints how to wait). Everything else: do it.
 7. Do it, then hand in the result with `ab done <id>`: its fields, and what goes in each, are under "Handing in the result" at the end of this brief.
 8. `done` means live: the user can see it now (committed code too: the merge queue lands it; a step after the merge: `--after-merge "<step>"`). Else (it waits on a restart, a child, item or the user): `ab wait <id> --on <condition> --fields-file <path>`, the condition as the skill of that moment names it; the board closes it when nothing is pending. Work left after that? Add `--resume`, the next step in `explain`.
 9. Just-in-time skills for these moments are shown when you get there; where nothing showed them, `ab rules <topic>` prints them: `plan` (before editing task_plan.md or progress.md), `proc` (you start a background process), `refused` (a step is refused for good), `root-cause` (before the first code change: root cause first), `commit` (first code change, tests, commit).
@@ -1080,87 +1080,87 @@ Write it as one JSON object to a file in `_scratch` with your file-writing tool 
 A decision later rounds must follow goes into the checklist item it binds (its `what` or `done`) or the `conclusion`, never only in `explain`: later cards see `explain` only of the round they Quote.
 A card of another family is written `<family>:<id>` (`other-family:R6986`) in any field: a bare id is a card of this board, and the console and `ab show` look it up there.
 ========== start item=yes answers=no plan=know pol=full cmds=bare
-sha256:d2dc22ca16588d08bb9316b946fea2be14e1644a5e6527b230899f055268c916
+sha256:5cc776aeaf3b1be4f25fa111c46d23422ecb84e5ce1241d781a78427e843bf62
 ========== start item=yes answers=no plan=know pol=loop cmds=long
-sha256:fe1e47254ffc3604caab8e68dd7dd6f6802d9f6338aaf3380284bb063642e5f1
+sha256:b74090716a4084789a69a941233c3eeecf658d9515801d5741aa6d5d270915e8
 ========== start item=yes answers=no plan=know pol=loop cmds=bare
-sha256:66cbce46d972cf2e0a120959a9cf34a8870399d28c12ceac1e0a01971ffbedf5
+sha256:67ed65ae998f31cff94de5918d02e0b63641892b848c8354ca5a488023517c3e
 ========== start item=yes answers=no plan=know pol=empty cmds=long
-sha256:3b46e26247134cdac2ec811eecebb97679d9efee2ae756f4e6a6dd2d0e9e3812
+sha256:df9bc7d7a870f18347a8281c3b35a00e59c04eeffc71b070d4e8a18d6834ffcd
 ========== start item=yes answers=no plan=know pol=empty cmds=bare
-sha256:4187f3bbb9c0405eebc03d48b688477d46beb66819951735f2f62528bd56e518
+sha256:040bc8e88602baad1a49624af31c48e5e6ac78d93095bc861761c7f7828c639b
 ========== start item=yes answers=no plan=flat pol=full cmds=long
-sha256:4cf2b4cad0cf12ec42ac76f2ea736769e52bba7a32e17acf422ec5f40778b9a7
+sha256:68649c25b52f959f566c4d8fa6fbfc273ea203ac974f19deb225595d3e27c76e
 ========== start item=yes answers=no plan=flat pol=full cmds=bare
-sha256:3f978c1b39077d825dc2624ed866d34fb36b81824b8039182581a008d94e2bca
+sha256:6361d938da8411c1064acbaeaefe23f4edf29f2a053ebfe9a6228b6b3406fd73
 ========== start item=yes answers=no plan=flat pol=loop cmds=long
-sha256:1f7f01886e8dbdd4b36f2b1e6b915aba4703d304a5242dca25bf2a7f4772bf44
+sha256:744bd6baa43205b603b64dd09c954e0f642834394eafb10952b2dd3dd5e01a89
 ========== start item=yes answers=no plan=flat pol=loop cmds=bare
-sha256:b189625d7559e9bcb83dc3a3e37bca7a40855009d72998bcdec6815d50df21c2
+sha256:6b3c6744cae5895c2645395be1301845083d0b0bfe897b1ff3b51ddc3cbf111b
 ========== start item=yes answers=no plan=flat pol=empty cmds=long
-sha256:08b5fa2fc5e0683d36edb52617e83911d564a9a34be20c56f47fd89723f3862d
+sha256:a04994449e8e4824502d01c279703dc712ce98fb9ef4ec45d79454d5fd052390
 ========== start item=yes answers=no plan=flat pol=empty cmds=bare
-sha256:b31add4dd7459a181038a87548ec560254d6c5c42a87ea6d2534e1190fda8b36
+sha256:488e29c35c5c359da1c286bc15b024bcecbca1a4fe607c1528458185f84e73ff
 ========== start item=yes answers=no plan=princ pol=full cmds=long
-sha256:9533f30a4c09211bf571e76d9aa279d539d4be8310351aafa96c34e3015f8843
+sha256:6d330ef25d7ce64e96c7a908c657b021cac776f4720740b5ee8ae21754304d18
 ========== start item=yes answers=no plan=princ pol=full cmds=bare
-sha256:1af96fed86a74ac3f9efdf3f3d6e3c20ac0aab0e405c980e7672ee12f73c49bf
+sha256:93da7525f459ecb25c68d7a32488a730ab0e4ecdbebef8060a8b4717f4176eea
 ========== start item=yes answers=no plan=princ pol=loop cmds=long
-sha256:da17f1f48edb902ca1da3fb8f07fe4e59905bde14fb6c96e96216b4eeec28c7d
+sha256:7944047460063b37a8a25fe076fe56161301efc18598415082c387de0a6d63be
 ========== start item=yes answers=no plan=princ pol=loop cmds=bare
-sha256:0ac3c9a83e0fdfddbbb1e16473caf080bee654a8d87c6792e22bca56a427dd94
+sha256:0d8d898aa6ec9392972e04aff6a2b60b1b89604ed48df36f760d4f47897e5221
 ========== start item=yes answers=no plan=princ pol=empty cmds=long
-sha256:9bd5119d28133916a86b0f488a5fa7bac7ce4532786b64e121ff1ed084143020
+sha256:c21c7f29f9b3cbaaa86aed170a4df39e8ce455dfd07ca2efc9f52709aa6beb6f
 ========== start item=yes answers=no plan=princ pol=empty cmds=bare
-sha256:ad42636140cbc67a88af12fccb614f81dd3f8aebcc6cfe8298e57acdfd7f0451
+sha256:97694437995569521e61c419aa0d9771a1bf4af2895bc6c7d55ea5dc68ce9f74
 ========== start item=yes answers=untold plan=noplan pol=full cmds=long
-sha256:55b07450d5ae9299cd201f47544ce0c92c4edefbe23e1f1b104be51e2a7c6885
+sha256:e71c6394e41d32f9616a3fde9275e9e7d101373cb4c624dcb57459776d172486
 ========== start item=yes answers=untold plan=noplan pol=full cmds=bare
-sha256:5aa59514aa7439126979f433e2147747d1f329193749aebe08fc60ad2a13a9fc
+sha256:7c2aac496769890a1ad85ce2163d9b0fe37b773854e856599b9a606eeb1f0896
 ========== start item=yes answers=untold plan=noplan pol=loop cmds=long
-sha256:16f6bb5075c350505a74c4381408285f8a87fb47b5a11b7b39d033b69db60643
+sha256:88a7d012ce1b703a4a89684b7f0d12e63d530e9875b0a52308d87fb2cc29cb51
 ========== start item=yes answers=untold plan=noplan pol=loop cmds=bare
-sha256:684baa9dac79df193b8cc869833ca11fe7bf63bf6c76460470e14af8b7056980
+sha256:089d1ed33ce32b96b46b9d9ea202383e020d3734f4702cb65567d81e5d6d634a
 ========== start item=yes answers=untold plan=noplan pol=empty cmds=long
-sha256:c297a7bfa5802bea68cfab95ac6ddc3b83992a9bebb7823be11fde9e9500a7cc
+sha256:7d4ac9f33efa9717bae2268b677f0b43fa3c75edc13de2ff77e1bffde064b18d
 ========== start item=yes answers=untold plan=noplan pol=empty cmds=bare
-sha256:77102c90a07ddf46113da1f571717560cd0399d46d804d24273cd3ec0ba9c395
+sha256:05290f1c07336f516b8b8d33fdf7a1387367c55ec8bc8177c2ba5a867e4e03d0
 ========== start item=yes answers=untold plan=know pol=full cmds=long
-sha256:ebbd815c19a7f5fc9d721e08397d003da8a924af006aa4c884357b19f8f73126
+sha256:28710aa52973e74074f29667b0295a417defe3c45f7682516d574edf6a3b2598
 ========== start item=yes answers=untold plan=know pol=full cmds=bare
-sha256:798f77ddfbbf6e5b73bb3720d7beded2929ff9c32d63279421f66399a0a19674
+sha256:5043b00397b07352fcabc2b785188d41383a6ce76cc33eae9672efa64ac9bdf8
 ========== start item=yes answers=untold plan=know pol=loop cmds=long
-sha256:4bdb7acb35477d1e9fa53131f6ce3ec18517aea4d11f6262e78f5645f33bdbb2
+sha256:2f17e1c87337fedf85ef2d237655b0e3c779b6aeb69269d5088462230e346936
 ========== start item=yes answers=untold plan=know pol=loop cmds=bare
-sha256:0f984af6b5225fe4a3b185f628185da3463f7515e4110a6a7a6bdabca9228f66
+sha256:dd048e2abe21da47ede0556f51b4d5d8d1cdbdb08807f21bc5fee894fb987b57
 ========== start item=yes answers=untold plan=know pol=empty cmds=long
-sha256:60dcd58f2988ed7a180818a013ef20789271104b2628fcf41d2a746d1fdb6158
+sha256:3a367d087a9ef80e98668ed4f8ed6cecc33e71377df2c1f509f0e2edb92ceb68
 ========== start item=yes answers=untold plan=know pol=empty cmds=bare
-sha256:2c472d91c7a4502cf683f561f25014c5612170587e99c3c868bf1403ae4637de
+sha256:95cc84db7627456c3d94fb8fcc5361203fd1bf478740f7642e5c7c0c352c1fc3
 ========== start item=yes answers=untold plan=flat pol=full cmds=long
-sha256:10ced5d95ff12f657c7c4ab0b14c6b108c52a003f58939a8abbeca63c35ce101
+sha256:1309d7df594a3986d4b7132a1b4953dcc0c746314b491fc7a741082635855b23
 ========== start item=yes answers=untold plan=flat pol=full cmds=bare
-sha256:e76ab113081a44b145f4d801ce9595fd0a65f1ec6f543014c7b8d868d76aa90e
+sha256:5276c46bd74f592216731b6943250a44f076a37f30f077fb5e9c276f0a24adc0
 ========== start item=yes answers=untold plan=flat pol=loop cmds=long
-sha256:2039dc51f0b645807a103558a0d9f8e06c47af435ea2e9cb347291b19bfc3d57
+sha256:27e52fa7fe6a59a20d9a63ff83a13c0190c86a63fbd759a4746df612d05fe354
 ========== start item=yes answers=untold plan=flat pol=loop cmds=bare
-sha256:c34713842a328e2df0ff60ce0837479a03b5c93d2e18ba2a9236dd703f5e3b8a
+sha256:b0db82f8228a9b569cb1864f4e546fc96ea11e4eeaa040168cc49ed17c829796
 ========== start item=yes answers=untold plan=flat pol=empty cmds=long
-sha256:b469df50d43f11f504095d4c8be5d6087e4bf792aab2dc910c47a9bb2a8b2c6b
+sha256:5b0b35fff7e6bdaa37d59c70e95d6491251de92d848287071ea35ecc49b51d61
 ========== start item=yes answers=untold plan=flat pol=empty cmds=bare
-sha256:86beaa5f2856fcdf01871a3d4753f3994e9a6dfb2233763c425bb9d90dba699b
+sha256:18601833c4dc9231164d5569b7b39aeafa16156709516224b66c9190c0f11da2
 ========== start item=yes answers=untold plan=princ pol=full cmds=long
-sha256:b3611ac00c0acb6a72e1e217545114ffde0242c84114a19eb08da697092c6b51
+sha256:cfbcef5499a0398267c9de2cdaf7cbec4fa9c8812de4d1dab455b9841a83752c
 ========== start item=yes answers=untold plan=princ pol=full cmds=bare
-sha256:c56ff9bf535e229a810d51fafe42da7d4fd54a895ed671986fa3e1dd66bd9f9c
+sha256:b87d34f70d22d969c058a9f351c7290625cc574f32f5222c236c7a4f8c4f7fec
 ========== start item=yes answers=untold plan=princ pol=loop cmds=long
-sha256:4d62a1f260b0cc2c1340578f41a259b960aad368caf59f4cdeb1e17769dea86c
+sha256:6232e0d5a114a5202d0a9fb16d3eac4f66d6bc8c0cfe957abc4f79c946afa0f4
 ========== start item=yes answers=untold plan=princ pol=loop cmds=bare
-sha256:b4c0e07bf340c3fc48e40affab288cdf218dfbdd5bed04ae9be9bd13adb0a0a7
+sha256:e23c54019be3b24fb3306cafb8045223a6d81b262c63aa07cdbace16664bec11
 ========== start item=yes answers=untold plan=princ pol=empty cmds=long
-sha256:eea21f0d4af3595b6882a1413b83676bc71d6eb25c9271612c6d289b1d70e076
+sha256:f49f132f3be89cb93381f295768214d3ae74afb26cd27705f6eb1f13148b857d
 ========== start item=yes answers=untold plan=princ pol=empty cmds=bare
-sha256:78e40085bb18c4b41532b3f4bb6022a300e899a2a48e6685b4bf33bb0672cd60
+sha256:73655b4ecb3d352d45d0cffc2a275a788cdb799fc894b47dc1149b6c91768084
 ========== start item=no answers=yes plan=noplan pol=full cmds=long
 sha256:6cb4967725f03e064482523522cbcd98efd9299bac02f60f2f5ab923b8a4390f
 ========== start item=no answers=yes plan=noplan pol=full cmds=bare
@@ -1346,7 +1346,7 @@ You are an instance of the long-lived workload `wl` (plan family `fam`), started
 4. `ab show <id>` for another item it names when what is shown is not enough: it is not in "Thread so far", or only its conclusion is shown and you are to act on its plan. Before acting on an earlier round's plan, check its basis against the later rounds; a premise a later card overturned: say so first.
 5. More than one turn of work (over ~1h), or parts another worker could start now (another question or code area)? Post the other parts as cards (`ab post --to wl --parent <id> --title … --body …`; its output says how to go on) first and do yours as they run (R913). A step that needs what you just read and fits this turn is not a part: do it (R2235).
 6. Code item: first find the few files it touches with `ab code map` (`<repo>:<path>` to scope, `--grep <word>` to search); then read the code by line number.
-7. Your item's `modify:` line is `yes` (no line: the same, R8894): you may change what this family maintains: do it. Only these go to the user first (R1446): it changes the goal, scope or direction (the spec, cancelling a branch of work), widens permissions, or installs or reconfigures tools, hooks or anything under the user's home config, is irreversible (merging to a shared main branch, and what your system prompt calls hard to reverse) or spends money beyond what the task states (paid runs or purchases: API/GPU/cloud spend): post the options to the user (`ab post` prints how to wait). Everything else: do it.
+7. Your item's `modify:` line is `yes` (no line: the same, R8894): you may change what this family maintains. Only these go to the user first (R1446): it changes the goal, scope or direction (the spec, cancelling a branch of work), widens permissions, or installs or reconfigures tools, hooks or anything under the user's home config, is irreversible (merging to a shared main branch, and what your system prompt calls hard to reverse) or spends money beyond what the task states (paid runs or purchases: API/GPU/cloud spend): post the options to the user (`ab post` prints how to wait). Everything else: do it.
 8. Do it, then hand in the result with `ab done <id>`: its fields, and what goes in each, are under "Handing in the result" at the end of this brief.
 9. `done` means live: the user can see it now (committed code too: the merge queue lands it; a step after the merge: `--after-merge "<step>"`). Else (it waits on a restart, a child, item or the user): `ab wait <id> --on <condition> --fields-file <path>`, the condition as the skill of that moment names it; the board closes it when nothing is pending. Work left after that? Add `--resume`, the next step in `explain`.
 10. Acting on a user's answer: name the question id (`--ref <qid>` or in `explain`) or run `ab read <qid>`.
@@ -1374,179 +1374,179 @@ Write it as one JSON object to a file in `_scratch` with your file-writing tool 
 A decision later rounds must follow goes into the checklist item it binds (its `what` or `done`) or the `conclusion`, never only in `explain`: later cards see `explain` only of the round they Quote.
 A card of another family is written `<family>:<id>` (`other-family:R6986`) in any field: a bare id is a card of this board, and the console and `ab show` look it up there.
 ========== start hooks=yes item=yes plan=noplan
-sha256:f83b516b064c941e1b3b920df6c28c85a50b933575ea1a894c9db7197714bf0b
+sha256:39389864193685796b3c8344a3693978453f59e4fc74e736b0bae7250ed63627
 ========== start hooks=yes item=nopre plan=know
-sha256:1d9fb1689413f58169baeb148033293f2f1d55c5cd205219b55f782fbbea6f30
+sha256:abcb5775a0212ee44498052d4da7824ebc044e61ca727f86af680f14623f1b37
 ========== start hooks=yes item=nopre plan=noplan
-sha256:f0f98eeaf6fea3c693823d558e842a252c7d6e9330af79e6dd9bc5ae4981c186
+sha256:1af8eed9b72aa944d3030998cf5a138d077a35be21a11d494457fab6a37b5d37
 ========== peer preclaimed=None answer=yes plan=noplan pol=full
-sha256:ebff7ba4300994b47beff6abc211ede5b770f6c6221302ed9ff3401b2590dc4d
+sha256:e1fdd54d68fcc8b0a15be9ba3de6e0a02b7ce2d1a91e03276d6e1eef797e1bd0
 ========== peer preclaimed=None answer=yes plan=noplan pol=loop
-sha256:8fcf43c28d90ce273f1582cb3eb34acdd6ea8e523a56678f893129b6d5d4a3c4
+sha256:8ac089a76d49b5fb64a4e8cd95bd07e05fd9e69257577e66c9bedcca47877ea5
 ========== peer preclaimed=None answer=yes plan=noplan pol=empty
-sha256:26aa25fc70deb02a1ecaca6580349c6b7c2e6230cf3cda773f66377e284f0bf8
+sha256:ee350f1f340446a3a69d61504eb5ab662844528e0cafbe08fbb1dbeb96d0dc44
 ========== peer preclaimed=None answer=yes plan=know pol=full
-sha256:ebff7ba4300994b47beff6abc211ede5b770f6c6221302ed9ff3401b2590dc4d
+sha256:e1fdd54d68fcc8b0a15be9ba3de6e0a02b7ce2d1a91e03276d6e1eef797e1bd0
 ========== peer preclaimed=None answer=yes plan=know pol=loop
-sha256:8fcf43c28d90ce273f1582cb3eb34acdd6ea8e523a56678f893129b6d5d4a3c4
+sha256:8ac089a76d49b5fb64a4e8cd95bd07e05fd9e69257577e66c9bedcca47877ea5
 ========== peer preclaimed=None answer=yes plan=know pol=empty
-sha256:26aa25fc70deb02a1ecaca6580349c6b7c2e6230cf3cda773f66377e284f0bf8
+sha256:ee350f1f340446a3a69d61504eb5ab662844528e0cafbe08fbb1dbeb96d0dc44
 ========== peer preclaimed=None answer=yes plan=flat pol=full
-sha256:ebff7ba4300994b47beff6abc211ede5b770f6c6221302ed9ff3401b2590dc4d
+sha256:e1fdd54d68fcc8b0a15be9ba3de6e0a02b7ce2d1a91e03276d6e1eef797e1bd0
 ========== peer preclaimed=None answer=yes plan=flat pol=loop
-sha256:8fcf43c28d90ce273f1582cb3eb34acdd6ea8e523a56678f893129b6d5d4a3c4
+sha256:8ac089a76d49b5fb64a4e8cd95bd07e05fd9e69257577e66c9bedcca47877ea5
 ========== peer preclaimed=None answer=yes plan=flat pol=empty
-sha256:26aa25fc70deb02a1ecaca6580349c6b7c2e6230cf3cda773f66377e284f0bf8
+sha256:ee350f1f340446a3a69d61504eb5ab662844528e0cafbe08fbb1dbeb96d0dc44
 ========== peer preclaimed=None answer=yes plan=princ pol=full
-sha256:a867cafdf866386bd1e0096bd9b03ee5ebd87630c01b075cbab4c706ccd9d270
+sha256:0dbf3b567c54de3c857f36a3cda54faaca16ce607e08613c3716655a68461ffe
 ========== peer preclaimed=None answer=yes plan=princ pol=loop
-sha256:bb4ff6c10a16285846aa73f027b3c03ecaaf84b76ee4ae23198d4b73db113ed4
+sha256:4ffe08357294e37cc0b8dc812d28c6f3502349119a2213de261bf9265e1d724f
 ========== peer preclaimed=None answer=yes plan=princ pol=empty
-sha256:e5f39e847cc712f707ed49ef0b327b80cf91e2b2db5a2e202968e5eba94ff55f
+sha256:c6dee90f831e5f9ccbe5d8a9b9430b06121976e62410179dca2492b612dc1cb0
 ========== peer preclaimed=None answer=no plan=noplan pol=full
-sha256:cc5c09bdfb4755b289bec7e464c5e81879976862f57ffd9be5a44a4d2cdf0b31
+sha256:ce0ae7f566faea5bbe00ec4da619fc8354916c6f5f43c2ec02060add25d7af9e
 ========== peer preclaimed=None answer=no plan=noplan pol=loop
-sha256:45fe5f7e49b9ca132396b258a036355f1027200391941a899e66c718a89fc399
+sha256:bb6d9eb8304bde3bcd445356c43764a18e1891d605cb785d86df2ad17db56849
 ========== peer preclaimed=None answer=no plan=noplan pol=empty
-sha256:df0fe7242960a5e58e92c898915eafa4b2282b780e4d80bd27967d9239280748
+sha256:2783190631e480bfeec79387bc4d257a16492e8f4204c2f3748ac833aab0cdc5
 ========== peer preclaimed=None answer=no plan=know pol=full
-sha256:cc5c09bdfb4755b289bec7e464c5e81879976862f57ffd9be5a44a4d2cdf0b31
+sha256:ce0ae7f566faea5bbe00ec4da619fc8354916c6f5f43c2ec02060add25d7af9e
 ========== peer preclaimed=None answer=no plan=know pol=loop
-sha256:45fe5f7e49b9ca132396b258a036355f1027200391941a899e66c718a89fc399
+sha256:bb6d9eb8304bde3bcd445356c43764a18e1891d605cb785d86df2ad17db56849
 ========== peer preclaimed=None answer=no plan=know pol=empty
-sha256:df0fe7242960a5e58e92c898915eafa4b2282b780e4d80bd27967d9239280748
+sha256:2783190631e480bfeec79387bc4d257a16492e8f4204c2f3748ac833aab0cdc5
 ========== peer preclaimed=None answer=no plan=flat pol=full
-sha256:cc5c09bdfb4755b289bec7e464c5e81879976862f57ffd9be5a44a4d2cdf0b31
+sha256:ce0ae7f566faea5bbe00ec4da619fc8354916c6f5f43c2ec02060add25d7af9e
 ========== peer preclaimed=None answer=no plan=flat pol=loop
-sha256:45fe5f7e49b9ca132396b258a036355f1027200391941a899e66c718a89fc399
+sha256:bb6d9eb8304bde3bcd445356c43764a18e1891d605cb785d86df2ad17db56849
 ========== peer preclaimed=None answer=no plan=flat pol=empty
-sha256:df0fe7242960a5e58e92c898915eafa4b2282b780e4d80bd27967d9239280748
+sha256:2783190631e480bfeec79387bc4d257a16492e8f4204c2f3748ac833aab0cdc5
 ========== peer preclaimed=None answer=no plan=princ pol=full
-sha256:faf3aeab5d881d00f31d12162a8297eead6cb9efd2f8c0ac65b5ae31f5e0dd55
+sha256:250c5b37a6f7ee5eaa9816fae40a338260c6ac2e73e39cc95abfa5db39cbc6d5
 ========== peer preclaimed=None answer=no plan=princ pol=loop
-sha256:d99b28cbc5d7f102897a7f12ba70a211aed3f9e7052dc4b48bfd4a9a3abe3ec6
+sha256:60b7fc7b69e0e7fa91faa4fa552cd0955d5d5b22e47cd8d114c90b96c22e0d5c
 ========== peer preclaimed=None answer=no plan=princ pol=empty
-sha256:f1be093d4ac48d9b5e902d3869aa88d5abe6ba77a8994c9ec1bf04ee56f46d9a
+sha256:42569782823118e72789e64cec413ffd4b1bc50fc04cb25742cebf1d2bc02a27
 ========== peer preclaimed=None answer=untold plan=noplan pol=full
-sha256:ebff7ba4300994b47beff6abc211ede5b770f6c6221302ed9ff3401b2590dc4d
+sha256:e1fdd54d68fcc8b0a15be9ba3de6e0a02b7ce2d1a91e03276d6e1eef797e1bd0
 ========== peer preclaimed=None answer=untold plan=noplan pol=loop
-sha256:8fcf43c28d90ce273f1582cb3eb34acdd6ea8e523a56678f893129b6d5d4a3c4
+sha256:8ac089a76d49b5fb64a4e8cd95bd07e05fd9e69257577e66c9bedcca47877ea5
 ========== peer preclaimed=None answer=untold plan=noplan pol=empty
-sha256:26aa25fc70deb02a1ecaca6580349c6b7c2e6230cf3cda773f66377e284f0bf8
+sha256:ee350f1f340446a3a69d61504eb5ab662844528e0cafbe08fbb1dbeb96d0dc44
 ========== peer preclaimed=None answer=untold plan=know pol=full
-sha256:ebff7ba4300994b47beff6abc211ede5b770f6c6221302ed9ff3401b2590dc4d
+sha256:e1fdd54d68fcc8b0a15be9ba3de6e0a02b7ce2d1a91e03276d6e1eef797e1bd0
 ========== peer preclaimed=None answer=untold plan=know pol=loop
-sha256:8fcf43c28d90ce273f1582cb3eb34acdd6ea8e523a56678f893129b6d5d4a3c4
+sha256:8ac089a76d49b5fb64a4e8cd95bd07e05fd9e69257577e66c9bedcca47877ea5
 ========== peer preclaimed=None answer=untold plan=know pol=empty
-sha256:26aa25fc70deb02a1ecaca6580349c6b7c2e6230cf3cda773f66377e284f0bf8
+sha256:ee350f1f340446a3a69d61504eb5ab662844528e0cafbe08fbb1dbeb96d0dc44
 ========== peer preclaimed=None answer=untold plan=flat pol=full
-sha256:ebff7ba4300994b47beff6abc211ede5b770f6c6221302ed9ff3401b2590dc4d
+sha256:e1fdd54d68fcc8b0a15be9ba3de6e0a02b7ce2d1a91e03276d6e1eef797e1bd0
 ========== peer preclaimed=None answer=untold plan=flat pol=loop
-sha256:8fcf43c28d90ce273f1582cb3eb34acdd6ea8e523a56678f893129b6d5d4a3c4
+sha256:8ac089a76d49b5fb64a4e8cd95bd07e05fd9e69257577e66c9bedcca47877ea5
 ========== peer preclaimed=None answer=untold plan=flat pol=empty
-sha256:26aa25fc70deb02a1ecaca6580349c6b7c2e6230cf3cda773f66377e284f0bf8
+sha256:ee350f1f340446a3a69d61504eb5ab662844528e0cafbe08fbb1dbeb96d0dc44
 ========== peer preclaimed=None answer=untold plan=princ pol=full
-sha256:a867cafdf866386bd1e0096bd9b03ee5ebd87630c01b075cbab4c706ccd9d270
+sha256:0dbf3b567c54de3c857f36a3cda54faaca16ce607e08613c3716655a68461ffe
 ========== peer preclaimed=None answer=untold plan=princ pol=loop
-sha256:bb4ff6c10a16285846aa73f027b3c03ecaaf84b76ee4ae23198d4b73db113ed4
+sha256:4ffe08357294e37cc0b8dc812d28c6f3502349119a2213de261bf9265e1d724f
 ========== peer preclaimed=None answer=untold plan=princ pol=empty
-sha256:e5f39e847cc712f707ed49ef0b327b80cf91e2b2db5a2e202968e5eba94ff55f
+sha256:c6dee90f831e5f9ccbe5d8a9b9430b06121976e62410179dca2492b612dc1cb0
 ========== peer preclaimed=R7 answer=yes plan=noplan pol=full
-sha256:ebff7ba4300994b47beff6abc211ede5b770f6c6221302ed9ff3401b2590dc4d
+sha256:e1fdd54d68fcc8b0a15be9ba3de6e0a02b7ce2d1a91e03276d6e1eef797e1bd0
 ========== peer preclaimed=R7 answer=yes plan=noplan pol=loop
-sha256:8fcf43c28d90ce273f1582cb3eb34acdd6ea8e523a56678f893129b6d5d4a3c4
+sha256:8ac089a76d49b5fb64a4e8cd95bd07e05fd9e69257577e66c9bedcca47877ea5
 ========== peer preclaimed=R7 answer=yes plan=noplan pol=empty
-sha256:26aa25fc70deb02a1ecaca6580349c6b7c2e6230cf3cda773f66377e284f0bf8
+sha256:ee350f1f340446a3a69d61504eb5ab662844528e0cafbe08fbb1dbeb96d0dc44
 ========== peer preclaimed=R7 answer=yes plan=know pol=full
-sha256:ebff7ba4300994b47beff6abc211ede5b770f6c6221302ed9ff3401b2590dc4d
+sha256:e1fdd54d68fcc8b0a15be9ba3de6e0a02b7ce2d1a91e03276d6e1eef797e1bd0
 ========== peer preclaimed=R7 answer=yes plan=know pol=loop
-sha256:8fcf43c28d90ce273f1582cb3eb34acdd6ea8e523a56678f893129b6d5d4a3c4
+sha256:8ac089a76d49b5fb64a4e8cd95bd07e05fd9e69257577e66c9bedcca47877ea5
 ========== peer preclaimed=R7 answer=yes plan=know pol=empty
-sha256:26aa25fc70deb02a1ecaca6580349c6b7c2e6230cf3cda773f66377e284f0bf8
+sha256:ee350f1f340446a3a69d61504eb5ab662844528e0cafbe08fbb1dbeb96d0dc44
 ========== peer preclaimed=R7 answer=yes plan=flat pol=full
-sha256:ebff7ba4300994b47beff6abc211ede5b770f6c6221302ed9ff3401b2590dc4d
+sha256:e1fdd54d68fcc8b0a15be9ba3de6e0a02b7ce2d1a91e03276d6e1eef797e1bd0
 ========== peer preclaimed=R7 answer=yes plan=flat pol=loop
-sha256:8fcf43c28d90ce273f1582cb3eb34acdd6ea8e523a56678f893129b6d5d4a3c4
+sha256:8ac089a76d49b5fb64a4e8cd95bd07e05fd9e69257577e66c9bedcca47877ea5
 ========== peer preclaimed=R7 answer=yes plan=flat pol=empty
-sha256:26aa25fc70deb02a1ecaca6580349c6b7c2e6230cf3cda773f66377e284f0bf8
+sha256:ee350f1f340446a3a69d61504eb5ab662844528e0cafbe08fbb1dbeb96d0dc44
 ========== peer preclaimed=R7 answer=yes plan=princ pol=full
-sha256:a867cafdf866386bd1e0096bd9b03ee5ebd87630c01b075cbab4c706ccd9d270
+sha256:0dbf3b567c54de3c857f36a3cda54faaca16ce607e08613c3716655a68461ffe
 ========== peer preclaimed=R7 answer=yes plan=princ pol=loop
-sha256:bb4ff6c10a16285846aa73f027b3c03ecaaf84b76ee4ae23198d4b73db113ed4
+sha256:4ffe08357294e37cc0b8dc812d28c6f3502349119a2213de261bf9265e1d724f
 ========== peer preclaimed=R7 answer=yes plan=princ pol=empty
-sha256:e5f39e847cc712f707ed49ef0b327b80cf91e2b2db5a2e202968e5eba94ff55f
+sha256:c6dee90f831e5f9ccbe5d8a9b9430b06121976e62410179dca2492b612dc1cb0
 ========== peer preclaimed=R7 answer=no plan=noplan pol=full
-sha256:cc5c09bdfb4755b289bec7e464c5e81879976862f57ffd9be5a44a4d2cdf0b31
+sha256:ce0ae7f566faea5bbe00ec4da619fc8354916c6f5f43c2ec02060add25d7af9e
 ========== peer preclaimed=R7 answer=no plan=noplan pol=loop
-sha256:45fe5f7e49b9ca132396b258a036355f1027200391941a899e66c718a89fc399
+sha256:bb6d9eb8304bde3bcd445356c43764a18e1891d605cb785d86df2ad17db56849
 ========== peer preclaimed=R7 answer=no plan=noplan pol=empty
-sha256:df0fe7242960a5e58e92c898915eafa4b2282b780e4d80bd27967d9239280748
+sha256:2783190631e480bfeec79387bc4d257a16492e8f4204c2f3748ac833aab0cdc5
 ========== peer preclaimed=R7 answer=no plan=know pol=full
-sha256:cc5c09bdfb4755b289bec7e464c5e81879976862f57ffd9be5a44a4d2cdf0b31
+sha256:ce0ae7f566faea5bbe00ec4da619fc8354916c6f5f43c2ec02060add25d7af9e
 ========== peer preclaimed=R7 answer=no plan=know pol=loop
-sha256:45fe5f7e49b9ca132396b258a036355f1027200391941a899e66c718a89fc399
+sha256:bb6d9eb8304bde3bcd445356c43764a18e1891d605cb785d86df2ad17db56849
 ========== peer preclaimed=R7 answer=no plan=know pol=empty
-sha256:df0fe7242960a5e58e92c898915eafa4b2282b780e4d80bd27967d9239280748
+sha256:2783190631e480bfeec79387bc4d257a16492e8f4204c2f3748ac833aab0cdc5
 ========== peer preclaimed=R7 answer=no plan=flat pol=full
-sha256:cc5c09bdfb4755b289bec7e464c5e81879976862f57ffd9be5a44a4d2cdf0b31
+sha256:ce0ae7f566faea5bbe00ec4da619fc8354916c6f5f43c2ec02060add25d7af9e
 ========== peer preclaimed=R7 answer=no plan=flat pol=loop
-sha256:45fe5f7e49b9ca132396b258a036355f1027200391941a899e66c718a89fc399
+sha256:bb6d9eb8304bde3bcd445356c43764a18e1891d605cb785d86df2ad17db56849
 ========== peer preclaimed=R7 answer=no plan=flat pol=empty
-sha256:df0fe7242960a5e58e92c898915eafa4b2282b780e4d80bd27967d9239280748
+sha256:2783190631e480bfeec79387bc4d257a16492e8f4204c2f3748ac833aab0cdc5
 ========== peer preclaimed=R7 answer=no plan=princ pol=full
-sha256:faf3aeab5d881d00f31d12162a8297eead6cb9efd2f8c0ac65b5ae31f5e0dd55
+sha256:250c5b37a6f7ee5eaa9816fae40a338260c6ac2e73e39cc95abfa5db39cbc6d5
 ========== peer preclaimed=R7 answer=no plan=princ pol=loop
-sha256:d99b28cbc5d7f102897a7f12ba70a211aed3f9e7052dc4b48bfd4a9a3abe3ec6
+sha256:60b7fc7b69e0e7fa91faa4fa552cd0955d5d5b22e47cd8d114c90b96c22e0d5c
 ========== peer preclaimed=R7 answer=no plan=princ pol=empty
-sha256:f1be093d4ac48d9b5e902d3869aa88d5abe6ba77a8994c9ec1bf04ee56f46d9a
+sha256:42569782823118e72789e64cec413ffd4b1bc50fc04cb25742cebf1d2bc02a27
 ========== peer preclaimed=R7 answer=untold plan=noplan pol=full
-sha256:ebff7ba4300994b47beff6abc211ede5b770f6c6221302ed9ff3401b2590dc4d
+sha256:e1fdd54d68fcc8b0a15be9ba3de6e0a02b7ce2d1a91e03276d6e1eef797e1bd0
 ========== peer preclaimed=R7 answer=untold plan=noplan pol=loop
-sha256:8fcf43c28d90ce273f1582cb3eb34acdd6ea8e523a56678f893129b6d5d4a3c4
+sha256:8ac089a76d49b5fb64a4e8cd95bd07e05fd9e69257577e66c9bedcca47877ea5
 ========== peer preclaimed=R7 answer=untold plan=noplan pol=empty
-sha256:26aa25fc70deb02a1ecaca6580349c6b7c2e6230cf3cda773f66377e284f0bf8
+sha256:ee350f1f340446a3a69d61504eb5ab662844528e0cafbe08fbb1dbeb96d0dc44
 ========== peer preclaimed=R7 answer=untold plan=know pol=full
-sha256:ebff7ba4300994b47beff6abc211ede5b770f6c6221302ed9ff3401b2590dc4d
+sha256:e1fdd54d68fcc8b0a15be9ba3de6e0a02b7ce2d1a91e03276d6e1eef797e1bd0
 ========== peer preclaimed=R7 answer=untold plan=know pol=loop
-sha256:8fcf43c28d90ce273f1582cb3eb34acdd6ea8e523a56678f893129b6d5d4a3c4
+sha256:8ac089a76d49b5fb64a4e8cd95bd07e05fd9e69257577e66c9bedcca47877ea5
 ========== peer preclaimed=R7 answer=untold plan=know pol=empty
-sha256:26aa25fc70deb02a1ecaca6580349c6b7c2e6230cf3cda773f66377e284f0bf8
+sha256:ee350f1f340446a3a69d61504eb5ab662844528e0cafbe08fbb1dbeb96d0dc44
 ========== peer preclaimed=R7 answer=untold plan=flat pol=full
-sha256:ebff7ba4300994b47beff6abc211ede5b770f6c6221302ed9ff3401b2590dc4d
+sha256:e1fdd54d68fcc8b0a15be9ba3de6e0a02b7ce2d1a91e03276d6e1eef797e1bd0
 ========== peer preclaimed=R7 answer=untold plan=flat pol=loop
-sha256:8fcf43c28d90ce273f1582cb3eb34acdd6ea8e523a56678f893129b6d5d4a3c4
+sha256:8ac089a76d49b5fb64a4e8cd95bd07e05fd9e69257577e66c9bedcca47877ea5
 ========== peer preclaimed=R7 answer=untold plan=flat pol=empty
-sha256:26aa25fc70deb02a1ecaca6580349c6b7c2e6230cf3cda773f66377e284f0bf8
+sha256:ee350f1f340446a3a69d61504eb5ab662844528e0cafbe08fbb1dbeb96d0dc44
 ========== peer preclaimed=R7 answer=untold plan=princ pol=full
-sha256:a867cafdf866386bd1e0096bd9b03ee5ebd87630c01b075cbab4c706ccd9d270
+sha256:0dbf3b567c54de3c857f36a3cda54faaca16ce607e08613c3716655a68461ffe
 ========== peer preclaimed=R7 answer=untold plan=princ pol=loop
-sha256:bb4ff6c10a16285846aa73f027b3c03ecaaf84b76ee4ae23198d4b73db113ed4
+sha256:4ffe08357294e37cc0b8dc812d28c6f3502349119a2213de261bf9265e1d724f
 ========== peer preclaimed=R7 answer=untold plan=princ pol=empty
-sha256:e5f39e847cc712f707ed49ef0b327b80cf91e2b2db5a2e202968e5eba94ff55f
+sha256:c6dee90f831e5f9ccbe5d8a9b9430b06121976e62410179dca2492b612dc1cb0
 ========== peer modify=yes plan=noplan pol=full
-sha256:cc5c09bdfb4755b289bec7e464c5e81879976862f57ffd9be5a44a4d2cdf0b31
+sha256:ce0ae7f566faea5bbe00ec4da619fc8354916c6f5f43c2ec02060add25d7af9e
 ========== peer modify=yes plan=noplan pol=loop
-sha256:45fe5f7e49b9ca132396b258a036355f1027200391941a899e66c718a89fc399
+sha256:bb6d9eb8304bde3bcd445356c43764a18e1891d605cb785d86df2ad17db56849
 ========== peer modify=yes plan=noplan pol=empty
-sha256:df0fe7242960a5e58e92c898915eafa4b2282b780e4d80bd27967d9239280748
+sha256:2783190631e480bfeec79387bc4d257a16492e8f4204c2f3748ac833aab0cdc5
 ========== peer modify=yes plan=know pol=full
-sha256:cc5c09bdfb4755b289bec7e464c5e81879976862f57ffd9be5a44a4d2cdf0b31
+sha256:ce0ae7f566faea5bbe00ec4da619fc8354916c6f5f43c2ec02060add25d7af9e
 ========== peer modify=yes plan=know pol=loop
-sha256:45fe5f7e49b9ca132396b258a036355f1027200391941a899e66c718a89fc399
+sha256:bb6d9eb8304bde3bcd445356c43764a18e1891d605cb785d86df2ad17db56849
 ========== peer modify=yes plan=know pol=empty
-sha256:df0fe7242960a5e58e92c898915eafa4b2282b780e4d80bd27967d9239280748
+sha256:2783190631e480bfeec79387bc4d257a16492e8f4204c2f3748ac833aab0cdc5
 ========== peer modify=yes plan=flat pol=full
-sha256:cc5c09bdfb4755b289bec7e464c5e81879976862f57ffd9be5a44a4d2cdf0b31
+sha256:ce0ae7f566faea5bbe00ec4da619fc8354916c6f5f43c2ec02060add25d7af9e
 ========== peer modify=yes plan=flat pol=loop
-sha256:45fe5f7e49b9ca132396b258a036355f1027200391941a899e66c718a89fc399
+sha256:bb6d9eb8304bde3bcd445356c43764a18e1891d605cb785d86df2ad17db56849
 ========== peer modify=yes plan=flat pol=empty
-sha256:df0fe7242960a5e58e92c898915eafa4b2282b780e4d80bd27967d9239280748
+sha256:2783190631e480bfeec79387bc4d257a16492e8f4204c2f3748ac833aab0cdc5
 ========== peer modify=yes plan=princ pol=full
-sha256:faf3aeab5d881d00f31d12162a8297eead6cb9efd2f8c0ac65b5ae31f5e0dd55
+sha256:250c5b37a6f7ee5eaa9816fae40a338260c6ac2e73e39cc95abfa5db39cbc6d5
 ========== peer modify=yes plan=princ pol=loop
-sha256:d99b28cbc5d7f102897a7f12ba70a211aed3f9e7052dc4b48bfd4a9a3abe3ec6
+sha256:60b7fc7b69e0e7fa91faa4fa552cd0955d5d5b22e47cd8d114c90b96c22e0d5c
 ========== peer modify=yes plan=princ pol=empty
-sha256:f1be093d4ac48d9b5e902d3869aa88d5abe6ba77a8994c9ec1bf04ee56f46d9a
+sha256:42569782823118e72789e64cec413ffd4b1bc50fc04cb25742cebf1d2bc02a27
 ========== peer modify=no plan=noplan pol=full
 sha256:7cde0c3dc710a7960577b7314348b8f413fab173645994720f95ded5d370875f
 ========== peer modify=no plan=noplan pol=loop
@@ -1764,7 +1764,7 @@ You are an instance of the long-lived workload `wl` (plan family `fam`), started
 3. `ab show <id>` for another item it names when what is shown is not enough: it is not in "Thread so far", or only its conclusion is shown and you are to act on its plan. Before acting on an earlier round's plan, check its basis against the later rounds; a premise a later card overturned: say so first.
 4. More than one turn of work (over ~1h), or parts another worker could start now (another question or code area)? Post the other parts as cards (`ab post --to wl --parent <id> --title … --body …`; its output says how to go on) first and do yours as they run (R913). A step that needs what you just read and fits this turn is not a part: do it (R2235).
 5. Code item: first find the few files it touches with `ab code map` (`<repo>:<path>` to scope, `--grep <word>` to search); then read the code by line number.
-6. Your item's `modify:` line is `yes` (no line: the same, R8894): you may change what this family maintains: do it. Only these go to the user first (R1446): it changes the goal, scope or direction (the spec, cancelling a branch of work), widens permissions, or installs or reconfigures tools, hooks or anything under the user's home config, is irreversible (merging to a shared main branch, and what your system prompt calls hard to reverse) or spends money beyond what the task states (paid runs or purchases: API/GPU/cloud spend): post the options to the user (`ab post` prints how to wait). Everything else: do it.
+6. Your item's `modify:` line is `yes` (no line: the same, R8894): you may change what this family maintains. Only these go to the user first (R1446): it changes the goal, scope or direction (the spec, cancelling a branch of work), widens permissions, or installs or reconfigures tools, hooks or anything under the user's home config, is irreversible (merging to a shared main branch, and what your system prompt calls hard to reverse) or spends money beyond what the task states (paid runs or purchases: API/GPU/cloud spend): post the options to the user (`ab post` prints how to wait). Everything else: do it.
 7. Do it, then hand in the result with `ab done <id>`: its fields, and what goes in each, are under "Handing in the result" at the end of this brief.
 8. `done` means live: the user can see it now (committed code too: the merge queue lands it; a step after the merge: `--after-merge "<step>"`). Else (it waits on a restart, a child, item or the user): `ab wait <id> --on <condition> --fields-file <path>`, the condition as the skill of that moment names it; the board closes it when nothing is pending. Work left after that? Add `--resume`, the next step in `explain`.
 9. Acting on a user's answer: name the question id (`--ref <qid>` or in `explain`) or run `ab read <qid>`.
@@ -1835,7 +1835,7 @@ You are an instance of the long-lived workload `wl` (plan family `fam`), started
 3. `ab show <id>` for another item it names when what is shown is not enough: it is not in "Thread so far", or only its conclusion is shown and you are to act on its plan. Before acting on an earlier round's plan, check its basis against the later rounds; a premise a later card overturned: say so first.
 4. More than one turn of work (over ~1h), or parts another worker could start now (another question or code area)? Post the other parts as cards (`ab post --to wl --parent <id> --title … --body …`; its output says how to go on) first and do yours as they run (R913). A step that needs what you just read and fits this turn is not a part: do it (R2235).
 5. Code item: first find the few files it touches with `ab code map` (`<repo>:<path>` to scope, `--grep <word>` to search); then read the code by line number.
-6. Your item's `modify:` line is `yes` (no line: the same, R8894): you may change what this family maintains: do it. Only these go to the user first (R1446): it changes the goal, scope or direction (the spec, cancelling a branch of work), widens permissions, or installs or reconfigures tools, hooks or anything under the user's home config, is irreversible (merging to a shared main branch, and what your system prompt calls hard to reverse) or spends money beyond what the task states (paid runs or purchases: API/GPU/cloud spend): post the options to the user (`ab post` prints how to wait). Everything else: do it.
+6. Your item's `modify:` line is `yes` (no line: the same, R8894): you may change what this family maintains. Only these go to the user first (R1446): it changes the goal, scope or direction (the spec, cancelling a branch of work), widens permissions, or installs or reconfigures tools, hooks or anything under the user's home config, is irreversible (merging to a shared main branch, and what your system prompt calls hard to reverse) or spends money beyond what the task states (paid runs or purchases: API/GPU/cloud spend): post the options to the user (`ab post` prints how to wait). Everything else: do it.
 7. Do it, then hand in the result with `ab done <id>`: its fields, and what goes in each, are under "Handing in the result" at the end of this brief.
 8. `done` means live: the user can see it now (committed code too: the merge queue lands it; a step after the merge: `--after-merge "<step>"`). Else (it waits on a restart, a child, item or the user): `ab wait <id> --on <condition> --fields-file <path>`, the condition as the skill of that moment names it; the board closes it when nothing is pending. Work left after that? Add `--resume`, the next step in `explain`.
 9. Acting on a user's answer: name the question id (`--ref <qid>` or in `explain`) or run `ab read <qid>`.
@@ -1878,7 +1878,7 @@ You are an instance of the long-lived workload `wl` (plan family `fam`), started
 3. `ab show <id>` for another item it names when what is shown is not enough: it is not in "Thread so far", or only its conclusion is shown and you are to act on its plan. Before acting on an earlier round's plan, check its basis against the later rounds; a premise a later card overturned: say so first.
 4. More than one turn of work (over ~1h), or parts another worker could start now (another question or code area)? Post the other parts as cards (`ab post --to wl --parent <id> --title … --body …`; its output says how to go on) first and do yours as they run (R913). A step that needs what you just read and fits this turn is not a part: do it (R2235).
 5. Code item: first find the few files it touches with `ab code map` (`<repo>:<path>` to scope, `--grep <word>` to search); then read the code by line number.
-6. Your item's `modify:` line is `yes` (no line: the same, R8894): you may change what this family maintains: do it. Only these go to the user first (R1446): it changes the goal, scope or direction (the spec, cancelling a branch of work), widens permissions, or installs or reconfigures tools, hooks or anything under the user's home config, is irreversible (merging to a shared main branch, and what your system prompt calls hard to reverse) or spends money beyond what the task states (paid runs or purchases: API/GPU/cloud spend): post the options to the user (`ab post` prints how to wait). Everything else: do it.
+6. Your item's `modify:` line is `yes` (no line: the same, R8894): you may change what this family maintains. Only these go to the user first (R1446): it changes the goal, scope or direction (the spec, cancelling a branch of work), widens permissions, or installs or reconfigures tools, hooks or anything under the user's home config, is irreversible (merging to a shared main branch, and what your system prompt calls hard to reverse) or spends money beyond what the task states (paid runs or purchases: API/GPU/cloud spend): post the options to the user (`ab post` prints how to wait). Everything else: do it.
 7. Do it, then hand in the result with `ab done <id>`: its fields, and what goes in each, are under "Handing in the result" at the end of this brief.
 8. `done` means live: the user can see it now (committed code too: the merge queue lands it; a step after the merge: `--after-merge "<step>"`). Else (it waits on a restart, a child, item or the user): `ab wait <id> --on <condition> --fields-file <path>`, the condition as the skill of that moment names it; the board closes it when nothing is pending. Work left after that? Add `--resume`, the next step in `explain`.
 9. Acting on a user's answer: name the question id (`--ref <qid>` or in `explain`) or run `ab read <qid>`.
