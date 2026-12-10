@@ -249,6 +249,7 @@ def settings_entries(snap):
     out = []
     # R435: the console is English-only; `what` says in one line who reads the file.
 
+    g0 = 'Settings'     # R13678: your preferences are not skills: their own section, before the skill rows
     g1 = 'All plans on this machine'
     # userprefs.path(), not $AB_CONFIG: a worker's $AB_CONFIG is the adapter's identity config (instance_cmd,
     # plan_cmd), and userprefs deliberately ignores it. family_roots is read via identity.load_config, which is
@@ -258,10 +259,12 @@ def settings_entries(snap):
     # identity.py reads instance_cmd / plan_cmd / family_roots from the same file
     out.append(dict(_settings_entry(
         'User preferences (config.toml)', 'Your preferences for every family: answer language, where explanations '
-        'go, writing style, what only you decide. Every daemon puts them into each new '
-        'instance\'s brief (instances started after a save get it). Language, explanations and style are set '
-        'here; what only you decide is changed by hand in the file.',
-        up, g1), edit='userprefs'))
+        'go, what only you decide, and `style`: extra notes, empty by default. Every daemon puts them into each new '
+        'instance\'s brief (instances started after a save get it). Whatever you write in style goes word for word '
+        'into every instance\'s brief: add only your own habits (e.g. "fewer tables"), not rules the brief already '
+        'has (the old built-in style sentence is now one of those and counts as empty). Language, explanations '
+        'and style are set here; what only you decide is changed by hand in the file.',
+        up, g0), edit='userprefs'))
     # R1398: no policy.json row here or under "This plan": the Policy panel covers both files (and names them)
     # R1282: accounts.json is not listed: it holds tokens, and the Account section does everything it stores
     n1 = len(out)   # R1417: the action rules row goes here (it needs the adapter, worked out below)

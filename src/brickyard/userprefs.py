@@ -8,7 +8,11 @@ $AB_CONFIG is not used here, so a family's shim config never hides the user's se
   language     = "item"        # "item": answer in the language the item is written in; or a fixed one, e.g. "zh"
   explain_in   = "result"      # "result": explanations/summaries go in explain, no new .md unless asked; "file"
   ask_user_for = ["scope", "permissions", "irreversible", "money"]   # (G1) what only the user decides
-  style        = "..."         # (G7) how to write to the user, one or two sentences
+  style        = ""            # extra notes, default empty: put word for word into every brief (R13678)
+(R13678: `style` used to default to a sentence on how to write to the user; that sentence is a working rule, so it
+ moved into the principle skills (the explain field's text, start-headless), and `style` is now the user's own
+ extra notes, empty unless they add a habit such as "fewer tables". A file still holding the old default counts
+ as empty, so the rule is not said twice.)
 (R2472: the `principles` key is gone: a judgment a tool can see the moment of is a Just-in-time skill; an old
  `principles = [...]` line in the file is ignored.)
 
@@ -35,9 +39,17 @@ DEFAULTS = {
     'language': 'item',
     'explain_in': 'result',
     'ask_user_for': ['scope', 'permissions', 'irreversible', 'money'],
-    'style': ('Write the answer itself to the user, in plain words, not just a pointer; do not ask the user '
-              'technical details: decide them yourself and write the reason.'),
+    'style': '',
 }
+# R13678: the built-in style sentences of the past; a config.toml that still holds one is read as empty style
+OLD_STYLE_DEFAULTS = (
+    'Write the answer itself to the user, in plain words, not just a pointer; do not ask the user technical '
+    'details: decide them yourself and write the reason.',
+)
+
+
+def _norm(s):
+    return ' '.join(str(s).split())
 
 
 def path():
@@ -62,6 +74,8 @@ def load(p=None):
                 out[k] = [str(x) for x in v]
         elif isinstance(v, str) and v.strip():
             out[k] = v.strip()
+    if any(_norm(out['style']) == _norm(d) for d in OLD_STYLE_DEFAULTS):
+        out['style'] = ''
     return out
 
 
@@ -80,9 +94,11 @@ def explain_text(prefs):
 
 
 def prefs_text(prefs=None):
-    """The preferences sentence of a brief (language, where explanations go, G7 style)."""
+    """The preferences sentence of a brief (language, where explanations go, then the user's extra notes, R13678:
+    nothing when they wrote none)."""
     prefs = prefs or load()
-    return f"{language_text(prefs)}; {explain_text(prefs)}. {prefs['style']}"
+    style = (prefs.get('style') or '').strip()
+    return f"{language_text(prefs)}; {explain_text(prefs)}." + (f' {style}' if style else '')
 
 
 def ask_user_text(prefs=None, texts=None):

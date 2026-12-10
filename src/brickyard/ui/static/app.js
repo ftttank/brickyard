@@ -1882,6 +1882,7 @@ async function saveGoal() {
     m.textContent = !r.changed ? 'Nothing to save: the Goal is unchanged' : r.commit ? `Saved (${r.id}, commit ${r.commit.slice(0, 8)})` : `Saved (${r.id}; not a git repo, so not committed)`;
   } catch (e) { m.className = 'small warn'; m.textContent = e.message; }
 }
+<<<<<<< HEAD
 // R2458/R13679: the user's [user] preferences as fixed controls, no TOML shown. POST /api/userprefs sets only
 // language / explain_in / style; "what only you decide" (ask_user_for) is shown read-only: that POST is
 // reachable by any local process, so the guard is changed by hand in config.toml (userprefs.EDITABLE).
@@ -1901,7 +1902,8 @@ function userprefsEditHtml(u) {
     <div class="small">${boxes}</div>
     <div class="muted small">Read-only here (any local program can call this page's save): change it by hand in your config.toml, key <span class="mono">ask_user_for</span>.</div>
     <div class="small">More about how to write to you</div>
-    <textarea id="userprefs-style" rows="3" placeholder="${esc(u.default_style || '')}" style="width:100%;box-sizing:border-box">${esc(v.style && v.style !== u.default_style ? v.style : '')}</textarea>
+    <div class="small warn">Extra notes, empty by default: what you write here goes word for word into every instance's brief, so add only your own habits, not rules it already has.</div>
+    <textarea id="userprefs-style" rows="3" placeholder="${esc(u.default_style || 'e.g. fewer tables')}" style="width:100%;box-sizing:border-box">${esc(v.style && v.style !== u.default_style ? v.style : '')}</textarea>
     <div class="adapter-row"><button id="userprefs-save" class="small" title="Saves config.toml; applies to instances started after the save">Save</button>
     <span id="userprefs-msg" class="small muted"></span></div></div>`;
 }

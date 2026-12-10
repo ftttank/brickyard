@@ -147,7 +147,10 @@ class HeadlessMustTests(unittest.TestCase):
         # before a proposal, since the root-cause hook only fires on an edit (~90 chars): that limit up by 100.
         # R13077 (the user, R13074): start-fields says a card of another family is written `<family>:<id>`
         # (~170 chars, every kind): each limit up by 180.
-        limits = {'authorized': 7560, 'none': 7780, 'unknown': 7890, 'unauthorized': 7740}
+        # R13678 (the user, R13675): the old default style sentence (~155 chars, in the setup step this test fakes
+        # as 'x' * 500) became the explain field's "the answer itself ... (not just a pointer)" and start-headless's
+        # "technical details are never asked" (~115 chars, every kind): each limit up by 120; a live brief is ~40 shorter.
+        limits = {'authorized': 7680, 'none': 7900, 'unknown': 8010, 'unauthorized': 7860}
         for kind, limit in limits.items():
             pre = {'id': 'R1', 'hints': [], 'answers': False, 'lines': []}
             if kind == 'unknown':
@@ -163,7 +166,9 @@ class HeadlessMustTests(unittest.TestCase):
             # R1323=A: every kind of item gets the closing check in its done step
             # R6802: it sits on the --result field now (the last section, start-fields), not in the done step
             # R8581 (R8577 item 6): reworded to "only what no other field holds"; the check and the count rule stay
-            self.assertIn('each thing the item asked, answered in plain words until it is clear (checked from '
+            # R13678: "the answer itself ... not just a pointer" moved here from the user's old default style
+            self.assertIn('each thing the item asked, the answer itself in plain words (not just a pointer) until '
+                          'it is clear (checked from '
                           'first-hand records: commit, result file, child results); what is missing', t)
             self.assertIn('A number says what it counts, a small sample is "preliminary"', t)
             self.assertIn("this card's conclusion, basis and to-do list", t)

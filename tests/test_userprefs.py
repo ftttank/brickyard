@@ -32,6 +32,7 @@ class UserPrefsTests(unittest.TestCase):
             self.assertEqual(p, userprefs.DEFAULTS)
             self.assertIn("in the item's language", userprefs.prefs_text())
             self.assertIn('not in a new .md file', userprefs.prefs_text())
+            self.assertTrue(userprefs.prefs_text().endswith('unless a file is asked for.'))   # R13678: no style
             self.assertEqual(userprefs.ask_user_text(),
                              'it changes the goal or scope, widens permissions or touches hooks / home config, is '
                              'irreversible (deleting data or history, publishing, sending) or spends money')
@@ -44,6 +45,15 @@ class UserPrefsTests(unittest.TestCase):
             self.assertIn('Only these go to the user first (R1446', b)
             self.assertIn('it changes the goal or scope or spends money: post the options', b)
             self.assertNotIn('widens permissions', b)
+
+    def test_old_default_style_counts_as_empty(self):
+        """R13678: the old built-in style sentence moved into the principle skills; a file still holding it (even
+        re-wrapped) is read as no extra notes, so the brief does not say it twice."""
+        old = ('Write the answer itself to the user, in plain words, not just a pointer;  do not ask the user '
+               'technical details: decide them yourself and write the reason.')
+        with self.env(f'[user]\nstyle = "{old}"\n'):
+            self.assertEqual(userprefs.load()['style'], '')
+            self.assertNotIn('technical details', userprefs.prefs_text())
 
     def test_broken_file_or_bad_types_fall_back(self):
         with self.env('[user\nlanguage = '):

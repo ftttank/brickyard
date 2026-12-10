@@ -150,7 +150,8 @@ class SettingsTest(ServerBase):
         self.assertIn(UP, by_path)
         # R827: widest scope first (machine -> worker -> this plan); no entry nobody reads
         groups = list(dict.fromkeys(e['group'] for e in s['entries']))
-        self.assertEqual(groups, ['All plans on this machine', 'Worker (current adapter)', 'This plan'])
+        self.assertEqual(groups, ['Settings', 'All plans on this machine', 'Worker (current adapter)', 'This plan'])
+        self.assertEqual(by_path[UP]['group'], 'Settings')     # R13678: preferences are not skills
         self.assertEqual(by_path['task_plan.md']['group'], 'This plan')
         self.assertNotIn('daemon/briefs.py', by_path)
         # R13306-1: the two family config files are rows under This plan only when they exist
@@ -184,7 +185,7 @@ class SettingsTest(ServerBase):
         self.assertEqual(e['group'], 'All plans on this machine')
         self.assertEqual([x['group'] for x in entries], sorted(
             (x['group'] for x in entries),
-            key=['All plans on this machine', 'Worker (current adapter)', 'This plan'].index))
+            key=['Settings', 'All plans on this machine', 'Worker (current adapter)', 'This plan'].index))
         src = os.path.join(os.path.dirname(os.path.abspath(actionrules.__file__)), 'jit')
         self.assertEqual(os.path.normcase(e['path']), os.path.normcase(src))
         self.assertTrue(e['exists'] and e['is_dir'])
@@ -212,7 +213,7 @@ class SettingsTest(ServerBase):
         try:
             by = {e['label']: e for e in self.c.get('/api/settings')[1]['entries']}
             self.assertEqual(by[UP]['path'], user_cfg.replace('\\', '/'))
-            self.assertEqual(by[UP]['group'], 'All plans on this machine')
+            self.assertEqual(by[UP]['group'], 'Settings')
             self.assertEqual(by['config.toml ($AB_CONFIG)']['path'], shim.replace('\\', '/'))
         finally:
             for k, v in old.items():
