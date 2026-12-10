@@ -1,6 +1,6 @@
 ---
 order: 200
-brief: close the item, check the result first, record what it taught
+brief: do the item, then hand in the result with `ab done` (its fields are in `start-fields`)
 stale_if: the daemon closes an item by itself when its worker's turn ends, or the brief's last section ("Handing in the result", the skill `start-fields`) is gone
 part: step
 trigger: start

@@ -1,7 +1,7 @@
 ---
 order: 180
 brief: a code item starts from the code map
-stale_if: `ab code map` or `ab plan knowledge find` is removed, or code items start from the right files without this step
+stale_if: `ab code map` is removed, or code items start from the right files without this step
 part: step
 trigger: start
 if:

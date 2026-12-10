@@ -8,4 +8,4 @@ if:
   - no handoff
   - modify yes|none
 ---
-Your item's `modify:` line is `yes` (no line: the same, R8894): you may change what this family maintains (R843, R3556): do it. Only these go to the user first (R1446): {needs-user}: post the options to the user (`ab post` prints how to wait). Everything else: do it.
+Your item's `modify:` line is `yes` (no line: the same, R8894): you may change what this family maintains: do it. Only these go to the user first (R1446): {needs-user}: post the options to the user (`ab post` prints how to wait). Everything else: do it.

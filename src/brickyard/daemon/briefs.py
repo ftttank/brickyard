@@ -54,7 +54,7 @@ ACTION_POINTER = actionrules.pointer()
 HEADLESS_MUST = ('code map',                   # R2802 code-first step
                  'R913',                        # split a big item (R585: R1987 --parent on follow-ups and R2642
                  #                                parallel siblings are printed by `ab post`: test_split_hint_*)
-                 'R843',                        # sort before acting
+                 "Your item's `modify:` line",  # sort before acting (R843)
                  'R1446',                       # what needs the user
                  #                                R1025 knowledge line: `ab done`/`wait` refuse without it (R2425)
                  '`done` means live',           # R300
