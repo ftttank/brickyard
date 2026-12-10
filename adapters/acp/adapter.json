@@ -1,14 +1,16 @@
 {
   "name": "acp",
   "runtime": "runtime_acp.py:Acp",
-  "description": "EXPERIMENTAL (R12788; tested against tests/fake_acp_agent.py, a real run waits on an installed Gemini CLI): any agent CLI that speaks the Agent Client Protocol as a headless brickyard agent, one worker per turn that starts the CLI, opens or reloads its session and sends one prompt. Default: Gemini CLI (`gemini --acp`; --experimental-acp is its deprecated name). Another ACP agent: set the option command (and model_args / add_dir_args to its own flags, or [] when it has none). The agent's permission requests are all granted (nobody can approve), as Codex runs with approval_policy=never.",
+  "description": "EXPERIMENTAL (R12788; tested against tests/fake_acp_agent.py and the real Gemini CLI 0.73 handshake; a full prompt with tool calls has not been run on a logged-in CLI yet): any agent CLI that speaks the Agent Client Protocol as a headless brickyard agent, one worker per turn that starts the CLI, opens or reloads its session and sends one prompt. Default: Gemini CLI (`gemini --acp`; --experimental-acp is its deprecated name). Another ACP agent: set the option command (and model_args / add_dir_args to its own flags, or [] when it has none; vertex_sa_env null). The agent's permission requests are all granted (nobody can approve), as Codex runs with approval_policy=never.",
   "options": {
     "command": ["gemini", "--acp"],
     "label": "Gemini CLI",
     "model_args": ["--model", "{}"],
     "add_dir_args": ["--include-directories", "{}"],
-    "idle_timeout": 1800
+    "idle_timeout": 1800,
+    "vertex_sa_env": "AB_GEMINI_SA_FILE",
+    "vertex_location": "global"
   },
-  "credentials": "The agent CLI's own login; brickyard stores none. Gemini CLI: run `gemini` once in a terminal and sign in (Login with Google), or set GEMINI_API_KEY for it. The other backends' keys (DEEPSEEK_API_KEY, AB_GEMINI_SA_FILE, CODEX_API_KEY, ...) are removed from its environment (option env_unset).",
+  "credentials": "The agent CLI's own login; brickyard stores none. Gemini CLI, any one of: AB_GEMINI_SA_FILE set to a Vertex service-account json (the same variable the old vertex adapter used: the CLI then runs on Vertex AI in that account's project, billed there); GEMINI_API_KEY for it (an AI Studio key); or run `gemini` once in a terminal and sign in. The other backends' keys (DEEPSEEK_API_KEY, CODEX_API_KEY, ...) are removed from its environment (option env_unset).",
   "install": "The agent CLI on PATH. Gemini CLI: npm i -g @google/gemini-cli"
 }

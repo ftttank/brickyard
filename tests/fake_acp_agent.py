@@ -80,9 +80,12 @@ def main():
         m = read()
         method = m.get('method')
         if method == 'initialize':
-            log({'env': sorted(k for k in os.environ if k.endswith('_KEY') or k.startswith(('AB_', 'VSCODE_')))})
+            log({'env': sorted(k for k in os.environ if k.endswith('_KEY') or k.startswith(('AB_', 'VSCODE_'))),
+                 'google': {k: v for k, v in os.environ.items() if k.startswith('GOOGLE_')}})
             send({'id': m['id'], 'result': {'protocolVersion': 1, 'authMethods': [],
                                             'agentCapabilities': {'loadSession': os.environ.get('FAKE_ACP_NO_LOAD') != '1'}}})
+        elif method == 'authenticate':
+            send({'id': m['id'], 'result': {}})
         elif method == 'session/new':
             if os.environ.get('FAKE_ACP_AUTH') == '1':
                 send({'id': m['id'], 'error': {'code': -32000, 'message': 'Authentication required'}})

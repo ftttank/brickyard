@@ -124,6 +124,31 @@ class AcpTests(unittest.TestCase):
         self.assertNotIn('VSCODE_PID', seen)
         self.assertIn('AB_INSTANCE', seen)          # the daemon's own, for this instance
 
+    def test_vertex_service_account_moves_over(self):
+        sa = os.path.join(self.root, 'sa.json')
+        with open(sa, 'w', encoding='utf-8') as fh:
+            json.dump({'type': 'service_account', 'project_id': 'proj-x'}, fh)
+        for k in ('GOOGLE_CLOUD_PROJECT', 'GOOGLE_CLOUD_LOCATION', 'GOOGLE_GENAI_USE_VERTEXAI',
+                  'GOOGLE_APPLICATION_CREDENTIALS'):
+            os.environ.pop(k, None)
+        os.environ['AB_GEMINI_SA_FILE'] = sa
+        rt = self.rt(vertex_sa_env='AB_GEMINI_SA_FILE')
+        t = wait_done(rt, rt.start('i1', 'w', 'b', self.work, self.env))
+        self.assertTrue(t['ok'], t)
+        got = self.calls()
+        init = next(c for c in got if 'env' in c)
+        self.assertEqual(init['google'], {'GOOGLE_GENAI_USE_VERTEXAI': 'true', 'GOOGLE_APPLICATION_CREDENTIALS': sa,
+                                          'GOOGLE_CLOUD_PROJECT': 'proj-x', 'GOOGLE_CLOUD_LOCATION': 'global'})
+        self.assertNotIn('AB_GEMINI_SA_FILE', init['env'])
+        auth = next(c for c in got if c.get('got') == 'authenticate')
+        self.assertEqual(auth['params'], {'methodId': 'vertex-ai'})
+        # no such file, or the option off: the CLI's own login, no authenticate
+        os.environ['AB_GEMINI_SA_FILE'] = os.path.join(self.root, 'missing.json')
+        self.assertIsNone(rt.auth_for(self.env))
+        os.environ['AB_GEMINI_SA_FILE'] = sa
+        self.assertIsNone(self.rt().auth_for(self.env))
+        self.assertNotIn('GOOGLE_GENAI_USE_VERTEXAI', self.rt().child_env(self.env))
+
     def test_login_needed_and_crash_and_missing_command(self):
         os.environ['FAKE_ACP_AUTH'] = '1'
         rt = self.rt()

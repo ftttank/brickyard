@@ -29,7 +29,10 @@ Options: command (argv list or a string split like a shell; default `gemini --ac
 the brief), model + model_args (`["--model", "{}"]`: appended when a model is set; the item's AB_MODEL is used only
 when it is in `models`), add_dir_args (`["--include-directories", "{}"]`: the plan / family / worktree dirs outside
 the workdir, comma-joined), auth_method, env_unset (variable names kept from the agent; default: the other
-backends' credentials), idle_timeout (s, 1800), log_dir, python, dry_run.
+backends' credentials), idle_timeout (s, 1800), log_dir, python, dry_run, vertex_sa_env + vertex_location (the name of
+a variable holding a service-account file, e.g. AB_GEMINI_SA_FILE, the vertex adapter's: when it names a file the agent
+gets GOOGLE_GENAI_USE_VERTEXAI / GOOGLE_APPLICATION_CREDENTIALS / GOOGLE_CLOUD_PROJECT (the file's project_id) /
+GOOGLE_CLOUD_LOCATION and auth_method defaults to vertex-ai, Gemini CLI's own Vertex login; unset: the CLI's own login).
 """
 import json
 import os
@@ -264,7 +267,7 @@ class AcpRuntime(Runtime):
 
     def __init__(self, command=DEFAULT_COMMAND, label='Gemini CLI', model=None, models=(), model_args=(),
                  add_dir_args=(), auth_method=None, env_unset=OTHER_KEYS, idle_timeout=1800.0, log_dir=None,
-                 python='python', dry_run=False):
+                 python='python', dry_run=False, vertex_sa_env=None, vertex_location='global'):
         cmd = shlex.split(command, posix=os.name != 'nt') if isinstance(command, str) else list(command)
         if not cmd:
             raise RuntimeError_('acp: option command is empty')
@@ -273,12 +276,39 @@ class AcpRuntime(Runtime):
         self.auth_method, self.env_unset = auth_method, tuple(env_unset or ())
         self.idle_timeout = float(idle_timeout) if idle_timeout else None
         self.log_dir, self.python, self.dry_run = log_dir, python, dry_run
+        self.vertex_sa_env, self.vertex_location = vertex_sa_env, vertex_location
 
     def options(self):
         return {'command': self.command, 'label': self.label, 'model': self.model, 'models': self.models,
                 'model_args': self.model_args, 'add_dir_args': self.add_dir_args, 'auth_method': self.auth_method,
                 'env_unset': list(self.env_unset), 'idle_timeout': self.idle_timeout, 'log_dir': self.log_dir,
-                'python': self.python}
+                'python': self.python, 'vertex_sa_env': self.vertex_sa_env, 'vertex_location': self.vertex_location}
+
+    def vertex_sa(self, env=None):
+        """The service-account file named by the option vertex_sa_env (job env first, then the daemon's), or None.
+        Set, the agent runs on Vertex AI with it (Gemini CLI's own vertex-ai login): those already on the vertex
+        adapter's AB_GEMINI_SA_FILE move over with nothing to do."""
+        if not self.vertex_sa_env:
+            return None
+        p = (env or {}).get(self.vertex_sa_env) or os.environ.get(self.vertex_sa_env)
+        return p if p and os.path.isfile(p) else None
+
+    def _vertex_env(self, sa, base):
+        out = {'GOOGLE_GENAI_USE_VERTEXAI': 'true', 'GOOGLE_APPLICATION_CREDENTIALS': sa}
+        if not base.get('GOOGLE_CLOUD_PROJECT'):
+            try:
+                with open(sa, encoding='utf-8') as fh:
+                    proj = json.load(fh).get('project_id')
+            except (OSError, ValueError, AttributeError):
+                proj = None
+            if proj:
+                out['GOOGLE_CLOUD_PROJECT'] = proj
+        if not base.get('GOOGLE_CLOUD_LOCATION') and self.vertex_location:
+            out['GOOGLE_CLOUD_LOCATION'] = self.vertex_location
+        return out
+
+    def auth_for(self, env):
+        return self.auth_method or ('vertex-ai' if self.vertex_sa(env) else None)
 
     # ---- commands ----
     def model_for(self, env):
@@ -309,6 +339,9 @@ class AcpRuntime(Runtime):
     def child_env(self, env):
         e = editor_env(dict(os.environ), drop=SESSION_ENV + self.env_unset)
         e.update({k: str(v) for k, v in (env or {}).items() if k not in self.env_unset})
+        sa = self.vertex_sa(env)
+        if sa:
+            e.update(self._vertex_env(sa, e))
         src = os.path.join(REPO, 'src')
         pp = e.get('PYTHONPATH')
         if src not in (pp or '').split(os.pathsep):
@@ -519,8 +552,9 @@ class AcpRuntime(Runtime):
                                             'clientCapabilities': {'fs': {'readTextFile': False, 'writeTextFile': False},
                                                                    'terminal': False},
                                             'clientInfo': {'name': 'brickyard', 'version': '1'}}) or {}
-            if self.auth_method:
-                turn.call('authenticate', {'methodId': self.auth_method})
+            auth = self.auth_for(env)
+            if auth:
+                turn.call('authenticate', {'methodId': auth})
             caps = init.get('agentCapabilities') or {}
             sid, text = self._session(d), job['text']
             if sid and caps.get('loadSession'):
