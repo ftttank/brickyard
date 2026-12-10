@@ -480,13 +480,15 @@ def setup_steps(cid, wt, base, scratch):
 
 def start_brief(card, cfg, rcfg, scratch):
     """The agent's brief: the daemon's start brief for the card, read from the host (remote.preclaim)."""
-    from .daemon import briefs
+    from .daemon import briefs, policy
     pre = remote.preclaim(rcfg, card['id'])
     ab = ab_cmd()
     clone = rcfg['clone'].replace('\\', '/')
     # the family as a folder inside the clone: its own skills are found in the knowledge clone (knowledge.home goes
-    # to the AB_REMOTE file's knowledge, R11202), and its name is the board's family name
-    return briefs.start_brief({}, {'ab': ab, 'handoff': ab, 'rules': None, 'lint': None},
+    # to the AB_REMOTE file's knowledge, R11202), and its name is the board's family name. R12959: the approval
+    # classes come from the same clone (the family's .brickyard repository), not from this machine's policy.
+    return briefs.start_brief(policy.member_policy(rcfg.get('knowledge')),
+                              {'ab': ab, 'handoff': ab, 'rules': None, 'lint': None},
                               setup_steps(card['id'], rcfg['worktree'], rcfg['base'], scratch),
                               os.path.join(rcfg['clone'], cfg['family']), card.get('to') or cfg['family'],
                               cfg['url'], clone, False, preclaim=pre)

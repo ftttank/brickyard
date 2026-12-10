@@ -1699,6 +1699,33 @@ class RotationByTokensTests(Base):
         self.assertNotEqual(r.returncode, 0)                  # an existing policy file is kept without --force
         self.assertIn('exists', r.stderr + r.stdout)
 
+    def test_family_approval_classes_come_from_its_brickyard_repo(self):
+        """R12959 (R12876-1): the family's approval classes live in <family>/.brickyard/approval.json (project
+        state every member pulls) and add to the machine policy's list; a member builds its brief from the same
+        file (member_policy) and a bad file there asks for every agent-side class."""
+        from brickyard.daemon import policy
+        home = os.path.join(self.fam, '.brickyard')
+        os.makedirs(home, exist_ok=True)
+        gpath = os.path.join(self.fam, '_global_policy.json')
+        with open(gpath, 'w', encoding='utf-8') as fh:
+            json.dump({'require_approval': ['irreversible']}, fh)
+        with open(os.path.join(home, 'approval.json'), 'w', encoding='utf-8') as fh:
+            json.dump({'require_approval': ['scale', 'irreversible']}, fh)
+        with mock.patch.dict(os.environ, {'AB_GLOBAL_POLICY': gpath}):
+            self.assertEqual(load_policy(self.fam)['require_approval'], ['irreversible', 'scale'])
+        with mock.patch.dict(os.environ, {'AB_GLOBAL_POLICY': 'off'}):        # defaults + the family's
+            self.assertEqual(load_policy(self.fam)['require_approval'],
+                             policy.DEFAULT_POLICY['require_approval'] + ['scale'])
+        self.assertEqual(policy.member_policy(home)['require_approval'],
+                         policy.DEFAULT_POLICY['require_approval'] + ['scale'])
+        self.assertEqual(policy.member_policy(None)['require_approval'], policy.DEFAULT_POLICY['require_approval'])
+        with open(os.path.join(home, 'approval.json'), 'w', encoding='utf-8') as fh:
+            json.dump({'require_approval': 'scale'}, fh)
+        self.assertTrue(set(policy.AGENT_CLASSES) <= set(policy.member_policy(home)['require_approval']))
+        with mock.patch.dict(os.environ, {'AB_GLOBAL_POLICY': 'off'}):
+            with self.assertRaises(policy.UsageError):
+                load_policy(self.fam)
+
     def test_global_family_section_without_family_file(self):
         """R730: no <family>/policy.json; worktrees and grants for this family sit in the global file's
         families.<folder name>, merged between the global layer and the (optional) family file."""

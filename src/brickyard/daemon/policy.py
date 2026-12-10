@@ -11,7 +11,9 @@ keys are ignored. Inside the policy the daemon acts by itself and records its ap
 
 Always enforced (they are the policy; only the user's own approval of that one action overrides them):
   max_total, the plan's Max column (per workload), usd_per_day. (R926: no plan-usage ceiling; plan usage is only shown.)
-`require_approval` names further action classes that always wait for the user.
+`require_approval` names further action classes that always wait for the user. R12959: the family's own classes
+are project state and live in its .brickyard repository (`approval.json`, family_approval), added to the file's
+list; every other key here is this machine's run setting.
 """
 import json
 import os
@@ -153,10 +155,13 @@ POLICY_PANEL = {
                                                        '`usd_per_day`.'),
     'plan_usage_max_age': _p('Budget', 'duration', 'A plan-usage report older than this is not shown.'),
     'require_approval': _p('Approval', 'list', 'Action classes that always wait for you. Read-only here: edit the '
-                           'policy file.', editable=False,
+                           'family\'s .brickyard/approval.json (shared with members) or the policy file (this '
+                           'machine).', editable=False,
                            doc='Caps and budget always apply anyway; add `scale`, `pause`, `wake` or `rotate` to '
                                'require approval for those too. The agent-side classes are also written into every '
-                               'brief.'),
+                               'brief. R12959: the family\'s own classes go in `<plan folder>/.brickyard/'
+                               'approval.json` ({"require_approval": [...]}), which members pull with the knowledge; '
+                               'the list is the union of both.'),
     'approval_ttl': _p('Approval', 'duration', 'An approved start that was cleared before it ran carries over this '
                        'long; empty = never.', nullable=True),
     'autostart_handoff': _p('Approval', 'bool', 'Rotation starts the successor by itself; off: each rotation asks.'),
@@ -422,12 +427,56 @@ def family_section(glob, family_dir):
     return sec if isinstance(sec, dict) else {}
 
 
+APPROVAL_FILE = 'approval.json'
+
+
+def family_approval(home):
+    """R12959 (R12876-1, user answers R12940 Q1A/Q2A): the family's own approval classes, project state, from
+    `<home>/approval.json` = {"require_approval": [class, ...]} in the family's .brickyard repository (`home`:
+    `<plan folder>/.brickyard` on the host, the knowledge clone or a card's worktree of it on a member's machine),
+    so every machine that works the family's cards reads the same list. -> [] without the file; UsageError on a
+    bad one. Only the approval classes live there: run settings (max_total, usd_per_day, ...) stay in each
+    machine's own policy file."""
+    p = os.path.join(home, APPROVAL_FILE) if home else ''
+    if not p or not os.path.isfile(p):
+        return []
+    raw = read_json(p, None)
+    v = raw.get('require_approval') if isinstance(raw, dict) else None
+    if not isinstance(v, list):
+        raise UsageError(f'{p}: needs {{"require_approval": [class names]}}')
+    return [str(x) for x in v]
+
+
+def with_family_approval(raw, home):
+    """`raw` (a raw policy) with the family file's classes added to its require_approval (a union: the family
+    can add a class, never drop one the machine's policy or the defaults name)."""
+    fam = family_approval(home)
+    if not fam:
+        return raw
+    base = raw.get('require_approval', DEFAULT_POLICY['require_approval'])
+    return dict(raw, require_approval=_union(base, fam))
+
+
+def member_policy(home):
+    """R12959: the family policy a member's machine builds a card's brief with: the defaults' approval classes
+    and the family's own (family_approval) -- the same classes the host's brief names, unless the host widened
+    its machine-wide list. A bad family file asks for every agent-side class (a guard fails closed)."""
+    try:
+        raw = with_family_approval({}, home)
+    except UsageError:
+        raw = {'require_approval': _union(DEFAULT_POLICY['require_approval'], list(AGENT_CLASSES))}
+    return {'require_approval': list(raw.get('require_approval', DEFAULT_POLICY['require_approval']))}
+
+
 def read_policy_raw(family_dir):
-    """The family's raw policy: the policy file's top level < its `families.<name>` section. No defaults, no
+    """The family's raw policy: the policy file's top level < its `families.<name>` section, plus the family's
+    own approval classes from its .brickyard repository (family_approval, R12959). No defaults, no
     validation. R4805 (user answer R4822=A): `<family>/policy.json` is not read; with the file off
     (AB_GLOBAL_POLICY=off) every family runs on the built-in defaults."""
+    from ..knowledge import HOME_DIR
     glob = _read_layer(global_policy_path())
-    return merge_layers(glob, family_section(glob, family_dir))
+    return with_family_approval(merge_layers(glob, family_section(glob, family_dir)),
+                                os.path.join(family_dir, HOME_DIR) if family_dir else '')
 
 
 def configured(family_dir):

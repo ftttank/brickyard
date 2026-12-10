@@ -646,6 +646,10 @@ One file for every family (`$AB_GLOBAL_POLICY` = another path, `off` = none, bui
 holds for all families; `families.<family folder name>` holds what one family needs and overrides the top level
 (ceilings `usd_per_day` / `max_concurrent_turns` only go lower; deny lists and `require_approval` only grow).
 R4805: there is no per-family `<family>/policy.json`; a file of that name is neither read nor written.
+R12959: the one project-state key, the family's own approval classes, lives in the family's .brickyard repository
+(`<plan folder>/.brickyard/approval.json`, `{"require_approval": [...]}`), added to the list here; a member's
+runner reads it from its knowledge clone, so a member's brief names the same classes as the host's. Every other key
+here is this machine's run setting.
 <!-- policy-table: generated from src/brickyard/daemon/policy.py by `python -m brickyard.daemon.policydoc`; do not edit by hand -->
 | Key | Default | Console | Meaning |
 |---|---|---|---|
@@ -656,7 +660,7 @@ R4805: there is no per-family `<family>/policy.json`; a file of that name is nei
 | `usd_per_day` | empty | Budget | Daily budget in USD (sum of per-turn cost, local calendar day); empty = none. Empty: nothing about it in the console either. |
 | `turn_usd_cap` | `remaining` | Budget | Per-turn spend cap: "remaining" (of today's budget), a number, or empty for none. Passed to the runtime; "remaining" is no cap without `usd_per_day`. |
 | `plan_usage_max_age` | `5h` | Budget | A plan-usage report older than this is not shown. |
-| `require_approval` | `[spend_over_budget, over_cap, irreversible, direction, install]` | Approval (read-only) | Action classes that always wait for you. Read-only here: edit the policy file. Caps and budget always apply anyway; add `scale`, `pause`, `wake` or `rotate` to require approval for those too. The agent-side classes are also written into every brief. |
+| `require_approval` | `[spend_over_budget, over_cap, irreversible, direction, install]` | Approval (read-only) | Action classes that always wait for you. Read-only here: edit the family's .brickyard/approval.json (shared with members) or the policy file (this machine). Caps and budget always apply anyway; add `scale`, `pause`, `wake` or `rotate` to require approval for those too. The agent-side classes are also written into every brief. R12959: the family's own classes go in `<plan folder>/.brickyard/approval.json` ({"require_approval": [...]}), which members pull with the knowledge; the list is the union of both. |
 | `approval_ttl` | `1h` | Approval | An approved start that was cleared before it ran carries over this long; empty = never. |
 | `autostart_handoff` | true | Approval | Rotation starts the successor by itself; off: each rotation asks. |
 | `auto_restart` | true | Approval | The daemon restarts the console / itself when their code changed; off: it asks. A notice says which process and which commits (R397). |

@@ -766,5 +766,34 @@ class RunnerBaseTest(unittest.TestCase):
         self.assertEqual(git(repo.path, 'rev-parse', 'HEAD'), git(self.new, 'rev-parse', 'main'))
 
 
+class MemberApprovalTest(unittest.TestCase):
+    """R12959 (R12876-1): the brief on a member's machine names the family's approval classes from the family's
+    .brickyard repository (the knowledge clone), not an empty family policy."""
+
+    def test_member_brief_takes_the_familys_approval_classes(self):
+        import tempfile
+        from brickyard import userprefs
+        from brickyard.daemon import briefs
+        with tempfile.TemporaryDirectory() as kh:
+            with open(os.path.join(kh, 'approval.json'), 'w', encoding='utf-8') as fh:
+                json.dump({'require_approval': ['scale', 'direction']}, fh)
+            seen = {}
+
+            def fake_start_brief(pol, *a, **k):
+                seen['pol'] = pol
+                return 'brief'
+            prefs = dict(userprefs.load(), ask_user_for=[])
+            with mock.patch.object(remote, 'preclaim', lambda rcfg, cid: {}), \
+                    mock.patch.object(briefs, 'start_brief', fake_start_brief), \
+                    mock.patch.object(userprefs, 'load', lambda *a, **k: prefs):
+                runner.start_brief({'id': 'R1', 'to': 'fam'}, {'family': 'fam', 'url': 'http://h'},
+                                   {'clone': kh, 'worktree': kh, 'base': 'origin/main', 'knowledge': kh}, kh)
+                text = briefs.needs_user_text(seen['pol'])
+        self.assertIn('scale', seen['pol']['require_approval'])
+        self.assertIn('direction', seen['pol']['require_approval'])
+        self.assertIn('family policy', text)
+        self.assertIn('changes of direction', text)
+
+
 if __name__ == '__main__':
     unittest.main()
