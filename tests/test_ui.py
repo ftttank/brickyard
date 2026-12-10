@@ -463,6 +463,28 @@ class FamiliesTest(ServerBase):
         self.c.get('/api/waiting?family=other')
         self.assertEqual(len(built), 1)
 
+    def test_card_and_titles_of_another_family_by_family_id(self):
+        """R13077 (R13074): ids are each board's own sequence, so the same id names different cards on two boards;
+        `<family>:R1` opens and titles the card of that family's board, a bare id stays this board's."""
+        d = self.add_sibling('other')
+        own = self.board.post('request', 'scripts', 'user', 'home card')['id']
+        far = Board(os.path.join(d, '_board')).post('request', 'other', 'user', 'far card')['id']
+        self.assertEqual(own, far)                                       # both boards count from 1
+        home = os.path.basename(self.fdir)
+        code, v, _ = self.c.get(f'/api/card?id=other:{far.lower()}')
+        self.assertEqual((code, v['title'], v['family']), (200, 'far card', 'other'))
+        # R13079's drawer buttons post to this page's board: none on another family's card
+        self.assertEqual((v['task']['own'], v['task']['unread']), (False, False))
+        code, v, _ = self.c.get(f'/api/card?id={own}')
+        self.assertEqual((code, v['title']), (200, 'home card'))
+        self.assertNotEqual(v['task'].get('own'), False)
+        self.assertNotIn('family', v)
+        self.assertEqual(self.c.get(f'/api/card?id={home}:{own}')[1]['title'], 'home card')   # own family written out
+        self.assertEqual(self.c.get(f'/api/card?id=other:R999')[0], 404)
+        self.assertEqual(self.c.get(f'/api/card?id=nosuch:{own}')[0], 404)
+        code, v, _ = self.c.get(f'/api/titles?ids={own},other:{far},nosuch:{own}')
+        self.assertEqual(v['titles'], {own: 'home card', f'other:{far}': 'far card'})
+
     def _ext_family(self, parent, name):
         d = os.path.join(parent, name)
         os.makedirs(d)

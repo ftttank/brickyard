@@ -133,11 +133,25 @@ class MdRenderTests(unittest.TestCase):
         (c,) = titled({'titles': titles, 'text': '`R6228` 和 R6228'})
         self.assertTrue(c.endswith('和 ' + link('R6228') + tip('R6228', 'drop &lt;the&gt; parallel line',
                                                                'drop &lt;the&gt; parallel line')), c)
-        # text of another board (self false): no titles; plain md() never has them
-        (x,) = titled({'titles': titles, 'text': 'see R6694', 'self': False})
-        self.assertEqual(x, 'see ' + link('R6694'))
+        # plain md() never has them
         (m,) = render('see R6694')
         self.assertEqual(m, 'see ' + link('R6694'))
+
+    def test_family_qualified_ids(self):
+        """R13077 (R13074): `<family>:R12` is a card of that family: linked whole, opened and titled on that board;
+        the page's own family written out is a bare id; a prefix that is no family stays text; inside another
+        family's card (the drawer, LINK_FAM) a bare id is a card of that family."""
+        a = '<a class="cardref" href="#{0}" data-card="{0}">{1}</a>'.format
+        tip = '<a class="cardref reftitle" href="#{0}" data-card="{0}" title="{1}">「{1}」</a>'.format
+        titles = {'other-family:R6986': '专家卡', 'R6986': '本族卡', 'other-family:R1': '那边的一号'}
+        (h, d) = titled({'titles': titles, 'text': '见 other-family:R6986、R6986、brickyard:R5、note:R7', 'self': 'R9'},
+                        {'titles': titles, 'text': '见 R1 和 brickyard:R5', 'self': 'other-family:R2',
+                         'linkFam': 'other-family'})
+        self.assertEqual(h, '见 ' + a('other-family:R6986', 'other-family:R6986') + tip('other-family:R6986', '专家卡')
+                         + '、' + a('R6986', 'R6986') + tip('R6986', '本族卡') + '、' + a('R5', 'brickyard:R5')
+                         + '、note:' + a('R7', 'R7'))
+        self.assertEqual(d, '见 ' + a('other-family:R1', 'R1') + tip('other-family:R1', '那边的一号') + ' 和 '
+                         + a('R5', 'brickyard:R5'))
 
     def test_unknown_titles_are_asked_once_in_one_batch(self):
         """R6841: ids with no title yet are asked from /api/titles in one request; the next draw has them, and an
@@ -282,7 +296,9 @@ TITLED = r"""
 const fs = require('fs');
 const src = fs.readFileSync(process.argv[1], 'utf8');
 const a = src.indexOf('function esc('), b = src.indexOf('function age(');
-eval(src.slice(a, b) + `;global.titled = x => { REF.titles = new Map(Object.entries(x.titles)); return resMd(x.text, x.self); };
+global.S = { state: { family: 'brickyard', families: [{ name: 'brickyard' }, { name: 'other-family' }] } };
+eval(src.slice(a, b) + `;global.titled = x => { REF.titles = new Map(Object.entries(x.titles)); LINK_FAM = x.linkFam || '';
+    try { return resMd(x.text, x.self); } finally { LINK_FAM = ''; } };
   global.stop = () => clearTimeout(REF.timer);`);
 const out = JSON.parse(fs.readFileSync(0, 'utf8')).map(titled);
 stop();

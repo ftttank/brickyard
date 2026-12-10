@@ -9,8 +9,9 @@ GET  /api/route?text=…          what the router would do with this text (no wr
 GET  /api/attach?instance=ID    the conversation with one daemon instance (its turn history; stopped ones too)
 GET  /api/steps?instance=ID&n=N what the instance said and did during turn N (Runtime.turn_steps)
 GET  /api/manual?topic=reflect  the page of one manual skill: open card, the card it posts (R4893)
-GET  /api/card?id=R477          any card on this board (R4160): `task` = the card as Tasks draws it (R13079), a notice's `names`
-GET  /api/titles?ids=R1,N2      {titles: {id: title}} of the ids that are cards of this board, archived ones too:
+GET  /api/card?id=R477          any card on this board (R4160): `task` = the card as Tasks draws it (R13079), a notice's `names`;
+                                id=<family>:R477 = that family's board (R13077; reply has `family`, no own/unread actions)
+GET  /api/titles?ids=R1,N2      {titles: {id: title}} of the ids that are cards of this board (<family>:R1: of that one), archived ones too:
                                 the page shows a named card's title beside its id in a result (R6841)
 GET  /api/settings              read-only roster of the files that govern this board, grouped, with paths (R2766);
                                 `policy`: the policy panel's rows (value, default, source, applies; R1311)
@@ -106,7 +107,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 from .. import gitserve, identity, members, memberwork, runner
-from ..board import ITEM_ID_RE, Board, BoardError, reader_of
+from ..board import ITEM_ID_RE, Board, BoardError, reader_of, split_family_id
 from ..control.common import paths
 from ..control.status import mark_keepers, retire_marks
 from . import actions, famadmin, memberview, router, sharedproxy, views
@@ -842,7 +843,7 @@ def make_handler(fams):
                 '/api/manual': lambda app: self._manual_page(app, q),
                 '/api/settings': lambda app: views.settings(app.snap()),
                 '/api/card': lambda app: self._card(app, q, member),
-                '/api/titles': lambda app: self._titles(app, q),
+                '/api/titles': lambda app: self._titles(app, q, member),
                 '/api/cooperate': lambda app: members.cooperate_status(app.fdir),   # R8635-1, owner only
             }
             fn = routes.get(u.path)
@@ -926,18 +927,48 @@ def make_handler(fams):
                 raise actions.ControlError(f'no manual skill `{topic}` for this plan')
             return v
 
+        def _card_app(self, app, fam, member):
+            """R13077: the App a `<family>:<id>` id names (fam None or the page's own family: `app`). A member sees
+            the family it was let into only."""
+            if fam is None or fam == paths(app.fdir)['name']:
+                return app
+            if member:
+                raise actions.ControlError(f'family {fam} is not open to members here')
+            return fams.get(fam)
+
         def _card(self, app, q, member=None):
-            cid = (q.get('id') or '').strip().upper()
+            fam, cid = split_family_id(q.get('id'))
+            cid = cid.upper()
             if not ITEM_ID_RE.fullmatch(cid):
-                raise actions.UsageError('id= must be a card id like R123 or N45')
-            v = views.card_view(app.snap(), cid, *app.reader(member))   # R13079: unread is the looker's own
+                raise actions.UsageError('id= must be a card id like R123, N45 or <family>:R123')
+            capp = self._card_app(app, fam, member)
+            v = views.card_view(capp.snap(), cid, *capp.reader(member))   # R13079: unread is the looker's own
             if v is None:
-                raise actions.ControlError(f'no card {cid} on this board')
+                raise actions.ControlError(f'no card {cid} on the {fam} board' if fam else f'no card {cid} on this board')
+            if capp is not app:
+                v['family'] = fam      # the page links the ids it names to that board
+                # the drawer's Quote / Mark read / Rewind post to this page's board: none for another family's card
+                if v.get('task'):
+                    v['task'].update(own=False, unread=False)
             return v
 
-        def _titles(self, app, q):
-            ids = [i for i in (q.get('ids') or '').upper().split(',') if ITEM_ID_RE.fullmatch(i)]
-            return views.card_titles(app.snap(), ids)
+        def _titles(self, app, q, member=None):
+            """R13077: a `<family>:<id>` id is looked up on that family's board (an unknown family: left out)."""
+            by_fam = {}
+            for raw in (q.get('ids') or '').split(','):
+                fam, cid = split_family_id(raw)
+                cid = cid.upper()
+                if ITEM_ID_RE.fullmatch(cid):
+                    by_fam.setdefault(fam, []).append((f'{fam}:{cid}' if fam else cid, cid))
+            out = {}
+            for fam, pairs in by_fam.items():
+                try:
+                    snap = self._card_app(app, fam, member).snap()
+                except actions.ControlError:
+                    continue
+                got = views.card_titles(snap, [c for _, c in pairs])['titles']
+                out.update({raw: got[c] for raw, c in pairs if c in got})
+            return {'titles': out}
 
         def _steps(self, app, q):
             inst, n = q.get('instance'), q.get('n')

@@ -33,21 +33,38 @@ function mdInline(s) {
 // R4160: a card id in agent text (R477, N479 … same set as board.ITEM_ID_RE) opens that card in the card drawer:
 // a notice's "see R477" reaches a card the Tasks column does not list (one an agent posted to itself). Runs on
 // escaped html; not after '/', '#', '=', '.', '-' or a word char, so ids inside urls and file names stay text.
-const CARD_ID = /(?<![\w/#=.\-])(?<!\]\()([RDCPNI]\d+)\b/g;   // not a markdown link's target either
+// R13077 (the user, R13074): ids are each board's own sequence (every board counts from 1), so a card of another
+// family is written `<family>:R123` (other-family:R6986) and opens on that family's board; a bare id is a card
+// of the board the text was written on: this page's family, or LINK_FAM while the drawer draws another family's card.
+// A prefix that is no family the picker knows (`note:R12`) is text and the id stays bare.
+const CARD_ID = /(?<![\w/#=.\-:])(?<!\]\()(?:([A-Za-z0-9][\w-]*):)?([RDCPNI]\d+)\b/g;   // not a markdown link's target either
+let LINK_FAM = '';
+function knownFam(f) {
+  const fams = (S.state && S.state.families) || [];
+  return !fams.length || fams.some(x => x.name === f);
+}
+function ownFam(f) { return !f || f === (S.state && S.state.family); }
+function qid(id) { return LINK_FAM && !ownFam(LINK_FAM) ? LINK_FAM + ':' + id : id; }   // a bare id, where it is
+function cardA(key, text) { return `<a class="cardref" href="#${key}" data-card="${key}">${text}</a>`; }
 function cardLinks(html) {
-  return html.replace(CARD_ID, '<a class="cardref" href="#$1" data-card="$1">$1</a>');
+  return html.replace(CARD_ID, (m, fam, id) => {
+    if (!fam) return cardA(qid(id), id);
+    if (!knownFam(fam)) return fam + ':' + cardA(qid(id), id);
+    return cardA(ownFam(fam) ? id : fam + ':' + id, m);
+  });
 }
 function idsText(s) { return cardLinks(esc(s)); }   // a plain line (a title) with its card ids linked
 // R6841: a result names other cards by id only ("R6228 … R6694 confirms …"), which reads as nothing to a user who
 // does not remember them. refTitles() puts the named card's title next to its linked id: R6694「turnaudit …」, cut
 // to REF_W columns (a CJK char = 2), the whole title in the hover, a click opens the card like the id does. Once
-// per id per result; not for the result's own card (`self`; false = no titles at all: text from another board);
-// not inside `code` or a ``` block. Titles come from GET /api/titles (any card of this board, archived ones too;
+// per id per result; not for the result's own card (`self`, a `<family>:` id for another family's card);
+// not inside `code` or a ``` block. Titles come from GET /api/titles (any card of this board, archived ones too,
+// a `<family>:` id from that family's board;
 // /api/state lists only the user's tasks): an id not asked yet is asked in one batch, and the page redraws when
 // the answer holds a title. '' = the board has no such card: the id stays as it is.
 const REF = { titles: new Map(), want: new Set(), timer: 0 };
 const REF_W = 32, REF_BATCH = 300;
-const REF_A = /``<code>[\s\S]*?<\/code>``|<code>[\s\S]*?<\/code>|<a class="cardref" href="#([RDCPNI]\d+)" data-card="\1">\1<\/a>/g;
+const REF_A = /``<code>[\s\S]*?<\/code>``|<code>[\s\S]*?<\/code>|<a class="cardref" href="#((?:[\w-]+:)?[RDCPNI]\d+)" data-card="\1">[^<]*<\/a>/g;
 function refClip(t) {
   let w = 0, n = 0;
   for (const ch of t) {
@@ -58,7 +75,6 @@ function refClip(t) {
   return t;
 }
 function refTitles(html, self) {
-  if (self === false) return html;
   const seen = new Set();
   return html.replace(REF_A, (m, id) => {
     if (!id || id === self || seen.has(id)) return m;   // no id = a code span: left as it is
@@ -852,7 +868,7 @@ function taskCard(t, drawer) {
   const opened = drawer || S.openCards.has(t.id);
   const tog = drawer ? '' : `<button class="small ghost" data-expand="${esc(t.id)}">${opened ? 'Collapse' : 'Expand'}</button>`;
   const kind = own ? '' : esc(t.kind || '') + ' ';
-  const head = `<div class="head"><span class="title">${esc(t.title)}</span>${modifyBadge(t)}${stateBadge}${t.unread ? badge('unread', 'question') : ''}<span class="id">${kind}${esc(t.id)}${byMember(t)}${!opened ? ' · ' + age(t.t) + ' ago' : ''}</span>${tog}</div>`;
+  const head = `<div class="head"><span class="title">${esc(t.title)}</span>${modifyBadge(t)}${stateBadge}${t.unread ? badge('unread', 'question') : ''}<span class="id">${kind}${esc(qid(t.id))}${byMember(t)}${!opened ? ' · ' + age(t.t) + ' ago' : ''}</span>${tog}</div>`;
   const cid = `${drawer ? 'd' : ''}task-${esc(t.id)}`;
   if (!opened) return `<div class="card task folded" id="${cid}">${head}</div>`;
   const out = [`<div class="card task${t.unread ? ' unread' : ''}" id="${cid}">`, head];
@@ -911,7 +927,7 @@ function taskCard(t, drawer) {
   out.push(threadHtml(t));
   // a done task shows its result in the thread (done / wait bubble); fall back to the item's result otherwise
   const shown = (t.thread || []).some(x => x.kind === 'done' || x.kind === 'wait');
-  if (t.state === 'done' && !shown) out.push(`<div class="result">${resAny(t, t.id, `res-${t.id}`) || '(done, no result text)'}</div>`);
+  if (t.state === 'done' && !shown) out.push(`<div class="result">${resAny(t, qid(t.id), `res-${qid(t.id)}`) || '(done, no result text)'}</div>`);
   if (t.state === 'cancelled') out.push(`<div class="result cancelled">cancelled${t.result ? ': ' + esc(t.result) : ''}</div>`);
   const mi = t.merge_info;   // R8198: where the delivered branch stands, and the step the board runs after it lands
   if (mi && t.state === 'done') {
@@ -973,11 +989,13 @@ function msgHtml(x, t, qmap) {
   }
   if (x.who === 'user') return `<div class="msg user"${mid}><div class="who">you · note ${esc(x.seq)} · ${age(x.t)} ago</div><div class="body">${md(x.text)}</div></div>`;
   const who = `${esc(x.instance || x.by || '')}${x.instance && x.by && x.instance !== x.by ? ' (' + esc(x.by) + ')' : ''}`;
-  // R9109-4: done / wait / xresult come with their round of fields (`rounds`); xresult: ids of another board, no titles
-  let head, body = x.kind === 'done' || x.kind === 'wait' ? resFields(x.rounds, t.id, mk, true)
-    : x.kind === 'xresult' ? resFields(x.rounds, false, mk) : x.text ? md(x.text) : '';
+  // R9109-4: done / wait / xresult come with their round of fields (`rounds`); R13077: an xresult's ids of its own
+  // board come as `<family>:R12` (Board._deliver_result), so they get titles like any other
+  const xid = x.family ? x.family + ':' + x.id : x.id;
+  let head, body = x.kind === 'done' || x.kind === 'wait' ? resFields(x.rounds, qid(t.id), mk, true)
+    : x.kind === 'xresult' ? resFields(x.rounds, xid, mk) : x.text ? md(x.text) : '';
   // R4121 (user, R4123): a result another family posted back (its card was not posted from this board), in full
-  if (x.kind === 'xresult') head = `result from ${x.family ? esc(x.family) + ' ' : ''}<b>${esc(x.id)}</b>`;
+  if (x.kind === 'xresult') head = `result from <b>${cardLinks(esc(xid))}</b>`;
   else if (x.kind === 'wait') head =`${who} · finished its part, live once ${esc((x.on || []).join(', '))}${x.commit ? ' · <code>' + esc(x.commit) + '</code>' : ''}`;
   // R6617: after a wait the card came back; the result adds to what you already read above: one folded line for that
   else if (x.kind === 'done') head = `${who} · result` + (x.given ? ` · <span class="muted">adds to the ${x.given} earlier result(s) above; new part only</span>` : '');
@@ -1759,8 +1777,9 @@ async function skillRun() {
 // a notice adds the cards it points to with their results, open. ← goes back along the ids opened.
 S.cardStack = [];
 function openCard(id, push = true) {
-  id = String(id || '').trim().toUpperCase();
-  if (!/^[RDCPNI]\d+$/.test(id)) { toast('A card id looks like R123 or N45', true); return; }
+  const m = /^(?:([\w-]+):)?([RDCPNI]\d+)$/i.exec(String(id || '').trim());   // R13077: <family>:R123 too
+  if (!m) { toast('A card id looks like R123, N45 or <family>:R123', true); return; }
+  id = (m[1] && !ownFam(m[1]) ? m[1] + ':' : '') + m[2].toUpperCase();
   closeAttach(); closeSkill(); closeSettings();
   if (push && S.cardStack[S.cardStack.length - 1] !== id) S.cardStack.push(id);
   $('#card').hidden = false; S.cardSig = ''; loadCard();
@@ -1773,7 +1792,7 @@ function cardRow(r, notice) {   // one card a notice points to (drawerCard)
   const k = `cr-${S.cardStack[S.cardStack.length - 1]}-${r.id}`;
   // R6927: the conclusion line sits in the row itself; the full result opens on a click
   return `<details class="crow"${fold(k, notice && r.result)}><summary>${head}${r.conclusion ? `<div class="concl">${esc(r.conclusion)}</div>` : ''}</summary>` +
-    `<div class="msg agent res"><div class="who">${r.waiting ? 'result (not live yet)' : 'result'}</div><div class="body">${r.result ? resAny(r, r.id, k) : '(no result yet)'}</div></div></details>`;
+    `<div class="msg agent res"><div class="who">${r.waiting ? 'result (not live yet)' : 'result'}</div><div class="body">${r.result ? resAny(r, qid(r.id), k) :'(no result yet)'}</div></div></details>`;
 }
 async function loadCard() {
   const id = S.cardStack[S.cardStack.length - 1], body = $('#card-body');
@@ -1785,7 +1804,8 @@ async function loadCard() {
   try { c = await api('/api/card?id=' + encodeURIComponent(id)); } catch (e) { S.cardSig = ''; morph(body, `<div class="msg sys">${esc(e.message)}</div>`); return; }
   if (S.cardStack[S.cardStack.length - 1] !== id || $('#card').hidden) return;   // moved on while it loaded
   const sig = JSON.stringify(c); if (sig === S.cardSig) return; S.cardSig = sig;
-  morph(body, drawerCard(c));
+  LINK_FAM = c.family || '';   // R13077: another family's card names cards of its own board
+  try { morph(body, drawerCard(c)); } finally { LINK_FAM = ''; }
 }
 // R13079 (R13069-2): the drawer draws a card the way Tasks draws it expanded (taskCard: earlier rounds and quoted
 // rounds folded, the Quote / Mark read / Rewind row), not its own spread of every round, note and related card.
@@ -2475,7 +2495,7 @@ document.addEventListener('toggle', e => {
   const d = e.target; if (!d || d.tagName !== 'DETAILS' || !d.dataset.k) return;
   if (d.open === !!d.dataset.kd) FOLD.delete(d.dataset.k); else FOLD.set(d.dataset.k, d.open);
 }, true);
-window.addEventListener('hashchange', () => { const m = /^#([RDCPNI]\d+)$/i.exec(location.hash); if (m) openCard(m[1]); });
+window.addEventListener('hashchange', () => { const m = /^#((?:[\w-]+:)?[RDCPNI]\d+)$/i.exec(location.hash); if (m) openCard(m[1]); });
 $('#fam-form').addEventListener('submit', async e => {
   e.preventDefault();
   const name = $('#fam-name').value.trim();
@@ -2569,7 +2589,7 @@ loadFilter();
   await refresh(true);
   composers().forEach(addComposer);
   if (S.state) restoreDrafts();   // R1816: what was typed before the page reloaded itself on new code
-  const hc = /^#([RDCPNI]\d+)$/i.exec(location.hash); if (hc) openCard(hc[1]);   // R4160: a link to one card
+  const hc = /^#((?:[\w-]+:)?[RDCPNI]\d+)$/i.exec(location.hash); if (hc) openCard(hc[1]);   // R4160: a link to one card
   setInterval(() => { if (!document.hidden) refresh(false); }, POLL_MS);
   setInterval(() => { if (!document.hidden) tick(); }, 1000);   // R1236: the clock numbers, apart from the poll
   setInterval(() => { if (!document.hidden && S.state && S.state.member) runnerPoll(); }, RUNNER_POLL_MS);   // R10582

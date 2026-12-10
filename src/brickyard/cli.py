@@ -15,7 +15,7 @@ import sys
 from . import gittrack, identity
 from .board import (DEFAULT_LEASE_S, HUMAN, KINDS, OLD_KINDS, Board, BoardError, answer_left_in_note, delete_words, knowledge_missing, late_user_notes,
                     bundled_options, full_answer, parse_option,
-                    conclusion_problem, family_board, records_in_answer,
+                    conclusion_problem, family_board, records_in_answer, split_family_id,
                     fields_text,
                     is_discuss, waiting_on)
 from .inbox import compute
@@ -704,8 +704,13 @@ def main(argv=None):
         if a.cmd == 'read':
             return _out(a, b.read(a.id, wl, inst), f'read {a.id}')
         if a.cmd == 'show':
-            items = b.fold()
-            it = items.get(a.id)
+            fam, cid = split_family_id(a.id)   # R13077: `<family>:R12` is a card on that family's board
+            sb = b if fam is None else Board(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(b.root))),
+                                                          fam, '_board'))
+            if fam is not None and not sb.exists():
+                raise BoardError(f'no board for family {fam} at {sb.root}')
+            items = sb.fold()
+            it = items.get(cid)
             if not it:
                 raise BoardError(f'no item {a.id}')
             if a.json:

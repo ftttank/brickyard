@@ -38,13 +38,38 @@ def test_post_records_origin_and_done_notes_back(tmp_path):
     assert own.fold()[task]['state'] == 'claimed'                     # only a note: nothing else changes
 
 
+def test_posted_back_result_names_its_cards_with_their_family(tmp_path):
+    """R13077 (R13074): ids are each board's own sequence; the result's bare ids are cards of the board it was
+    written on, so they arrive as `brickyard:R..`; a card of the receiving family loses its prefix, a third
+    family's stays; `ab show <family>:<id>` reads that family's board."""
+    own, other, task = _boards(tmp_path)
+    assert _post(other) == 0
+    cid, = [i for i, it in other.fold().items() if it['to'] == 'brickyard']
+    other.claim(cid, 'brickyard', 'w1')
+    other.done(cid, 'w1', f'see {cid} and R1, fe:{task}, yhmud:R3, x.py#R4, /R5')
+    r, = own.fold()[task]['child_results']
+    assert r['text'] == (f'brickyard:{cid} done: see brickyard:{cid} and brickyard:R1, {task}, yhmud:R3, '
+                         'x.py#R4, /R5')
+
+
+def test_show_reads_another_familys_board(tmp_path, capsys):
+    own, other, task = _boards(tmp_path)
+    far = other.post('request', 'brickyard', 'fe', 'far card', '')['id']
+    assert far == task                                                 # the same id on both boards
+    assert main(['--board', own.root, '--as', 'fe', 'show', f'brickyard:{far}']) == 0
+    assert 'title: far card' in capsys.readouterr().out
+    assert main(['--board', own.root, '--as', 'fe', 'show', far]) == 0
+    assert 'title: user task' in capsys.readouterr().out
+    assert main(['--board', own.root, '--as', 'fe', 'show', f'nosuch:{far}']) != 0
+
+
 def test_cancel_notes_reason_back(tmp_path):
     own, other, task = _boards(tmp_path)
     assert _post(other) == 0
     cid, = [i for i, it in other.fold().items() if it['to'] == 'brickyard']
     other.cancel(cid, 'w1', 'duplicate of R5')
     r, = own.fold()[task]['child_results']
-    assert r['text'] == f'brickyard:{cid} cancelled: duplicate of R5'
+    assert r['text'] == f'brickyard:{cid} cancelled: duplicate of brickyard:R5'   # R13077: R5 is brickyard's
 
 
 def test_settled_close_notes_back(tmp_path):

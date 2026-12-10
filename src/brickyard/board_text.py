@@ -637,6 +637,29 @@ def short_result(it):
     return '\n'.join(cs) + f'\n(要点和记录：`ab show {it["id"]}`)'
 
 
+# R13077 (the user, R13074): ids are a board's own sequence (every board counts from 1), so a card of another
+# family is written `<family>:<id>`; a bare id means this board. Same boundaries as the console's CARD_ID (app.js):
+# not after a word char, '/', '#', '=', '.', '-', ':' or a markdown link's `](`.
+FAMILY_ID_RE = re.compile(r'(?<![\w/#=.\-:])(?<!\]\()(?:([A-Za-z0-9][\w-]*):)?([RDCPNI]\d+)\b')
+
+
+def qualify_ids(text, src, dst):
+    """R13077: text written on family `src`'s board, read on `dst`'s (a result posted back, Board._deliver_result):
+    its bare ids get `src:`, its `dst:` ids lose it; other families' ids stay as written."""
+    def one(m):
+        fam, cid = m.group(1), m.group(2)
+        if fam is None:
+            return f'{src}:{cid}'
+        return cid if fam == dst else m.group(0)
+    return FAMILY_ID_RE.sub(one, text or '')
+
+
+def split_family_id(s):
+    """R13077: '<family>:R12' -> ('<family>', 'R12'); 'R12' -> (None, 'R12')."""
+    fam, _, cid = str(s or '').strip().rpartition(':')
+    return (fam or None), cid
+
+
 def split_details(text):
     """-> (answer, details): `text` without its details blocks, and what they hold (blocks joined by a newline).
     A result of several rounds (compose_result) has one block per round."""

@@ -46,7 +46,7 @@ from .board_text import (  # noqa: F401
     CHAIN_WHY, DELETE_RE, NOTE_POINTER_MIN, NOTE_POINTER_RE, NOTE_REF_RE, QUOTE_MARK, _merge_commits,
     DETAIL_CLOSE, DETAIL_OPEN, FIELDS, compose_fields, family_board, records_in_answer, split_details,
     CONCLUSION_MAX, conclusion_problem, conclusions, short_result, BASIS_MAX, basis_problem, result_rounds,
-    parse_checklist,
+    parse_checklist, qualify_ids, split_family_id,
     RESULT_FIELDS, basis_text, checklist_text, event_fields, event_text, fields_text, legacy_fields, make_fields,
     item_rounds, recheck_set,
     answer_left_in_note, answer_taken, compose_result, delete_words, full_answer, direct_why, followups, has_recheck_line, host_tasks,
@@ -676,6 +676,7 @@ class Board:
                     raise BoardError(f'no board at {other}')
                 board, label, target, by = Board(other, clock=self.clock), f'{fam}:{item_id}', org['id'], fam
                 up_by = fam
+                res = qualify_ids(res, fam, org['family'])   # R13077: its bare ids are cards of this board
             except Exception as ex:
                 import logging
                 logging.getLogger(__name__).warning('R3350: could not post %s result back to its origin: %s',

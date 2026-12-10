@@ -145,7 +145,9 @@ class HeadlessMustTests(unittest.TestCase):
         # conclusion, basis and to-do list are not retold (~110 chars, every kind): each limit up by 120.
         # R12642 (the user asked why R12632 proposed a patch): the unauthorized step points at `ab rules root-cause`
         # before a proposal, since the root-cause hook only fires on an edit (~90 chars): that limit up by 100.
-        limits = {'authorized': 7380, 'none': 7600, 'unknown': 7710, 'unauthorized': 7560}
+        # R13077 (the user, R13074): start-fields says a card of another family is written `<family>:<id>`
+        # (~170 chars, every kind): each limit up by 180.
+        limits = {'authorized': 7560, 'none': 7780, 'unknown': 7890, 'unauthorized': 7740}
         for kind, limit in limits.items():
             pre = {'id': 'R1', 'hints': [], 'answers': False, 'lines': []}
             if kind == 'unknown':
