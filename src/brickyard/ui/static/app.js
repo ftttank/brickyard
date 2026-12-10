@@ -1847,7 +1847,7 @@ async function loadSettings() {
     s.entries.forEach(e => { let g = groups.find(x => x.name === e.group); if (!g) { g = { name: e.group, rows: [] }; groups.push(g); } g.rows.push(e); });
     S.worktrees = s.worktrees || null;
     S.policy = s.policy || null;
-    body.innerHTML = adapterPickerHtml(S.adapters, s.adapter) + accountPickerHtml(s.accounts) + (TOKEN ? '' : '<section id="coop-sec" class="setgrp adapter-pick"><h3>Cooperate</h3><div class="muted small">loading…</div></section>') + worktreesHtml(s.worktrees) + codeReposHtml(s.code_repos) + policyHtml(S.policy) + memoryHtml(s.memory) + groups.map(g => `<section class="setgrp"><h3>${esc(g.name)}</h3>` + g.rows.map(e => `
+    body.innerHTML = adapterPickerHtml(S.adapters, s.adapter) + accountPickerHtml(s.accounts) + (TOKEN ? '' : '<section id="coop-sec" class="setgrp adapter-pick"><h3>Cooperate</h3><div class="muted small">loading…</div></section>') + worktreesHtml(s.worktrees) + codeReposHtml(s.code_repos) + policyHtml(S.policy) + memoryHtml(s.memory, s.goal) + groups.map(g => `<section class="setgrp"><h3>${esc(g.name)}</h3>` + g.rows.map(e => `
       <div class="setrow${e.exists ? '' : ' missing'}">
         <div class="setrow-head">
           <span class="setrow-label">${esc(e.label)}</span>
@@ -1857,7 +1857,6 @@ async function loadSettings() {
           <button class="small ghost copy" data-path="${esc(e.path)}" title="Copy path">Copy</button>
         </div>
         <div class="setrow-what muted small">${esc(e.what)}</div>
-        ${e.edit === 'goal' && e.exists ? goalEditHtml(s.goal) : ''}
         ${e.edit === 'userprefs' && s.userprefs ? userprefsEditHtml(s.userprefs) : ''}
         <div class="setrow-path mono">${esc(e.path)}</div>
       </div>`).join('') + '</section>').join('');
@@ -1922,13 +1921,15 @@ async function saveUserprefs() {
 // R13384 (R13306-2): the Memory section — one place to add, edit and delete every kind of this plan's memory
 // (knowledge, its own skills, task_plan.md, guardrails.json, approval.json), all through POST /api/memory
 // (ui/memory.py: the file's own check, a done item from you, a commit). A delete asks why.
-function memoryHtml(list) {
+// R13724: the drawer's only list of this plan's files (no "This plan" group): each row has Open folder / Copy,
+// and task_plan.md keeps the one-line Goal box (POST /api/goal) next to its whole-file Edit.
+function memoryHtml(list, goal) {
   if (!list || !list.length) return '';
   return `<section class="setgrp" id="mem-sec"><h3>Memory</h3>
-    <div class="setrow-what muted small">Add, edit or delete any of this plan's memory. Each save is checked the way the file's reader checks it, shows on the board as done by you, and is committed; a delete needs a reason.</div>` +
-    list.map(memKindHtml).join('') + '</section>';
+    <div class="setrow-what muted small">This plan's own files. Add, edit or delete any of them. Each save is checked the way the file's reader checks it, shows on the board as done by you, and is committed; a delete needs a reason.</div>` +
+    list.map(m => memKindHtml(m, goal)).join('') + '</section>';
 }
-function memKindHtml(m) {
+function memKindHtml(m, goal) {
   let pick;
   if (m.many) {
     const opts = m.entries.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join('');
@@ -1939,8 +1940,11 @@ function memKindHtml(m) {
       : m.create ? '<button class="small ghost" data-mem="new">Create</button>' : badge('missing', 'error');
   }
   return `<div class="setrow mem-kind" data-kind="${esc(m.kind)}" data-many="${m.many ? 1 : 0}" data-del="${m.delete ? 1 : 0}">
-    <div class="setrow-head"><span class="setrow-label">${esc(m.label)}</span>${m.many ? ` <span class="muted small">${m.entries.length}</span>` : ''}<span class="grow"></span></div>
+    <div class="setrow-head"><span class="setrow-label">${esc(m.label)}</span>${m.many ? ` <span class="muted small">${m.entries.length}</span>` : ''}<span class="grow"></span>
+      <button class="small reveal" data-path="${esc(m.path)}"${m.exists ? '' : ' disabled'} title="Show in the file manager">${m.is_dir ? 'Open folder' : 'Show in folder'}</button>
+      <button class="small ghost copy" data-path="${esc(m.path)}" title="Copy path">Copy</button></div>
     <div class="setrow-what muted small">${esc(m.what)}</div>
+    ${m.edit === 'goal' && m.exists ? '<div class="small">Goal (one sentence; Save replaces only the <span class="mono">## Goal</span> line)</div>' + goalEditHtml(goal) : ''}
     <div class="adapter-row">${pick}</div>
     <div class="mem-edit goal-edit" hidden>
       <input class="mem-name mono" placeholder="${m.kind === 'skills' ? 'jit/<name>, principle/<name> or playbooks/<name>' : '<name> (file name without .md)'}" autocomplete="off" hidden style="width:100%;box-sizing:border-box">

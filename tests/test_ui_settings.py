@@ -30,7 +30,8 @@ class SettingsTest(ServerBase):
             fh.write('# fam\n## Goal\n<!-- one line -->\nOld goal.\n\n' + SPEC.split('\n', 1)[1])
         code, s, _ = self.c.get('/api/settings')
         self.assertEqual((code, s['goal']), (200, 'Old goal.'))
-        self.assertEqual(next(e for e in s['entries'] if e['label'] == 'task_plan.md').get('edit'), 'goal')
+        # R13724: the Goal box sits on the Memory section's task_plan.md row
+        self.assertEqual(next(m for m in s['memory'] if m['kind'] == 'plan').get('edit'), 'goal')
         code, r, _ = self.c.post('/api/goal', {'goal': 'New\n  goal.'})
         self.assertEqual((code, r['goal'], r['commit']), (200, 'New goal.', None))   # not a git repo here
         with open(p, encoding='utf-8') as fh:
@@ -141,32 +142,40 @@ class SettingsTest(ServerBase):
         code, s, _ = self.c.get('/api/settings')
         self.assertEqual(code, 200)
         by_path = {e['label']: e for e in s['entries']}
-        self.assertEqual(by_path['task_plan.md']['path'],
-                         os.path.join(self.fdir, 'task_plan.md').replace('\\', '/'))
-        self.assertTrue(by_path['task_plan.md']['exists'])
+        # R13724: this plan's files are only the Memory section's rows (path, exists, is_dir for Open folder)
+        mem = {m['kind']: m for m in s['memory']}
+        self.assertEqual(mem['plan']['path'], os.path.join(self.fdir, 'task_plan.md').replace('\\', '/'))
+        self.assertTrue(mem['plan']['exists'])
+        self.assertEqual((mem['plan']['is_dir'], mem['knowledge']['is_dir']), (False, True))
+        self.assertNotIn('task_plan.md', by_path)
         # R1398: no policy.json rows (make_family wrote the family one): the Policy panel covers both files
         self.assertFalse([k for k in by_path if k.startswith('policy.json')])
         self.assertNotIn('_board/', by_path)     # R870: queue data, not a document the user can check
         self.assertIn(UP, by_path)
         # R827: widest scope first (machine -> worker -> this plan); no entry nobody reads
         groups = list(dict.fromkeys(e['group'] for e in s['entries']))
-        self.assertEqual(groups, ['Settings', 'All plans on this machine', 'Worker (current adapter)', 'This plan'])
+        self.assertEqual(groups, ['Settings', 'All plans on this machine', 'Worker (current adapter)'])
         self.assertEqual(by_path[UP]['group'], 'Settings')     # R13678: preferences are not skills
-        self.assertEqual(by_path['task_plan.md']['group'], 'This plan')
         self.assertNotIn('daemon/briefs.py', by_path)
-        # R13306-1: the two family config files are rows under This plan only when they exist
-        self.assertNotIn('guardrails.json', by_path)
-        self.assertNotIn('approval.json', by_path)
+        # R13306-1/R13724: the two family config files are Memory rows, existing or not; reveal opens one once
+        # it exists (the Memory rows are on reveal's allow-list)
         hd = os.path.join(self.fdir, '.brickyard')
         os.makedirs(hd, exist_ok=True)
         for n in ('guardrails.json', 'approval.json'):
             with open(os.path.join(hd, n), 'w', encoding='utf-8') as fh:
                 fh.write('{}')
-        by_path = {e['label']: e for e in self.c.get('/api/settings')[1]['entries']}
-        for n in ('guardrails.json', 'approval.json'):
-            self.assertEqual(by_path[n]['group'], 'This plan')
-            self.assertEqual(os.path.normcase(by_path[n]['path']), os.path.normcase(os.path.join(hd, n).replace('\\', '/')))
-            self.assertTrue(by_path[n]['exists'])
+        mem = {m['kind']: m for m in self.c.get('/api/settings')[1]['memory']}
+        import brickyard.ui.actions as A
+        opened, orig = [], A._open_in_explorer
+        A._open_in_explorer = lambda p: opened.append(p)
+        try:
+            for k, n in (('guardrails', 'guardrails.json'), ('approval', 'approval.json')):
+                self.assertEqual(os.path.normcase(mem[k]['path']), os.path.normcase(os.path.join(hd, n).replace('\\', '/')))
+                self.assertTrue(mem[k]['exists'])
+                self.assertEqual(self.c.post('/api/reveal', {'path': mem[k]['path']})[0], 200)
+        finally:
+            A._open_in_explorer = orig
+        self.assertEqual(len(opened), 2)
 
     def test_settings_lists_the_skills_source_folder(self):
         """R870: the rules given at the moment of an action are not in the brief; R2472: the roster lists their
@@ -185,7 +194,7 @@ class SettingsTest(ServerBase):
         self.assertEqual(e['group'], 'All plans on this machine')
         self.assertEqual([x['group'] for x in entries], sorted(
             (x['group'] for x in entries),
-            key=['Settings', 'All plans on this machine', 'Worker (current adapter)', 'This plan'].index))
+            key=['Settings', 'All plans on this machine', 'Worker (current adapter)'].index))
         src = os.path.join(os.path.dirname(os.path.abspath(actionrules.__file__)), 'jit')
         self.assertEqual(os.path.normcase(e['path']), os.path.normcase(src))
         self.assertTrue(e['exists'] and e['is_dir'])
@@ -490,7 +499,7 @@ class SettingsTest(ServerBase):
         js = self.c.get('/app.js')[1]
         for s in ("api('/api/policy', { scope: S.policyScope || 'family', changes })", '{ reset: true }',
                   'worktreesHtml(s.worktrees) + codeReposHtml(s.code_repos) + policyHtml(S.policy) + '
-                  'memoryHtml(s.memory) + groups.map(',
+                  'memoryHtml(s.memory, s.goal) + groups.map(',
                   '<option value="global"', 'Saved; applies after the daemon restarts',
                   'Saved; applies on the next tick', 'applies after daemon restart',
                   'Stored in <span class="mono">${esc(p.path)}'):

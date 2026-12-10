@@ -233,12 +233,12 @@ def action_rules_src():
 
 def settings_entries(snap):
     """R2766/R827: the files that govern this board, read-only, each with its absolute path, grouped from the
-    widest scope to the narrowest: every plan on this machine -> the current worker (adapter) -> this plan.
+    widest scope to the narrowest: every plan on this machine -> the current worker (adapter); this plan's own
+    files are the Memory section's rows (R13724), which `/api/reveal` also allows (ui.actions.reveal).
     Only files someone actually reads are listed (R827 dropped daemon/briefs.py, the brief's source code, which
     nobody reads, and default_runtime.json unless it is what decides the worker, i.e. policy.json names no
     adapter; R1253 dropped the adapter folder and the latest start brief; R1398 dropped both policy.json rows:
     the drawer's Policy panel edits those files and shows their paths)."""
-    from .. import knowledge as kn
     from .. import userprefs
     from ..daemon.policy import default_runtime
     dpol = snap.dpol or {}
@@ -312,42 +312,9 @@ def settings_entries(snap):
             out.append(_settings_entry(
                 f'runtime.options.{k}', 'Credential / config file the worker is started with.', v, g2))
 
-    g3 = 'This plan'
-    # R1891: the drawer shows this row as the editable `## Goal` line (settings()['goal'], POST /api/goal)
-    out.append(dict(_settings_entry(
-        'task_plan.md', 'Goal: one sentence. Save replaces the `## Goal` line and commits task_plan.md.',
-        snap.p['plan'], g3), edit='goal'))
-    out.append(_settings_entry(
-        'knowledge/', 'Verified findings; a new worker gets the titles that fit its task and reads those entries.',
-        os.path.join(kn.home(snap.fdir), 'knowledge'), g3))   # the knowledge repository or the plan folder
-    # R3438: this plan's own Just-in-time skills (for this family only), when it has any
-    own = os.path.join(kn.home(snap.fdir), 'skills')
-    names = {'jit': 'Just-in-time skills', 'principle': 'Principles', 'playbooks': 'Playbooks',
-             'manual': 'Playbooks (old folder name manual/; read as playbooks/)'}
-    for kind in names:      # R4844: the plan's own skills/<kind>/, the ones it has (R4979: manual/ = playbooks/)
-        d = os.path.join(own, kind)
-        if os.path.isdir(d):
-            out.append(_settings_entry(
-                f'skills/{kind}/', f'{names[kind]} of this plan only, one <name>/RULE.md each (the ones for every '
-                'plan are in the brickyard repo, under All plans).', d, g3))
-    if os.path.isdir(own) and any(os.path.isfile(os.path.join(own, n, 'RULE.md')) for n in os.listdir(own)):
-        out.append(_settings_entry(
-            'skills/', 'Skills of this plan only in the layout before R4844 (<name>/RULE.md straight in skills/): '
-            'still read; move each into skills/jit/, principle/ or playbooks/.', own, g3))
-    # R13306-1 (R13379): the family's two config files in its .brickyard repository, each at the path its reader
-    # uses (guardrails.spec_path; read_policy_raw reads approval.json from the same folder); a row only when the
-    # file exists, since without it the feature is off for this family (as the skills rows above)
-    from ..guardrails import spec_path
-    from ..daemon.policy import APPROVAL_FILE
-    for label, what, p in (
-            ('guardrails.json', 'Guardrail metrics: a few numbers judged every day over all families; a card goes '
-             'out only when a day falls outside its usual range. Edited in the Memory section.',
-             spec_path(snap.fdir)),
-            ('approval.json', 'Approval classes of this family (require_approval): kinds of action that wait for '
-             'you. Added to the policy file\'s list, never removing a class there. Edited in the Memory section.',
-             os.path.join(snap.fdir, kn.HOME_DIR, APPROVAL_FILE))):
-        if os.path.isfile(p):
-            out.append(_settings_entry(label, what, p, g3))
+    # R13724 (R13720): no "This plan" group: its files (task_plan.md, knowledge/, skills/, guardrails.json,
+    # approval.json) are the Memory section's kinds (ui.memory.listing), whose rows carry the Open folder / Copy
+    # buttons and the Goal box, so the plan's own files are listed once
     # R870: no `_board/` entry: queue data, not a document the user can read and check (the console shows it)
     return out
 

@@ -115,20 +115,41 @@ def _names(fdir, kind):
 
 def listing(fdir):
     """-> [{kind, label, what, many, create, delete, entries: [name], path, exists}] for the drawer's Memory
-    section: every kind, also one with no file yet (it can be added)."""
+    section: every kind, also one with no file yet (it can be added). R13724: the section is the drawer's only
+    list of this plan's files (the old "This plan" group is gone), so each row also carries `is_dir` for its
+    Open folder / Show in folder button (ui.actions.reveal allows these paths), task_plan.md `edit: 'goal'` for
+    the one-line Goal box, and the skills row a note when skills sit in the layout before R4844."""
     out = []
     for kind, k in KINDS.items():
         row = {'kind': kind, 'label': k['label'], 'what': k['what'], 'many': k['many']}
         if k['many']:
             d = _dir(fdir, kind)
             row.update(create=True, delete=True, entries=_names(fdir, kind), path=d.replace('\\', '/'),
-                       exists=os.path.isdir(d))
+                       exists=os.path.isdir(d), is_dir=True)
+            if kind == 'skills' and _old_layout(d):
+                row['what'] += (' Some skills here are in the layout before R4844 (<name>/RULE.md straight in '
+                                'skills/): still read, not listed here; move each into jit/, principle/ or '
+                                'playbooks/.')
         else:
             p = _one_path(fdir, kind)
             row.update(create=k['create'], delete=k['delete'], entries=[], path=p.replace('\\', '/'),
-                       exists=os.path.isfile(p))
+                       exists=os.path.isfile(p), is_dir=False)
+            if kind == 'plan':
+                row['edit'] = 'goal'    # R1891: the `## Goal` line, saved by POST /api/goal
         out.append(row)
     return out
+
+
+def _old_layout(d):
+    try:
+        return any(os.path.isfile(os.path.join(d, n, 'RULE.md')) for n in os.listdir(d))
+    except OSError:
+        return False
+
+
+def paths_listed(fdir):
+    """-> the absolute paths of the Memory rows (ui.actions.reveal: the drawer may open these)."""
+    return [m['path'] for m in listing(fdir)]
 
 
 def _read(p):

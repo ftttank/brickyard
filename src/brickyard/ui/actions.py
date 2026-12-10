@@ -141,8 +141,11 @@ def reveal(fdir, path, now=None):
     """R2766: open one of the settings files (views.settings_entries) in the OS file explorer. Only a path that
     the settings roster lists may be opened — the client cannot ask the console to reveal an arbitrary path."""
     from .views import Snapshot, settings_entries
+    from .memory import paths_listed
     want = os.path.normcase(os.path.abspath(os.path.expanduser(path or '')))
-    allowed = {os.path.normcase(os.path.abspath(e['path'])) for e in settings_entries(Snapshot(fdir, now))}
+    # R13724: this plan's files are listed in the Memory section, not the roster
+    listed = [e['path'] for e in settings_entries(Snapshot(fdir, now))] + paths_listed(fdir)
+    allowed = {os.path.normcase(os.path.abspath(p)) for p in listed}
     if want not in allowed:
         raise ControlError('that path is not one of the settings files')
     if not os.path.exists(want):
