@@ -115,12 +115,13 @@ def test_cmd(info):
 TEST_TIMEOUT = 7200     # R11189: only against a hung suite (650-1700 s under full load), never to judge speed
 
 
-def run_tests(cmd, cwd, timeout=TEST_TIMEOUT):
+def run_tests(cmd, cwd, timeout=TEST_TIMEOUT, env=None):
     """-> (returncode, output). The suite runs with the daemon's environment minus AB_* (it must not act on
-    the board or repos the daemon runs with) and with the worktree's own src first on PYTHONPATH."""
+    the board or repos the daemon runs with) and with the worktree's own src first on PYTHONPATH. `env`: added
+    on top (R12974: guard_env, the privacy scan's plan folder and base for tests/test_push_guard_commits.py)."""
     import subprocess
     from ..winproc import quiet_kw
-    env = {k: v for k, v in os.environ.items() if not k.startswith('AB_')}
+    env = dict({k: v for k, v in os.environ.items() if not k.startswith('AB_')}, **(env or {}))
     src = os.path.join(cwd, 'src')
     env['PYTHONPATH'] = src if os.path.isdir(src) else ''
     env.setdefault('PYTHONIOENCODING', 'utf-8')
@@ -786,6 +787,33 @@ def guard_check(run, info, rng):
         return [], g['error']
     pats = g['pats'] if 'pats' in g else guard_patterns(run, info['repo'], g.get('home'))
     return push_scan(run, info['repo'], rng, g.get('forbid') or (), pats, g.get('allow') or ())
+
+
+# R12974: the same scan as an ordinary test (tests/test_push_guard_commits.py), so a branch whose commits hold a
+# forbidden word fails the merge train like any failing test (bisected, sent back to its card) instead of landing
+# on base and stopping every push after it. The suite learns the plan folder and base from these variables: the
+# train sets them (guard_env, core_merges), a worker's own run gets them from its AB_FAMILY_DIR /
+# AB_WORKTREE_BASE (tests/conftest.py). Neither set (a clone elsewhere, CI): the test skips.
+GUARD_DIR_ENV = 'BRICKYARD_GUARD_DIR'
+GUARD_BASE_ENV = 'BRICKYARD_GUARD_BASE'
+
+
+def guard_env(plan_dir, base):
+    """-> the variables run_tests adds so the suite's privacy test scans like the push thread."""
+    return {GUARD_DIR_ENV: os.path.abspath(plan_dir), GUARD_BASE_ENV: base or 'master'}
+
+
+def unpushed_scan(run, repo, plan_dir, base, head='HEAD'):
+    """-> (hits, error, skip): guard_check over the commits of `head` the remote branch `base` tracks does not have
+    (the range the push thread scans). skip: why nothing was scanned (no remote, never fetched), else ''."""
+    up = upstream(run, repo, base)
+    if not up:
+        return [], '', f'{base} has no remote branch'
+    tracked = tracking_ref(*up)
+    if not _sha(run, repo, tracked):
+        return [], '', f'{tracked} not fetched'
+    hits, err = guard_check(run, {'repo': repo, 'guard': push_guard(plan_dir)}, f'{tracked}..{head}')
+    return hits, err, ''
 
 
 def sync_out(run, info, s):

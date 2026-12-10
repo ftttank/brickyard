@@ -376,6 +376,10 @@ records the wish and shows the outcome under the switch):
   hits (a `[push]` request naming each commit, file and word); merging goes on locally. Rewrite the unpushed
   commits, or take the word out of `push_guard.json`; the next pass scans again. The knowledge repository is not
   scanned (it is private and names paths and families on purpose).
+  The same scan is also an ordinary test (R12974, `tests/test_commit_privacy.py`): the merge queue's suite fails on a
+  branch whose new commits hold a hit and sends that branch back to its card like any failing test, so a word is
+  caught before it lands on base; the check before the push stays as the last one. Away from the host (no
+  `push_guard.json` given to the suite) the test skips.
 - **Turning off** is refused while a member still has a card in hand (it names them). Otherwise branches already
   waiting in the merge queue land, then one last full sync of every repo runs. A repo with no `origin` makes that
   sync fail, so put the remote back before turning off.

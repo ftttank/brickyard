@@ -30,6 +30,11 @@ if _IN_WORKER and os.name == 'nt':
 elif _IN_WORKER and hasattr(os, 'nice'):
     os.nice(10)
 
+# R12974: a worker's own run keeps where its family's push_guard.json is and its base (only for
+# tests/test_commit_privacy.py, which reads files and git, never acts); the merge train sets these itself.
+if os.environ.get('AB_FAMILY_DIR') and os.environ.get('AB_WORKTREE'):
+    os.environ.setdefault('BRICKYARD_GUARD_DIR', os.environ['AB_FAMILY_DIR'])
+    os.environ.setdefault('BRICKYARD_GUARD_BASE', os.environ.get('AB_WORKTREE_BASE') or 'master')
 for _k in [k for k in os.environ if k.startswith('AB_')] + ['PYTHONPATH', 'CONTEXT_GUARD_WINDOW']:
     os.environ.pop(_k, None)
 os.environ['PYTHONIOENCODING'] = 'utf-8'

@@ -996,6 +996,29 @@ class SyncTest(unittest.TestCase):
         self.assertIn('隐私扫描', res['message'])
         self.assertNotEqual(self.remote_tip(), self.master())
 
+    def test_unpushed_scan_judges_a_branch_before_it_lands(self):
+        """R12974: the push scan as a test (tests/test_commit_privacy.py): a branch worktree's commits the remote
+        lacks are scanned with the plan folder's push_guard.json; a clean one passes, one with a word is named, a
+        base with no remote branch is skipped, and the train's suite gets the folder through run_tests' env."""
+        plan = os.path.join(self.tmp.name, 'plan')
+        write(os.path.join(plan, 'push_guard.json'), '{"forbid": ["secretfam"]}')
+        git('-C', self.repo, 'fetch', '-q', 'origin')
+        commit(self.wt, 'ok.txt', 'clean\n')
+        self.assertEqual(mergequeue.unpushed_scan(worktrees.git, self.wt, plan, 'master'), ([], '', ''))
+        commit(self.wt, 'note.txt', 'written by SecretFam\n')
+        hits, err, skip = mergequeue.unpushed_scan(worktrees.git, self.wt, plan, 'master')
+        self.assertEqual((err, skip), ('', ''))
+        self.assertTrue(len(hits) == 1 and 'note.txt: secretfam' in hits[0], hits)
+        hits, err, skip = mergequeue.unpushed_scan(worktrees.git, self.wt, plan, 'nosuch')
+        self.assertEqual(skip, 'refs/remotes/origin/nosuch not fetched')
+        git('-C', self.repo, 'remote', 'remove', 'origin')
+        self.assertEqual(mergequeue.unpushed_scan(worktrees.git, self.wt, plan, 'master')[2],
+                         'master has no remote branch')
+        rc, out = mergequeue.run_tests(
+            [sys.executable, '-c', f'import os; print(os.environ["{mergequeue.GUARD_DIR_ENV}"])'], self.tmp.name,
+            60, env=mergequeue.guard_env(plan, 'master'))
+        self.assertEqual((rc, out.strip()), (0, os.path.abspath(plan)))
+
     def test_push_guard_file(self):
         """R11349: push_guard.json in the plan folder; none -> empty lists; unreadable -> an error (no push)."""
         self.assertEqual(mergequeue.push_guard(self.tmp.name), {'forbid': [], 'allow': []})

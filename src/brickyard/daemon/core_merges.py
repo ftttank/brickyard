@@ -4,6 +4,7 @@ following a train, knowledge card branches, landings and stale awaiting-merge re
 
 `MergeSteps` is a mixin of core.Tick: its methods run on the tick's own state (self.reg, self.board, self.items,
 self.pol, self.git, self.merge_runner ...), set up in Tick.__init__ / Tick.run. Moved out of core.py unchanged."""
+import functools
 import os
 
 from ..board import AUTO, Conflict, awaiting_merge, merge_tracked
@@ -118,10 +119,11 @@ class MergeSteps:
             self.reg.data['merge_round'] = {'t': self.now, 'cadence': cad, 'next': self.now + cad, 'wait': None}
         self.save()
         sync = members.cooperate_brief(self.family_dir)['enabled']    # R9012: pull/push only with Cooperate on
-        fn = self.merge_fn or (lambda infos, g=self.git: mergequeue.follow_release(
+        fn = self.merge_fn or (lambda infos, g=self.git, fd=self.family_dir: mergequeue.follow_release(
             infos, mergequeue.merge_train(
                 infos, run=g, timeout=max(i.get('test_timeout') or mergequeue.TEST_TIMEOUT for i in infos),
-                sync=sync),
+                sync=sync,      # R12974: the suite's privacy test scans with this family's push_guard.json
+                tests=functools.partial(mergequeue.run_tests, env=mergequeue.guard_env(fd, infos[0]['base']))),
             run=g))                   # R9157: merged = live, the run copy moves to the new base inside the train
         if any(i.get('delivery') for _, i in train):
             fn = mergequeue.with_deliveries(fn, run=self.git)      # R9045-2: fetch those first, in the thread
