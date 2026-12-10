@@ -39,7 +39,7 @@ Each known section once: a second `## Goal` (etc.) is reported, and only the fir
 | done-item log | the board (`ab list --state done`, kept 600 + `_board/archive`); optionally also `progress.md` `## Session YYYY-MM-DD (board log)` when `plan_log` is on | board is the source; reconcile mirrors to progress.md only with `plan_log=1` (off by default since R2312, R727); instances never write progress.md |
 | budgets / archiving | `*_archive.md` | reconcile runs `plan_archive_cmd` (control.md, plan-file budgets) |
 | knowledge | `knowledge/<slug>.md` | instances, one entry per file, linted before commit (SKILL.md "Knowledge directory") |
-| knowledge upkeep cards | the board: `knowledge-review` (`control/knowstale.py`): the one way knowledge shrinks; no archive layer, condense card or size / count cap (R13568) | reconcile |
+| knowledge upkeep cards | the board: `knowledge-review` (one keep / rewrite / delete pass: entries that are stale, written or changed, or listed and never opened, `control/knowstale.py`; R13573: also goal / direction lines, rules, the user's preferences and the two configs written or changed, `control/memreview.py`): the one way knowledge shrinks; no archive layer, condense card or size / count cap (R13568) | reconcile |
 
 ## Manual mode: a board family without a daemon (R1536)
 

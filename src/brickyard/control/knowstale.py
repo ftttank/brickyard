@@ -49,6 +49,8 @@ review (R13311-1: the one keep / rewrite / delete pass of every entry, R13359 / 
     entry with its verdict and reason (`ab done` refuses one that leaves an entry out: unnamed_entries). More than
     REVIEW_PART entries go out as several cards of at most that many (R6536), so idle workers review them in
     parallel. No new review while any is open; none within knowledge_review_cooldown of the last one closing.
+    R13573: the goal / direction lines, the rules, the user's preferences and the two configs written or changed
+    since the last pass go into the same review (its first part), memreview.py says how.
 
 cross-check (R1491)
     Entries anchored on user:/env:/tool: never go stale by a commit, so a later decision in a code-anchored entry
@@ -688,7 +690,8 @@ def check(family, name, board_root, view, policy, now, state, wl_for=None, secs=
     # R10660: with a throttle set (the daemon's 300 s), a pass runs only when something it reads moved: a repo HEAD
     # (code, knowledge/, engine), a knowledge/ file, the day (expires / delete age / until), or the review gate.
     # every=0 keeps the old run-every-time behaviour.
-    key = gate_key(kd, kh, repo_map, today, review_gate(view, policy, now), heads) if every else None
+    mfp = _mem_fp(family, repo_map) if every else ''
+    key = gate_key(kd, kh, repo_map, today, review_gate(view, policy, now), heads, mfp) if every else None
     if key and key == st.get('key') and not st.get('moved'):
         st['t'] = now
         lap('heads')
@@ -700,18 +703,27 @@ def check(family, name, board_root, view, policy, now, state, wl_for=None, secs=
                       heads, lap)
     finally:
         if every:   # a delete commit moved knowledge/ and a HEAD: key the state it left (HEADs read again)
-            st['key'] = gate_key(kd, kh, repo_map, today, review_gate(view, policy, now))
+            st['key'] = gate_key(kd, kh, repo_map, today, review_gate(view, policy, now), None, mfp)
 
 
-def gate_key(kd, kh, repo_map, today, gate, heads=None):
+def _mem_fp(family, repo_map):
+    from . import memreview
+    try:
+        return memreview.fingerprint(family, repo_map)
+    except Exception:       # R13573: the other memory must not stop the knowledge pass
+        return ''
+
+
+def gate_key(kd, kh, repo_map, today, gate, heads=None, mem=''):
     """R10660: what a staleness pass depends on, as one string; equal to the last pass's -> nothing to look at.
-    heads: {repo key: HEAD} already read (None: read them here)."""
+    heads: {repo key: HEAD} already read (None: read them here). mem (R13573): memreview.fingerprint (task_plan.md,
+    the configs, config.toml move no HEAD)."""
     def head(root):
         rc, out = _git(['rev-parse', 'HEAD'], root) if root else (1, '')
         return out.strip() if rc == 0 else ''
     if heads is None:
         heads = {k: head(r) for k, r in repo_map.items()}
-    return '|'.join([today, str(gate or ''), entries_fingerprint(kd), head(kh), head(engine_root())]
+    return '|'.join([today, str(gate or ''), entries_fingerprint(kd), head(kh), head(engine_root()), mem or '']
                     + [f'{k}={heads.get(k, "")}' for k in sorted(repo_map)])
 
 
@@ -825,10 +837,11 @@ def _check(family, name, board_root, view, policy, now, state, wl_for, kd, kh, s
         lap('pairs')
         return ', '.join(out) or 'ok'
     written = written_entries(st, entry_sigs(kd), stale)      # R13311-1: the write / change trigger
+    mem = _mem_rows(family, repo_map, st)                       # R13573: the same, for the other memory
     keys = pair_keys(family, st, entries_fingerprint(kd))
     has_new = bool(keys - set(st.get('pairs_seen') or ()))
     use_due = now - float(st.get('unused_t') or 0) >= UNUSED_EVERY
-    if stale or written or has_new or use_due:
+    if stale or written or mem[0] or has_new or use_due:
         got = {}
 
         def pairs():     # scored only when a review is really posted (not while one is open or cooling down)
@@ -841,8 +854,10 @@ def _check(family, name, board_root, view, policy, now, state, wl_for, kd, kh, s
             st['unused_t'] = now if c is not None else now - UNUSED_EVERY + 3600
             got['extra'] = unused_extra(c, stale + [(n, {}) for n in written], st, now)
             return c, got['extra']
-        r = request_review(family, name, board_root, view, policy, now, stale, wl_for, pairs, use, written, fms)
+        r = request_review(family, name, board_root, view, policy, now, stale, wl_for, pairs, use, written, fms,
+                           mem[1])
         if r == 'posted':
+            st['mem_reviewing'] = sorted(set(st.get('mem_reviewing') or ()) | set(mem[0]))
             st['pairs_seen'] = sorted(got.get('keys', keys))
             seen = {n: t for n, t in (st.get('unused_seen') or {}).items()
                     if n in live and now - float(t or 0) < UNUSED_DAYS * 86400}
@@ -884,23 +899,35 @@ def entry_sigs(kd):
     return out
 
 
-def written_entries(st, sigs, stale=()):
+def written_entries(st, sigs, stale=(), seen_key='seen', reviewing_key='reviewing'):
     """R13311-1 -> the entries written or changed since they were last seen (sorted), not counting the stale ones
     (they are in the review anyway). Called only when a review may be posted (no review open or cooling down): the
     entries the last review listed (state 'reviewing') are taken as seen first, at their text now. No 'seen' yet:
-    every entry is taken as seen, none listed."""
-    seen = st.get('seen')
+    every entry is taken as seen, none listed. R13573: the other memory keeps its own keys ('mem_seen',
+    'mem_reviewing'; memreview.units)."""
+    seen = st.get(seen_key)
     if not isinstance(seen, dict):
-        st['seen'] = dict(sigs)
-        st.pop('reviewing', None)
+        st[seen_key] = dict(sigs)
+        st.pop(reviewing_key, None)
         return []
-    for n in st.pop('reviewing', None) or ():
+    for n in st.pop(reviewing_key, None) or ():
         if n in sigs:
             seen[n] = sigs[n]
     for n in [x for x in seen if x not in sigs]:
         seen.pop(n)
     names = {n for n, _ in stale}
     return sorted(n for n, s in sigs.items() if seen.get(n) != s and n not in names)
+
+
+def _mem_rows(family, repo_map, st):
+    """R13573 -> (the memory units written or changed since last seen, their review rows: memreview.rows)."""
+    from . import memreview
+    try:
+        sigs, lines = memreview.units(family, repo_map)
+    except Exception:       # the other memory must not stop the knowledge pass
+        return [], []
+    names = written_entries(st, sigs, (), 'mem_seen', 'mem_reviewing')
+    return names, memreview.rows(names, lines, family, repo_map) if names else []
 
 
 def _pair_key(e, c):
@@ -1058,11 +1085,17 @@ def review_rows(stale, written=(), cands=None, extra=()):
     return rows
 
 
-def review_body(family, rows, pairs=()):
+def review_body(family, rows, pairs=(), mem=()):
     """R13311-1: the one keep / rewrite / delete pass (rows: review_rows); the cross-check pairs (R1491) at the
-    end. Every listed entry must be named in the result (listed_entries, checked by `ab done`)."""
+    end. Every listed entry must be named in the result (listed_entries, checked by `ab done`). mem (R13573):
+    memreview.rows of the other memory, its part between the two."""
     fam = family.replace('\\', '/')
     kh = kn.home(family).replace('\\', '/')     # R9083-2: knowledge git runs in its home
+    if mem:
+        from . import memreview
+        head = review_body(family, rows) + '\n\n' if rows else ''
+        tail = f'\n\n{pairs_section(family, pairs)}' if pairs else ''
+        return head + memreview.section(mem) + tail
     if not rows:
         return (pairs_section(family, pairs) + f'\nRun `ab plan lint "{fam}"`, then `git -C "{kh}" commit -m '
                 '"R<id>: cross-check knowledge" -- knowledge/<files>`.')
@@ -1097,22 +1130,25 @@ def review_body(family, rows, pairs=()):
             'dropped or kept without a word.' + tail)
 
 
-_LISTED_RE = re.compile(r'^- knowledge/([^\s:]+\.md): ', re.M)
+_LISTED_RE = re.compile(r'^- (?:knowledge/([^\s:]+\.md)|memory: ([^\s:]+)): ', re.M)
 
 
 def listed_entries(body):
-    """R13311-1 -> the entry files a review card's body lists (review_body's rows, not the cross-check pairs)."""
-    return sorted(set(_LISTED_RE.findall((body or '').split('\nCross-check (R1491)', 1)[0])))
+    """R13311-1 -> the entry files a review card's body lists (review_body's rows, not the cross-check pairs);
+    R13573: and the other memory's names (`task_plan.md`, `skills/<k>/<t>`, ...)."""
+    found = _LISTED_RE.findall((body or '').split('\nCross-check (R1491)', 1)[0])
+    return sorted({a or b for a, b in found})
 
 
 def unnamed_entries(item, fields):
     """R13311-1 -> the entries a knowledge-review card lists that its result fields do not name (by file name or
-    slug); [] for any other card."""
+    slug; another memory by its name); [] for any other card."""
     if (item or {}).get('type') != REVIEW_TYPE:
         return []
     import json
     text = json.dumps(fields or {}, ensure_ascii=False)
-    return [n for n in listed_entries(item.get('body')) if n[:-3] not in text]
+    return [n for n in listed_entries(item.get('body'))
+            if (n[:-3] if n.endswith('.md') and '/' not in n and n != 'task_plan.md' else n) not in text]
 
 
 def review_gate(view, policy, now):
@@ -1128,10 +1164,11 @@ def review_gate(view, policy, now):
 
 
 def request_review(family, name, board_root, view, policy, now, stale, wl_for=None, pairs=(), unused=None,
-                   written=(), fms=None):
+                   written=(), fms=None, mem=()):
     """unused (R6642): a function -> (delete candidates {name: items}, [(name, items)] of them in no other row) or
     None. written (R13311-1): names of entries written or changed since the last pass; fms {name: front matter}
-    gives their anchors (and the unused ones')."""
+    gives their anchors (and the unused ones'). mem (R13573): memreview.rows of the other memory written or
+    changed, in the first part."""
     gate = review_gate(view, policy, now)
     if gate:
         return gate
@@ -1144,18 +1181,22 @@ def request_review(family, name, board_root, view, policy, now, stale, wl_for=No
     fms = fms or {}
     rows = review_rows(stale, [(n, fms.get(n) or {}) for n in written], cands,
                        [(n, fms.get(n) or {}, k) for n, k in extra or ()])
-    if not rows and not pairs:
+    if not rows and not pairs and not mem:
         return 'none'
     board = Board(board_root, clock=lambda: now)
     groups = review_parts(rows)
     for k, part in enumerate(groups):
         mine = pairs if k == 0 else ()      # the cross-check goes with the first part only
+        other = mem if k == 0 else ()       # R13573: so does the other memory
         what = [f'{len(part)} entr{"y" if len(part) == 1 else "ies"} to keep / rewrite / delete'] if part else []
+        if other:
+            what.append(f'{len(other)} other memor{"y" if len(other) == 1 else "ies"} (goal, rules, preferences, '
+                        'configs) to keep / rewrite / delete')
         if mine:
             what.append(f'{len(mine)} user/env/tool entr{"y" if len(mine) == 1 else "ies"} to cross-check for '
                         'contradictions')
         n = f' (part {k + 1}/{len(groups)})' if len(groups) > 1 else ''
-        body = review_body(family, part, mine)
+        body = review_body(family, part, mine, other)
         if n:
             body = (f'Part {k + 1} of {len(groups)} of one review (R6536): the other parts, posted with it, list the '
                     'other entries for other workers; go through only the entries below.\n\n' + body)

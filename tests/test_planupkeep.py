@@ -673,6 +673,60 @@ class KnowledgeStaleTests(Base):
         self.entry('old', anchor='env:setup', expires='never', as_of='2026-12-01', note='a new sentence')
         self.assertIn('review posted', self.run_(far + 1200))
 
+    def test_other_memory_written_is_called_up_in_the_same_review(self):
+        """R13573: a changed goal / direction line, a plan rule and a config go into the same keep / rewrite /
+        delete review (one row each, the goal line quoted); the first pass only records; the result must name each;
+        what the review listed is seen once it is over; an engine family also gets the shared rules and prefs."""
+        from unittest import mock
+        from brickyard.control import knowstale
+        plan = os.path.join(self.f.dir, 'task_plan.md')
+        text = self.read(plan)
+        self.write(plan, text.replace('## Goal\n', '## Goal\nKeep the goal line.\n', 1)
+                   if '## Goal\n' in text else text + '\n## Goal\nKeep the goal line.\n')
+        cfg = os.path.join(self.tmp.name, 'config.toml')
+        self.write(cfg, '[user]\nlanguage = "item"\n')
+        env = mock.patch.dict(os.environ, {'AB_USER_CONFIG': cfg})
+        env.start()
+        self.addCleanup(env.stop)
+        self.assertEqual(self.run_(T0), 'ok')
+        self.assertEqual(self.reviews(), [])
+        self.write(plan, self.read(plan) + '\n## Direction\n- Steps run twice, the stricter wins.\n')
+        rule = os.path.join(self.f.dir, 'skills', 'jit', 'foo', 'RULE.md')
+        os.makedirs(os.path.dirname(rule))
+        self.write(rule, '---\nbrief: x\n---\nDo X.\n')
+        os.makedirs(os.path.join(self.f.dir, '.brickyard'), exist_ok=True)
+        self.write(os.path.join(self.f.dir, '.brickyard', 'guardrails.json'), '{}')
+        self.assertIn('review posted', self.run_(T0 + 20))
+        rs = self.reviews()
+        self.assertEqual(len(rs), 1)
+        body = rs[0]['body']
+        self.assertIn('other memor', rs[0]['title'])
+        self.assertIn('- memory: task_plan.md: 1 Goal / Direction line written', body)
+        self.assertIn('    > - Steps run twice, the stricter wins.', body)
+        self.assertNotIn('Keep the goal line.', body)
+        self.assertIn('- memory: skills/jit/foo: ', body)
+        self.assertIn('- memory: guardrails.json: ', body)
+        self.assertNotIn('user-prefs', body.split('In the result')[0])       # not the engine family
+        self.assertEqual(knowstale.unnamed_entries(rs[0], {'explain': 'task_plan.md: asked R9'}),
+                         ['guardrails.json', 'skills/jit/foo'])
+        self.assertEqual(knowstale.unnamed_entries(rs[0], {'explain': 'task_plan.md: asked R9; skills/jit/foo: '
+                                                                      'delete; guardrails.json: keep'}), [])
+        self.write(rule, '---\nbrief: x\n---\nDo X when Y.\n')      # the review's own rewrite
+        b = self.f.at(T0 + 30)
+        b.claim(rs[0]['id'], 'scripts', 'w1')
+        b.done(rs[0]['id'], 'w1', 'skills/jit/foo: rewrite')
+        far = T0 + 30 + self.DAY
+        self.assertNotIn('review posted', self.run_(far))
+        # the family that maintains the engine (its code repo holds the shared rules): those and the prefs too
+        shared = os.path.join(self.code, 'src', 'brickyard', 'actionrules', 'jit', 'bar', 'RULE.md')
+        os.makedirs(os.path.dirname(shared))
+        self.write(shared, 'Shared.\n')
+        self.write(cfg, '[user]\nlanguage = "zh"\n')
+        self.assertIn('review posted', self.run_(far + 600))
+        body = [r for r in self.reviews() if r['state'] == 'open'][0]['body']
+        self.assertIn('- memory: actionrules/jit/bar: a rule every family shares', body)
+        self.assertIn('- memory: user-prefs: ', body)
+
     def test_head_move_recomputes_only_entries_whose_paths_it_touched(self):
         """R3342: a new HEAD alone (every merge) no longer recomputes every entry (~30 s in a daemon tick): only
         the ones a commit since their cached HEAD touched."""
