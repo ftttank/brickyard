@@ -247,7 +247,7 @@ class WaitingTests(unittest.TestCase):
         rid = self.user_item()
         child = self.b.post('request', 'other', 'w', 'the policy half', parent=rid)['id']
         from brickyard.daemon.loaded import current_head
-        sha = current_head()[:7]          # R12137: a commit the restarted process has (an unknown one: can't tell)
+        sha = current_head()[:12]         # R13678: 7 chars can be ambiguous (a tree with the same prefix); R12137: a commit the restarted process has (an unknown one: can't tell)
         self.b.wait(rid, 'i1', ['children', 'restart:console'], 'merged abc\n' + V, commit=sha)
         card = next(c for c in views.tasks(views.Snapshot(fdir, now=self.clock.t))['tasks'] if c['id'] == rid)
         self.assertIsNone(card['claim'])
