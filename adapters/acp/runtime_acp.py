@@ -1,6 +1,6 @@
 """ACP Runtime adapter (R12788, after Omnigent's generic ACP harness): any agent CLI that speaks the Agent Client
 Protocol (JSON-RPC 2.0, one message per line on stdin/stdout) as a headless brickyard agent. First user: Gemini CLI
-(`gemini --experimental-acp`). The vendor's CLI does the model calls, the tools and the login; brickyard stores no
+(`gemini --acp`; Gemini CLI 0.73 calls --experimental-acp deprecated). The vendor's CLI does the model calls, the tools and the login; brickyard stores no
 credential and runs no tool loop of its own (that is what replaces the gemini / vertex adapters).
 
 One worker process per turn (`python runtime_acp.py --run-turn <dir>/turn-<n>.job.json`), as the vertex adapter's
@@ -25,7 +25,7 @@ Telemetry: result = the agent's last message (tail); ok = stopReason end_turn; t
 what the agent reports (`usage` on the prompt result, `usage_update` notifications), else None: the daemon then
 never rotates the instance for context, as with Codex.
 
-Options: command (argv list or a string split like a shell; default `gemini --experimental-acp`), label (shown in
+Options: command (argv list or a string split like a shell; default `gemini --acp`), label (shown in
 the brief), model + model_args (`["--model", "{}"]`: appended when a model is set; the item's AB_MODEL is used only
 when it is in `models`), add_dir_args (`["--include-directories", "{}"]`: the plan / family / worktree dirs outside
 the workdir, comma-joined), auth_method, env_unset (variable names kept from the agent; default: the other
@@ -51,7 +51,7 @@ from brickyard.procs import pid_alive, proc_ctime, proc_exe, same_process  # noq
 from brickyard.runtime import Runtime, RuntimeError_, TELEMETRY_KEYS, clip, editor_env  # noqa: E402
 from brickyard.winproc import background_kw  # noqa: E402
 
-DEFAULT_COMMAND = ('gemini', '--experimental-acp')
+DEFAULT_COMMAND = ('gemini', '--acp')
 PROTOCOL_VERSION = 1
 RESULT_TAIL = 400
 # The other backends' credentials: an ACP agent logs in with its own CLI and its shell tool must not see them.

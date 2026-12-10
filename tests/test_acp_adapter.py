@@ -155,7 +155,7 @@ class AcpTests(unittest.TestCase):
         h = rt.start('i1', 'w', 'b', self.work, self.env)
         self.assertTrue(h['dry_run'])
         self.assertIn('(ACP)', h['cmd'])
-        self.assertIn('Gemini CLI', racp.AcpRuntime(command='gemini --experimental-acp').describe_start(
+        self.assertIn('Gemini CLI', racp.AcpRuntime(command='gemini --acp').describe_start(
             'i', 'w', 'b', self.work, {}))
 
 

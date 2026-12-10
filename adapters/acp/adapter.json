@@ -1,9 +1,9 @@
 {
   "name": "acp",
   "runtime": "runtime_acp.py:Acp",
-  "description": "EXPERIMENTAL (R12788; tested against tests/fake_acp_agent.py, a real run waits on an installed Gemini CLI): any agent CLI that speaks the Agent Client Protocol as a headless brickyard agent, one worker per turn that starts the CLI, opens or reloads its session and sends one prompt. Default: Gemini CLI (`gemini --experimental-acp`). Another ACP agent: set the option command (and model_args / add_dir_args to its own flags, or [] when it has none). The agent's permission requests are all granted (nobody can approve), as Codex runs with approval_policy=never.",
+  "description": "EXPERIMENTAL (R12788; tested against tests/fake_acp_agent.py, a real run waits on an installed Gemini CLI): any agent CLI that speaks the Agent Client Protocol as a headless brickyard agent, one worker per turn that starts the CLI, opens or reloads its session and sends one prompt. Default: Gemini CLI (`gemini --acp`; --experimental-acp is its deprecated name). Another ACP agent: set the option command (and model_args / add_dir_args to its own flags, or [] when it has none). The agent's permission requests are all granted (nobody can approve), as Codex runs with approval_policy=never.",
   "options": {
-    "command": ["gemini", "--experimental-acp"],
+    "command": ["gemini", "--acp"],
     "label": "Gemini CLI",
     "model_args": ["--model", "{}"],
     "add_dir_args": ["--include-directories", "{}"],
