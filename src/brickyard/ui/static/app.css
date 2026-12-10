@@ -70,7 +70,6 @@ h3 { font-size: 13px; margin: 10px 0 4px; color: var(--muted); font-weight: 600;
 .famform h2 { margin: 0; font-size: 15px; }
 .famform label { display: flex; flex-direction: column; gap: 4px; }
 .famform input, .famform textarea { font: inherit; color: var(--text); background: var(--bg, transparent); border: 1px solid var(--line, #8884); border-radius: 6px; padding: 5px 7px; }
-.logo { display: inline-block; background: var(--accent); color: var(--accent-text); border-radius: 6px; padding: 0 6px; font-size: 12px; }
 .hstat { flex: 1; color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hstat b { color: var(--text); font-weight: 600; }
 .hbtns { display: flex; gap: 6px; align-items: center; }
