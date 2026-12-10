@@ -1882,19 +1882,39 @@ async function saveGoal() {
     m.textContent = !r.changed ? 'Nothing to save: the Goal is unchanged' : r.commit ? `Saved (${r.id}, commit ${r.commit.slice(0, 8)})` : `Saved (${r.id}; not a git repo, so not committed)`;
   } catch (e) { m.className = 'small warn'; m.textContent = e.message; }
 }
-// R2458: the user's config.toml, edited as text (POST /api/userprefs checks it; only some [user] keys may change)
+// R2458/R13679: the user's [user] preferences as fixed controls, no TOML shown. POST /api/userprefs sets only
+// language / explain_in / style; "what only you decide" (ask_user_for) is shown read-only: that POST is
+// reachable by any local process, so the guard is changed by hand in config.toml (userprefs.EDITABLE).
+const ASK_LABELS = { scope: 'Changes the goal or scope', permissions: 'Widens permissions or touches hooks / home config', irreversible: 'Is irreversible (deleting, publishing, sending)', money: 'Spends money' };
 function userprefsEditHtml(u) {
-  return `<div class="goal-edit"><textarea id="userprefs-text" rows="14" spellcheck="false" class="mono" data-base="${esc(u.base || '')}" style="width:100%;box-sizing:border-box">${esc(u.text || '')}</textarea>
+  const v = u.values || {}, langs = u.languages || {};
+  const lopts = [['item', 'Same language as the task']].concat(Object.entries(langs));
+  if (v.language && !lopts.some(o => o[0] === v.language)) lopts.push([v.language, v.language]);
+  const sel = lopts.map(([k, n]) => `<option value="${esc(k)}"${k === v.language ? ' selected' : ''}>${esc(n)}</option>`).join('');
+  const radio = (val, label) => `<label><input type="radio" name="userprefs-explain" value="${val}"${(v.explain_in || 'result') === val ? ' checked' : ''}> ${label}</label>`;
+  const asks = u.ask_user_for || [], keys = (u.ask_choices || Object.keys(ASK_LABELS)).concat(asks.filter(k => !(u.ask_choices || []).includes(k)));
+  const boxes = keys.map(k => `<label><input type="checkbox" disabled${asks.includes(k) ? ' checked' : ''}> ${esc(ASK_LABELS[k] || k)}</label>`).join('<br>');
+  return `<div class="goal-edit" id="userprefs-form" data-base="${esc(u.base || '')}">
+    <div class="adapter-row"><span class="small">Answer language</span> <select id="userprefs-language">${sel}</select></div>
+    <div class="adapter-row"><span class="small">Explanations</span> ${radio('result', 'In the result')} ${radio('file', 'May go in a separate file')}</div>
+    <div class="small">Workers ask you first when a step…</div>
+    <div class="small">${boxes}</div>
+    <div class="muted small">Read-only here (any local program can call this page's save): change it by hand in config.toml, key <span class="mono">ask_user_for</span>.</div>
+    <div class="small">More about how to write to you</div>
+    <textarea id="userprefs-style" rows="3" placeholder="${esc(u.default_style || '')}" style="width:100%;box-sizing:border-box">${esc(v.style && v.style !== u.default_style ? v.style : '')}</textarea>
     <div class="adapter-row"><button id="userprefs-save" class="small" title="Saves config.toml; applies to instances started after the save">Save</button>
     <span id="userprefs-msg" class="small muted"></span></div></div>`;
 }
 async function saveUserprefs() {
-  const t = $('#userprefs-text'), m = $('#userprefs-msg'); if (!t) return;
+  const f = $('#userprefs-form'), m = $('#userprefs-msg'); if (!f) return;
+  const ex = f.querySelector('input[name="userprefs-explain"]:checked');
+  const values = { language: $('#userprefs-language').value, explain_in: ex ? ex.value : 'result', style: $('#userprefs-style').value.trim() };
   try {
-    const r = await api('/api/userprefs', { text: t.value, base: t.dataset.base || '' });
-    t.value = r.text; t.dataset.base = r.base || '';
-    m.className = 'small muted';
-    m.textContent = !r.changed ? 'Nothing to save: the file is unchanged' : `Saved (${r.id}; ${r.keys.length ? r.keys.join(', ') : 'comments only'}); new instances get it`;
+    const r = await api('/api/userprefs', { values, base: f.dataset.base || '' });
+    f.outerHTML = userprefsEditHtml(r.form);
+    const m2 = $('#userprefs-msg');
+    m2.className = 'small muted';
+    m2.textContent = !r.changed ? 'Nothing to save: nothing changed' : `Saved (${r.id}; ${r.keys.join(', ')}); new instances get it`;
   } catch (e) { m.className = 'small warn'; m.textContent = e.message; }
 }
 // R13384 (R13306-2): the Memory section — one place to add, edit and delete every kind of this plan's memory

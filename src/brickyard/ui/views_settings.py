@@ -259,8 +259,8 @@ def settings_entries(snap):
     out.append(dict(_settings_entry(
         'User preferences (config.toml)', 'Your preferences for every family: answer language, where explanations '
         'go, writing style, what only you decide. Every daemon puts them into each new '
-        'instance\'s brief (instances started after a save get it). Save here changes language / explain_in / '
-        'style; ask_user_for and other keys are edited in the file.',
+        'instance\'s brief (instances started after a save get it). Language, explanations and style are set '
+        'here; what only you decide is changed by hand in the file.',
         up, g1), edit='userprefs'))
     # R1398: no policy.json row here or under "This plan": the Policy panel covers both files (and names them)
     # R1282: accounts.json is not listed: it holds tokens, and the Account section does everything it stores
@@ -382,11 +382,10 @@ def _memory_listing(snap):
 
 
 def userprefs_setting():
-    """R2458: the user's config.toml as text for the drawer's User preferences box (saved by POST /api/userprefs;
-    `base` comes back with the save so an edit made meanwhile in the file is not overwritten)."""
+    """R2458/R13679: the [user] values of config.toml for the drawer's User preferences form (saved by POST
+    /api/userprefs; `base` comes back with the save so an edit made meanwhile in the file is not overwritten)."""
     from .. import userprefs
-    text, base = userprefs.text_and_base()
-    return {'text': text, 'base': base, 'editable': list(userprefs.EDITABLE)}
+    return userprefs.form()
 
 
 def goal_setting(snap):

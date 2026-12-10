@@ -71,6 +71,18 @@ class UserPrefsTests(unittest.TestCase):
         with self.env('instance_env = "X"\n[other]\nlanguage = "en"\n'):
             self.assertEqual(userprefs.load()['language'], 'item')
 
+    def test_with_values_keeps_other_lines(self):
+        """R13679: the form's values land in [user] only; other sections, comments and keys stay as they were."""
+        t = 'instance_cmd = "x"\n[user]\n# c\nlanguage = "item"\nask_user_for = ["scope"]\n\n[other]\nstyle = "o"\n'
+        new = userprefs.with_values(t, {'language': 'zh', 'style': 'Be "brief"\nplease', 'explain_in': ''})
+        self.assertEqual(new, 'instance_cmd = "x"\n[user]\n# c\nlanguage = "zh"\nask_user_for = ["scope"]\n'
+                              'style = "Be \\"brief\\"\\nplease"\n\n[other]\nstyle = "o"\n')
+        import tomllib
+        self.assertEqual(tomllib.loads(new)['user']['style'], 'Be "brief"\nplease')
+        # no [user] section: appended; an empty value drops the key
+        self.assertEqual(userprefs.with_values('a = 1\n', {'language': 'en'}), 'a = 1\n\n[user]\nlanguage = "en"\n')
+        self.assertEqual(userprefs.with_values(new, {'style': ''}).count('style ='), 1)
+
 
 if __name__ == '__main__':
     unittest.main()

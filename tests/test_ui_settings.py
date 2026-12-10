@@ -95,8 +95,8 @@ class SettingsTest(ServerBase):
         self.assertFalse(os.path.exists(os.path.join(hd, 'skills', 'jit', 'mine')))
 
     def test_userprefs_shown_and_saved(self):
-        """R2458: the User preferences row carries config.toml as text; POST /api/userprefs saves it when only
-        [user] language/explain_in/style change, refuses ask_user_for / other keys / bad TOML / a
+        """R2458/R13679: the User preferences row carries the [user] values as a form; POST /api/userprefs sets
+        only language/explain_in/style (other lines kept), refuses ask_user_for / other keys / wrong types / a
         file changed since it was loaded, and records each save as a done item from the user."""
         cfg = os.path.join(self.tmp.name, 'user.toml')
         orig = '# mine\n[user]\nlanguage = "item"\nask_user_for = ["scope"]\nstyle = "a"\n'
@@ -107,26 +107,30 @@ class SettingsTest(ServerBase):
         try:
             s = self.c.get('/api/settings')[1]
             self.assertEqual(next(e for e in s['entries'] if e['label'] == UP).get('edit'), 'userprefs')
-            self.assertEqual(s['userprefs']['text'], orig)
-            base = s['userprefs']['base']
-            for bad in (orig.replace('"scope"', '"money"'),                 # guard key: by hand only
-                        orig + 'instance_cmd = "calc"\n',                   # runs a command: by hand only
-                        orig + 'explain_in = [\n',                          # not TOML
-                        orig.replace('"a"', '["a"]'),                       # wrong type
-                        orig + 'principles = ["a"]\n'):                     # R2472: no principles any more
-                self.assertEqual(self.c.post('/api/userprefs', {'text': bad, 'base': base})[0], 400, bad)
+            up = s['userprefs']
+            self.assertEqual((up['values'], up['ask_user_for']),
+                             ({'language': 'item', 'explain_in': 'result', 'style': 'a'}, ['scope']))
+            base = up['base']
+            for bad in ({'ask_user_for': 'money'},                          # guard key: by hand only
+                        {'instance_cmd': 'calc'},                           # runs a command: by hand only
+                        {'style': ['a']},                                   # wrong type
+                        {'explain_in': 'elsewhere'},                        # not a choice
+                        'style'):                                           # not an object
+                self.assertEqual(self.c.post('/api/userprefs', {'values': bad, 'base': base})[0], 400, bad)
             with open(cfg, encoding='utf-8') as fh:
                 self.assertEqual(fh.read(), orig)
-            new = orig.replace('"a"', '"b"').replace('"item"', '"zh"')
-            code, r, _ = self.c.post('/api/userprefs', {'text': new, 'base': base})
-            self.assertEqual((code, r['changed'], r['keys'], r['text']), (200, True, ['language', 'style'], new))
+            same = {'language': 'item', 'explain_in': 'result', 'style': 'a'}
+            self.assertFalse(self.c.post('/api/userprefs', {'values': same, 'base': base})[1]['changed'])
+            code, r, _ = self.c.post('/api/userprefs', {'values': dict(same, language='zh', style='b'),
+                                                        'base': base})
+            self.assertEqual((code, r['changed'], r['keys']), (200, True, ['language', 'style']))
+            with open(cfg, encoding='utf-8') as fh:
+                self.assertEqual(fh.read(), orig.replace('"a"', '"b"').replace('"item"', '"zh"'))
             it = self.items()[r['id']]
             self.assertEqual((it['from'], it['state']), ('user', 'done'))
-            from brickyard import userprefs
-            self.assertEqual(userprefs.load(cfg)['style'], 'b')
-            # stale base (the file changed since the box was loaded) -> 409, nothing written
-            self.assertEqual(self.c.post('/api/userprefs', {'text': orig, 'base': base})[0], 409)
-            self.assertFalse(self.c.post('/api/userprefs', {'text': new, 'base': r['base']})[1]['changed'])
+            # stale base (the file changed since the form was loaded) -> 409, nothing written
+            self.assertEqual(self.c.post('/api/userprefs', {'values': same, 'base': base})[0], 409)
+            self.assertEqual(r['form']['values']['language'], 'zh')
         finally:
             if old is None:
                 os.environ.pop('AB_USER_CONFIG', None)

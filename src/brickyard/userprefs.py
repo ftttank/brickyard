@@ -96,7 +96,7 @@ def ask_user_text(prefs=None, texts=None):
     return ', '.join(parts[:-1]) + (' or ' if len(parts) > 1 else '') + parts[-1]
 
 
-# R2458: the console's "User preferences" box edits this file as text. Only these [user] keys may change
+# R2458/R13679: the console's "User preferences" form (save_values) sets these. Only these [user] keys may change
 # there: `ask_user_for` (what instances must ask you) is a guard, and the other keys of the file
 # (instance_cmd / plan_cmd run commands, family_roots) are not preferences, while POST /api/userprefs is
 # reachable by any local process (as set_policy refuses require_approval); change those by hand in the file.
@@ -116,6 +116,80 @@ def text_and_base(p=None):
     return text, hashlib.sha256(text.encode('utf-8')).hexdigest()
 
 
+def _key_line(k, v):
+    import json
+    return f'{k} = {json.dumps(v, ensure_ascii=False)}'   # a JSON string is a valid TOML basic string
+
+
+def with_values(text, values):
+    """R13679: the console's form (no TOML in sight): -> `text` with the [user] keys in `values` (EDITABLE only,
+    str) set, every other line kept as it is. An empty value drops the key (back to the default). The result
+    still goes through save_text, which refuses it if anything else came out different."""
+    import re
+    lines = text.split('\n') if text else []
+    hdr = re.compile(r'^\s*\[\s*user\s*\]\s*(#.*)?$')
+    start = next((i for i, ln in enumerate(lines) if hdr.match(ln)), None)
+    if start is None:
+        add = [_key_line(k, values[k]) for k in EDITABLE if values.get(k)]
+        if not add:
+            return text
+        if lines and lines[-1] == '':
+            lines.pop()
+        if lines and lines[-1].strip():
+            lines.append('')
+        return '\n'.join(lines + ['[user]'] + add) + '\n'
+    end = next((i for i in range(start + 1, len(lines)) if re.match(r'^\s*\[', lines[i])), len(lines))
+    for k in EDITABLE:
+        if k not in values:
+            continue
+        v = values[k]
+        kre = re.compile(r'^\s*' + re.escape(k) + r'\s*=')
+        at = next((i for i in range(start + 1, end) if kre.match(lines[i])), None)
+        if at is not None:
+            if v:
+                lines[at] = _key_line(k, v)
+            else:
+                del lines[at]
+                end -= 1
+        elif v:
+            last = max((i for i in range(start, end) if lines[i].strip()), default=start)
+            lines.insert(last + 1, _key_line(k, v))
+            end += 1
+    return '\n'.join(lines)
+
+
+def save_values(values, base, p=None):
+    """R13679: save the form's [user] language / explain_in / style. ValueError for a key outside EDITABLE or a
+    value that is not a string (ask_user_for stays by hand: see EDITABLE). Else as save_text."""
+    if not isinstance(values, dict):
+        raise ValueError('values must be an object')
+    bad = sorted(k for k in values if k not in EDITABLE)
+    if bad:
+        raise ValueError(f'only [user] {", ".join(EDITABLE)} can be changed here, not {", ".join(bad)}; '
+                         f'edit the others by hand in {p or path()}')
+    for k, v in values.items():
+        if not isinstance(v, str):
+            raise ValueError(f'[user] {k} must be a string')
+    vals = {k: v.strip() for k, v in values.items()}
+    if vals.get('explain_in') and vals['explain_in'] not in ('result', 'file'):
+        raise ValueError('[user] explain_in must be "result" or "file"')
+    cur = load(p)   # a value the file already gives (or its default) is not written: an untouched form saves nothing
+    vals = {k: v for k, v in vals.items() if (v or DEFAULTS[k]) != cur[k]}
+    old, _ = text_and_base(p or path())
+    return save_text(with_values(old, vals), base, p)
+
+
+def form(p=None):
+    """R13679: what the console's form shows: current values (defaults filled in), the language choices, the
+    file's base (handed back on save) and its path (where ask_user_for is changed by hand)."""
+    p = p or path()
+    _, base = text_and_base(p)
+    cur = load(p)
+    return {'values': {k: cur[k] for k in EDITABLE}, 'ask_user_for': cur['ask_user_for'],
+            'ask_choices': list(ASK_TEXT), 'languages': dict(LANG_NAMES), 'base': base, 'path': p,
+            'default_style': DEFAULTS['style']}
+
+
 def _rest(doc):
     """Everything but the editable [user] keys (an empty [user] counts as none)."""
     out = {k: v for k, v in doc.items() if k != 'user'}
@@ -127,7 +201,7 @@ def _rest(doc):
 
 
 def save_text(new, base, p=None):
-    """R2458: replace the file with `new` (the console's text box). Refused (ValueError, nothing written) when
+    """R2458: replace the file with `new` (save_values' edited text). Refused (ValueError, nothing written) when
     `new` is not valid TOML, an editable key has the wrong type, or anything outside EDITABLE changed.
     LookupError when the file changed since `base` was read. -> sorted names of the [user] keys that changed
     (possibly [] when only comments changed), None when `new` equals the file (nothing written)."""

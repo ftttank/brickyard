@@ -282,31 +282,29 @@ def set_goal(fdir, goal, now=None):
     return {'goal': text, 'id': ev['id'], 'commit': sha, 'changed': True}
 
 
-def set_userprefs(fdir, text, base, now=None):
-    """R2458: the settings drawer's "User preferences" box: saves the user's config.toml (userprefs.path(), shared
-    by every family) after userprefs.save_text checks it (valid TOML; only [user] language / explain_in / style
-    may change here). A saved change is recorded as a done item from the user, so an edit made through
-    this POST (reachable by any local process) shows on the board. -> {text, base, changed, keys, id}."""
+def set_userprefs(fdir, values, base, now=None):
+    """R2458/R13679: the settings drawer's "User preferences" form: sets [user] language / explain_in / style in
+    the user's config.toml (userprefs.path(), shared by every family) via userprefs.save_values, every other line
+    kept (ask_user_for and the other keys stay by hand). A saved change is recorded as a done item from the user,
+    so an edit made through this POST (reachable by any local process) shows on the board.
+    -> {form, changed, keys, id}."""
     from .. import userprefs
-    if not isinstance(text, str):
-        raise UsageError('text must be a string')
     try:
-        keys = userprefs.save_text(text.replace('\r\n', '\n'), base)
+        keys = userprefs.save_values(values, base)
     except LookupError as e:
         raise Conflict(str(e)) from None
     except ValueError as e:
         raise UsageError(str(e)) from None
-    new, nbase = userprefs.text_and_base()
-    if keys is None:
-        return {'text': new, 'base': nbase, 'changed': False, 'keys': [], 'id': None}
-    what = ', '.join(keys) if keys else 'comments only'
+    if keys is None or not keys:
+        return {'form': userprefs.form(), 'changed': False, 'keys': [], 'id': None}
+    what = ', '.join(keys)
     b = _board(fdir)
     ev = b.post('request', USER, USER, 'User preferences edited in the console',
                 f'{userprefs.path()}: changed {what}. Applies to instances started from now on.',
                 instance=UI_INSTANCE)
     b.claim(ev['id'], USER, UI_INSTANCE, lease_s=600)
     b.done(ev['id'], UI_INSTANCE, f'User preferences saved ({what}).')
-    return {'text': new, 'base': nbase, 'changed': True, 'keys': keys, 'id': ev['id']}
+    return {'form': userprefs.form(), 'changed': True, 'keys': keys, 'id': ev['id']}
 
 
 def set_memory(fdir, op, kind, name='', text=None, base='', reason='', now=None):

@@ -45,9 +45,9 @@ POST /api/policy   {scope?: family|global, changes: {key: value | {"reset": true
                                                      keys daemon.policy.POLICY_PANEL marks editable)
 POST /api/goal     {goal}                          -> replace task_plan.md's `## Goal` body (one line) and commit,
                                                      citing a done item from the user that records it (R1891)
-POST /api/userprefs {text, base}                   -> save the user's config.toml (User preferences box, R2458):
-                                                     valid TOML, only [user] language/explain_in/style
-                                                     may change; 409 when the file changed since `base`
+POST /api/userprefs {values, base}                 -> save the user's config.toml (User preferences form, R2458,
+                                                     R13679): values = {language, explain_in, style} only,
+                                                     other lines kept; 409 when the file changed since `base`
 GET  /api/memory?kind=K&name=N  one memory entry for the Memory section's editor: {text, base, exists} (R13384);
                                 no kind: {memory: every kind with its entries}
 POST /api/memory   {op: save|delete, kind, name?, text?, base, reason?} -> add / edit / delete one entry of any
@@ -1164,7 +1164,7 @@ def make_handler(fams):
                 '/api/code_repos': lambda: actions.set_code_repos(f, g('rows'), app.now),
                 '/api/policy': lambda: actions.set_policy(f, g('scope'), g('changes'), app.now),
                 '/api/goal': lambda: actions.set_goal(f, g('goal', ''), app.now),
-                '/api/userprefs': lambda: actions.set_userprefs(f, g('text'), g('base', ''), app.now),
+                '/api/userprefs': lambda: actions.set_userprefs(f, g('values'), g('base', ''), app.now),
                 '/api/memory': lambda: actions.set_memory(f, g('op', ''), g('kind', ''), g('name', ''), g('text'),
                                                           g('base', ''), g('reason', ''), app.now),
                 '/api/account': lambda: actions.set_account(f, g('op', ''), g('name'), g('token'), app.now),
