@@ -219,6 +219,30 @@ class PrecheckTests(unittest.TestCase):
         self.assertIsNone(precheck.gate(dict(env, PYTEST_CURRENT_TEST='x')))   # never recurses into a test run
         self.assertIsNone(precheck.gate({}))                                # no worktree: interactive use
 
+    def test_privacy_scan_refuses_at_done(self):
+        # R13151-2: a forbidden word in a commit is refused by the precheck, not after a full-suite round (R13113),
+        # also when the tests already passed on this content (a commit message is not in the fingerprint)
+        from brickyard.daemon import mergequeue
+        env = {'AB_WORKTREE': self.repo, 'AB_WORKTREE_BASE': 'master', 'AB_FAMILY_DIR': self.repo}
+        self.w('src/brickyard/eta.py', 'y = 2\n')
+        self.assertIn('commit privacy scan', '\n'.join(precheck.check(self.repo, 'master', list_only=True)[1]))
+        clean = mock.patch.object(mergequeue, 'unpushed_scan', return_value=([], '', ''))
+        dirty = mock.patch.object(mergequeue, 'unpushed_scan', return_value=(['abc1234 message: bad word'], '', ''))
+        with mock.patch.object(precheck, 'run_pytest', return_value=(0, '1 passed')), \
+                mock.patch.object(precheck, 'node_check', return_value=([], '')):
+            with dirty:
+                why = precheck.gate(env) or ''
+            self.assertIn('FAILED commit privacy: abc1234', why)
+            with clean:
+                self.assertIsNone(precheck.gate(env))                        # recorded as a pass on this content
+            with dirty:
+                why = precheck.gate(env) or ''                               # same content, reworded commit
+            self.assertIn('FAILED commit privacy: abc1234', why)
+        with mock.patch.object(mergequeue, 'unpushed_scan', return_value=([], '', 'master has no remote branch')):
+            self.assertEqual(precheck.privacy_scan(self.repo, 'master', env),
+                             ([], 'skipped (master has no remote branch)'))
+        self.assertEqual(precheck.privacy_scan(self.repo, 'master', {})[0], [])   # no plan folder: nothing
+
     def test_gate_skips_tests_the_instance_just_passed_on_this_state(self):
         # R9588: tests/conftest.py records a passing run against HEAD + uncommitted state; the gate then does not
         # run those tests again, unless the code changed after the run or the run did not cover every target.

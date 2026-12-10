@@ -9,6 +9,8 @@ It runs, in one pytest call:
      untracked files): tests/test_<stem>.py, and every test file that imports the module or names the file;
      an actionrules/**/RULE.md also brings the start-brief tests (BRIEF_TESTS, tests/test_briefs_*);
   3. R9754-3: the files of the tests the merge queue last saw fail on this branch (merge_failed());
+  4. R13151-2: the commit privacy scan (privacy_scan: the push thread's scan of the commits not pushed yet), run
+     directly and every time, also when the tests passed on this state already (a commit message is not content);
 The merge queue runs the same selection on the whole train before its full suite (mergequeue.quick).
 and before that `node --check` on each changed .js file (skipped with a note when node is not installed).
 First of all (R11634) the files the repo makes from its code (`[tool.brickyard.regenerate]` in pyproject.toml)
@@ -356,6 +358,7 @@ def check(repo, base, list_only=False):
     targets = pl['guards'] + pl['tests']
     out = [f'precheck {repo} against {base}: {len(pl["files"])} changed file(s)',
            '  guards: ' + (', '.join(g.rsplit('::', 1)[-1] for g in pl['guards']) or '-'),
+           f'  commit privacy scan: the commits {base}\'s remote branch does not have (R13151-2)',
            '  tests:  ' + (' '.join(pl['tests']) or '-'),
            '  failed in the merge queue last time: ' + (' '.join(pl['failed']) or '-'),
            '  node --check: ' + (' '.join(pl['js']) or '-')]
@@ -378,6 +381,11 @@ def check(repo, base, list_only=False):
     for f, o in bad:
         failed = True
         out.append(f'node --check FAILED {f}\n{o}')
+    hits, note = privacy_scan(repo, base)
+    out.append('commit privacy scan: ' + (note or 'FAILED'))
+    if hits:
+        failed = True
+        out += [f'FAILED commit privacy: {h}' for h in hits] + [PRIVACY_FIX]
     unfinished = False
     if targets and covered_already(repo, targets):
         # R9588: the instance just ran these tests on this exact HEAD + uncommitted state and they passed
@@ -405,6 +413,32 @@ def check(repo, base, list_only=False):
     return (1 if failed else 0), out
 
 
+PRIVACY_FIX = ('rewrite those commits (message, author, content) without the word: '
+               'the merge queue suite and the push refuse them too (knowledge: commit-privacy-test-failure)')
+
+
+def privacy_scan(repo, base, env=None):
+    """R13151-2: the push thread's privacy scan (mergequeue.unpushed_scan, the same one tests/test_commit_privacy.py
+    runs in the merge queue's suite) over this worktree's commits the remote branch does not have, so a forbidden
+    word is refused at `ab done` (seconds), not after a full-suite round (R13113). Run directly, never through the
+    pass record: the fingerprint is the tree's content, and a commit message is not in it. -> (hits, note); note is
+    '' when there are hits, else 'ok' or why nothing was scanned (no plan folder, no remote branch)."""
+    env = os.environ if env is None else env
+    plan_dir = env.get('AB_FAMILY_DIR') or env.get('BRICKYARD_GUARD_DIR')
+    if not plan_dir or not os.path.isdir(plan_dir):
+        return [], 'skipped (no plan folder with push_guard.json here)'
+    from .daemon import mergequeue, worktrees
+    try:
+        hits, err, skip = mergequeue.unpushed_scan(worktrees.git, repo, plan_dir, base)
+    except Exception as e:   # noqa: BLE001 - a scan that cannot run leaves it to the merge queue's suite
+        return [], f'could not run ({e}); the merge queue suite scans again'
+    if skip:
+        return [], f'skipped ({skip})'
+    if err:
+        return [], f'could not run ({err}); the merge queue suite scans again'
+    return list(hits), '' if hits else 'ok'
+
+
 TIMED_OUT = 124   # mergequeue.run_tests' return code when the run hit its timeout
 
 _PROGRESS = re.compile(r'^[.sxXFE]+(\s+\[\s*\d+%\])?$')
@@ -429,8 +463,15 @@ def gate(env=None):
     if not repo:
         return None
     base = env.get('AB_WORKTREE_BASE') or 'master'
-    if not changed_files(repo, base) or passed_already(repo):
+    if not changed_files(repo, base):
         return None
+    if passed_already(repo):
+        # R13151-2: a pass on this content does not cover a commit made or reworded after it
+        hits, _ = privacy_scan(repo, base, env)
+        if not hits:
+            return None
+        return ('not done: precheck failed in ' + repo + ' (commit privacy scan):\n'
+                + '\n'.join(f'FAILED commit privacy: {h}' for h in hits[:40]) + '\n' + PRIVACY_FIX)
     rc, lines = check(repo, base)
     if rc != 1:
         return None   # 2: the base cannot be read; the merge queue will say more than a refusal here could
