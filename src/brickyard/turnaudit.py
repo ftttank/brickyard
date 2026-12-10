@@ -44,13 +44,18 @@ def denial_reason(text):
     return m.group(1).strip() if m else None
 
 
+WORD_RE = re.compile(r'''(?:"[^"]*"|'[^']*'|[^\s"']|["'])+''')
+
+
 def denial_key(tool, text):
     """The same kind of call: the tool and the command's first two words, after any leading `cd <dir> &&`.
     `Bash: git push`, `Bash: python -m`, `Write`."""
     t = (text or '').strip()
     t = re.sub(r'^(?:(?:cd|Set-Location)\s+(?:"[^"]*"|\S+)\s*(?:&&|;)\s*)+', '', t)
     t = re.sub(r'^(?:\w+=(?:"[^"]*"|\'[^\']*\'|\S*)\s*;?\s*)+', '', t)       # VAR=... prefixes
-    words = [w.strip('"\'') for w in t.split()]
+    # R13378: a quoted argument is one word, spaces and all (`git -C "D:/x v1.1/Sub" commit` is a commit,
+    # not `git Sub`); a quote left open (a clipped command) is taken as a plain character
+    words = [re.sub('["\']', '', w) for w in WORD_RE.findall(t)]
     if tool not in ('Bash', 'PowerShell') or not words:
         return tool or 'tool'
     head, rest = words[0].replace('\\', '/').rsplit('/', 1)[-1], words[1:]

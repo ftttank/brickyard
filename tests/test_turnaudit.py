@@ -73,6 +73,16 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(denial_key('PowerShell', 'python -m pytest -q'), 'PowerShell: python pytest')
         self.assertEqual(denial_key('Edit', 'C:/f.py'), 'Edit')
 
+    def test_denial_key_quoted_path_with_spaces(self):
+        """R13378: a quoted argument with spaces is one word; `git -C "D:/x v1/Sub" commit` is a commit, not
+        `git Sub` (a family's denied skill got such a line and fired on every git call in that repo)."""
+        self.assertEqual(denial_key('Bash', 'git -C "D:/proj/Some App v1.1.3/Sub" commit -am "x y"'),
+                         'Bash: git commit')
+        self.assertEqual(denial_key('PowerShell', "git -C 'D:/a b/c' -c core.x=1 log"), 'PowerShell: git log')
+        self.assertEqual(denial_key('Bash', '"C:/Program Files/Python/python.exe" -m pytest -q'),
+                         'Bash: python.exe pytest')
+        self.assertEqual(denial_key('Bash', 'rm -rf "D:/a b/.claude"'), 'Bash: rm -rf')
+
     def test_claude_stream_json_events(self):
         use = {'type': 'assistant', 'message': {'content': [
             {'type': 'tool_use', 'id': 'x1', 'name': 'Bash', 'input': {'command': 'git push'}}]}}
