@@ -34,9 +34,10 @@ Plan usage (R12787): `codex exec --json` reports no limits, but Codex's session 
 rate_limits (primary = 5-hour, secondary = weekly window, used_percent and reset time); telemetry reads the newest
 into plan_usage_pct / plan_usage_resets_t / plan_usage_windows, so the daemon schedules by Codex's own limit.
 
-Home and environment (R12787): CODEX_HOME is brickyard's own (~/.config/brickyard/codex-home, option codex_home;
-'user' = the user's ~/.codex), so the user's Codex config (MCP servers, profiles, hooks) does not apply to agents
-and their session logs stay apart; it needs its own login (login_hint). The child environment is an allow-list
+Home and environment: CODEX_HOME is the user's own ($CODEX_HOME / ~/.codex, R12962), so the user's AGENTS.md,
+skills, hooks and MCP servers apply to agents as ~/.claude does to Claude instances; memories are off (NO_MEMORY).
+Option codex_home='private' = brickyard's own ~/.config/brickyard/codex-home (R12787: separate config and session
+logs, its own login, login_hint), or a folder. The child environment is an allow-list
 (ENV_ALLOW, option env_allow), not the daemon's whole environment. A failed turn's error is classified
 (error_kind: plan_limit, auth, certificate, network, model) and prefixed with a plain hint.
 
@@ -89,10 +90,12 @@ ENV_ALLOW = ('PATH', 'PATHEXT', 'SYSTEMROOT', 'SYSTEMDRIVE', 'WINDIR', 'COMSPEC'
              'REQUESTS_CA_BUNDLE', 'CURL_CA_BUNDLE', 'NODE_EXTRA_CA_CERTS', 'RUST_LOG',
              'CODEX_API_KEY', 'OPENAI_BASE_URL', 'CODEX_CA_CERTIFICATE')
 ENV_ALLOW_PREFIXES = ('LC_', 'GIT_', 'PYTHON', 'CONDA', 'AB_', 'CODEX_')
-# R12787: the Codex home brickyard gives its agents (config, login, session logs), not the user's ~/.codex: the
-# user's own config.toml (MCP servers, profiles, notify hooks, approval settings) does not apply to them. Log in
-# once into it (login_hint). The option codex_home='user' keeps $CODEX_HOME / ~/.codex.
+# R12962: agents run in the user's own Codex home ($CODEX_HOME / ~/.codex) like Claude instances read ~/.claude:
+# the user's AGENTS.md, skills, hooks and MCP servers apply; what brickyard passes (-c, flags, the brief, the
+# project's AGENTS.md) wins over them. The option codex_home='private' keeps R12787's separate home below (own login).
 PRIVATE_HOME = ('codex-home',)   # under brickyard.confdir (~/.config/brickyard/codex-home)
+# R12962: Codex's memories stay off for agents (as Claude's auto memory, R1853): lessons go to the family knowledge/.
+NO_MEMORY = ('-c', 'features.memories=false')
 ROLLOUT_TAIL = 262144   # bytes of the session log read for the newest rate-limit reading
 # R12787: what a failed turn's text says went wrong, first match wins (the raw text stays in the error)
 ERROR_KINDS = (
@@ -290,25 +293,25 @@ class CodexRuntime(Runtime):
         self.extra_args = list(extra_args)
         self.prices = dict(prices) if prices else None
         self.log_dir, self.python, self.dry_run = log_dir, python, dry_run
-        self.codex_home = codex_home          # None = brickyard's private home, 'user' = $CODEX_HOME / ~/.codex
+        self.codex_home = codex_home          # None/'user' = $CODEX_HOME / ~/.codex, 'private' = brickyard's own
         self.env_allow = [str(x).upper() for x in env_allow]
 
     # ---------- the Codex home (config, login, session logs) ----------
     def home(self):
-        """The CODEX_HOME the agents run with (R12787): the option codex_home, 'user' = the user's own
-        ($CODEX_HOME, else ~/.codex), default brickyard's private one under ~/.config/brickyard."""
-        if self.codex_home == 'user':
+        """The CODEX_HOME the agents run with: R12962 default (or 'user') = the user's own ($CODEX_HOME, else
+        ~/.codex); 'private' = brickyard's own under ~/.config/brickyard (R12787); any other value = that folder."""
+        if self.codex_home in (None, '', 'user'):
             return os.environ.get('CODEX_HOME') or os.path.join(os.path.expanduser('~'), '.codex')
-        if self.codex_home:
-            return os.path.abspath(os.path.expanduser(self.codex_home))
-        from brickyard import confdir
-        return confdir.config_path(*PRIVATE_HOME)
+        if self.codex_home == 'private':
+            from brickyard import confdir
+            return confdir.config_path(*PRIVATE_HOME)
+        return os.path.abspath(os.path.expanduser(self.codex_home))
 
     def login_hint(self):
         """The command that logs the CLI in for the agents (into home())."""
         exe = self.exe[-1] if self.exe else 'codex'
-        if self.codex_home == 'user':
-            return f'run: {exe} login'
+        if self.codex_home in (None, '', 'user'):
+            return f'run: {exe} login (Codex home {self.home()})'
         if os.name == 'nt':
             return f"run in PowerShell: $env:CODEX_HOME='{self.home()}'; & '{exe}' login"
         return f'run: CODEX_HOME={shlex.quote(self.home())} {shlex.quote(exe)} login'
@@ -363,7 +366,7 @@ class CodexRuntime(Runtime):
         return out
 
     def _common(self):
-        args = ['-c', 'approval_policy="never"']
+        args = ['-c', 'approval_policy="never"', *NO_MEMORY]
         if self.sandbox == 'workspace-write':
             args += ['-c', f'sandbox_workspace_write.network_access={"true" if self.network else "false"}']
         if self.model:

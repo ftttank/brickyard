@@ -19,7 +19,7 @@ import runtime_codex as rcx  # noqa: E402
 
 FAKE_CODEX = os.path.join(HERE, 'fake_codex.py')
 KEY_VARS = ('DEEPSEEK_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'AB_GEMINI_SA_FILE', 'AB_GEMINI_SECRETS',
-            'AB_CODEX_EXE', 'CODEX_API_KEY')
+            'AB_CODEX_EXE', 'CODEX_API_KEY', 'CODEX_HOME')   # R12962: the default home is $CODEX_HOME, never the real one
 
 
 def wait_done(rt, handle):
@@ -101,6 +101,7 @@ class CodexTests(NoKeys):
         self.assertEqual(a1[a1.index('--sandbox') + 1], 'workspace-write')
         self.assertEqual(a1[a1.index('--add-dir') + 1], self.fam.replace(os.sep, '/'))
         self.assertIn('approval_policy="never"', a1)
+        self.assertEqual(a1[a1.index('features.memories=false') - 1], '-c')     # R12962: Codex memories off
         self.assertEqual(a1[-1], '-')
         self.assertEqual(first['prompt'], 'first brief')
         for k in ('VSCODE_GIT_IPC_HANDLE', 'ELECTRON_RUN_AS_NODE', 'GIT_ASKPASS', 'ENABLE_IDE_INTEGRATION'):
@@ -165,10 +166,14 @@ class CodexTests(NoKeys):
         for k in ('GIT_ASKPASS', 'ENABLE_IDE_INTEGRATION', 'TERM_PROGRAM', 'TERM_PROGRAM_VERSION',
                   'VSCODE_GIT_IPC_HANDLE', 'CLAUDECODE', 'CODEX_THREAD_ID'):
             self.assertNotIn(k, e)
+        # R12962: the user's own home by default ($CODEX_HOME, else ~/.codex); 'private' = brickyard's own (R12787)
+        self.assertEqual((e['GIT_EDITOR'], e['CODEX_HOME'], e['AB_INSTANCE']), ('true', 'h', 'i1'))
+        self.assertEqual(rt.child_env(self.env)['CODEX_HOME'], os.path.join(self.root, '.codex'))
         private = os.path.join(self.root, '.config', 'brickyard', 'codex-home')
-        self.assertEqual((e['GIT_EDITOR'], e['CODEX_HOME'], e['AB_INSTANCE']), ('true', private, 'i1'))
         with mock.patch.dict(os.environ, outer):
             self.assertEqual(self.rt(codex_home='user').child_env(self.env)['CODEX_HOME'], 'h')
+            self.assertEqual(self.rt(codex_home='private').child_env(self.env)['CODEX_HOME'], private)
+        self.assertIn(private, self.rt(codex_home='private').login_hint())
         with mock.patch.dict(os.environ, {'GIT_ASKPASS': '/usr/local/bin/my-askpass'}):
             self.assertEqual(rt.child_env(self.env)['GIT_ASKPASS'], '/usr/local/bin/my-askpass')   # the user's own
 
