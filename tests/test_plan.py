@@ -503,3 +503,14 @@ def test_write_rules_and_pointer(tmp_path, capsys, monkeypatch):
     assert pl.knowledge_main(['rules', d]) == 0
     assert capsys.readouterr().out.strip() == r
 
+
+
+def test_audit_playbook_body_names_the_family(tmp_path):
+    """R13016: the Audit Playbook's card body is rendered for the family: its plan and knowledge home filled in,
+    no `{name}` left, and expert's audit command in it."""
+    fam = tmp_path / 'somefam'
+    fam.mkdir()
+    body = pl.manual_body(str(fam), 'audit')
+    plan = str(fam).replace('\\', '/')
+    assert f'--plan {plan}' in body and f'{plan}/_runtime/audit/' in body
+    assert '{' not in body and 'D:/expert/review/run.py audit <workspace>' in body

@@ -90,7 +90,7 @@ rotation without its text would be a guard switched off). Not in `TOPICS`: `ab r
 Playbooks (R4844 "manual skills", renamed R4979; the folder `playbooks/`): `trigger: button` alone; `button:` the button's label; `brief:` the
 title of the card; `default: off` (the package's only): the button shows only in a family that turns it on
 (policy `manual_skills`, a list of topics), so a skill only some families need is written once (R8245: the
-`page:` key and the Wiki playbook, its only users, were removed; no package skill is off now); a family's own manual
+`page:` key and the Wiki playbook, its only users, were removed; R13016: `audit`, expert's one-command audit, is the package's off one); a family's own manual
 skill is always on for it. The body is written like a start skill's (`{name}`, `{if …}…{end}`); plan.post_manual
 works out the facts and values (MANUAL_FACTS / MANUAL_VALUES) when it posts the card.
 

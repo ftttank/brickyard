@@ -205,8 +205,8 @@ class TopicFolders(unittest.TestCase):
         self.assertEqual({k: r['kind'] for k, r in ar.RULES.items()}, kinds)
         self.assertEqual(sorted(n for n, k in kinds.items() if k == 'principle'), sorted(ar.START))
         manual = [k for k, r in ar.RULES.items() if r['manual']]
-        self.assertEqual(manual, ['reflect'])          # R8245: the Wiki playbook went
-        self.assertEqual([ar.RULES[k]['default'] for k in manual], [True])
+        self.assertEqual(manual, ['reflect', 'audit'])  # R8245: the Wiki playbook went; R13016: audit came
+        self.assertEqual([ar.RULES[k]['default'] for k in manual], [True, False])
         folders = [n for n in folders if n not in manual]
         self.assertEqual(list(ar.TOPICS), ['plan', 'proc', 'refused', 'root-cause', 'commit',
                                            'ask', 'split', 'knowledge', 'knowledge-worktree'])
@@ -321,6 +321,7 @@ class TopicFolders(unittest.TestCase):
         # R4844: the package's on by default, the default-off ones only when the policy names them, a family's own
         self.assertEqual(list(ar.manual_of(None)), ['reflect'])
         self.assertEqual(list(ar.manual_of(None, ['wiki'])), ['reflect'])   # R8245: a name of no skill: nothing
+        self.assertEqual(list(ar.manual_of(None, ['audit'])), ['reflect', 'audit'])  # R13016: off until named
         self.assertNotIn('reflect', ar.TOPICS)
         with tempfile.TemporaryDirectory() as d:      # R4979: the folder is playbooks/ now
             fam = os.path.join(d, 'pfam')
