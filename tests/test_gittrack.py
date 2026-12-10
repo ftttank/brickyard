@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -151,11 +152,28 @@ class GitTrackTests(unittest.TestCase):
         rid = Board(self.board).post('request', 'w', 'user', 'a')['id']
         env_repo = os.path.join(self.tmp.name, 'empty')
         os.makedirs(env_repo)
-        run(['git', 'init', '-q', env_repo], env=self.env)          # a repo without any commit
+        init = run(['git', 'init', '-q', env_repo], env=self.env)   # a repo without any commit
+        self.assertEqual(init.returncode, 0, init.stderr)
         r = run([sys.executable, '-m', 'brickyard', '--board', self.board, '--as', 'w', '--instance', 'i1',
                  'claim', rid], cwd=self.tmp.name, env=dict(self.env, AB_REPOS=env_repo))
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn('git_error', self.item(rid))
+        self.assertIn('git_error', self.item(rid), r.stdout + r.stderr)    # R13020: say what the claim saw
+
+    def test_git_that_fails_to_run_is_a_git_error_not_silence(self):
+        """R13020: git timing out (or failing other than 'not a git repository') while finding a tracked repo's
+        root is recorded as git_error, not taken for 'no repo here'."""
+        with mock.patch.object(gittrack.subprocess, 'run', side_effect=subprocess.TimeoutExpired('git', 60)):
+            out = gittrack.at_claim({'AB_REPOS': self.repo})
+        self.assertIn('git_error', out)
+
+    def test_a_folder_outside_any_repo_is_quietly_not_tracked(self):
+        outside = tempfile.mkdtemp()
+        try:
+            if gittrack.toplevel(outside) is not None:
+                self.skipTest('the temp folder sits inside a git repo here')
+            self.assertEqual(gittrack.at_claim({'AB_REPOS': outside}), {})
+        finally:
+            os.rmdir(outside)
 
     @unittest.skipUnless(shutil.which('sh'), 'sh not on PATH')
     def test_commit_msg_hook(self):

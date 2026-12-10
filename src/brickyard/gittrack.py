@@ -39,11 +39,19 @@ def _key(path):
 
 
 def toplevel(path):
-    try:
-        out = _git(path, 'rev-parse', '--show-toplevel', check=False).strip()
-    except (OSError, subprocess.SubprocessError):
+    """The repo root around `path`; None only when git says it is in no repo. R13020: git failing any other way
+    (could not start, timed out, crashed under load) raises, so the claim records it as `git_error` instead of
+    quietly tracking nothing."""
+    p = subprocess.run(['git', '-C', path, 'rev-parse', '--show-toplevel'], stdin=subprocess.DEVNULL,
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='utf-8', errors='replace',
+                       timeout=60, env=dict(os.environ, LC_ALL='C', LANGUAGE='C'), **quiet_kw())
+    out = (p.stdout or '').strip()
+    if p.returncode == 0 and out:
+        return os.path.normpath(out)
+    if 'not a git repository' in (p.stderr or '').lower():
         return None
-    return os.path.normpath(out) if out else None
+    raise RuntimeError(f'git rev-parse --show-toplevel in {path}: exit {p.returncode}: '
+                       f'{(p.stderr or p.stdout or "").strip()[:200]}')
 
 
 def repos(env=None):
