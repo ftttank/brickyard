@@ -185,6 +185,66 @@ class BoardTests(unittest.TestCase):
         with self.assertRaises(Conflict):
             b.grant(yes, 'ui')
 
+    def test_cards_changing_the_same_file_are_merged_or_held(self):
+        """R13205 (R13176/R13183; the repro: R13074 posted R13077 and R13079, both changing server.py and app.js,
+        both ran at once and collided at merge, R13125 redid one): a part that changes a file an open card of the
+        same workload changes is merged into it (its ask appended, itself closed once that card is done); one
+        whose file a started card changes waits --after it; other files, the poster's own item and `--touches -`
+        are left alone."""
+        b = Board(self.dir)
+        par = b.post('request', 'bk', 'user', 'parent', instance='ui')['id']
+        b.claim(par, 'bk', 'p1')
+        a = b.post('request', 'bk', 'bk', 'family ids', 'change server.py', instance='p1', parent=par,
+                   touches=['src/brickyard/ui/server.py', 'src/brickyard/ui/static/app.js'])
+        self.assertNotIn('folded_into', a)                          # the parent it is split from is never a target
+        bb = b.post('request', 'bk', 'bk', 'drawer like Tasks', 'the drawer in app.js', instance='p1', parent=par)
+        self.assertEqual((bb.get('folded_into'), bb.get('fold_files')), (a['id'], ['app.js']))  # inferred, by tail
+        other = b.post('request', 'bk', 'bk', 'board only', instance='p1', parent=par, touches=['src/brickyard/board.py'])
+        none = b.post('request', 'bk', 'bk', 'no code, app.js only cited', instance='p1', parent=par, touches=[])
+        items = b.fold()
+        self.assertNotIn('folded_into', other)
+        self.assertNotIn('folded_into', none)
+        merged, held = items[a['id']], items[bb['id']]
+        self.assertIn(f'--- {bb["id"]} merged into this card', merged['body'])
+        self.assertIn('the drawer in app.js', merged['body'])
+        self.assertEqual(merged['folded'], [bb['id']])
+        self.assertEqual((held['state'], held['waiting']['on'], held['waiting']['pending']),
+                         ('claimed', [f'after:{a["id"]}'], [f'after:{a["id"]} (open)']))
+        # started: a new card on the same file waits until it lands
+        b.claim(a['id'], 'bk', 'w1')
+        c = b.post('request', 'bk', 'user', 'tweak app.js again', instance='ui')
+        self.assertNotIn('folded_into', c)
+        self.assertEqual((c['after'], c['after_overlap']['ids']), ([a['id']], [a['id']]))
+        # the merged card closes once the one it joined is done (nothing to merge here)
+        b.done(a['id'], 'w1', 'did both', force=True)
+        b.settle()
+        items = b.fold()
+        self.assertEqual(items[bb['id']]['state'], 'done')
+        self.assertIn(f'merged into {a["id"]}', items[bb['id']]['result'])
+
+    def test_merged_card_goes_back_when_its_target_is_cancelled(self):
+        """R13205: the card it was merged into is cancelled, so its ask was never done: it is open again."""
+        b = Board(self.dir)
+        a = b.post('request', 'bk', 'user', 'x', instance='ui', touches=['src/a.py'])['id']
+        m = b.post('request', 'bk', 'user', 'y', instance='ui', touches=['src/a.py'])
+        self.assertEqual(m['folded_into'], a)
+        b.cancel(a, 'ui', 'no')
+        b.settle()
+        it = b.fold()[m['id']]
+        self.assertEqual((it['state'], it['waiting'], it.get('folded_into'), it.get('given')), ('open', None, None, None))
+
+    def test_touches_inferred_from_code_paths(self):
+        """R13205: the files a card names: code paths and names (a repo: prefix and :line dropped), not generic
+        bare names, not docs; `--touches -` = no code."""
+        from brickyard.board_overlap import infer_touches, parse_touches, same_file
+        got = infer_touches('fix brickyard:src/brickyard/board.py:440', 'and app.js, __init__.py, notes.md, x/__init__.py')
+        self.assertEqual(got, ['src/brickyard/board.py', 'app.js', 'x/__init__.py'])
+        self.assertEqual(parse_touches('-'), [])
+        self.assertIsNone(parse_touches(None))
+        self.assertEqual(parse_touches('a.py, B\\c.js'), ['a.py', 'b/c.js'])
+        self.assertTrue(same_file('app.js', 'src/ui/static/app.js'))
+        self.assertFalse(same_file('p.js', 'src/ui/static/app.js'))
+
     def test_discuss_only_is_inherited_and_never_granted(self):
         """R7652: a person's Discuss only post is modify False + discuss; a worker's card from an instance holding
         it is Discuss only too (a question to the user: discuss, no modify); Board.grant never lifts it."""

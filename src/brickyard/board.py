@@ -40,6 +40,8 @@ from .board_base import (  # noqa: F401
     _ARCHIVE_CACHE, _SNAP_CACHE, BoardError, Conflict, _archive_index, _clock, _dur_text, _get, _positive,
     _inherit_discuss, _inherit_modify, _read_jsonl, _safe, addressed_to, atomic_write, has_read, is_discuss,
     is_person_reader, may_modify, poke_path, read_poke, reader_of)
+from . import board_overlap as overlap
+from .board_overlap import fold_into as _fold_into
 # R8894: posters that are programs, not workers (no instance): the `modify` they pass is kept as stated
 SYSTEM_POSTERS = ('daemon', 'reconcile')
 from .board_text import (  # noqa: F401
@@ -253,6 +255,10 @@ class Board:
                     items[e['id']]['discuss'] = True
                 if e.get('hands_over') in items:    # R3056: a forward item takes the answer to that question
                     _mark_delivered(items, owned, snap, e['hands_over'], e['id'], 'post', e['t'])
+                if 'touches' in e:                  # R13205: where it will change (board_overlap)
+                    items[e['id']]['touches'] = list(e['touches'])
+                if e.get('folded_into'):            # R13205: merged into an open card that changes the same files
+                    _fold_into(items, owned, snap, e)
                 continue
             it = items.get(e.get('id'))
             if it is None:
@@ -269,7 +275,9 @@ class Board:
                 it['assignee'] = e.get('member') or None
             elif op == 'release':
                 it.update(state='open', by=None, instance=None, claim_t=None, queued_t=e['t'])
-                if e.get('drop_wait'):        # R2536: a stuck `user` wait dropped so the item re-queues
+                if e.get('unfold'):           # R13205: its merged-into card was cancelled; done on its own now
+                    it.update(waiting=None, folded_into=None, unfolded_from=it.get('folded_into'))
+                elif e.get('drop_wait'):        # R2536: a stuck `user` wait dropped so the item re-queues
                     note = ((it.get('waiting') or {}).get('note') or '').strip()
                     if note:                  # R6617: the user has read this result; the next instance adds to it
                         w = it['waiting']
@@ -440,8 +448,10 @@ class Board:
     def post(self, kind, to, frm, title, body='', after=(), refs=(), instance=None, urgent=False, type=None, wait=False,
              options=(), recommend=None, parent=None, route=None, model=None, trigger=None,
              hands_over=None, origin=None, modify=None, cross_family=False, effort=None, discuss=False,
-             assignee=None):
-        """`modify` (R3556, board_base.may_modify): True / False = the user's own choice for this item, kept only
+             assignee=None, touches=None):
+        """`touches` (R13205): the repo paths this card will change (`ab post --touches`); [] = no code; None =
+        not given, read from the code paths its title and body name. See board_overlap and place() below.
+        `modify` (R3556, board_base.may_modify): True / False = the user's own choice for this item, kept only
         when a person posts it (`frm` in HUMAN: the console); None = not stated. Whatever a non-person passes is
         dropped, and the item inherits instead (_inherit_modify): a worker cannot authorize its own cards.
         `discuss` (R7652, board_base.is_discuss): the console's Discuss only; written with modify False. A worker's
@@ -506,6 +516,26 @@ class Board:
             ev['recommend'] = recommend
         if origin and origin.get('family') and origin.get('id'):
             ev['origin'] = {'family': str(origin['family']), 'id': str(origin['id'])}
+        # R13205: where it will change (explicit, else the code paths its words name); compared in place()
+        tt = list(touches) if touches is not None else overlap.infer_touches(title, body)
+        if touches is not None or tt:
+            ev['touches'] = tt
+        compare = overlap.eligible(ev, frm, instance, hands_over, HUMAN, SYSTEM_POSTERS)
+
+        def place(items):
+            """R13205 (R13176/R13183): a card that changes the same file as a live card of this workload is
+            merged into it while that one has not started, else waits after it (board_overlap.placement)."""
+            if not compare:
+                return
+            into, more, files = overlap.placement(items, ev, instance, SYSTEM_POSTERS)
+            if into:
+                ev['folded_into'], ev['fold_files'] = into, files
+                if more:
+                    ev['fold_after'] = more
+            elif more:
+                ev['after'] = list(dict.fromkeys(ev['after'] + more))
+                ev['after_overlap'] = {'ids': more, 'files': files}
+
         if frm in HUMAN:
             if discuss:           # R7652: Discuss only = not authorized, and only a person's new card grants it
                 ev['modify'], ev['discuss'] = False, True
@@ -514,9 +544,13 @@ class Board:
             elif kind in CLAIMABLE and to not in HUMAN:
                 ev['modify'] = True       # R8894: a person's card with no value stated (`ab post --as user`)
             if not hands_over:
-                return self.append(ev)
+                return self.append(ev, place)
 
         def check(items):
+            _check(items)
+            place(items)
+
+        def _check(items):
             if hands_over:
                 check_undelivered(items, [hands_over], '')
             if frm in HUMAN or cross_family:
@@ -1034,6 +1068,17 @@ class Board:
                 return
             for it in ready:
                 w = it['waiting']
+                tgt = items.get(it.get('folded_into') or '')
+                if tgt is not None and tgt['state'] == 'cancelled' and w['on'] == [f'after:{tgt["id"]}']:
+                    # R13205: the card it was merged into was cancelled, so its ask was never done: it goes
+                    # back to the queue to be done on its own
+                    try:
+                        self.append({'op': 'release', 'id': it['id'], 'instance': AUTO, 'drop_wait': True,
+                                     'unfold': True}, lambda items, i=it['id']: _still_waiting(items, i))
+                    except Conflict:
+                        continue
+                    self.note(it['id'], f'{tgt["id"]}（这张卡并进去的那张）被取消了，这张退回自己做', instance=AUTO)
+                    continue
                 # R3865: a plain `ab wait --on after:<q>` (no --resume) on a question to the user was closed as
                 # done the moment the user answered, the answer handed to nobody: an answer its workload has not
                 # read and nobody else holds resumes the card like --resume does

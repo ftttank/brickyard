@@ -13,6 +13,7 @@ import re
 import sys
 
 from . import gittrack, identity
+from .board_overlap import overlap_hint, parse_touches
 from .board import (DEFAULT_LEASE_S, HUMAN, KINDS, OLD_KINDS, Board, BoardError, answer_left_in_note, delete_words, knowledge_missing, late_user_notes,
                     bundled_options, full_answer, parse_option,
                     conclusion_problem, family_board, records_in_answer, split_family_id,
@@ -146,6 +147,10 @@ def _parser():
     s.add_argument('--body', default='')
     s.add_argument('--body-file')
     s.add_argument('--after', default='', help='comma-separated ids this depends on')
+    s.add_argument('--touches', metavar='PATHS',
+                   help='R13205: the repo files this card will change, comma-separated (`-`: no code); default: '
+                        'the code paths its title and body name. A live card of the same workload that changes '
+                        'one of them takes this one in (not started yet) or holds it until it lands (started)')
     s.add_argument('--ref', action='append', default=[])
     s.add_argument('--urgent', action='store_true', help=argparse.SUPPRESS)   # R885: accepted, ignored (old briefs)
     s.add_argument('--wait', action='store_true', help='you need the result to continue: the done wakes you (if the setup allows)')
@@ -512,10 +517,11 @@ def main(argv=None):
             here = actionrules.family_of(board_root=b.root)
             ev = b.post(a.kind, a.to, wl, a.title, body, after, refs, inst, False, a.type,
                         a.wait, options, a.recommend, a.parent, origin=origin,
-                        cross_family=bool(wl and wl not in HUMAN and here and here != wl))   # R4168: modify:yes
+                        cross_family=bool(wl and wl not in HUMAN and here and here != wl),   # R4168: modify:yes
+                        touches=parse_touches(a.touches))
             items = b.fold()
             fam = actionrules.family_dir_of(board_root=b.root)   # R2047/R3438: the family's folder decides
-            for hint in (foreign and f'{ev["id"]}: {foreign}',
+            for hint in (overlap_hint(ev), foreign and f'{ev["id"]}: {foreign}',
                          actionrules.applies('ask', fam)
                          and ask_dep_hint(items, ev['id'], a.to, wl, a.title, body, after),
                          actionrules.applies('split', fam)
