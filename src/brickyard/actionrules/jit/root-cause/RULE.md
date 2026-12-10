@@ -1,18 +1,18 @@
 ---
 order: 35
 brief: before the first code change: root cause first
-stale_if: the hook no longer gives it before the worker's first change to a file outside the plan folder (PreToolUse), or `ab done` / `ab wait` come to refuse a first code change without a recorded cause (R12148-2: then this text says what that gate checks, not how to investigate), or the user still has to say "no patches / fix it at the source" or "still wrong" a third time on one card after it is given (R9975, R11095, R11155, R11388, R12122, R12130, R12148)
+stale_if: the hook no longer gives it before the worker's first change to a file outside the plan folder (PreToolUse), or the cause gate (`ab cause`, causegate.py) is removed (then step 2 and the not-a-fix line name a command that is gone), or the user still has to say "no patches / fix it at the source" or "still wrong" a third time on one card after it is given (R9975, R12148)
 when: Before the worker's first change to a file outside the plan folder (runtime hook), so the cause is found before the code is touched, not written up after (R12148).
 head: You are about to change code. Before this edit
 trigger:
   - PreToolUse Edit,Write,MultiEdit path outside-plan
 ---
 Root cause first (R12148; the systematic-debugging skill of obra/superpowers, adapted): no fix without a root-cause investigation first. If this change fixes something that is wrong (a bug, a failing test, a user's "still wrong"), do these in order, and do not edit until the step before is done:
-1. Read what failed, in full (the error, the log line, the board item), and reproduce it: write the reproduction as a test that fails now, in the test file of the module it tests. A fix without a failing reproduction is a guess.
-2. Trace back to the source: from the wrong value, ask where it came from, then where that came from, up to the first place that decided wrong; fix it there, not where the symptom shows. In `explain` name which decision was wrong, who first knew the right answer, why it did not reach the decision, and what the fix lets you delete. If the source cannot be changed (it is in someone else's system), say that the change is a patch and why; the user decides.
+1. Read what failed, in full (the error, the log line, the board item), and reproduce it: write the reproduction as a test that fails now. A fix without a failing reproduction is a guess.
+2. Trace back to the source: from the wrong value, ask where it came from, then where that came from, up to the first place that decided wrong; fix it there, not where the symptom shows. Record what you found with `ab cause` (which judgment was wrong, who first knew the right answer, why it did not reach the judgment, what the fix lets you delete, the reproduction); the cause gate refuses the edit until then. If the source cannot be changed (it is in someone else's system), say that the change is a patch and why; the user decides.
 3. One hypothesis at a time: "I think X because Y", then the smallest change that tests it. If it does not hold, undo it and go back to step 1; never stack another fix on top.
 4. The solution is right for every valid input, not only the case at hand: no special case or hard-coded value to make a test pass. If a test itself is wrong, say so instead of working around it (Anthropic's prompting best practices).
 Stop and go back to step 1 when you catch yourself thinking: "quick fix for now, look into it later"; "just try changing X and see"; "it's probably X, let me fix that"; "add one more check / fallback / retry / special case so it cannot happen"; "I don't fully understand it, but this might work"; "one more fix attempt" after one already failed. "No root cause found" is almost always an investigation not finished.
 Stop line: when the user says the same thing is still wrong for the second time, do not change code again: go back to step 1 with what both rounds missed, or ask the user (`ab post --to user`) whether the design itself should change.
-Not a fix (a new feature, a rename, a text the user asked for): say so in one line in `explain`; steps 1-3 do not apply, step 4 does.
-Proposing a change you do not make yourself (`modify: no`, R12642): the same steps before you write the proposal; the reproduction may be a command or record that shows the wrong answer now.
+Not a fix (a new feature, a rename, a text the user asked for): `ab cause <id> --not-a-fix "<why>"`; steps 1-3 do not apply, step 4 does.
+Proposing a change you do not make yourself (`modify: no`): the same steps before you write the proposal; the reproduction may be a command or record that shows the wrong answer now, and the cause of step 2 goes in `explain` (no gate asks for it).

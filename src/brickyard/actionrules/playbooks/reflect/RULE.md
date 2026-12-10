@@ -3,14 +3,14 @@ order: 400
 brief: Reflect: review the records, propose what to delete, merge, then add (needs your approval)
 button: Reflect
 default: on
-stale_if: the user stops pressing Reflect (no Reflect card in the last 60 days of any family), or no Reflect card in the last 5 brought a candidate the user approved (R783, R2342, R2937)
+stale_if: no Reflect card in the last 5 brought a candidate the user approved (R783)
 when: The body of the card the Reflect button (or `ab plan run <plan> reflect`) posts to the family's workload; the list of the skills' `stale_if:` lines and the family's `ab-reflect card` skills are put in where it says.
 trigger:
   - button
 ---
 Reflection asked for by the user (the console's Reflect button / `ab plan run {plan} reflect`, R783) for the plan `{plan}`. Goal: a review of this project from its records, in this order (R6889): first what to delete, then what to merge, and only last what to add. Delete and merge candidates have no cap; additions are at most 3. Every candidate carries its evidence (item ids, knowledge entries, commit hashes) and names its scope: all families, or only this one. A lesson seen only in this family is this family's own unless its evidence shows other families hit it too.
 
-Read: every entry directly under `{khome}/knowledge/` (or findings.md; not `knowledge/archive/`, which keeps removed features and study notes for history), the existing skills (each `{skills-src}/*/*/RULE.md` and `{family-skills}/*/*/RULE.md`: its `brief`/`when` lines and body; cite them by topic, do not copy them out), and the recent done items (`ab list --state done`).
+Read: every entry directly under `{khome}/knowledge/` (or findings.md; not `knowledge/archive/`), the existing skills (each `{skills-src}/*/*/RULE.md` and `{family-skills}/*/*/RULE.md`: its `brief`/`when` lines and body; cite them by topic, do not copy them out), and the recent done items (`ab list --state done`).
 
 Step 1, delete. Each skill says in its `stale_if:` line when it stops holding. For every skill listed below, check that line against knowledge/, the code and the recent done items: does it hold now (the feature it describes is gone or changed, a tool now refuses the mistake, the mistake it guards against stopped happening), or does nothing in knowledge/ or the items support the skill any more? Each such skill is a "delete" or "rewrite" candidate (a `stale_if:` too vague to check: propose a sharper one); say "no skill is stale" when none is. The skills and their `stale_if:`:
 {stale-list}

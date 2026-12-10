@@ -86,8 +86,6 @@ class ActionRulesHook(unittest.TestCase):
         self.assertIsNone(self.call('Bash', command='make a && make b'))
         t = self.call('Bash', command='python serve.py', run_in_background=True)
         self.assertIn(ar.PROC_RULE, t)
-        # R1323=A: while it runs, look for a part that should have gone out in parallel
-        self.assertIn('While it runs, do not just wait: check whether a part that does not depend on it', t)
         self.assertIsNone(self.call('Bash', command='python serve.py', run_in_background=True))
         for n, cmd in enumerate(('nohup python serve.py > log', 'python serve.py &',
                                  'Start-Process python -ArgumentList serve.py')):

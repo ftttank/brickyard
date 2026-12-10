@@ -2,7 +2,7 @@
 order: 350
 brief: a checkpoint midway through one task: its context passed the token limit
 stale_if: the checkpoint hook (handoff_hook.py checkpoint_text) or the per-task token limit is removed, a long context stops costing more than a fresh instance (R299), or workers stop splitting or handing off after it (R4440)
-when: Put after a tool call's result by the runtime's checkpoint hook, in the middle of a turn, once when the context passes the token limit the daemon set for one task (policy `rotate_at_tokens`, 150k); never repeated (R4513). R6530: no time signal any more (the 10-minute one led to no mid-task split in 3 days, R6495). A runtime without that hook never gives it (the daemon's rotate message between turns still does).
+when: Put after a tool call's result by the runtime's checkpoint hook, in the middle of a turn, once when the context passes the token limit the daemon set for one task (policy `rotate_at_tokens`, 150k); never repeated (R4513). A runtime without that hook never gives it (the daemon's rotate message between turns still does).
 trigger: hook checkpoint
 ---
 [brickyard] Checkpoint (R4440), said once: your context is at {context-k}k tokens, past the {limit-k}k limit for one task (R299: a fresh instance is cheaper than carrying a large context). Look at what is left, then go on:

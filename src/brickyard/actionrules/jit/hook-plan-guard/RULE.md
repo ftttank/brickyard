@@ -5,4 +5,4 @@ stale_if: the plan write guard hook is removed, or plan files stop being edited 
 when: The reason the runtime's plan write guard gives when it refuses a Write that would overwrite an existing plan file (task_plan.md, findings.md, progress.md, an entry under knowledge/). For task_plan.md and progress.md the skill `plan` follows it. A runtime without that hook never refuses the Write.
 trigger: hook plan-guard
 ---
-[brickyard plan guard] {file} already exists: Write would replace the whole file from your copy and silently drop changes other instances made since you read it. Change it with Edit instead (Edit fails loudly when its target text changed). Board R1168/R1023, user answer R1139.{if plan-rules} {plan-rules}{end}
+[brickyard plan guard] {file} already exists: Write would replace the whole file from your copy and silently drop changes other instances made since you read it. Change it with Edit instead (Edit fails loudly when its target text changed).{if plan-rules} {plan-rules}{end}
