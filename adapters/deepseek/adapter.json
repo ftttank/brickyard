@@ -1,16 +1,11 @@
 {
   "name": "deepseek",
   "runtime": "runtime_deepseek.py:DeepSeek",
-  "description": "EXPERIMENTAL (tested only against a fake server): headless brickyard agent on the DeepSeek API; its own tool-calling loop (tool_loop.py), multi-turn, budget-capped. Standard library only.",
-  "options": {
-    "model": "deepseek-flash",
-    "thinking": true,
-    "max_usd": 10.0,
-    "max_steps": 40,
-    "tool_timeout": 120.0,
-    "max_output": 16384
-  },
-  "credentials": "DEEPSEEK_API_KEY, else the key file ~/.config/brickyard/deepseek_api_key (one line). The key is kept from the agent's bash tool. max_usd is a hard cumulative spend cap (ledger <runtime_dir>/deepseek_spend.jsonl); costs use DeepSeek's peak / off-peak list prices from PR #1, not re-checked.",
-  "install": "Nothing to install.",
-  "models": ["deepseek-flash", "deepseek-v4-pro"]
+  "description": "Claude Code driving DeepSeek models (R12789): the claude_code adapter with its endpoint set to DeepSeek's Anthropic-compatible API (https://api.deepseek.com/anthropic), as DeepSeek's docs set Claude Code up. Same hooks, permissions and brief as Claude instances. Checked against the real Claude Code CLI and a local fake endpoint; not yet run with a real DeepSeek key.",
+  "options": {"mode": "resident", "ports": "47200-47299"},
+  "credentials": "DEEPSEEK_API_KEY, else the key file ~/.config/brickyard/deepseek_api_key (one line). It goes to the CLI as ANTHROPIC_AUTH_TOKEN; every Claude credential (account token, ANTHROPIC_API_KEY, ...) is removed from the CLI's environment, and the instance refuses to start without a DeepSeek key, so a Claude login is never sent to DeepSeek. Billed by DeepSeek on its own prices; the cost the console shows is Claude Code's estimate, not DeepSeek's bill.",
+  "install": "Nothing beyond the claude_code adapter: the same `claude` CLI.",
+  "models": ["deepseek-flash[1m]", "deepseek-v4-pro[1m]"],
+  "efforts": ["low", "medium", "high", "max"],
+  "default_effort": "high"
 }

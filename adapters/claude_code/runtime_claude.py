@@ -584,6 +584,29 @@ def _has_result(path):
         return False
 
 
+# R12789: what the CLI could authenticate to Anthropic with; all removed when it runs on another vendor's endpoint
+ANTHROPIC_CREDENTIALS = ('CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL',
+                         'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY')
+API_KEYS = ('base_url', 'key_env', 'key_file', 'label', 'env')
+
+
+def check_api(api):
+    """R12789: the `api` option = Claude Code on another vendor's Anthropic-compatible endpoint (DeepSeek
+    documents exactly this: ANTHROPIC_BASE_URL + ANTHROPIC_AUTH_TOKEN). {base_url (required), key_env: the variable
+    holding the key, key_file: else a file with it, label: for messages, env: more variables for the CLI (model
+    names, ...)} -> the dict, or None when not set."""
+    if not api:
+        return None
+    if not isinstance(api, dict) or not isinstance(api.get('base_url'), str) or not api['base_url'].strip():
+        raise RuntimeError_('option api: a dict with a base_url string')
+    bad = sorted(set(api) - set(API_KEYS))
+    if bad:
+        raise RuntimeError_(f'option api: unknown keys {", ".join(bad)} (known: {", ".join(API_KEYS)})')
+    if api.get('env') is not None and not isinstance(api['env'], dict):
+        raise RuntimeError_('option api.env: a dict of variable -> value')
+    return dict(api)
+
+
 class ClaudeRuntime(Runtime):
     name = 'claude-code'
     system_prompt_file = True   # R4334: build_args passes $AB_SYSTEM_PROMPT_FILE as --append-system-prompt-file
@@ -596,7 +619,7 @@ class ClaudeRuntime(Runtime):
                  extra_allowed_tools=(), disallowed_tools=(), model=None, effort=None, add_dirs=(), extra_args=(),
                  output_format='stream-json', max_turn_usd=None, log_dir=None, dry_run=False, python='python',
                  mode='per_turn', max_process_usd=None, git_bash=None, ask_model='claude-haiku-5-5',
-                 tools=INSTANCE_TOOLS, strict_mcp_config=True, slash_commands=False):
+                 tools=INSTANCE_TOOLS, strict_mcp_config=True, slash_commands=False, api=None):
         if mode != 'per_turn':
             raise RuntimeError_(f'ClaudeRuntime is the per-turn runtime; for mode {mode!r} use ClaudeCode '
                                 '(mode="resident" | "per_turn") or ClaudeResidentRuntime')
@@ -631,6 +654,47 @@ class ClaudeRuntime(Runtime):
         self.tools = None if tools is None else list(tools)
         self.strict_mcp_config = strict_mcp_config
         self.slash_commands = slash_commands
+        self.api = check_api(api)
+
+    # ---------- R12789: another vendor's Anthropic-compatible endpoint ----------
+    def api_key(self):
+        """The endpoint's key: $<key_env>, else the first line of <key_file>; None when neither has one."""
+        if not self.api:
+            return None
+        k = (os.environ.get(self.api.get('key_env') or '') or '').strip()
+        if k:
+            return k
+        f = self.api.get('key_file')
+        if f:
+            try:
+                with open(os.path.expanduser(f), encoding='utf-8') as fh:
+                    return fh.readline().strip() or None
+            except OSError:
+                return None
+        return None
+
+    def api_env(self, e):
+        """R12789: point the CLI at `api.base_url` with the endpoint's key. Every Anthropic credential is taken
+        out first (an account's OAuth token, ANTHROPIC_API_KEY, ...): the CLI must never send the user's Claude
+        login to another vendor. No key -> refuse to start (else the CLI would fall back to the ~/.claude login
+        and send that to the endpoint)."""
+        for k in ANTHROPIC_CREDENTIALS:
+            e.pop(k, None)
+        key = self.api_key()
+        if not key:
+            if not self.dry_run:
+                raise RuntimeError_(f'{self.api.get("label") or "the endpoint"}: no API key; set '
+                                    f'{self.api.get("key_env") or "the key_env variable"}'
+                                    + (f' or write it to {self.api["key_file"]}' if self.api.get('key_file') else ''))
+            key = '<key>'
+        e['ANTHROPIC_BASE_URL'] = self.api['base_url']
+        e['ANTHROPIC_AUTH_TOKEN'] = key
+        if self.api.get('key_env'):
+            e.pop(self.api['key_env'], None)     # once is enough: not a second copy in the agent's shell
+        e['CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC'] = '1'   # no telemetry / update checks to Anthropic
+        for k, v in (self.api.get('env') or {}).items():
+            e[str(k)] = str(v)
+        return e
 
     # ---------- commands the agent runs ----------
     def shim(self):
@@ -721,7 +785,9 @@ class ClaudeRuntime(Runtime):
             a += ['--add-dir', d]
         from brickyard import accounts
         # R883: the model picked for the instance's item (AB_MODEL, set by the daemon), else the stored default
-        mdl = self.model or env.get('AB_MODEL') or accounts.model()
+        # R12789: on another vendor's endpoint the stored default is a Claude model: leave it to api.env's
+        # ANTHROPIC_MODEL instead
+        mdl = self.model or env.get('AB_MODEL') or (None if self.api else accounts.model())
         if mdl:
             a += ['--model', mdl]
         # R4221: the effort picked for the instance's item (AB_EFFORT, set by the daemon: default medium)
@@ -881,12 +947,17 @@ class ClaudeRuntime(Runtime):
 
     def account(self):
         """R478: the account selected in the console settings (brickyard.accounts), None = the CLI's own login.
-        Read every time, so a switch applies to the next process started, with no daemon restart."""
+        Read every time, so a switch applies to the next process started, with no daemon restart.
+        R12789: on another vendor's endpoint (`api`) there are no Claude accounts."""
+        if self.api:
+            return None
         from brickyard import accounts
         return accounts.current()
 
     def account_names(self):
         """R1336: the stored account names (the daemon checks that an instance's own account still exists)."""
+        if self.api:
+            return []
         from brickyard import accounts
         return accounts.names()
 
@@ -906,8 +977,10 @@ class ClaudeRuntime(Runtime):
             use = None
         elif use not in acct['accounts']:
             use = acct['current']
-        if use:
+        if use and not self.api:
             e['CLAUDE_CODE_OAUTH_TOKEN'] = acct['accounts'][use]['token']
+        if self.api:
+            self.api_env(e)
         e['CLAUDE_CODE_DISABLE_AUTO_MEMORY'] = '1'   # R1853: the CLI checks this before settings.autoMemoryEnabled
         # R429: conversation cache writes on the 5-minute tier ($5/M on Opus 5.5) instead of the 1-hour one ($8/M);
         # the shared system prefix stays on 1h. An instance lives ~3 min and 0-1.4% of its calls come more than 5 min

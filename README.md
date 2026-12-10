@@ -79,7 +79,8 @@ Running real agents (Claude Code) takes the manual setup in "Trying VE" below.
   and no access control. The console binds to `127.0.0.1`.
 - **Claude Code is the only agent backend in daily use.** `adapters/claude_code` is the one that is
   exercised; `adapters/codex` (Codex CLI) and `adapters/acp` (any agent CLI that speaks the Agent Client
-  Protocol, Gemini CLI by default) drive other vendors' own CLIs; `adapters/deepseek` is experimental. The
+  Protocol, Gemini CLI by default) drive other vendors' own CLIs; `adapters/deepseek` runs Claude Code itself
+  on DeepSeek's Anthropic-compatible endpoint (not yet run with a real DeepSeek key). The
   core contains no vendor names (a test enforces it), and
   `docs/adapters.md` describes how to add a backend.
 - **The Claude Code adapter expects a "planning-with-files" setup** (plan folders under `.planning/`, a few
