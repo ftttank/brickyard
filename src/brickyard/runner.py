@@ -301,6 +301,26 @@ class Repo:
             return {}
         return spec if isinstance(spec, dict) else {}
 
+    def own_picks(self):
+        """R12888-1 (R12926): -> {'model'?, 'effort'?} this member's own console starts its work with by default:
+        the model of this machine's accounts file (the console's `Default (<model>)`; none = the CLI's own) and
+        the clone adapter's `default_effort` (`Default (medium)`). A card's model / effort is the owner's own
+        setting and never reaches here (memberwork._row)."""
+        from . import accounts
+        out = {}
+        try:
+            m = accounts.model()
+        except (OSError, ValueError, TypeError, AttributeError):
+            m = None
+        try:
+            e = self.adapter().get('default_effort')
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            e = None
+        for k, v in (('model', m), ('effort', e)):
+            if isinstance(v, str) and v.strip():
+                out[k] = v.strip()
+        return out
+
     def default_agent(self):
         """-> the `runner_agent` command of the adapter adapters/default_runtime.json names, from this clone."""
         try:
@@ -473,7 +493,7 @@ def start_brief(card, cfg, rcfg, scratch):
 
 
 def refused_pick(spec, key, output):
-    """R10226: whether the agent's output says this machine cannot take the card's `key` (model / effort)."""
+    """R10226: whether the agent's output says this machine cannot take its default `key` (model / effort)."""
     pat = (spec.get('refused') or {}).get(key) if isinstance(spec.get('refused'), dict) else None
     try:
         return bool(pat) and re.search(pat, output or '', re.I) is not None
@@ -482,12 +502,12 @@ def refused_pick(spec, key, output):
 
 
 def pick_note(dropped):
-    """R10226: the brief's first lines when the card's model / effort could not be used on this machine."""
+    """R10226: the brief's first lines when this machine's default model / effort could not be used."""
     if not dropped:
         return ''
     what = '; '.join(f'{k} {v} ({why})' for k, v, why in dropped)
-    return (f'Note from the runner: this card asked for {what}, so you run on this machine\'s own default '
-            'instead. Say so in one sentence in your `ab done` explain, so the owner knows.\n\n')
+    return (f'Note from the runner: this machine\'s default {what} could not be used, so you run on the agent '
+            'CLI\'s own default instead. Say so in one sentence in your `ab done` explain.\n\n')
 
 
 def run_agent(cmd, prompt, cwd, env, timeout):
@@ -875,12 +895,12 @@ class Runner:
             env = dict(os.environ, BRICKYARD_CARD=cid, PYTHONPATH=pypath, **{remote.ENV: rpath})
             cmd = list(self.cfg['agent'] or self.repo.default_agent())
             prompt = start_brief(card, self.cfg, rcfg, scratch.replace('\\', '/'))
-            picks = {k: card[k] for k in ('model', 'effort') if card.get(k)}
-            spec = self.repo.pick_args() if picks else {}
-            dropped = []      # (model|effort, value, why): the agent runs on this machine's default instead
-            for k in list(picks):
-                if not (isinstance(spec.get(k), list) and all(isinstance(a, str) for a in spec[k])):
-                    dropped.append((k, picks.pop(k), "this machine's adapter has no way to pass it"))
+            # R12888-1: this member's own defaults, never the owner's pick; an adapter with no way to pass one
+            # leaves it to the agent CLI's own default (no note: nothing anyone asked for is lost)
+            spec = self.repo.pick_args()
+            picks = {k: v for k, v in self.repo.own_picks().items()
+                     if isinstance(spec.get(k), list) and all(isinstance(a, str) for a in spec[k])}
+            dropped = []      # (model|effort, value, why): the agent runs on the CLI's own default instead
             while True:
                 args = [a.replace('{}', v) for k, v in picks.items() for a in spec[k]]
                 write_json(rpath, dict(rcfg, agent_t=time.time()))    # R10241-4: agent_s = its `ab done` - this
@@ -892,10 +912,10 @@ class Runner:
                 refused = [k for k in picks if held and refused_pick(spec, k, tail)]
                 if not refused:
                     break
-                for k in refused:     # this machine's own login cannot use it: again on its default (R10226)
+                for k in refused:     # this machine's own login cannot use it: again on the CLI default (R10226)
                     dropped.append((k, picks.pop(k), "this machine's agent refused it"))
                     self.out(f'[{time.strftime("%H:%M:%S")}] {cid}: {k} {dropped[-1][1]} refused here; '
-                             f'again on this machine\'s default {k}')
+                             f'again on the agent CLI\'s own default {k}')
             stop.set()
             if it.get('state') == 'claimed' and str(it.get('instance') or '').endswith('.' + inst):
                 raise RunnerError(f'the agent ended (exit {rc}) without handing it in (`ab done {cid}`); its '

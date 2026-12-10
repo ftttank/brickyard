@@ -18,7 +18,8 @@ CLAIM_KEYS = ('by', 'instance', 'instance_name', 'since', 'lease_until', 'eta')
 TARGET_KEYS = ('name', 'kind', 'executor')
 # R10228: of sessions.daemon only what the New task / Quote Model and Effort pickers read (app.js modelOptions /
 # effortOptions): model names and effort level names from adapter.json, the account's default model -- no _runtime
-# text. The member's runner honours the pick (R10226); its sessions column stays memberSessions (st.member).
+# text. The pick is used on the owner's machine only: a member's runner starts with the member's own defaults
+# (R12888-1, runner.Repo.own_picks); its sessions column stays memberSessions (st.member).
 PICKER_KEYS = ('models', 'model', 'efforts', 'effort_default')
 
 

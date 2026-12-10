@@ -96,24 +96,11 @@ def _item(items, item_id):
     return it
 
 
-def _picked(items, it, key):
-    """R10226: the model / effort picked for a card in the console, else its nearest parent's (as the daemon's
-    item_model / item_effort do on the owner's machine): a member's runner starts its agent with it."""
-    seen = set()
-    while it and it['id'] not in seen:
-        seen.add(it['id'])
-        if it.get(key):
-            return it[key]
-        it = items.get(it.get('parent')) if it.get('parent') else None
-    return None
-
-
-def _row(it, items=None):
-    row = {k: it.get(k) for k in ('id', 'kind', 'to', 'title', 'body', 'state', 'instance', 'lease_until',
-                                  'modify', 'model', 'effort', 'parent')}
-    if items is not None:
-        row['model'], row['effort'] = _picked(items, it, 'model'), _picked(items, it, 'effort')
-    return row
+def _row(it):
+    """R12888-1 (R12926): no model / effort -- they are each person's own setting, not project state: the
+    owner's pick on a card applies on the owner's machine only, a member's runner uses the member's defaults."""
+    return {k: it.get(k) for k in ('id', 'kind', 'to', 'title', 'body', 'state', 'instance', 'lease_until',
+                                   'modify', 'parent')}
 
 
 DAEMON_STALE_S = 600   # no daemon tick this long: the merge queue is not running
@@ -143,9 +130,9 @@ def cards(fdir, member):
     """-> {'ready': open cards assigned to this member whose deps are done, 'held': the ones its runners hold}."""
     items = _board(fdir).fold()
     mine = [it for it in items.values() if it.get('assignee') == member and it['kind'] in CLAIMABLE]
-    ready = [_row(it, items) for it in sorted(mine, key=lambda i: i['seq'])
+    ready = [_row(it) for it in sorted(mine, key=lambda i: i['seq'])
              if it['state'] == 'open' and deps_done(it, items)]
-    held = [_row(it, items) for it in mine if it['state'] == 'claimed' and it.get('member') == member]
+    held = [_row(it) for it in mine if it['state'] == 'claimed' and it.get('member') == member]
     host = {'cooperate': bool(members.cooperate_brief(fdir).get('enabled')), 'merge': merge_state(fdir, items)}
     return {'ready': ready, 'held': held, 'host': host}
 
@@ -205,7 +192,7 @@ def claim(fdir, member, item_id, inst, lease_s=None):
     b.touch(instance)
     got = b.fold()[it['id']]
     return {'id': it['id'], 'instance': instance, 'lease_s': lease, 'lease_until': got.get('lease_until'),
-            'card': _row(got, b.fold())}
+            'card': _row(got)}
 
 
 def heartbeat(fdir, member, inst):

@@ -468,30 +468,37 @@ class RunnerTest(ServerBase):
 
     def use_clone_adapter(self, r):
         here = os.path.dirname(HERE)       # this checkout's adapters/ stand for the clone's
-        r.repo.pick_args = lambda: runner.Repo.pick_args(type('R', (), {'path': here, 'adapter': runner.Repo.adapter})())
+        clone = type('R', (), {'path': here, 'adapter': runner.Repo.adapter})()
+        r.repo.pick_args = lambda: runner.Repo.pick_args(clone)
+        r.repo.own_picks = lambda: runner.Repo.own_picks(clone)
         return r
 
-    def test_card_model_and_effort_go_to_the_agent(self):
-        """R10226: the model / effort picked on the card (or its parent) start the member's agent."""
+    def test_card_pick_is_not_used_the_member_defaults_are(self):
+        """R12888-1 (R12926): the owner's model / effort on the card (or its parent) stay on the owner's machine;
+        the member's agent starts with this machine's accounts-file model and the adapter's default effort."""
         cid = self.picked_card(model='claude-opus-5-5', effort='high')
+        from brickyard import memberwork
+        row = memberwork.cards(self.fdir, 'alice')['ready'][0]
+        self.assertEqual((row['id'], 'model' in row, 'effort' in row), (cid, False, False))   # the host sends none
         cmds = []
         agent = FakeAgent()
         r = self.use_clone_adapter(self.runner(lambda cmd, *a: (cmds.append(cmd), agent(cmd, *a))[1]))
-        self.run_once(r)
+        with mock.patch('brickyard.accounts.model', return_value='claude-sonnet-5-5'):
+            self.run_once(r)
         self.assertEqual(self.items()[cid]['state'], 'done', self.out)
-        self.assertEqual(cmds, [['fake-agent', '--model', 'claude-opus-5-5', '--effort', 'high']])
+        self.assertEqual(cmds, [['fake-agent', '--model', 'claude-sonnet-5-5', '--effort', 'medium']])
         self.assertNotIn('Note from the runner', agent.briefs[0])
 
-    def test_no_pick_runs_on_the_machine_default(self):
+    def test_no_accounts_model_runs_on_the_cli_model(self):
         cid = self.card()
         cmds = []
         agent = FakeAgent()
         self.run_once(self.use_clone_adapter(self.runner(lambda cmd, *a: (cmds.append(cmd), agent(cmd, *a))[1])))
         self.assertEqual(self.items()[cid]['state'], 'done', self.out)
-        self.assertEqual(cmds, [['fake-agent']])
+        self.assertEqual(cmds, [['fake-agent', '--effort', 'medium']])     # AB_ACCOUNTS off in the tests
 
-    def test_refused_model_falls_back_to_the_machine_default_and_says_so(self):
-        cid = self.picked_card(model='claude-opus-5-5', effort='high')
+    def test_refused_model_falls_back_to_the_cli_default_and_says_so(self):
+        cid = self.card()
         cmds, briefs = [], []
         agent = FakeAgent()
 
@@ -501,15 +508,16 @@ class RunnerTest(ServerBase):
                 return 1, 0.0, "There's an issue with the selected model (claude-opus-5-5)."
             briefs.append(prompt)
             return agent(cmd, prompt, *a)
-        self.run_once(self.use_clone_adapter(self.runner(fake)))
+        with mock.patch('brickyard.accounts.model', return_value='claude-opus-5-5'):
+            self.run_once(self.use_clone_adapter(self.runner(fake)))
         self.assertEqual(self.items()[cid]['state'], 'done', self.out)
-        self.assertEqual(cmds, [['fake-agent', '--model', 'claude-opus-5-5', '--effort', 'high'],
-                                ['fake-agent', '--effort', 'high']])
+        self.assertEqual(cmds, [['fake-agent', '--model', 'claude-opus-5-5', '--effort', 'medium'],
+                                ['fake-agent', '--effort', 'medium']])
         self.assertIn('model claude-opus-5-5', briefs[0])
         self.assertIn('ab done', briefs[0].split('\n\n')[0])
 
     def test_failure_that_is_no_refusal_does_not_retry(self):
-        cid = self.picked_card(model='claude-opus-5-5')
+        cid = self.card()
         cmds = []
         r = self.use_clone_adapter(self.runner(lambda cmd, *a: (cmds.append(cmd), (1, 0.0, 'boom'))[1]))
         self.run_once(r)
