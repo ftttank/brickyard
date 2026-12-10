@@ -16,7 +16,8 @@ fixed opening instead, and it checks everything itself:
   - R3598: a repo whose CHANGELOG.md has CHANGELOG_MARK gets one more commit on base first
     (`changelog: GitHub <a>..<b> (R…)`, fast-forwarded into the checkout) with this upload's section: one line per
     commit subject, the board's `R<id>: ` dropped. It goes up in the same push (and is scanned with it).
-    `--no-changelog` skips it.
+    `--no-changelog` skips it. R13301: while Cooperate is on, the push thread sends every merge and publish has
+    nothing to write; the merge train writes the section instead, once a day (daily_changelog).
 `--dry-run` does all of it except the push (and prints what would go).
 R11474: the renamed public mirror (R8012, publish_mirrors.json) is gone: the code repo's origin is the public repo
 itself (R11310), so `<repo>` is always one of the family's Code repos.
@@ -170,6 +171,26 @@ def changelog_commit(repo, base, rtip, ltip, item_id, run=git, today=None):
     if rc != 0 or not sha.strip():
         raise Refused(f'changelog: commit-tree failed: {err.strip()}')
     return sha.strip(), section
+
+
+def daily_changelog(repo, tip, run=git, today=None):
+    """R13301: the merge train's changelog while Cooperate is on (the push thread pushes every merge, so `ab publish`
+    never has a range to write). -> sha of one `changelog:` commit on `tip` with a section for every commit since
+    CHANGELOG.md last changed (the last section, a publish's or a day's), or '' when CHANGELOG.md (with the mark)
+    is missing, its newest section is already today's, or nothing new is there. One section a day at most: the
+    first train of the day writes what landed since the last one."""
+    import datetime
+    rc, old, _ = run(repo, 'show', f'{tip}:{CHANGELOG}')
+    if rc != 0 or CHANGELOG_MARK not in old:
+        return ''
+    day = today or datetime.date.today().isoformat()
+    if old.partition(CHANGELOG_MARK)[2].lstrip('\n').startswith(f'### {day} '):
+        return ''
+    rc, start, _ = run(repo, 'log', '-1', '--format=%H', tip, '--', CHANGELOG)
+    start = start.strip()
+    if rc != 0 or not start or start == tip:
+        return ''
+    return changelog_commit(repo, None, start, tip, 'daily', run, day)[0]
 
 
 def publish(plan_dir, items, wl, inst, name, item_id, remote=None, branch=None, dry_run=False, run=git, home=None,

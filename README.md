@@ -148,7 +148,8 @@ python -m pytest tests/test_board.py  # one file
 ```
 
 ## Changelog
-See [`CHANGELOG.md`](CHANGELOG.md): one section per upload to GitHub `main`, newest first.
+See [`CHANGELOG.md`](CHANGELOG.md): one section per `ab publish` upload, or, while Cooperate pushes every merge,
+one section a day (the day's first merge train writes what landed since the last section); newest first.
 
 ## License
 Apache License 2.0, see `LICENSE`.

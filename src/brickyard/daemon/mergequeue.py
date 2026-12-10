@@ -1280,7 +1280,15 @@ def merge_train(infos, run=worktrees.git, tests=run_tests, timeout=TEST_TIMEOUT,
         requeue_waiting()
         if not stack:
             return out()
-        why = timed('ff', _ff, run, repo, base, results[stack[-1]]['tip'])
+        land, log_sha = results[stack[-1]]['tip'], ''
+        if sync:    # R13301: Cooperate on: the day's CHANGELOG.md section rides on this train (the push thread sends it)
+            from .. import publish as pub
+            try:
+                log_sha = pub.daily_changelog(repo, land)
+            except Exception as e:      # noqa: BLE001  a changelog never stops a train that passed
+                print(f'mergequeue: changelog not written: {e}', file=sys.stderr)
+            land = log_sha or land
+        why = timed('ff', _ff, run, repo, base, land)
         for i in stack:
             res = results[i]
             if not why:     # R10653: core wakes the push thread once the results are in

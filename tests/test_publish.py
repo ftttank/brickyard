@@ -145,6 +145,27 @@ class PublishTest(unittest.TestCase):
         self.assertEqual(new.count('### '), 2)
         self.assertIsNone(pub.changelog_text('no mark', 'x', 'abc'))
 
+    def test_daily_changelog_covers_since_the_last_section_once_a_day(self):
+        """R13301: Cooperate on, the train writes a section for what landed since CHANGELOG.md last changed."""
+        self.assertEqual(pub.daily_changelog(self.repo, commit(self.repo, 'a.txt', '0\n', 'c0')), '')  # no file
+        start = commit(self.repo, 'CHANGELOG.md', f'# C\n{pub.CHANGELOG_MARK}\n\n### 2026-12-05 (old)\n- x\n', 'log')
+        self.assertEqual(pub.daily_changelog(self.repo, start, today='2026-12-10'), '')      # nothing since
+        commit(self.repo, 'a.txt', '1\n', 'R12: a says one')
+        tip = commit(self.repo, 'b.txt', '2\n', 'R13: b says two')
+        sha = pub.daily_changelog(self.repo, tip, today='2026-12-10')
+        self.assertEqual(g(self.repo, 'rev-parse', f'{sha}^'), tip)
+        self.assertTrue(g(self.repo, 'log', '-1', '--format=%s', sha).startswith(pub.CHANGELOG_SUBJECT))
+        text = g(self.repo, 'show', f'{sha}:CHANGELOG.md')
+        self.assertIn(f'### 2026-12-10 (GitHub `{start[:7]}` → `{tip[:7]}`; 2 commits', text)
+        self.assertIn('- a says one (`', text)
+        self.assertLess(text.index('2026-12-10'), text.index('2026-12-05'))
+        g(self.repo, 'merge', '--ff-only', '-q', sha)
+        tip2 = commit(self.repo, 'a.txt', '3\n', 'R14: a says three')
+        self.assertEqual(pub.daily_changelog(self.repo, tip2, today='2026-12-10'), '')       # one a day
+        text = g(self.repo, 'show', f'{pub.daily_changelog(self.repo, tip2, today="2026-12-11")}:CHANGELOG.md')
+        self.assertIn(f'(GitHub `{sha[:7]}` → `{tip2[:7]}`; 1 commits', text)             # only what is new
+        self.assertNotIn('- changelog:', text)
+
     def test_no_changelog_file_no_extra_commit(self):
         commit(self.repo, 'a.txt', 'one\n', 'c1')
         g(self.repo, 'remote', 'add', 'origin', self.bare)

@@ -951,6 +951,22 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(self.remote_tip(), before)
         self.assertFalse(os.path.exists(os.path.join(self.repo, 'c.txt')))
 
+    def test_train_adds_the_days_changelog_section(self):
+        """R13301: Cooperate on, the train lands one `changelog:` commit a day on top of the stack; without sync none."""
+        from brickyard import publish as pub
+        commit(self.repo, 'CHANGELOG.md', f'# C\n{pub.CHANGELOG_MARK}\n\n### 2000-01-01 (old)\n- x\n')
+        tip = commit(self.wt, 'b.txt', 'b\n', msg='R5: b says b')
+        res = self.train()
+        self.assertEqual(res['status'], 'merged', res)
+        self.assertTrue(git('-C', self.repo, 'log', '-1', '--format=%s', 'master').startswith(pub.CHANGELOG_SUBJECT))
+        self.assertEqual(git('-C', self.repo, 'rev-parse', 'master^'), res['commit'])
+        self.assertNotEqual(res['commit'], tip)           # rebased onto the CHANGELOG commit
+        self.assertIn('- b says b (`', pub.git(self.repo, 'show', 'master:CHANGELOG.md')[1])     # utf-8 (the arrow)
+        self.assertEqual(git('-C', self.repo, 'status', '--porcelain'), '')
+        commit(self.wt, 'c.txt', 'c\n', msg='R6: c')
+        res = self.train()
+        self.assertEqual(self.master(), res['commit'])    # the same day: no second section
+
     def test_pusher_pulls_a_newer_cloud_and_pushes_several_landings_at_once(self):
         """R10653: cloud only newer -> base fast-forwarded (no train); base newer -> one push of the tip as it is."""
         p = self.pusher()
