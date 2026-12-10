@@ -331,6 +331,19 @@ def settings_entries(snap):
         out.append(_settings_entry(
             'skills/', 'Skills of this plan only in the layout before R4844 (<name>/RULE.md straight in skills/): '
             'still read; move each into skills/jit/, principle/ or playbooks/.', own, g3))
+    # R13306-1 (R13379): the family's two config files in its .brickyard repository, each at the path its reader
+    # uses (guardrails.spec_path; read_policy_raw reads approval.json from the same folder); a row only when the
+    # file exists, since without it the feature is off for this family (as the skills rows above)
+    from ..guardrails import spec_path
+    from ..daemon.policy import APPROVAL_FILE
+    for label, what, p in (
+            ('guardrails.json', 'Guardrail metrics: a few numbers judged every day over all families; a card goes '
+             'out only when a day falls outside its usual range. Edited in the file.', spec_path(snap.fdir)),
+            ('approval.json', 'Approval classes of this family (require_approval): kinds of action that wait for '
+             'you. Added to the policy file\'s list, never removing a class there. Edited in the file.',
+             os.path.join(snap.fdir, kn.HOME_DIR, APPROVAL_FILE))):
+        if os.path.isfile(p):
+            out.append(_settings_entry(label, what, p, g3))
     # R870: no `_board/` entry: queue data, not a document the user can read and check (the console shows it)
     return out
 

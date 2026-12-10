@@ -98,6 +98,19 @@ class SettingsTest(ServerBase):
         self.assertEqual(groups, ['All plans on this machine', 'Worker (current adapter)', 'This plan'])
         self.assertEqual(by_path['task_plan.md']['group'], 'This plan')
         self.assertNotIn('daemon/briefs.py', by_path)
+        # R13306-1: the two family config files are rows under This plan only when they exist
+        self.assertNotIn('guardrails.json', by_path)
+        self.assertNotIn('approval.json', by_path)
+        hd = os.path.join(self.fdir, '.brickyard')
+        os.makedirs(hd, exist_ok=True)
+        for n in ('guardrails.json', 'approval.json'):
+            with open(os.path.join(hd, n), 'w', encoding='utf-8') as fh:
+                fh.write('{}')
+        by_path = {e['label']: e for e in self.c.get('/api/settings')[1]['entries']}
+        for n in ('guardrails.json', 'approval.json'):
+            self.assertEqual(by_path[n]['group'], 'This plan')
+            self.assertEqual(os.path.normcase(by_path[n]['path']), os.path.normcase(os.path.join(hd, n).replace('\\', '/')))
+            self.assertTrue(by_path[n]['exists'])
 
     def test_settings_lists_the_skills_source_folder(self):
         """R870: the rules given at the moment of an action are not in the brief; R2472: the roster lists their
