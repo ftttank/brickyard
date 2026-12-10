@@ -322,13 +322,15 @@ def wait_gate(items, it, on, w, facts=None):
     resolved = a stored resolve event met it; met = it is met now (live count where the facts allow);
     pending = the entries it puts in the fold's waiting.pending (stored state only, e.g. 'child:R12 (claimed)');
     text/done/total = the progress line and bar (English, R435; text None for `user`: only a person meets it);
-    branch = the card's own branch a merges: gate waits on before it counts (R2577); error = a count: gate
-    whose pattern could not be run."""
+    branch = the card's own branch a merges:/count: gate waits on before it counts (R2577), or a restart: gate
+    before the restart can load it; merge = R13204: a restart: gate's merge step while its branch is not on
+    master, {status: queued|merging|failed, fix: the repair card of a failed merge}, else None; error = a
+    count: gate whose pattern could not be run."""
     facts = facts or WaitFacts()
     kind, _, ref = on.partition(':')
     resolved = on in (w.get('resolved') or {})
     g = {'on': on, 'kind': kind, 'ref': ref, 'resolved': resolved, 'met': resolved, 'pending': [],
-         'text': None, 'done': 0, 'total': 1, 'branch': None, 'error': None}
+         'text': None, 'done': 0, 'total': 1, 'branch': None, 'merge': None, 'error': None}
     if on == 'children':
         kids = it.get('children') or []
         for c in kids:
@@ -394,11 +396,20 @@ def wait_gate(items, it, on, w, facts=None):
             else:
                 g['text'] = f'verifying: {need} {source} records to match'
         elif kind == 'restart':
+            # R13204: until its branch is on master the card waits on a merge step, not on the restart: say which
+            # (queued / merging / failed and the repair card), and name the restart only as what follows
             m = facts.merge_status(it) if facts.merge_status else None
-            lbl = {'merged': 'commit merged, restart pending', 'merging': 'commit merging',
-                   'queued': 'commit queued to merge', 'missing': 'commit not on master',
-                   None: 'waiting for the commit to merge'}.get(m, str(m))
-            g.update(done=1 if m == 'merged' else 0, text=f'restart {ref}: {lbl}')
+            rec = it.get('merge') or {}
+            fix = rec.get('fix') if m == 'failed' else None
+            then = f'; {ref} restart after it merges'
+            text = {'merged': f'merged, {ref} restart pending',
+                    'merging': 'merging' + then, 'queued': 'queued to merge' + then,
+                    'failed': (f'merge failed, {fix} repairing it' if fix else 'merge failed') + then,
+                    }.get(m) or f'restart {ref}: ' + {'missing': 'commit not on master',
+                                                      None: 'waiting for the commit to merge'}.get(m, str(m))
+            if m in ('queued', 'merging', 'failed'):
+                g.update(branch=rec.get('branch'), merge={'status': m, 'fix': fix})
+            g.update(done=1 if m == 'merged' else 0, text=text)
         elif kind == 'proc':       # R11199: met by the daemon once the pid is gone (Board.resolve_proc)
             g.update(done=int(resolved), text=f'process {ref} {"exited" if resolved else "running"}')
         else:                     # `user` (or an unknown form): only a person meets it
@@ -442,11 +453,19 @@ def card_waits(items, it, facts=None):
     return out
 
 
-def waits_for(on, own=None):
+def waits_for(on, own=None, merge=None):
     """R2541: one plain 'waits for …' phrase per condition, the same wording whether the card is paused
     (`ab wait`) or not started yet (posted with --after). The console's Monitors and dashboard.md (R2668) show it
-    as their first column. R2575: `own` = the card's own branch a `merges:`/`count:` gate waits on before it counts."""
+    as their first column. R2575: `own` = the card's own branch a `merges:`/`count:` gate waits on before it counts.
+    R13204: `merge` = a restart: gate's merge step (wait_gate 'merge'): until the branch is on master the phrase
+    names that step; the restart only once merged."""
     kind, _, ref = on.partition(':')
+    if kind == 'restart' and merge:
+        br = f'its branch {own}' if own else 'its commit'
+        if merge['status'] == 'failed':
+            return (f'{merge["fix"]} to repair the failed merge of {br}' if merge.get('fix')
+                    else f'the failed merge of {br} to be repaired')
+        return f'{br} to finish merging' if merge['status'] == 'merging' else f'{br} to merge'
     if kind == 'merges' and own:
         return f'its branch {own} to merge' + ('' if ref == '1' else f', then {int(ref) - 1} more merges')
     if on == 'children':

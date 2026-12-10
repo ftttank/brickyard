@@ -47,7 +47,7 @@ def monitor_rows(view):
                 if g['resolved'] or g['text'] is None:
                     continue    # met (settled next tick), or `user`: that is under Waiting on you
                 verifying = g['kind'] == 'count'
-                row(it, waits_for(g['on'], g['branch']), 'delivered · verifying' if verifying else 'paused',
+                row(it, waits_for(g['on'], g['branch'], g['merge']), 'delivered · verifying' if verifying else 'paused',
                     g['text'], g['since'], f'{fmt_t(at)}, then released to open' if at is not None
                     else ('none' if g['kind'] in ('merges', 'count') else '—'))
     for w in view['workloads']:

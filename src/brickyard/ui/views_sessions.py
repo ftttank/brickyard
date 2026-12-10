@@ -314,7 +314,7 @@ def monitors(snap):
                 deadline = {'at': at, 'action': 'then released to open'} if at is not None else None
                 verifying = g['kind'] == 'count'
                 rows.append(dict(base, kind=g['kind'], on=g['on'], verifying=verifying,
-                                 waits_for=waits_for(g['on'], g['branch']),
+                                 waits_for=waits_for(g['on'], g['branch'], g['merge']),   # R13204
                                  status='delivered · verifying' if verifying else 'paused',
                                  card=card, since=g['since'],
                                  progress=g['text'], done=g['done'], total=g['total'], deadline=deadline,

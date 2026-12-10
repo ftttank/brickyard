@@ -767,7 +767,8 @@ const OLD_BUCKETS = { unread: 'needs_you', cancelled: 'done', queued: 'in_progre
 // R747: where a waiting task's commit stands (views.merge_status): [label, badge class, tooltip]
 const MERGE_LABEL = {
   merged: ['merged', 'active', 'on master, loads at the next restart'], merging: ['merging', 'waiting', 'in this merge batch; goes into master once the full suite passes'],
-  queued: ['queued to merge', 'question', 'not on master yet: the merge queue takes it once its instance is idle'], missing: ['not merged', 'error', 'not on master, and no rewritten or redone commit found'],
+  queued: ['queued to merge', 'question', 'not on master yet: the merge queue takes it once its instance is idle'],
+  failed: ['merge failed', 'error', 'the merge queue could not land it; a repair card has it (R13204)'], missing: ['not merged', 'error', 'not on master, and no rewritten or redone commit found'],
   unknown: ['cannot tell', 'error', 'no exact record of the commit this card landed as: the daemon will not guess (R12137)'],
 };
 function mergeBadge(m) {

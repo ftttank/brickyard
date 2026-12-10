@@ -1214,6 +1214,46 @@ class ServerTest(ServerBase):
         self.assertEqual(views.restart_when(snap, it, 'console'), 'timer starts after merge')
         self.assertIn('queued to merge, timer starts after merge', views.wait_short(snap, it))
 
+    def test_restart_wait_shows_merge_stage(self):
+        """R13204 (R13151-1): a card waiting on restart:console whose branch is not on master says which merge step
+        it is at -- queued, merging, failed and which card repairs it -- and only says 'console restart' once
+        merged. Replays R13079: merge failed while it waited, repair card R13105 (board seq 13107)."""
+        import types
+        from brickyard.board_waits import card_waits, waits_for
+        snap = types.SimpleNamespace(now=9100.0, fdir=os.devnull, _restart=None,
+                                     reg=types.SimpleNamespace(instances={'i1': {}}, data={}))
+        snap.wait_missing = lambda key: {'R1': ['abc1234']} if key == 'unmerged' else {}
+        snap.actions = lambda: []
+        snap.events = []
+        it = {'id': 'R1', 'state': 'claimed', 'instance': 'i1', 'title': 't', 'seq': 1,
+              'merge': {'branch': 'brickyard/b11aa02d', 'state': 'failed', 'fix': 'R13105'},
+              'waiting': {'on': ['restart:console'], 'pending': ['restart:console'], 'commit': 'abc1234', 't': 9000}}
+        snap.items = {'R1': it}
+
+        def row():
+            snap._wait_facts = None
+            g = card_waits(snap.items, it, views.wait_facts(snap))[0]
+            return waits_for(g['on'], g['branch'], g['merge']), g['text']
+        self.assertEqual(views.merge_status(snap, it), 'failed')
+        first, prog = row()
+        self.assertEqual(first, 'R13105 to repair the failed merge of its branch brickyard/b11aa02d')
+        self.assertEqual(prog, 'merge failed, R13105 repairing it; console restart after it merges')
+        short = views.wait_short(snap, it)
+        self.assertIn('merge failed, R13105 repairing it', short)
+        self.assertNotIn('queued to merge', short)
+        it['merge'] = {'branch': 'brickyard/b11aa02d', 'state': 'pending'}
+        first, prog = row()
+        self.assertEqual(first, 'its branch brickyard/b11aa02d to merge')
+        self.assertEqual(prog, 'queued to merge; console restart after it merges')
+        snap.reg.instances['i1'] = {'merging': {'branch': 'brickyard/b11aa02d'}}
+        first, prog = row()
+        self.assertEqual(first, 'its branch brickyard/b11aa02d to finish merging')
+        self.assertEqual(prog, 'merging; console restart after it merges')
+        snap.wait_missing = lambda key: {'R1': ['abc1234']} if key == 'merged' else {}
+        it['merge'] = {'branch': 'brickyard/b11aa02d', 'state': 'merged'}
+        first, prog = row()
+        self.assertEqual((first, prog), ('console restart', 'merged, console restart pending'))
+
     def test_attach_send_and_reply(self):
         inst = self.start_scripts()
         v = self.c.get('/api/attach?instance=' + inst)[1]

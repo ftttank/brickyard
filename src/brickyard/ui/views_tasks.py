@@ -701,7 +701,11 @@ def _waiting(snap, it):
         if o is not None:
             text += f' ({o["state"]}, {o["to"]}: {_clip(o["title"], 80)})'
         why = None
-        if kind == 'restart' and merge_status(snap, it) not in ('missing', 'unknown'):   # R818: when the restart happens
+        if kind == 'restart' and merge_status(snap, it) == 'failed':   # R13204: the repair card holds it now
+            fix = (it.get('merge') or {}).get('fix')
+            why = (f'merge failed; repair card {fix} has it, restart after that merges' if fix
+                   else 'merge failed; restart after it is repaired and merged')
+        elif kind == 'restart' and merge_status(snap, it) not in ('missing', 'unknown'):   # R818: when the restart happens
             why = restart_when(snap, it, ref)
             if merge_status(snap, it) == 'merging':   # the merge train in flight (proc=None: no hold part)
                 why = '；'.join(x for x in (restart_why(snap, None), why) if x)
@@ -768,10 +772,12 @@ def _wait_set(snap, key, it):
 
 def merge_status(snap, it):
     """R747: where the commit a waiting item names stands -> merged (on master) | merging (its branch is in the
-    running merge train) | queued (not on master yet: the merge queue takes it once its instance is idle) |
-    missing (never landed, see R579) | None (no commit, or the daemon has not checked it yet)."""
+    running merge train) | failed (R13204: the merge queue failed it and posted a repair card, merge.fix) |
+    queued (not on master yet: the merge queue takes it once its instance is idle) | missing (never landed, see
+    R579) | unknown (R12137) | None (no commit, or the daemon has not checked it yet)."""
     w = it.get('waiting') or {}
-    if not (w.get('commit') or it.get('merge')):
+    m = it.get('merge') or {}
+    if not (w.get('commit') or m):
         return None
     if _wait_set(snap, 'unknown', it):     # R12137: nothing exact can be said: listed, never guessed
         return 'unknown'
@@ -780,9 +786,16 @@ def merge_status(snap, it):
     unmerged = _wait_set(snap, 'unmerged', it)
     if _wait_set(snap, 'merged', it) and not unmerged:
         return 'merged'
-    rec = (snap.reg.instances.get(it.get('instance')) or {}) if getattr(snap, 'reg', None) else {}
-    if rec.get('merging'):
-        return 'merging'
+    # R13204: in the running train = its branch is one the registry records as merging (a parked card has no
+    # instance of its own any more: the fold clears it on `ab wait`, so the instance's own record is only a fallback)
+    reg = getattr(snap, 'reg', None)
+    if reg is not None:
+        own = reg.instances.get(w.get('instance') or it.get('instance')) or {}
+        if own.get('merging') or (m.get('branch') and any(
+                (r.get('merging') or {}).get('branch') == m['branch'] for r in reg.instances.values())):
+            return 'merging'
+    if m.get('state') == 'failed':          # R13204: not "queued": a repair card (merge.fix) has it now
+        return 'failed'
     return 'queued' if unmerged else None
 
 
@@ -1043,9 +1056,12 @@ def wait_short(snap, it):
         if kind == 'restart':
             m = merge_status(snap, it)
             extra = [f'commit {str(w["commit"])[:7]}'] if w.get('commit') else []
-            if m in _MERGE_LABEL:
+            if m == 'failed':     # R13204: which card repairs it; no restart time until that lands
+                fix = (it.get('merge') or {}).get('fix')
+                extra.append(f'merge failed, {fix} repairing it' if fix else 'merge failed')
+            elif m in _MERGE_LABEL:
                 extra.append(_MERGE_LABEL[m])
-            if m not in ('missing', 'unknown'):   # R818: when it will restart (a missing commit never makes it live)
+            if m not in ('missing', 'unknown', 'failed'):   # R818: when it will restart (a missing commit never makes it live)
                 extra.append(restart_when(snap, it, ref))
             bits.append(f'restart {ref}' + (f' ({", ".join(extra)})' if extra else ''))
         elif kind == 'child':
