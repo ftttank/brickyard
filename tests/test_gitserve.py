@@ -101,20 +101,28 @@ class GitServeTest(ServerBase):
         dst = os.path.join(self.tmp.name, 'clone')
         git(self.tmp.name, 'clone', '-q', self.code, dst, env=self.env)
         sha = commit_file(dst, 'x.txt', 'x\n', f'{cid}: x')
-        git(dst, 'push', '-q', 'origin', f'HEAD:refs/heads/ab/{cid}', env=self.env)
-        self.assertEqual(git(self.host, 'rev-parse', f'refs/namespaces/m-alice/refs/heads/ab/{cid}'), sha)
-        self.assertEqual(git(self.host, 'branch', '--list', 'ab/*'), '')       # not among the host's branches
-        self.assertEqual(git(self.host, 'rev-parse', 'master'), self.master)
+        # R13105: every check names its step and carries git's stderr: the full run keeps only the end of the
+        # output, so a failure there has to say by itself which step failed and why
+        p = git(dst, 'push', 'origin', f'HEAD:refs/heads/ab/{cid}', env=self.env, check=False)
+        self.assertEqual(p.returncode, 0, f'push of the held card: {p.stderr[-500:]!r}')
+        self.assertEqual(git(self.host, 'rev-parse', f'refs/namespaces/m-alice/refs/heads/ab/{cid}'), sha,
+                         'the pushed card branch is in the member\'s namespace')
+        self.assertEqual(git(self.host, 'branch', '--list', 'ab/*'), '',
+                         'the card branch is not among the host\'s own branches')
+        self.assertEqual(git(self.host, 'rev-parse', 'master'), self.master, 'host master after the push')
         for ref in ('refs/heads/master', f'refs/heads/ab/{other}', 'refs/tags/v1'):
             p = git(dst, 'push', 'origin', f'HEAD:{ref}', env=self.env, check=False)
-            self.assertNotEqual(p.returncode, 0, ref)
-            self.assertIn('you may push only refs/heads/ab/<id>', p.stderr)
+            self.assertNotEqual(p.returncode, 0, f'push to {ref} succeeded: {p.stderr[-500:]!r}')
+            self.assertIn('you may push only refs/heads/ab/<id>', p.stderr,
+                          f'push to {ref}: refused for another reason: {p.stderr[-500:]!r}')
         p = git(dst, 'push', 'origin', f':refs/heads/ab/{cid}', env=self.env, check=False)
-        self.assertNotEqual(p.returncode, 0)
-        self.assertEqual(git(self.host, 'rev-parse', 'master'), self.master)
-        self.assertIn(f'refs/heads/ab/{cid}', self.ls(self.code))
+        self.assertNotEqual(p.returncode, 0, f'deleting the card branch succeeded: {p.stderr[-500:]!r}')
+        self.assertEqual(git(self.host, 'rev-parse', 'master'), self.master, 'host master after the refusals')
+        refs = self.ls(self.code)
+        self.assertIn(f'refs/heads/ab/{cid}', refs, f'alice\'s refs after the refusals: {refs}')
         # another member sees none of it
-        self.assertEqual(self.ls(self.code, gitserve.auth_env(self.url, self.bob)), ['HEAD', 'refs/heads/master'])
+        refs = self.ls(self.code, gitserve.auth_env(self.url, self.bob))
+        self.assertEqual(refs, ['HEAD', 'refs/heads/master'], 'bob sees only the base branch')
 
     def test_no_held_card_no_push(self):
         dst = os.path.join(self.tmp.name, 'clone')
