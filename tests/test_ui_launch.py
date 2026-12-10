@@ -54,6 +54,20 @@ class Launch(unittest.TestCase):
 
     def test_launch_flag_not_recorded(self):
         self.assertIn('--launch', uimain._OPEN_FLAGS)
+        self.assertIn('--ensure', uimain._OPEN_FLAGS)
+
+    def test_ensure_prints_url_opens_nothing(self):   # R12785: the desktop shell's call
+        ens = lambda fdir, **kw: [{'proc': 'daemon', 'ok': True, 'message': 'daemon pid 1 ok'}]
+        code, lines = L.launch(self.d, ensure=ens, open_window=self.fail, show=False,
+                               find_record=lambda f: {'pid': 2, 'url': 'http://u/'}, is_running=lambda r: True)
+        self.assertEqual((code, lines[-1]), (0, 'url: http://u/'))
+
+    def test_main_ensure_does_not_serve(self):
+        with mock.patch('brickyard.ui.launch.launch', return_value=(0, ['url: http://u/'])) as la, \
+                mock.patch('brickyard.ui.server.make_server') as ms:
+            self.assertEqual(uimain.main(['--family-dir', self.d, '--ensure']), 0)
+        self.assertFalse(la.call_args.kwargs['show'])
+        ms.assert_not_called()
 
 
 class Tell(unittest.TestCase):

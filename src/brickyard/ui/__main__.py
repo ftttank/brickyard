@@ -42,6 +42,9 @@ def _parser():
     p.add_argument('--launch', action='store_true',
                    help='one-click entry (what the shortcut runs): start the daemon and the console detached when '
                         'they are down (as `daemon start`), then open the console in its own window')
+    p.add_argument('--ensure', action='store_true',
+                   help='as --launch but open no window: start what is down, print `url: <url>` as the last line '
+                        '(the desktop shell under desktop/ calls this)')
     p.add_argument('--make-shortcut', choices=('startmenu', 'desktop'),
                    help='Windows: write a shortcut to `pythonw -m brickyard.ui --family-dir <dir> --launch` into '
                         "the user's Start menu or desktop (writes into the user's profile: only when asked)")
@@ -50,7 +53,7 @@ def _parser():
     return p
 
 
-_OPEN_FLAGS = ('--open', '--window', '--launch')   # not kept in console.json: a restart by the daemon must not pop a window
+_OPEN_FLAGS = ('--open', '--window', '--launch', '--ensure')   # not kept in console.json: a restart by the daemon must not pop a window
 
 
 def _show(url, window):
@@ -98,6 +101,11 @@ def main(argv=None):
                                 a.port if '--port' in argv else None)
         print(msg, file=sys.stdout if ok else sys.stderr)
         return 0 if ok else 1
+    if a.ensure:   # R12785: the Electron shell starts what is down, then loads the url itself
+        from .launch import launch
+        code, lines = launch(fdir, a.port, show=False)
+        print('\n'.join(lines), flush=True)
+        return code
     if a.launch:   # R1814: the shortcut's entry
         from .launch import launch, tell
         code, lines = launch(fdir, a.port)

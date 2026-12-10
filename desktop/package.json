@@ -1,0 +1,73 @@
+{
+  "name": "brickyard-desktop",
+  "productName": "brickyard",
+  "version": "0.1.0",
+  "description": "brickyard desktop shell: a thin Electron window around the local web console.",
+  "private": true,
+  "main": "src/main.js",
+  "desktopName": "brickyard.desktop",
+  "license": "Apache-2.0",
+  "author": {
+    "name": "ftttank",
+    "email": "brickyard@users.noreply.github.com"
+  },
+  "homepage": "https://github.com/ftttank/brickyard",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test",
+    "icon": "node build/make-icon.js",
+    "build": "electron-builder",
+    "build:win": "electron-builder --win",
+    "build:linux": "electron-builder --linux",
+    "build:mac": "electron-builder --mac"
+  },
+  "devDependencies": {
+    "electron": "^45.2.1",
+    "electron-builder": "^26.0.0"
+  },
+  "build": {
+    "appId": "io.github.ftttank.brickyard",
+    "productName": "brickyard",
+    "directories": {
+      "output": "dist"
+    },
+    "electronFuses": {
+      "runAsNode": false,
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableNodeCliInspectArguments": false,
+      "enableEmbeddedAsarIntegrityValidation": true,
+      "onlyLoadAppFromAsar": true,
+      "resetAdHocDarwinSignature": true
+    },
+    "files": [
+      "src/**/*",
+      "icons/**/*"
+    ],
+    "mac": {
+      "category": "public.app-category.developer-tools",
+      "icon": "icons/icon.png",
+      "artifactName": "${productName}-${version}-${arch}-mac.${ext}",
+      "target": [
+        { "target": "dmg", "arch": ["x64", "arm64"] },
+        { "target": "zip", "arch": ["x64", "arm64"] }
+      ]
+    },
+    "linux": {
+      "icon": "icons/icon.png",
+      "category": "Development",
+      "executableName": "brickyard",
+      "syncDesktopName": true,
+      "maintainer": "ftttank <brickyard@users.noreply.github.com>",
+      "target": ["AppImage", "deb"]
+    },
+    "win": {
+      "icon": "icons/icon.png",
+      "target": ["nsis"]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true
+    }
+  }
+}

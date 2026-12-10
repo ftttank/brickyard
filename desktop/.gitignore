@@ -1,0 +1,5 @@
+node_modules/
+dist/
+dist-dev/
+# electron-builder resources are checked in here, not build output (the repo root ignores build/)
+!build/

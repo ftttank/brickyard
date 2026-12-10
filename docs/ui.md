@@ -15,7 +15,35 @@ python -m brickyard.ui --family-dir <project>/.planning/<family> [--port 8765] [
   default browser. With either flag, when a console already runs for this family (its `_runtime/console.json`
   process is alive, e.g. started detached by `python -m brickyard.daemon start`), the command only opens that
   console's page and exits. Neither flag is kept in `console.json`, so a restart by the daemon opens no window.
+- `--ensure` (R12785) does what `--launch` does (start the daemon and the console detached when they are down) but
+  opens no window; its last output line is `url: <url>`. The desktop shell calls it.
 - `--family-dir` defaults to the family of `$AB_PLAN_DIR`, else the current folder.
+
+### Desktop app (`desktop/`, R12785)
+
+An Electron window around this same page; nothing else (no system notifications yet). On start it runs
+`<python> -m brickyard.ui --family-dir <dir> --ensure` and loads the url it prints; closing the window stops neither
+the console nor the daemon. Only the console's own pages load in the window; other http(s) links go to the default
+browser. When the console restarts (new code), the window runs `--ensure` again, up to 5 tries.
+
+Settings, first found wins: command line `--family-dir`, `--python`, `--src-dir`, `--port`, `--url`; environment
+`BRICKYARD_FAMILY_DIR`, `BRICKYARD_PYTHON`, `BRICKYARD_SRC_DIR`, `BRICKYARD_PORT`, `BRICKYARD_URL`; the app's
+`config.json` (in Electron's userData folder; the family folder chosen on first start is saved there). `python`
+defaults to `pythonw` on Windows (no console box) and `python3` elsewhere; `--src-dir` runs that checkout's code
+(PYTHONPATH and working folder); `--url` skips starting and just shows a console that runs elsewhere.
+
+```
+cd desktop
+npm install
+npm test                 # node --test: the shell's pure helpers
+npm start -- --family-dir <dir>
+npm run build:win        # dist/brickyard Setup <version>.exe (NSIS)
+npm run build:linux      # dist/*.AppImage and *.deb; build on Linux (e.g. WSL), not on Windows
+```
+
+The packaging section of `desktop/package.json` follows Omnigent's `web/electron/package.json` (Apache-2.0): same
+targets (NSIS; AppImage + deb; dmg + zip) and Electron fuses, without its signing, auto-update and URL protocol.
+macOS packages need a Mac and Apple signing; not built yet. `build/make-icon.js` draws `icons/icon.png`.
 - `--runtime` is resolved exactly like the daemon's (`--runtime`, else `runtime.adapter` in `policy.json`).
   With neither, the attach pane is disabled and says why. `--no-attach` never loads one.
 - Binds to `127.0.0.1` by default. `--host` other than loopback prints a warning: anyone who can reach

@@ -36,13 +36,14 @@ def _wait_url(fdir, find_record, is_running, wait_s, sleep):
 
 
 def launch(fdir, port=8765, ensure=None, open_window=None, find_record=None, is_running=None,
-           wait_s=READY_WAIT, sleep=time.sleep):
-    """-> (exit code, [lines]). Start the daemon and the console when they are down, then open the window."""
+           wait_s=READY_WAIT, sleep=time.sleep, show=True):
+    """-> (exit code, [lines]). Start the daemon and the console when they are down, then open the window.
+    show=False (`--ensure`, the desktop shell's call): open nothing; the last line is `url: <url>`."""
     from ..daemon import console, watchdog
     ensure = ensure or watchdog.ensure
     find_record = find_record or console.find_record
     is_running = is_running or console.is_running
-    if open_window is None:
+    if open_window is None and show:
         from .window import open_window
     fdir = os.path.abspath(fdir)
     lines = []
@@ -56,7 +57,7 @@ def launch(fdir, port=8765, ensure=None, open_window=None, find_record=None, is_
         lines.append(f'console: no running console reported a url within {wait_s:g}s; see '
                      f'{console.log_path(fdir)}')
         return 1, lines
-    lines.append(f'opened {url} in {open_window(url)}')
+    lines.append(f'opened {url} in {open_window(url)}' if show else f'url: {url}')
     return (0 if all(r.get('ok') for r in res) else 1), lines
 
 
