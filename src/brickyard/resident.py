@@ -426,13 +426,15 @@ class Supervisor:
 
     @staticmethod
     def empty_result(ev, tele):
-        """A turn-ending event that ran no model turn: num_turns 0 (from telemetry, else on the event itself),
-        succeeded and cost nothing. An error or plan-limit refusal is never empty (R9960 must see it)."""
+        """A turn-ending event that ran no model turn: num_turns 0 (from telemetry, else on the event itself)
+        and succeeded. An error or plan-limit refusal is never empty (R9960 must see it). R13056: its cost is not
+        asked: a notice carries the cost its cut-off subagent ran up (R7127: 0.11 and 0.124 USD), so a cost test
+        let each one replace the refusal before it in bg_last; the cost is still carried (carry_usd)."""
         nt = tele.get('num_turns')
         if nt is None and isinstance(ev, dict):
             nt = ev.get('num_turns')
         return (nt == 0 and tele.get('ok', True) is not False and not tele.get('error')
-                and not tele.get('cost_usd') and (tele.get('plan_usage_pct') or 0) < 100)
+                and (tele.get('plan_usage_pct') or 0) < 100)
 
     def open_turn_file(self, n):
         if self.turn_fh:

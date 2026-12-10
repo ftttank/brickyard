@@ -536,6 +536,25 @@ class DaemonResidentTests(ResidentBase):
         self.assertEqual(Registry(self.fam).data['plan_limit']['until'], resets)
         return rec
 
+    def test_paid_notices_between_refusals_keep_the_cut(self):   # R13056 (R7127's 15 seconds, in its order)
+        """Refused, a notice carrying its subagent's cost, refused again, another such notice: the notices ran no
+        turn of the main agent, so the daemon still sees the last refusal, holds the limit and marks the cut."""
+        resets = self.now + 3600
+        self.board.cancel(self.item['id'], 'ui', reason='replaced by the one below')
+        self.item = self.board.post('request', 'scripts', 'user', f'fix it PAIDREFUSALS {resets}')
+        self.tick()
+        rec = self.only(hold=False)
+        h = rec['handle']
+        self.settle(h)
+        wait_until(lambda: 'notified' in ''.join(read(p) for p in glob.glob(os.path.join(h['dir'], 'turn-*.jsonl'))))
+        self.tick()
+        self.tick()
+        hl = self.rt.health(h)
+        self.assertEqual((hl['unsolicited_turns'], hl['unsolicited_last']['ok']), (2, False))   # notices not counted
+        rec = Registry(self.fam).instances[rec['id']]
+        self.assertEqual((rec['state'], rec.get('limit_cut')), ('active', True))
+        self.assertEqual(Registry(self.fam).data['plan_limit']['until'], resets)
+
     def test_own_turn_refused_then_empty_notices_resumes_after_the_reset(self):   # R12554 (R12547 + R12552)
         resets = self.now + 3600
         rec = self.refused_then_notices(resets)

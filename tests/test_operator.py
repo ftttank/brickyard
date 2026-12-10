@@ -259,6 +259,10 @@ class BackgroundTests(OperatorBase):
         last.update(ok=True, error=None, num_turns=0, cost_usd=0, n=2, ended_t=last['ended_t'] + 0.1)
         self.tick()
         self.assertTrue(self.rec(a).get('limit_cut'))
+        # R13056: one carrying its cut-off subagent's cost (R7127: 0.124 USD) ran no turn either
+        last.update(cost_usd=0.124, n=3, ended_t=last['ended_t'] + 0.1)
+        self.tick()
+        self.assertTrue(self.rec(a).get('limit_cut'))
         self.now = resets + 1
         self.tick()
         new = self.rt.sent(a)[sent:]

@@ -13,7 +13,8 @@ R11189), HANG (never finishes), ENV (reply with
 AB_INSTANCE, cwd and whether PYTHONPATH is set), BG (after `done`, an unsolicited extra turn costing 0.5),
 JOBS / JOBS0 (before `done`, {"ev": "jobs", "jobs": 2 / 0}: background jobs left running), REFUSED <t> (after
 `done`, a turn of its own the plan limit refused, resetting at epoch t), NOTIFY (then three results that ran no
-turn: num_turns 0, no cost, and a "marker" event).
+turn: num_turns 0, no cost, and a "marker" event), PAIDREFUSALS <t> (R13056, R7127's order: refused, a notice
+that ran no turn but carries its subagent's cost, refused again, another such notice, then the "marker").
 On end of input it exits 0 (after `--exit-delay` seconds, for the graceful-stop tests). `--start-gate <path>`:
 a slow start that reads nothing from stdin until the file exists (R11189: the test releases it, no sleep).
 """
@@ -160,6 +161,15 @@ def main():
                 error="You've hit your 5-hour limit", plan_usage_pct=100.0, plan_usage_resets_t=resets)
         if 'NOTIFY' in text:   # R12552: per failed background agent, a result that ran no turn and cost nothing
             for _ in range(3):
+                out(ev='done', turn=turn, text='', total=total, ctx=10.0 * turn, session=a.instance, num_turns=0)
+            out(ev='marker', text='notified')
+        if 'PAIDREFUSALS' in text:   # R13056: notices carrying the cut-off subagent's cost (0.110, 0.124 in R7127)
+            resets = float(text.split('PAIDREFUSALS', 1)[1].split()[0])
+            for paid in (0.11, 0.124):
+                out(ev='work', turn=turn, background=True)
+                out(ev='done', turn=turn, text='', total=total, ctx=10.0 * turn, session=a.instance, num_turns=1,
+                    error="You've hit your 5-hour limit", plan_usage_pct=100.0, plan_usage_resets_t=resets)
+                total += paid
                 out(ev='done', turn=turn, text='', total=total, ctx=10.0 * turn, session=a.instance, num_turns=0)
             out(ev='marker', text='notified')
     if a.exit_delay:
