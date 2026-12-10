@@ -16,7 +16,9 @@ takes every branch that is ready (of one repo and base) and lands them as one tr
      code and the rebase goes on;
   3. R9754-3: first a quick stage there (quick(): the precheck's selection for the whole stack plus the tests
      each branch last failed); failing with named tests, the full suite is not run and step 3's failure path
-     below goes on with those tests. Otherwise
+     below goes on with those tests. R13200: on one content nothing that passed runs twice: the quick stage leaves
+     out what passed on exactly the top's content (the precheck's record), and after it passes only the REST of
+     the suite runs (tests/test_commit_privacy.py always: it judges commits, not content). Otherwise
      the full test suite ONCE, in the last worktree (worktree config `test`, default `python -m pytest -q`, plus
      `-n auto --dist loadgroup` when pytest-xdist is installed, R2221), at below-normal CPU priority. A failed
      test is not rerun (R11189: the tests hold no time limits, so a failure is a failure, not load). Failing:
@@ -232,18 +234,106 @@ def save_durations(d, path):
         pass
 
 
-def suite(info, path, tests, timeout):
-    """One full-suite run in `path`, failures not rerun (R11189). -> dict with ok, and tests / failed_names (the
-    failed tests' node ids; [] when none could be read: collection error, timeout) / returncode / output.
-    R11500: a pytest suite runs with `--durations=0`; a passing run's timings go to save_durations()."""
+FAILURE_MAX = 8000      # R13183-1: the most of a failing run's failure section a card carries
+_HEADER = re.compile(r'^=+ (.*?) =+$')
+_DROP = ('slowest', 'durations', 'warnings summary')     # sections that are no failure detail (the timing table)
+_KEEP = ('FAILURES', 'ERRORS', 'short test summary info')
+
+
+def failure_text(out, limit=FAILURE_MAX):
+    """R13183-1: what a card shows of a failing run: pytest's FAILURES / ERRORS sections (test name, assertion,
+    traceback) and its short summary, without the `--durations` timing table that follows them (it pushed them out
+    of the old last-3000-characters tail). Over `limit`: its start and its end. No such section (no pytest, a
+    timeout): the output's tail, timing table removed."""
+    secs, cur = [], ['', []]
+    for line in (out or '').splitlines():
+        m = _HEADER.match(line.strip())
+        if m:
+            secs.append(cur)
+            cur = [m.group(1), [line]]
+        else:
+            cur[1].append(line)
+    secs.append(cur)
+    keep = [s for s in secs if any(k in s[0] for k in _KEEP)]
+    if keep:
+        text = '\n'.join(x for s in keep for x in s[1])
+        tail = [x for x in secs[-1][1] if x.strip()][-1:]    # pytest -q's own last line: "1 failed, 9 passed in …"
+        if tail and tail[0] not in text:
+            text += '\n' + tail[0]
+    else:
+        text = '\n'.join(x for s in secs if not any(d in s[0] for d in _DROP) for x in s[1])[-OUTPUT_TAIL:]
+    text = text.strip()
+    if len(text) > limit:
+        head = int(limit * 0.7)
+        text = text[:head] + '\n…（中间略，完整输出见文件）…\n' + text[-(limit - head):]
+    return text
+
+
+OUTPUT_DIR = 'merge_test_output'
+OUTPUT_KEEP_DAYS = 14
+
+
+def save_output(out, branch, part):
+    """R13183-1: the whole output of a failing run (timing table included) in `_runtime/merge_test_output/`
+    beside the running train's record, one file per branch and part, files older than OUTPUT_KEEP_DAYS removed.
+    -> the path, or None (no train in this thread, or not writable)."""
+    rec = getattr(_STAGE, 'rec', None)
+    if rec is None or not out:
+        return None
+    d = os.path.join(os.path.dirname(rec['path']), OUTPUT_DIR)
+    p = os.path.join(d, re.sub(r'[^\w.-]+', '_', f'{branch}-{part}') + '.txt')
+    try:
+        os.makedirs(d, exist_ok=True)
+        old = time.time() - OUTPUT_KEEP_DAYS * 86400
+        for f in os.listdir(d):
+            try:
+                if os.path.getmtime(os.path.join(d, f)) < old:
+                    os.remove(os.path.join(d, f))
+            except OSError:
+                pass
+        with open(p, 'w', encoding='utf-8') as fh:
+            fh.write(out)
+    except OSError:
+        return None
+    return p
+
+
+def _counts(pr):
+    return {k: pr.get(k) for k in ('passed', 'failed', 'errors', 'skipped')} if pr else None
+
+
+def _failed(out, trc, tout, pr, info, part):
+    """A failing run's dict: the failure section for the card, the whole output kept in a file (R13183-1)."""
+    return dict(out, ok=False, returncode=trc, failed_names=pr.get('failed_names') or [], output=failure_text(tout),
+                output_file=save_output(tout, (info or {}).get('branch') or 'branch', part), part=part)
+
+
+def add_counts(a, b):
+    """R13200: the test counts of the quick stage and the rest of the suite together."""
+    if not a or not b:
+        return a or b
+    return {k: (a.get(k) or 0) + (b.get(k) or 0) for k in set(a) | set(b)}
+
+
+def suite(info, path, tests, timeout, targets=None, prior=''):
+    """One full-suite run in `path`, failures not rerun (R11189). -> dict with ok, `part` ('full', or 'rest'),
+    and tests / failed_names (the failed tests' node ids; [] when none could be read: collection error, timeout) /
+    returncode / output (the failure section, failure_text) / output_file (the whole output, save_output).
+    R11500: a pytest suite runs with `--durations=0`; a passing run's timings go to save_durations() (with
+    `prior`: the quick stage's timing lines). R13200: `targets` (test files): only those, the rest of the suite
+    after a passing quick stage; [] = nothing left to run, passed without a run."""
+    if targets is not None and not targets:
+        return {'ok': True, 'tests': None, 'part': 'rest', 'ran': False}
     cmd = test_cmd(info)
-    trc, tout = tests(with_durations(cmd), path, timeout)
+    part = 'full' if targets is None else 'rest'
+    run = with_durations(cmd)
+    trc, tout = tests(run if targets is None else with_targets(run, targets), path, timeout)
     pr = pytest_run(str(cmd), tout) or {}
-    out = {'tests': {k: pr.get(k) for k in ('passed', 'failed', 'errors', 'skipped')} if pr else None}
+    out = {'tests': _counts(pr), 'part': part}
     if not (trc != 0 or pr.get('failed') or pr.get('errors')):
-        save_durations(durations(tout), path)
+        save_durations(durations(tout + '\n' + (prior or '')), path)
         return dict(out, ok=True)
-    return dict(out, ok=False, returncode=trc, failed_names=pr.get('failed_names') or [], output=tout[-OUTPUT_TAIL:])
+    return _failed(out, trc, tout, pr, info, part)
 
 
 QUICK_SHARE = 0.5   # R9754-3: a selection of at least this share of the test files is no quicker than the suite
@@ -255,43 +345,77 @@ def quick_targets(infos, stack):
     stack changes) plus the files of the tests each branch of the stack last failed in the queue
     (precheck.merge_failed). [] too when that is half the test files or more (a change to board.py / core.py
     picks 50 of 91): then the full suite alone is as quick."""
+    return _quick_plan(infos, stack)[0]
+
+
+def _quick_plan(infos, stack):
+    """-> (quick_targets, every test file of the top worktree); ([], []) when the plan cannot be made."""
     from .. import precheck as pc
     top = infos[stack[-1]]
     try:
         pl = pc.plan(top['path'], top['base'])
     except OSError:
-        return []
+        return [], []
     if pl is None:
-        return []
+        return [], []
     every = set(pl['test_files'])
     files = set(pl['tests'])
     for j in stack[:-1]:
         files |= {n.split('::', 1)[0] for n in pc.merge_failed(infos[j]['path'])} & every
     if not files and not pl['guards'] or len(files) >= QUICK_SHARE * max(len(every), 1):
-        return []
-    return list(pl['guards']) + sorted(files)
+        return [], sorted(every)
+    return list(pl['guards']) + sorted(files), sorted(every)
+
+
+# R13200: tests whose result depends on the commits (messages, authors), not on the content the fingerprint is
+# taken of: never skipped because they passed on the same content
+NEVER_SKIP = ('tests/test_commit_privacy.py',)
+
+
+def _is_test_file(t):
+    return t.split('::', 1)[0].rsplit('/', 1)[-1].startswith('test_')
 
 
 def quick(infos, stack, tests, timeout):
     """R9754-3: before the full suite, the selected tests (quick_targets) on the top of the stack, in parallel like
-    the suite. -> None when skipped (no selection, or a test command that is not pytest), else a dict like
-    suite()'s with quick=True and `targets`; failures are not rerun (R11189). A failure with its tests named stands
+    the suite. -> None when skipped (no selection, or a test command that is not pytest: then the whole suite
+    runs), else a dict like suite()'s with quick=True, `targets`, `ran` (what it ran) and `rest`: the test files
+    the suite still has to run after it. Failures are not rerun (R11189). A failure with its tests named stands
     for the full suite's failure: the train goes on with it (base probe, bisection) without running the full
-    suite; one without names (collection error, timeout) is not judged here, the full suite runs."""
+    suite; one without names (collection error, timeout) is not judged here, the whole suite runs.
+    R13200 (user's choice in R13200): on one and the same content nothing that passed runs again. What passed on
+    exactly this content of the top worktree (precheck.passed_on_this_state: the instance's precheck and own runs,
+    a single-card train on an unmoved base) is left out of this stage and of the rest; the rest is every test file
+    but those and this stage's. NEVER_SKIP always runs."""
+    from .. import precheck as pc
     info = infos[stack[-1]]
     cmd = test_cmd(info)
     if 'pytest' not in str(cmd):
         return None
-    targets = quick_targets(infos, stack)
+    targets, every = _quick_plan(infos, stack)
     if not targets:
         return None
-    rc, tout = tests(with_targets(cmd, targets), info['path'], timeout)
+    try:
+        files, nodes = pc.passed_on_this_state(info['path'])
+    except OSError:
+        files, nodes = set(), set()
+    files -= set(NEVER_SKIP)
+
+    def done(t):
+        return t in nodes or t.split('::', 1)[0] in files
+
+    ran = [t for t in targets if not done(t)]
+    sel = {t for t in targets if '::' not in t}
+    rest = sorted(f for f in every if f not in sel and (f not in files or f in NEVER_SKIP))
+    out = {'quick': True, 'targets': targets, 'ran': ran, 'rest': rest, 'skipped': len(targets) - len(ran)}
+    if not any(_is_test_file(t) for t in ran):
+        return dict(out, ok=True, tests=None)
+    rc, tout = tests(with_targets(with_durations(cmd), ran), info['path'], timeout)
     pr = pytest_run(str(cmd), tout) or {}
-    out = {'quick': True, 'targets': targets,
-           'tests': {k: pr.get(k) for k in ('passed', 'failed', 'errors', 'skipped')} if pr else None}
+    out.update(tests=_counts(pr), dur='\n'.join(m.group(0) for m in _DUR.finditer(tout)))
     if rc == 0 and pr and not pr.get('failed') and not pr.get('errors'):
         return dict(out, ok=True)
-    return dict(out, ok=False, returncode=rc, failed_names=pr.get('failed_names') or [], output=tout[-OUTPUT_TAIL:])
+    return _failed(out, rc, tout, pr, info, 'quick')
 
 
 def _ff(run, repo, base, tip):
@@ -311,8 +435,8 @@ def probe(info, path, tests, names, timeout):
     pr = pytest_run(str(cmd), out) or {}
     ok = rc == 0 and bool(pr) and not pr.get('failed') and not pr.get('errors')
     left = [] if ok else ([n for n in (pr.get('failed_names') or []) if n in names] or list(names))
-    return {'ok': ok, 'tests': {k: pr.get(k) for k in ('passed', 'failed', 'errors', 'skipped')} if pr else None,
-            'returncode': rc, 'failed_names': left, 'output': out[-OUTPUT_TAIL:]}
+    return {'ok': ok, 'tests': _counts(pr), 'returncode': rc, 'failed_names': left,
+            'output': '' if ok else failure_text(out)}
 
 
 def base_path(repo):
@@ -988,7 +1112,8 @@ def merge_train(infos, run=worktrees.git, tests=run_tests, timeout=TEST_TIMEOUT,
     `sync` (R9012, Cooperate on): join() first (R10653: the last fetch of the push thread, cloudsync; no network,
     no push here); every result then carries `sync`."""
     results, ready = [None] * len(infos), []
-    secs = {'rebase': 0.0, 'suite': 0.0, 'ff': 0.0}    # R3127: where the train's time went, on every result
+    # R3127: where the train's time went, on every result; R13200: the quick stage apart from the (rest of the) suite
+    secs = {'rebase': 0.0, 'quick': 0.0, 'suite': 0.0, 'ff': 0.0}
 
     def timed(key, fn, *a):
         stage(_STAGE_OF.get(fn, key))     # R11071: what the train does now, for the console's overview
@@ -1051,15 +1176,19 @@ def merge_train(infos, run=worktrees.git, tests=run_tests, timeout=TEST_TIMEOUT,
     while stack:
         top = stack[-1]
         # R9754-3: the quick stage first; a failure in it (with its tests named) is the stack's failure, no full run
-        q = timed('suite', quick, infos, stack, tests, timeout)
+        q = timed('quick', quick, infos, stack, tests, timeout)
         quick_runs += q is not None
         if q is not None and not q['ok'] and q.get('failed_names'):
             r = q
         else:
-            r = timed('suite', suite, infos[top], infos[top]['path'], tests, timeout)
-            full_runs += 1
+            # R13200: after a passing quick stage only the rest (quick()'s `rest`); else the whole suite
+            rest = q.get('rest') if q is not None and q['ok'] else None
+            r = timed('suite', suite, infos[top], infos[top]['path'], tests, timeout, rest,
+                      q.get('dur') if rest is not None else '')
+            full_runs += r.get('ran', True)
             if r['ok']:
-                passed = r
+                passed = dict(r, tests=add_counts(q.get('tests'), r.get('tests')) if rest is not None
+                              else r.get('tests'))
                 break
         # R8890: the failed tests on base alone first. Failing there too = base / environment broken: no branch
         # is to blame, none is handed back; they wait in the queue for the fix (one item, core.merge_done).
@@ -1096,7 +1225,8 @@ def merge_train(infos, run=worktrees.git, tests=run_tests, timeout=TEST_TIMEOUT,
         res.update(status='tests_failed', tests=rep.get('tests'), returncode=rep.get('returncode'),
                    failed_names=rep.get('failed_names') or [],
                    output=rep.get('output') or '', stacked_on=[infos[j]['branch'] for j in stack[:n - 1]],
-                   quick=bool(r.get('quick')))
+                   quick=bool(r.get('quick')), part=r.get('part'),
+                   output_file=rep.get('output_file') or r.get('output_file'))
         if res['failed_names']:     # R9754-3: the fixer's `ab done` and the next train run these first
             from .. import precheck as pc
             pc.record_merge_failed(infos[b]['path'], res['failed_names'])
@@ -1111,7 +1241,7 @@ def merge_train(infos, run=worktrees.git, tests=run_tests, timeout=TEST_TIMEOUT,
             _reset(run, infos[i], res)
             res.update(status='base_broken', failed_names=bad, tests=broken.get('tests'),
                        returncode=broken.get('returncode'), base_sha=broken.get('base_sha'),
-                       output=broken.get('output') or '')
+                       output=broken.get('output') or '', output_file=broken.get('output_file'))
         stack, waiting = [], []
     for i in ready:
         res = results[i]
@@ -1643,6 +1773,18 @@ def _side_text(commits, items):
     return '\n'.join(lines) or '- （git 没找到改过这些文件的提交）'
 
 
+def _output_text(res, tests):
+    """The output part of a card. A failed test run (`tests`): its failure section (R13183-1: test names,
+    assertions, tracebacks; failure_text) and where its whole output, timing table included, is kept; else (git's
+    output) the tail."""
+    out = (res.get('output') or '').strip()
+    if not tests:
+        return f'\n\n输出末尾：\n```\n{out[-OUTPUT_TAIL:]}\n```\n\n'
+    f = res.get('output_file')
+    return (f'\n\n失败详情（测试名、断言、报错）：\n```\n{out}\n```\n'
+            + (f'完整输出（含逐条耗时表）：\n```\n{f}\n```\n' if f else '') + '\n')
+
+
 def base_item_text(info, res, branch):
     """R8890: -> (title, body) of the ONE item for a base (or environment) that fails tests by itself."""
     base, names = info['base'], res.get('failed_names') or []
@@ -1653,7 +1795,7 @@ def base_item_text(info, res, branch):
             f'还是失败：坏的是 {base} 本身或跑测试的环境（解释器、依赖），不是这些分支。所以分支都没有退回、也不会各发一张卡，'
             f'它们留在队列里：{base} 有新提交、或这张卡关掉后自动重试（R8890）。\n\n在 {base} 上也失败的测试：\n'
             + ('\n'.join(f'- {n}' for n in names) or '（没解析出测试名，整套测试在它上面就失败，看下面的输出）')
-            + f'\n\n输出末尾：\n```\n{(res.get("output") or "").strip()[-OUTPUT_TAIL:]}\n```\n\n'
+            + _output_text(res, True) +
             f'怎么处理：在你自己的 worktree 里查原因。代码问题：修好、提交、ab done，修复分支合入后其余分支自动重排；'
             f'环境问题（如解释器缺包，实例里 pip install 会被拒）：发请求给用户说明要装什么，再 ab wait --on user；'
             f'环境修好后 ab done 这张卡，队列就重试。仓库：{info["repo"]}，基线：{base}。')
@@ -1687,13 +1829,16 @@ def item_text(rec, info, res, items=None):
     elif st == 'tests_failed':
         names = res.get('failed_names') or []
         q = res.get('quick')
-        title = (f'[merge] {br} ' + ('预检测试没过：' if q else '全量测试没过：')
+        rest = res.get('part') == 'rest'
+        title = (f'[merge] {br} ' + ('快速轮测试没过：' if q else '剩余全量测试没过：' if rest else '全量测试没过：')
                  + (', '.join(names[:3]) + (' …' if len(names) > 3 else '') if names
                     else f'退出码 {res.get("returncode")}'))
         stack = res.get('stacked_on') or []
         what = (f'合并队列把 {br}（{name} 的工作）rebase 到 {base} 后'
-                + ('先跑了预检选出的测试（守卫测试、改动文件对应的测试、上次失败的测试），没过，没再跑全量（R9754-3）'
-                   if q else '跑了全量测试，没有 0 失败')
+                + ('先跑了快速轮（按预检的挑法选出的测试：守卫测试、改动文件对应的测试、上次失败的测试），'
+                   '失败在快速轮里，没再跑全量（R9754-3）' if q else
+                   '快速轮通过后跑了剩余全量（快速轮和同一份代码上已通过的测试不再跑，R13200），失败在剩余全量里'
+                   if rest else '跑了全量测试，没有 0 失败')
                 + '（失败不复跑，R11189），所以没合并；分支已恢复成原来的提交。'
                 + (f'\n这一批里它叠在 {", ".join(stack)} 之上（那些已经通过并合并），二分查到是它让测试失败。' if stack else '')
                 + '\n\n失败的测试：\n' + ('\n'.join(f'- {n}' for n in names) or '（没解析出测试名，看下面的输出）'))
@@ -1703,7 +1848,7 @@ def item_text(rec, info, res, items=None):
     else:
         title = f'[merge] {br} ff-only 合并被拒'
         what = f'合并队列把 {br}（{name} 的工作）rebase 并测试通过后，ff-only 合并进 {base} 被拒。'
-    body = (what + f'\n\n输出末尾：\n```\n{(res.get("output") or "").strip()[-OUTPUT_TAIL:]}\n```\n\n'
+    body = (what + _output_text(res, st == 'tests_failed') +
             f'怎么处理（R769，和 GitHub merge queue / bors 一样只修原分支）：{name} 结束后，守护进程会把 {path} '
             f'交给接手这个条目的新实例（简报里写的工作树就是它）。在里面 `git -C {path} rebase {base}`，冲突就改文件、'
             f'`git -C {path} add <文件>`、`git -C {path} rebase --continue`；测试没过就修好再 commit；跑相关测试文件后 '

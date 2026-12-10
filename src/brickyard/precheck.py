@@ -350,6 +350,15 @@ def covered_already(repo, targets):
                for t in targets)
 
 
+def passed_on_this_state(repo):
+    """R13200: -> (files, nodes) that passed in pytest runs on exactly this state (fingerprint) of the worktree
+    (record_run), (set(), set()) when the record is of another state or there is none. The merge queue skips them."""
+    rec = _read_runs(repo)
+    if not rec.get('fingerprint') or rec['fingerprint'] != fingerprint(repo):
+        return set(), set()
+    return set(rec.get('files') or []), set(rec.get('nodes') or [])
+
+
 def check(repo, base, list_only=False):
     """-> (exit code, output lines). 2 when the base cannot be resolved; records a pass (see fingerprint)."""
     pl = plan(repo, base)

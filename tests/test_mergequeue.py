@@ -495,7 +495,7 @@ class MergeTrainTest(unittest.TestCase):
             self.assertTrue(os.path.exists(os.path.join(self.repo, f'f{n}.txt')))
         self.assertEqual((res[0]['train'], res[0]['suite_runs']), (3, 1))
         for r in res:                                                            # R3127: the train's phases
-            self.assertEqual(sorted(r['secs']), ['ff', 'rebase', 'suite'])
+            self.assertEqual(sorted(r['secs']), ['ff', 'quick', 'rebase', 'suite'])     # R13200: quick apart
             self.assertTrue(all(isinstance(v, float) and v >= 0 for v in r['secs'].values()), r['secs'])
         self.assertGreater(res[0]['secs']['rebase'], 0)
 
@@ -628,7 +628,7 @@ class MergeTrainTest(unittest.TestCase):
 
     def with_tests(self, k):
         """Five test files on master and the first `k` worktrees moved onto it (the quick stage picks from them)."""
-        os.makedirs(os.path.join(self.repo, 'tests'))
+        os.makedirs(os.path.join(self.repo, 'tests'), exist_ok=True)
         for t in 'xabcd':
             commit(self.repo, f'tests/test_{t}.py', f'def test_{t}():\n    pass\n')
         for i in self.infos[:k]:
@@ -645,22 +645,98 @@ class MergeTrainTest(unittest.TestCase):
         self.assertEqual(res[0]['status'], 'tests_failed', res)
         self.assertTrue(res[0]['quick'])
         cmds = [c[0] for c in self.suite.calls if c[1] == self.infos[0]['path']]
-        self.assertEqual(cmds, [['pytest', '-q', 'tests/test_x.py']])     # R11189: not rerun
+        self.assertEqual(cmds, [['pytest', '-q', '--durations=0', 'tests/test_x.py']])     # R11189: not rerun
         self.assertNotIn(['pytest', '-q', '--durations=0'], [c[0] for c in self.suite.calls])              # no full suite anywhere
         self.assertEqual((res[0]['suite_runs'], res[0]['quick_runs']), (0, 1))
         self.assertEqual(precheck.merge_failed(self.infos[0]['path']), ['tests/test_x.py::test_y'])
         title, body = mergequeue.item_text({'id': 'i1', 'name': 'fam/w#1'}, self.infos[0], res[0])
-        self.assertIn('预检测试没过', title)
+        self.assertIn('快速轮测试没过', title)
+        self.assertIn('失败在快速轮里', body)
         self.assertIn('不要跑全量', body)
 
-    def test_quick_stage_passing_then_the_full_suite(self):
+    def test_quick_stage_passing_then_only_the_rest(self):
+        """R13200: the quick stage passes: only the test files it did not run follow, not the whole suite."""
         self.with_tests(2)
         commit(self.infos[0]['path'], 'tests/test_a.py', 'def test_a():\n    pass  # changed\n')
         commit(self.infos[1]['path'], 'f1.txt', '1\n')
         res = self.train(2)
         self.assertEqual([r['status'] for r in res], ['merged', 'merged'], res)
-        self.assertEqual([c[0] for c in self.suite.calls], [['pytest', '-q', 'tests/test_a.py'], ['pytest', '-q', '--durations=0']])
+        rest = ['tests/test_b.py', 'tests/test_c.py', 'tests/test_d.py', 'tests/test_x.py']
+        self.assertEqual([c[0] for c in self.suite.calls], [['pytest', '-q', '--durations=0', 'tests/test_a.py'],
+                                                            ['pytest', '-q', '--durations=0'] + rest])
         self.assertEqual((res[0]['suite_runs'], res[0]['quick_runs']), (1, 1))
+        self.assertEqual(res[0]['tests']['passed'], 6)          # both runs counted (3 + 3 in the fake suite)
+
+    def test_rest_failure_says_so(self):
+        """R13200 + R13183-1: the quick stage passes, the rest fails: the card says the failure is in the rest."""
+        self.with_tests(1)
+        commit(self.infos[0]['path'], 'tests/test_a.py', 'def test_a():\n    pass  # changed\n')
+        commit(self.infos[0]['path'], 'FAIL', 'x\n')
+
+        def tests(cmd, cwd, timeout=None):        # the quick stage (test_a) passes; FAIL fails test_x's file only
+            if 'tests/test_a.py' in cmd:
+                self.suite.calls.append((cmd, cwd))
+                return 0, '1 passed in 0.1s\n'
+            return self.suite(cmd, cwd, timeout)
+        res = mergequeue.merge_train(self.infos[:1], tests=tests)
+        self.assertEqual(res[0]['status'], 'tests_failed', res)
+        self.assertEqual((res[0]['part'], res[0]['quick']), ('rest', False))
+        title, body = mergequeue.item_text({'id': 'i1', 'name': 'fam/w#1'}, self.infos[0], res[0])
+        self.assertIn('剩余全量测试没过', title)
+        self.assertIn('失败在剩余全量里', body)
+
+    def test_what_passed_on_the_same_content_is_not_run_again(self):
+        """R13200: a single-card train on an unmoved base tests the content its precheck passed on: neither the
+        quick stage nor the rest runs those again; the commit privacy test always runs."""
+        from brickyard import precheck
+        commit(self.repo, 'tests/test_commit_privacy.py', 'def test_p():\n    pass\n')
+        self.with_tests(1)
+        p = self.infos[0]['path']
+        commit(p, 'tests/test_a.py', 'def test_a():\n    pass  # changed\n')
+        self.assertTrue(precheck.record_run(p, precheck.fingerprint(p), ['tests/test_a.py', 'tests/test_b.py',
+                                                                         'tests/test_commit_privacy.py'], []))
+        res = self.train(1)
+        self.assertEqual(res[0]['status'], 'merged', res)
+        self.assertEqual([c[0] for c in self.suite.calls],          # no quick run: test_a passed on this content
+                         [['pytest', '-q', '--durations=0', 'tests/test_c.py', 'tests/test_commit_privacy.py',
+                           'tests/test_d.py', 'tests/test_x.py']])
+        self.assertEqual((res[0]['suite_runs'], res[0]['quick_runs']), (1, 1))
+
+    def test_a_changed_content_runs_everything_again(self):
+        """R13200: a record of another content (the code moved on) skips nothing."""
+        from brickyard import precheck
+        self.with_tests(1)
+        p = self.infos[0]['path']
+        self.assertTrue(precheck.record_run(p, precheck.fingerprint(p), ['tests/test_a.py', 'tests/test_b.py'], []))
+        commit(p, 'tests/test_a.py', 'def test_a():\n    pass  # changed\n')
+        res = self.train(1)
+        self.assertEqual(res[0]['status'], 'merged', res)
+        self.assertEqual([c[0] for c in self.suite.calls],
+                         [['pytest', '-q', '--durations=0', 'tests/test_a.py'],
+                          ['pytest', '-q', '--durations=0', 'tests/test_b.py', 'tests/test_c.py', 'tests/test_d.py',
+                           'tests/test_x.py']])
+
+    def test_failure_text_keeps_the_failure_not_the_timing_table(self):
+        """R13183-1 (board.jsonl:4128): the card got the output's last 3000 characters, pytest's timing table and
+        a cut FAILED line; now the FAILURES section and the short summary, the table left out."""
+        fail = ('______ test_push ______\n    def test_push():\n>       assert rc == 0, out\n'
+                'E       AssertionError: 503 busy\n')
+        out = ('..F..\n' + '=' * 20 + ' FAILURES ' + '=' * 20 + '\n' + fail
+               + '=' * 20 + ' slowest durations ' + '=' * 20 + '\n'
+               + ''.join(f'{i}.00s call     tests/test_t.py::test_{i}\n' for i in range(400))
+               + '=' * 10 + ' short test summary info ' + '=' * 10 + '\n'
+               + 'FAILED tests/test_gitserve.py::GitServeTest::test_push - AssertionError: 5...\n'
+               + '1 failed, 4 passed in 9.0s\n')
+        self.assertNotIn('AssertionError: 503 busy', out[-mergequeue.OUTPUT_TAIL:])      # what the old tail lost
+        text = mergequeue.failure_text(out)
+        self.assertIn('AssertionError: 503 busy', text)
+        self.assertIn('FAILED tests/test_gitserve.py', text)
+        self.assertIn('1 failed, 4 passed', text)
+        self.assertNotIn('call     tests/test_t.py', text)
+        self.assertIn('boom', mergequeue.failure_text('no pytest here\nboom\n'))
+        big = mergequeue.failure_text('=== FAILURES ===\n' + 'x' * 20000, limit=1000)
+        self.assertLess(len(big), 1100)
+        self.assertIn('中间略', big)
 
     def test_quick_targets_add_last_failures_and_skip_a_big_selection(self):
         from brickyard import precheck
@@ -1234,7 +1310,7 @@ class DaemonMergeQueueTest(Base):
         acts = self.tick()
         self.assertIn('merged', self.kinds(acts))
         secs = [e for e in acts if e['action'] == 'merged'][0]['secs']      # R3127: where the time went
-        self.assertEqual(sorted(secs), ['ff', 'poll', 'rebase', 'suite', 'total', 'wait'])
+        self.assertEqual(sorted(secs), ['ff', 'poll', 'quick', 'rebase', 'suite', 'total', 'wait'])
         self.assertEqual(secs['wait'], 0.0)                                 # ready and started in one tick
         # R5396: total is by Tick.wall (fake now + the tick's real run time), so a loaded machine adds a few tenths
         self.assertTrue(60.0 <= secs['total'] < 70.0, secs)
