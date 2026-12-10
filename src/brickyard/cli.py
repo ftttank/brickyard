@@ -695,6 +695,12 @@ def main(argv=None):
                 extra = dict(extra, after_merge=step)
             if a.rewrite:          # R6617
                 extra = dict(extra, rewrite=True)
+            from .control.knowstale import unnamed_entries
+            left = unnamed_entries(it, a.fields)
+            if left and not a.force:    # R13311-1: a review names every entry it lists, like a plan checklist
+                raise BoardError(f'{a.id} lists {len(left)} knowledge entr{"y" if len(left) == 1 else "ies"} the '
+                                 f'result does not name: {", ".join(left)}. Write one line per listed entry, its '
+                                 'file name first: `<file>: keep | rewrite | delete — <reason>` (R13311-1)')
             extra = dict(extra, fields=a.fields)     # R9109-1 (R6927, R7936, R8584: all in the fields)
             ev = b.done(a.id, inst, None, a.force, extra)
             n = sum(len(c) for c in (ev.get('commits') or {}).values())

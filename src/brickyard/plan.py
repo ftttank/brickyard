@@ -1015,7 +1015,7 @@ def knowledge_main(argv):
     au.add_argument('--hook-cost', action='store_true', help="after group: entries opened unlisted that the file "
                     "hook's relevance bar hid, and what a lower bar would add (R5548; instance score files)")
     au.add_argument('--unused', type=int, nargs='?', const=30, default=None, metavar='DAYS',
-                    help='only the archive candidates a knowledge review would flag now: listed on several items in '
+                    help='only the delete candidates a knowledge review would list now: listed on several items in '
                          'the last DAYS days (default 30), opened or edited by none (R6642; fills the transcript '
                          'cache in _runtime/)')
     pr =sub.add_parser('pairs', help='user:/env:/tool: entries with the code-anchored entries on the same topic '
@@ -1138,8 +1138,8 @@ def knowledge_main(argv):
                 print('no transcripts found')
                 return 1
             got = knowstale.unused_candidates(a.plan_dir, use, time.time())
-            print(f'{len(got)} archive candidates (listed on >= {knowstale.UNUSED_MIN_ITEMS} items in '
-                  f'{a.unused} days, opened by none, added >= {knowstale.UNUSED_MIN_AGE:g} days ago):')
+            print(f'{len(got)} delete candidates (listed on >= {knowstale.UNUSED_MIN_ITEMS} items in '
+                  f'{a.unused} days, opened by none):')
             for n, k in sorted(got.items(), key=lambda x: (-x[1], x[0])):
                 print(f'  {n}\tlisted on {k} items')
             rest = sorted(((n, k, u) for n, (k, u) in use.items() if n not in got),

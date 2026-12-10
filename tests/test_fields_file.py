@@ -68,6 +68,23 @@ class FieldsFileTests(unittest.TestCase):
         self.assertEqual(f['checklist'][0]['after'], [])
         self.assertEqual(f['basis'][1], {'fact': '两处读同一份', 'from': 'R13'})
 
+    def test_knowledge_review_names_every_listed_entry(self):
+        """R13311-1: like a plan checklist, a knowledge-review card is refused until its result names every entry
+        its body lists."""
+        body = ('2 knowledge entries to go through\n\n- knowledge/a.md: written or changed since the last pass '
+                '(anchor -)\n- knowledge/b-c.md: listed on 10 items (anchor -)\n\nGo through each entry')
+        rid = Board(self.dir).post('request', 'scripts', 'reconcile', 'knowledge: 2 entries', body,
+                                   type='knowledge-review', modify=False)['id']
+        ab(self.dir, 'scripts', 's1', 'claim', rid)
+        g = dict(good(), checklist=[], dropped=[], explain='a.md: keep — read at every merge')
+        g.pop('checklist'), g.pop('dropped')
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, '--fields-file', self.file(g))
+        self.assertNotEqual(rc, 0)
+        self.assertIn('b-c.md', out)
+        g['explain'] += '\nb-c.md: delete — only history'
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, '--fields-file', self.file(g))
+        self.assertEqual(rc, 0, out)
+
     def test_decided_choices_are_kept_and_read_back(self):
         """R10083: the settled choices go one per `decided` entry, shown as indented lines under the item that
         the text form reads back; a long what or entry is refused with where to move it."""

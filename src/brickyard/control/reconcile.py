@@ -64,7 +64,6 @@ DEFAULT_POLICY = {
     'plan_knowledge_stale': 1,  # 1: mark knowledge/ entries stale when their anchor code moved / expired (R2155); 0: never
     'plan_knowledge_every': 300.0,        # seconds between two staleness checks (git log per entry, cached)
     'knowledge_review_cooldown': 21600.0, # no new knowledge-review request this soon after the last one closed
-    'knowledge_stale_delete': 604800.0,   # a stale entry nobody reviewed this long is git rm'ed (0 = never)
     # R6643: while idle, one small knowledge-condense card per group of overlapping entries (R10259): merge / delete /
     # move / archive, incrementally (knowcondense.py). 3 a day, 2 h apart: the ~17 groups (12-07) are swept in about
     # 6 days, each card is one short turn, and user work never waits (it needs an empty ready queue).
@@ -74,7 +73,7 @@ DEFAULT_POLICY = {
 }
 _DURATIONS = ('stale_after', 'idle_after', 'unblock_after', 'unread_after', 'unclaimed_after', 'plan_archive_retry',
               'plan_trim_cooldown', 'plan_knowledge_every', 'knowledge_review_cooldown',
-              'knowledge_stale_delete', 'knowledge_condense_cooldown')
+              'knowledge_condense_cooldown')
 _RAW = ('plan_archive_cmd',)
 KIND_ORDER = ('start', 'scale', 'pause', 'unowned', 'unblock', 'stale', 'unread')
 HUMAN_ADDRESSES = ('user', 'human')

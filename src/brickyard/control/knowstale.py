@@ -41,12 +41,14 @@ not valid knowledge
     knowledge.names() leaves stale entries out, so a 'knowledge: <x>' line naming one does not count, and the plan
     lint warns about them. `ab plan knowledge stamp <plan> knowledge/<file>` (new as_of) clears the mark.
 
-review
-    One `type: knowledge-review` request to the family's workload lists every stale entry with its reason: per
-    entry still right -> stamp; wrong -> rewrite, then stamp; obsolete -> `git rm`; a stable rule may move into
-    code/tests/docs first (R2128 option B). More than REVIEW_PART entries go out as several cards of at most that
-    many (R6536), so idle workers review them in parallel. No new review while any is open; none within
-    knowledge_review_cooldown of the last one closing.
+review (R13311-1: the one keep / rewrite / delete pass of every entry, R13359 / R13368)
+    One `type: knowledge-review` request to the family's workload lists every entry called up, with why: stale
+    (above), written or changed since the last pass (written_entries), or unused (below). Per entry, sentence by
+    sentence: a sentence stays only when a later worker has a clear moment to call on it and nothing else says it
+    (history does not count); then keep (stamp a stale one) / rewrite / delete. The result names every listed
+    entry with its verdict and reason (`ab done` refuses one that leaves an entry out: unnamed_entries). More than
+    REVIEW_PART entries go out as several cards of at most that many (R6536), so idle workers review them in
+    parallel. No new review while any is open; none within knowledge_review_cooldown of the last one closing.
 
 cross-check (R1491)
     Entries anchored on user:/env:/tool: never go stale by a commit, so a later decision in a code-anchored entry
@@ -56,15 +58,13 @@ cross-check (R1491)
     the pair keys are kept in state under a stat fingerprint of knowledge/ (pair_keys): scored again only when an
     entry file changed, and the pairs themselves only when a review is really posted (R3634).
 
-unused (R6642)
-    When a review is really posted, knowaudit.usage reads the instances' transcripts of the last UNUSED_DAYS days
-    (cached per transcript in <plan>/_runtime/knowledge-usage.json, at most UNUSED_BUDGET seconds of parsing per
-    review; candidates only once all are read). An entry the brief or file hook listed on >= UNUSED_MIN_ITEMS items
-    and no instance opened or edited (review and Reflect instances left out), and that was first committed at
-    least UNUSED_MIN_AGE days ago (R9296: a few hours of listings prove nothing), is an archive candidate: its stale row
-    is marked, and up to REVIEW_PART such entries that are not stale go into the first part as a section of their
-    own (once per UNUSED_DAYS each, state unused_seen). Every review also asks whether each entry is worth keeping;
-    the archive step is a `git mv` into knowledge/archive/ (R6638), undone by moving it back.
+unused (R6642, R13311-1)
+    When a review may be posted (and, with nothing else to review, at most every UNUSED_EVERY), knowaudit.usage
+    reads the instances' transcripts of the last UNUSED_DAYS days (cached per transcript in
+    <plan>/_runtime/knowledge-usage.json, at most UNUSED_BUDGET seconds of parsing per pass; candidates only once
+    all are read). An entry the brief or file hook listed on >= UNUSED_MIN_ITEMS items and no instance opened or
+    edited (review and Reflect instances left out) is a delete candidate: its row says so, and up to REVIEW_PART
+    such entries not otherwise listed go into the review (once per UNUSED_DAYS each, state unused_seen).
 
 renames (R4115)
     A note in any family may name an brickyard console label, command or option ("Repos to read"); its anchor is
@@ -76,8 +76,7 @@ renames (R4115)
     entry that keeps the old name on purpose ("formerly ...") is not marked again.
 
 delete
-    An entry stale for knowledge_stale_delete (default 7 days) and still not reviewed is `git rm`ed and committed
-    (the message says why; `git log -- knowledge/<file>` brings it back). An untracked file is never deleted.
+    Only by the review (R13311-1): no entry is deleted for its age or moved to an archive.
 """
 import hashlib
 import os
@@ -660,13 +659,8 @@ def _commit(kh, rels, msg):
     return rc == 0 or 'nothing to commit' in out or 'no changes added' in out
 
 
-def _tracked(kh, rel):
-    rc, out = _git(['ls-files', '--error-unmatch', '--', rel], kh)
-    return rc == 0
-
-
 def check(family, name, board_root, view, policy, now, state, wl_for=None, secs=None):
-    """One staleness pass. -> short status ('wait', 'ok', 'marked 2, deleted 1, review posted' ...).
+    """One staleness pass. -> short status ('wait', 'ok', 'marked 2, re-stamped 1, review posted' ...).
     secs (R3634): gets 'knowledge.<part>' seconds (heads, entries = reading + per-entry git, commit = pending /
     unmark commits, pairs = cross-check + review) for the daemon's slow-tick line. 'same' (R10660): nothing it
     reads moved since the last pass (gate_key), skipped."""
@@ -729,12 +723,13 @@ def _check(family, name, board_root, view, policy, now, state, wl_for, kd, kh, s
     touched = touched_files(repo_map)
     marks = kn.read_marks(family)                   # R11095-3: marks and re-stamps are runtime state
     before = repr(marks)
-    marked, deleted, stale, cleared, restamped, moved = [], [], [], [], [], []
-    live = set()
+    marked, stale, cleared, restamped, moved = [], [], [], [], []
+    live, fms = set(), {}
     rename_rows = renames(engine_root(), now)     # R4115
     renames_seen = set(st.get('renames_seen') or ())
     for n, raw in _entries(kd):
         live.add(n)
+        fms[n] = raw
         rel = f'{kn.KNOWLEDGE_DIR}/{n}'
         p = os.path.join(kd, n)
         file_as_of = _str(raw, 'as_of')
@@ -763,21 +758,7 @@ def _check(family, name, board_root, view, policy, now, state, wl_for, kd, kh, s
             cleared.append(n)
             continue
         if _str(fm, 'stale'):
-            since = _str(fm, 'stale_since')
-            age = (datetime.strptime(today, '%Y-%m-%d') - datetime.strptime(since, '%Y-%m-%d')).days \
-                if kn._DATE_RE.match(since) else 0
-            limit = float(policy.get('knowledge_stale_delete') or 0) / 86400
-            if limit and age >= limit and _tracked(kh, rel):
-                # -f only over the mark lines this pass just moved out of the file (R11095-3), never a writer's edit
-                rc, out = _git(['rm', '-q'] + (['-f'] if rel in moved else []) + ['--', rel], kh)
-                if rc == 0 and _commit(kh, [rel], f'reconcile: delete {rel}: stale since {since}, not reviewed in '
-                                                      f'{int(limit)} days (R2155): {_str(fm, "stale")[:100]}'):
-                    deleted.append(n)
-                    marks['stale'].pop(n, None)
-                    marks['stamp'].pop(n, None)
-                    if rel in moved:
-                        moved.remove(rel)
-                    continue
+            # R13311-1: a stale entry waits for the review (one keep / rewrite / delete pass); no age-based delete
             stale.append((n, fm))
             continue
         reason = entry_reason(fm, repo_map, view['items'], today, heads, cache, n, touched)
@@ -835,8 +816,6 @@ def _check(family, name, board_root, view, policy, now, state, wl_for, kd, kh, s
         out.append(f're-stamped {len(restamped)}')
     if cleared:
         out.append(f'cleared {len(cleared)}')
-    if deleted:
-        out.append(f'deleted {len(deleted)}')
     # R4043: no pair keys while no review can be posted. The fingerprint memo alone missed on most checks: workers
     # edit some knowledge/ file about every 5 minutes, so cross_pairs (~4 s) still ran on nearly every check.
     gate = review_gate(view, policy, now)
@@ -845,29 +824,83 @@ def _check(family, name, board_root, view, policy, now, state, wl_for, kd, kh, s
             out.append(f'review {gate}')
         lap('pairs')
         return ', '.join(out) or 'ok'
+    written = written_entries(st, entry_sigs(kd), stale)      # R13311-1: the write / change trigger
     keys = pair_keys(family, st, entries_fingerprint(kd))
     has_new = bool(keys - set(st.get('pairs_seen') or ()))
-    if stale or has_new:
+    use_due = now - float(st.get('unused_t') or 0) >= UNUSED_EVERY
+    if stale or written or has_new or use_due:
         got = {}
 
         def pairs():     # scored only when a review is really posted (not while one is open or cooling down)
             got['pairs'], got['keys'] = new_pairs(family, st, entries_fingerprint(kd)) if has_new else ([], keys)
             return got['pairs']
 
-        def use():       # R6642: the transcripts too are read only when a review is really posted
+        def use():       # R6642: the transcripts are read only when a review may really be posted
             c = unused(family, view, now)
-            got['extra'] = unused_extra(c, stale, st, now)
+            # not all transcripts read yet (or none found): the next try in an hour, not on every pass
+            st['unused_t'] = now if c is not None else now - UNUSED_EVERY + 3600
+            got['extra'] = unused_extra(c, stale + [(n, {}) for n in written], st, now)
             return c, got['extra']
-        r = request_review(family, name, board_root, view, policy, now, stale, wl_for, pairs, use)
+        r = request_review(family, name, board_root, view, policy, now, stale, wl_for, pairs, use, written, fms)
         if r == 'posted':
             st['pairs_seen'] = sorted(got.get('keys', keys))
             seen = {n: t for n, t in (st.get('unused_seen') or {}).items()
                     if n in live and now - float(t or 0) < UNUSED_DAYS * 86400}
             seen.update({n: now for n, _ in got.get('extra', ())})
             st['unused_seen'] = seen
-        out.append(f'review {r}')
+            # R13311-1: what this review lists is taken as seen once the review is over (review_done)
+            st['reviewing'] = sorted(set(st.get('reviewing') or ()) | set(written) | {n for n, _ in stale}
+                                     | {n for n, _ in got.get('extra', ())})
+        if r != 'none':
+            out.append(f'review {r}')
     lap('pairs')
     return ', '.join(out) or 'ok'
+
+
+# R13311-1 (the user, R13368 A): one keep / rewrite / delete pass for every entry, called up at three moments: the
+# entry is written or changed (here), the code it is about changed (the stale mark above), it is listed to workers
+# again and again and opened by none (unused). The write trigger keeps each entry's text hash (as_of and the
+# runtime marks left out: a stamp is no new text) as last seen in state 'seen'; an entry whose hash differs is
+# listed in the next review. The first pass only records the hashes (the stock was gone through by R13376), and the
+# entries a review listed are taken as seen at the first pass after that review is over and cooled down (by then
+# its knowledge branch has landed), so the reviewer's own rewrite does not call up the next review.
+_ASOF_LINE_RE = re.compile(r'^as_of\s*:.*$', re.M)
+
+
+def entry_sig(text):
+    """-> a short hash of an entry's text without its as_of line (a stamp alone is not a change)."""
+    return hashlib.sha1(_ASOF_LINE_RE.sub('', text or '').encode('utf-8')).hexdigest()[:16]
+
+
+def entry_sigs(kd):
+    """-> {entry name: entry_sig} of the files directly under knowledge/."""
+    out = {}
+    for p in kn.entry_files(kd):
+        try:
+            with open(p, encoding='utf-8', errors='replace', newline='') as fh:
+                out[os.path.basename(p)] = entry_sig(fh.read())
+        except OSError:
+            continue
+    return out
+
+
+def written_entries(st, sigs, stale=()):
+    """R13311-1 -> the entries written or changed since they were last seen (sorted), not counting the stale ones
+    (they are in the review anyway). Called only when a review may be posted (no review open or cooling down): the
+    entries the last review listed (state 'reviewing') are taken as seen first, at their text now. No 'seen' yet:
+    every entry is taken as seen, none listed."""
+    seen = st.get('seen')
+    if not isinstance(seen, dict):
+        st['seen'] = dict(sigs)
+        st.pop('reviewing', None)
+        return []
+    for n in st.pop('reviewing', None) or ():
+        if n in sigs:
+            seen[n] = sigs[n]
+    for n in [x for x in seen if x not in sigs]:
+        seen.pop(n)
+    names = {n for n, _ in stale}
+    return sorted(n for n, s in sigs.items() if seen.get(n) != s and n not in names)
 
 
 def _pair_key(e, c):
@@ -939,12 +972,13 @@ def pairs_section(family, pairs):
 
 # R6642 (R6629 option B): an entry the briefs and the file hook keep listing but no instance opens costs listing
 # room and review work for nothing (Xiong et al. 2505.16067: dropping memories retrieved but never helpful worked
-# best). Such entries are flagged in the review as archive candidates; archiving is a git mv, so a wrong call is
-# undone by moving the file back.
+# best). R13311-1: such entries go into the review as delete candidates (git log brings one back), not into an archive.
+# The bar is a count of items, not an age: R9296's 15-day age floor kept every candidate out (12-10: root-fix-check
+# listed on 35 items, opened on none, was first committed 2 days before), and the user ruled out day windows on a
+# board less than a month old (R13336). Ten listings with no open is what "listed again and again" means here.
 UNUSED_DAYS = 30          # window of instance transcripts looked at
-UNUSED_MIN_ITEMS = 3      # listed on at least this many items (one listing proves little)
-UNUSED_MIN_AGE = UNUSED_DAYS / 2   # R9296: days since the entry's first commit before it can be a candidate (not
-#                                    as_of: a re-stamp moves it, so old entries would never qualify)
+UNUSED_MIN_ITEMS = 10     # listed on at least this many items, opened on none
+UNUSED_EVERY = 86400.0    # with nothing else to review, the transcripts are read for candidates at most this often
 UNUSED_BUDGET = 8.0       # seconds of transcript parsing per review; the rest waits for the next review (cached)
 SKIP_TITLES = ('Reflect:',)   # instances that open entries to review them, not to use them (also REVIEW_TYPE)
 
@@ -978,46 +1012,14 @@ def entry_use(family, view, now, days=UNUSED_DAYS, tdir=None, budget=UNUSED_BUDG
     return {n: (len(listed.get(n, ())), len(used.get(n, ()))) for n in live}
 
 
-def entry_born(family):
-    """R9296 -> {entry name in knowledge/: unix time of the first commit that added it there (a move back from
-    archive/ keeps the older add)}; one git log for all. {} when git can't tell."""
-    kd = kn.knowledge_dir(family)
-    if not kd:
-        return {}
-    rc, out = _git(['log', '--diff-filter=AR', '--relative', '--name-only', '--format=%x00%ct', '--', '.'], kd)
-    if rc:
-        return {}
-    born, t = {}, None
-    for line in out.splitlines():       # newest first: the last time seen for a name is its oldest add
-        line = line.strip()
-        if line.startswith('\0'):
-            t = float(line[1:] or 0)
-        elif line and t is not None and '/' not in line:
-            born[line] = t
-    return born
-
-
 def unused_candidates(family, use, now):
-    """R6642/R9296: the entries of entry_use's `use` listed on >= UNUSED_MIN_ITEMS items, opened on none, and
-    first committed at least UNUSED_MIN_AGE days before `now` (not in git: the file's mtime) -> {name: listed}."""
-    got = {n: k for n, (k, u) in use.items() if not u and k >= UNUSED_MIN_ITEMS}
-    if not got:
-        return got
-    born, kd = entry_born(family), kn.knowledge_dir(family)
-
-    def age(n):
-        t = born.get(n)
-        if t is None:
-            try:
-                t = os.path.getmtime(os.path.join(kd, n))
-            except OSError:
-                return 0
-        return now - t
-    return {n: k for n, k in got.items() if age(n) >= UNUSED_MIN_AGE * 86400}
+    """R6642 / R13311-1: the entries of entry_use's `use` listed on >= UNUSED_MIN_ITEMS items and opened on none
+    -> {name: listed} (the delete candidates)."""
+    return {n: k for n, (k, u) in use.items() if not u and k >= UNUSED_MIN_ITEMS}
 
 
 def unused(family, view, now, days=UNUSED_DAYS, tdir=None, budget=UNUSED_BUDGET):
-    """R6642 -> {entry name: items it was listed on} for the archive candidates (unused_candidates), or None as
+    """R6642 -> {entry name: items it was listed on} for the delete candidates (unused_candidates), or None as
     entry_use."""
     use = entry_use(family, view, now, days, tdir, budget)
     if use is None:
@@ -1035,60 +1037,82 @@ def unused_extra(cands, stale, st, now, days=UNUSED_DAYS, limit=None):
     return rows[:limit or REVIEW_PART]
 
 
-ARCHIVE_STEP = ('5) archive: `git -C "{fam}" mv knowledge/<file> knowledge/archive/<file>` (R6638: out of briefs, '
-                'hooks, staleness checks and reviews; `ab plan knowledge find --archive` still finds it; moving it '
-                'back undoes it). Ask of every entry whether it is worth keeping, not only whether it is right: '
-                'archive one that only says something was removed, a one-off event, the user\'s personal matters, '
-                'or what a code comment or docs/*.md already says (R6603). An entry marked ARCHIVE CANDIDATE was '
-                'listed to workers on several items in the last {ud} days and opened by none (R6642): archive it '
-                'unless you find a concrete reason to keep it (name the reason).\n')
+WRITTEN_WHY = 'written or changed since the last pass'
 
 
-def review_body(family, stale, days, pairs=(), cands=None, extra=()):
-    """cands ({name: items listed on}, R6642): stale rows of these get the ARCHIVE CANDIDATE mark; extra
-    ([(name, items)]): unused entries that are not stale, listed in a section of their own."""
+def review_rows(stale, written=(), cands=None, extra=()):
+    """R13311-1 -> [(name, front matter, why it is called up)] of one review: the stale entries (the code it is
+    about changed, expires passed, until done, a renamed name), the written / changed ones, the unused ones
+    (listed again and again, opened by none) that are neither; an unused stale or written one carries both."""
+    cands = cands or {}
+
+    def use(n, k=None):
+        k = cands.get(n) if k is None else k
+        return (f'listed on {k} items in {UNUSED_DAYS} days, opened on none: delete it unless you name the moment '
+                'a worker calls on it') if k else ''
+    rows = [(n, fm, '; '.join(x for x in (f'{_str(fm, "stale")} (since {_str(fm, "stale_since") or "?"})', use(n))
+                              if x)) for n, fm in stale]
+    rows += [(n, fm, '; '.join(x for x in (WRITTEN_WHY, use(n)) if x)) for n, fm in written]
+    have = {r[0] for r in rows}
+    rows += [(n, fm, use(n, k)) for n, fm, k in extra if n not in have]
+    return rows
+
+
+def review_body(family, rows, pairs=()):
+    """R13311-1: the one keep / rewrite / delete pass (rows: review_rows); the cross-check pairs (R1491) at the
+    end. Every listed entry must be named in the result (listed_entries, checked by `ab done`)."""
     fam = family.replace('\\', '/')
     kh = kn.home(family).replace('\\', '/')     # R9083-2: knowledge git runs in its home
-    cands = cands or {}
-    mark = lambda n: (f' ARCHIVE CANDIDATE (listed on {cands[n]} items in {UNUSED_DAYS} days, opened on none)'  # noqa
-                      if n in cands else '')
-    ex = ('\n'.join(f'- knowledge/{n}: ARCHIVE CANDIDATE (listed on {k} items in {UNUSED_DAYS} days, opened on '
-                    'none; not stale)' for n, k in extra))
-    ex_sec = ((f'Unused entries (R6642): not stale, but listed to workers again and again and never opened. For '
-               f'each: archive it (step 5), or keep it for a concrete reason; a kept one is listed again after '
-               f'{UNUSED_DAYS} days if still unused.\n{ex}\n\n') if extra else '')
-    if not stale and not extra:
+    if not rows:
         return (pairs_section(family, pairs) + f'\nRun `ab plan lint "{fam}"`, then `git -C "{kh}" commit -m '
                 '"R<id>: cross-check knowledge" -- knowledge/<files>`.')
-    rows = '\n'.join(f'- knowledge/{n}: {_str(fm, "stale")} (stale since {_str(fm, "stale_since") or "?"}; '
-                     f'anchor {_str(fm, "anchor") or "-"}){mark(n)}' for n, fm in stale)
+    lines = '\n'.join(f'- knowledge/{n}: {why} (anchor {_str(fm, "anchor") or "-"})' for n, fm, why in rows)
     tail = f'\n\n{pairs_section(family, pairs)}' if pairs else ''
-    head = (f'{len(stale)} knowledge entr{"y is" if len(stale) == 1 else "ies are"} marked stale by reconcile (R2155): '
-            'the code it is about changed since its as_of, its expires date passed, its until item is done, or it '
-            'still uses a name brickyard renamed ("renamed in brickyard": put in the new name, then stamp). Stale '
-            'entries do not count as knowledge (a "knowledge:" line naming one is refused). '
-            f'Unreviewed ones are deleted {days} days after being marked.\n\n{rows}\n\n') if stale else ''
-    return (head + ex_sec +
-            'For each, read the entry and what changed (`git -C <repo> log <as_of>..HEAD -- <path>`), then one of:\n'
-            f'1) still right, checked against the code as it is now: `ab plan knowledge stamp "{fam}" '
-            'knowledge/<file>` (new as_of, ends the mark).\n'
-            '2) partly wrong, or it reads as a per-task history (R-id paragraphs, old and new numbers side by side; '
-            'the lint names these): rewrite it to what holds now, R ids go to evidence:, then stamp it the same '
-            'way (R474). A measured number the change made out of date: re-measure and replace it, or delete it; '
-            'never keep it with a note like "measured before the change" (R12676).\n'
-            f'3) obsolete or superseded: `git -C "{kh}" rm -q knowledge/<file>` (history stays in git log).\n'
-            '4) a stable rule ("always/never do X", unchanged for a while): move it where it is enforced or always '
-            'read, then delete the entry (R2128 option B): best into code or a test; a short line used by almost '
-            'every task into the worker brief / rules; a convention for one area into that area\'s docs/*.md or a '
-            'code comment. This card changes only knowledge/ (modify: no, R8894): keep the entry and name it in the '
-            'result as a move candidate, with where it would go. Anything in the '
-            'user\'s home config (skills, hooks, settings): ask the user, keep the entry.\n'
-            + ARCHIVE_STEP.format(fam=kh, ud=UNUSED_DAYS) +
+    return (f'{len(rows)} knowledge entr{"y" if len(rows) == 1 else "ies"} to go through, keep / rewrite / delete '
+            '(R13311-1: the one pass every entry gets; reconcile calls it up when an entry is written or changed, '
+            'when the code it is about changed, and when it is listed to workers again and again and opened by none):'
+            f'\n\n{lines}\n\n'
+            'Go through each entry sentence by sentence. A sentence stays only when a later worker has a clear moment '
+            'to call on it (a kind of task that will need it) and the code, docs/*.md, the rules or another entry '
+            'do not already say it. History does not count: what was removed or renamed, how it came about, a '
+            'one-off event, a number measured for one decision, long R-id lists (the evidence: line keeps the few '
+            'that matter). A sentence the code no longer bears out is fixed against the code as it is now '
+            '(`git -C <repo> log <as_of>..HEAD -- <path>` shows what changed). Entries marked stale do not count as '
+            'knowledge until stamped (a "knowledge:" line naming one is refused); "renamed in brickyard": put in '
+            'the new name. Then, per entry, one of:\n'
+            f'1) keep: every sentence passes; a stale one is stamped (`ab plan knowledge stamp "{fam}" '
+            'knowledge/<file>`, new as_of, ends the mark).\n'
+            '2) rewrite: drop the sentences that do not pass, fix the wrong ones, merge it into the entry on the same '
+            'point if there is one; then stamp it the same way. A measured number the change made out of date: '
+            're-measure and replace it, or drop it, never keep it with a note like "measured before the change".\n'
+            f'3) delete: nothing in it passes, or nobody will read it again: `git -C "{kh}" rm -q knowledge/<file>` '
+            '(git log brings it back); not kept "just in case".\n'
+            'A stable rule ("always/never do X") is best enforced in code or a test, or said in the worker rules / an '
+            'area\'s docs/*.md: this card changes only knowledge/ (modify: no, R8894), so keep it and name it in the '
+            'result as a move candidate, with where it would go; anything in the user\'s home config: ask the user.\n'
             f'Run `ab plan lint "{fam}"`, then `ab plan knowledge commit "{fam}" -m "R<id>: review knowledge" '
-            'knowledge/<files>` '
-            '(an archived entry: both knowledge/<file> and knowledge/archive/<file>). '
-            'In the result list every entry: stamped (name the file or function you compared it with) / rewritten '
-            '/ deleted / moved (where) / archived / kept, with the reason.' + tail)
+            'knowledge/<files>`. In the result write one line per listed entry, its file name first: '
+            '`<file>: keep | rewrite | delete — <reason>` (a delete says why; a keep of a stale one names the file or '
+            'function you compared it with). `ab done` refuses a result that leaves a listed entry out: nothing is '
+            'dropped or kept without a word.' + tail)
+
+
+_LISTED_RE = re.compile(r'^- knowledge/([^\s:]+\.md): ', re.M)
+
+
+def listed_entries(body):
+    """R13311-1 -> the entry files a review card's body lists (review_body's rows, not the cross-check pairs)."""
+    return sorted(set(_LISTED_RE.findall((body or '').split('\nCross-check (R1491)', 1)[0])))
+
+
+def unnamed_entries(item, fields):
+    """R13311-1 -> the entries a knowledge-review card lists that its result fields do not name (by file name or
+    slug); [] for any other card."""
+    if (item or {}).get('type') != REVIEW_TYPE:
+        return []
+    import json
+    text = json.dumps(fields or {}, ensure_ascii=False)
+    return [n for n in listed_entries(item.get('body')) if n[:-3] not in text]
 
 
 def review_gate(view, policy, now):
@@ -1103,9 +1127,11 @@ def review_gate(view, policy, now):
     return None
 
 
-def request_review(family, name, board_root, view, policy, now, stale, wl_for=None, pairs=(), unused=None):
-    """unused (R6642): a function -> (archive candidates {name: items}, [(name, items)] of them not stale) or None,
-    called only when a review is really posted."""
+def request_review(family, name, board_root, view, policy, now, stale, wl_for=None, pairs=(), unused=None,
+                   written=(), fms=None):
+    """unused (R6642): a function -> (delete candidates {name: items}, [(name, items)] of them in no other row) or
+    None. written (R13311-1): names of entries written or changed since the last pass; fms {name: front matter}
+    gives their anchors (and the unused ones')."""
     gate = review_gate(view, policy, now)
     if gate:
         return gate
@@ -1114,27 +1140,25 @@ def request_review(family, name, board_root, view, policy, now, stale, wl_for=No
         return 'no-workload'
     if callable(pairs):     # R3634: check passes a function; the scoring runs only here
         pairs = pairs()
-        if not stale and not pairs:
-            return 'none'
     cands, extra = unused() if callable(unused) else (None, ())    # R6642
-    days = int(float(policy.get('knowledge_stale_delete') or 0) // 86400)
+    fms = fms or {}
+    rows = review_rows(stale, [(n, fms.get(n) or {}) for n in written], cands,
+                       [(n, fms.get(n) or {}, k) for n, k in extra or ()])
+    if not rows and not pairs:
+        return 'none'
     board = Board(board_root, clock=lambda: now)
-    groups = review_parts(stale)
+    groups = review_parts(rows)
     for k, part in enumerate(groups):
         mine = pairs if k == 0 else ()      # the cross-check goes with the first part only
-        ext = extra if k == 0 else ()       # so do the unused entries that are not stale
-        what = [f'{len(part)} stale entr{"y" if len(part) == 1 else "ies"} to review (re-stamp / rewrite / delete / '
-                'move / archive)'] if part else []
+        what = [f'{len(part)} entr{"y" if len(part) == 1 else "ies"} to keep / rewrite / delete'] if part else []
         if mine:
             what.append(f'{len(mine)} user/env/tool entr{"y" if len(mine) == 1 else "ies"} to cross-check for '
                         'contradictions')
-        if ext:
-            what.append(f'{len(ext)} unused entr{"y" if len(ext) == 1 else "ies"} to archive or keep')
         n = f' (part {k + 1}/{len(groups)})' if len(groups) > 1 else ''
-        body = review_body(family, part, days, mine, cands, ext)
+        body = review_body(family, part, mine)
         if n:
             body = (f'Part {k + 1} of {len(groups)} of one review (R6536): the other parts, posted with it, list the '
-                    'other stale entries for other workers; review only the entries below.\n\n' + body)
+                    'other entries for other workers; go through only the entries below.\n\n' + body)
         # R8894: a review changes only the plan's knowledge/ (open to an unauthorized card): modify False
         board.post('request', wl, 'reconcile', 'knowledge: ' + '; '.join(what) + n, body, type=REVIEW_TYPE,
                    modify=False)
@@ -1147,12 +1171,12 @@ def request_review(family, name, board_root, view, policy, now, stale, wl_for=No
 REVIEW_PART = 8
 
 
-def review_parts(stale):
-    """-> the stale entries in groups of at most REVIEW_PART, sorted by anchor (entries on one area together),
-    the groups as even as possible; [[]] when nothing is stale (a cross-check-only review)."""
-    if not stale:
+def review_parts(rows):
+    """-> the review's rows ((name, front matter, ...)) in groups of at most REVIEW_PART, sorted by anchor (entries
+    on one area together), the groups as even as possible; [[]] when there are none (a cross-check-only review)."""
+    if not rows:
         return [[]]
-    rows = sorted(stale, key=lambda r: (_str(r[1], 'anchor') or '', r[0]))
+    rows = sorted(rows, key=lambda r: (_str(r[1], 'anchor') or '', r[0]))
     k = -(-len(rows) // REVIEW_PART)
     size = -(-len(rows) // k)
     return [rows[i:i + size] for i in range(0, len(rows), size)]

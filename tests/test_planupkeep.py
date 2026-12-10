@@ -496,7 +496,7 @@ class KnowledgeStaleTests(Base):
         self.assertEqual(len(rs), 1)
         self.assertEqual(rs[0]['to'], 'scripts')
         self.assertIn('knowledge/a.md', rs[0]['body'])
-        self.assertIn('R2128', rs[0]['body'])
+        self.assertIn('move candidate', rs[0]['body'])
         self.assertIn('review open', self.run_(T0 + 30))     # never two open
         self.assertEqual(len(self.reviews()), 1)
 
@@ -622,54 +622,76 @@ class KnowledgeStaleTests(Base):
         self.assertIn('review open', self.run_(T0 + 30))
         self.assertEqual(len(self.reviews()), 2)
 
-    def test_unused_entries_are_archive_candidates(self):
-        """R6642: an entry listed on >= UNUSED_MIN_ITEMS items and opened by none (review/Reflect instances left
-        out) is an archive candidate: its stale row is marked, a non-stale one gets a section of its own once per
-        UNUSED_DAYS; every review carries the archive step."""
+    def test_unused_entries_are_delete_candidates(self):
+        """R6642 / R13311-1: an entry listed on >= UNUSED_MIN_ITEMS items and opened by none (review/Reflect
+        instances left out) is a delete candidate however new it is (the 15-day age floor kept root-fix-check, listed
+        on 35 items, out); its stale row says so, a non-stale one gets a row of its own once per UNUSED_DAYS."""
         from unittest import mock
         from brickyard import knowaudit
         from brickyard.control import knowstale
-        with mock.patch.dict(os.environ, self.git_at(T0 - 20 * self.DAY)):
-            self.entry('a', anchor='code:src/a.py', as_of=self.base)      # will go stale, unused
-            self.entry('c', anchor='code:src/b.py', as_of=self.base)      # not stale, unused
-            self.entry('u', anchor='code:src/b.py', as_of=self.base)      # used once
-            self.entry('r', anchor='code:src/b.py', as_of=self.base)      # opened only by a review instance
-        with mock.patch.dict(os.environ, self.git_at(T0 - 3600)):
-            self.entry('n', anchor='code:src/b.py', as_of=self.base)      # R9296: unused but added an hour ago
-        recs = [{'file': f'{i}.jsonl', 'item': f'R{i}', 'listed': ['a.md', 'c.md', 'u.md', 'r.md', 'n.md'],
-                 'used': ['u.md'] if i == 1 else []} for i in range(1, 4)]
-        recs.append({'file': 'rv.jsonl', 'item': 'R9', 'listed': [], 'used': ['r.md']})
-        view = {'items': {'R9': {'type': knowstale.REVIEW_TYPE}}}
-        with mock.patch.object(knowaudit, 'usage', lambda *a, **k: (recs, True)):
-            self.assertEqual(knowstale.unused(self.f.dir, view, T0), {'a.md': 3, 'c.md': 3, 'r.md': 3})
-            self.assertEqual(knowstale.unused(self.f.dir, {'items': {}}, T0), {'a.md': 3, 'c.md': 3})
-            # R9296: n.md, listed 3 times but added an hour before, is no candidate until UNUSED_MIN_AGE days pass
-            self.assertEqual(knowstale.unused(self.f.dir, {'items': {}}, T0 + 16 * self.DAY),
-                             {'a.md': 3, 'c.md': 3, 'n.md': 3})
-            self.assertEqual(self.run_(T0), 'ok')
-            self.change('src/a.py', 'R200: someone else changes a.py')
+        k = knowstale.UNUSED_MIN_ITEMS
+        self.entry('a', anchor='code:src/a.py', as_of=self.base)      # will go stale, unused
+        self.entry('c', anchor='code:src/b.py', as_of=self.base)      # not stale, unused
+        self.entry('u', anchor='code:src/b.py', as_of=self.base)      # used once
+        self.entry('r', anchor='code:src/b.py', as_of=self.base)      # opened only by a review instance
+        self.entry('f', anchor='code:src/b.py', as_of=self.base)      # listed on fewer items than the bar
+        recs = [{'file': f'{i}.jsonl', 'item': f'R{i}', 'listed': ['a.md', 'c.md', 'u.md', 'r.md']
+                 + (['f.md'] if i > 1 else []), 'used': ['u.md'] if i == 1 else []} for i in range(1, k + 1)]
+        recs.append({'file': 'rv.jsonl', 'item': 'R99', 'listed': [], 'used': ['r.md']})
+        view = {'items': {'R99': {'type': knowstale.REVIEW_TYPE}}}
+        with mock.patch.object(knowaudit, 'usage', lambda *a, **kw: (recs, True)):
+            self.assertEqual(knowstale.unused(self.f.dir, view, T0), {'a.md': k, 'c.md': k, 'r.md': k})
+            self.assertEqual(knowstale.unused(self.f.dir, {'items': {}}, T0), {'a.md': k, 'c.md': k})
+        with mock.patch.object(knowaudit, 'usage', lambda *a, **kw: ([], False)):
+            self.assertEqual(self.run_(T0), 'ok')       # transcripts not all read: no candidates yet
+        self.change('src/a.py', 'R200: someone else changes a.py')
+        with mock.patch.object(knowaudit, 'usage', lambda *a, **kw: (recs, True)):
             self.assertTrue(self.run_(T0 + 20).startswith('marked 1'))
         rs = self.reviews()
         self.assertEqual(len(rs), 1)
         body = rs[0]['body']
-        self.assertRegex(body, r'knowledge/a\.md: .*ARCHIVE CANDIDATE \(listed on 3 items')
-        self.assertIn('knowledge/c.md: ARCHIVE CANDIDATE', body)
-        self.assertNotIn('knowledge/u.md', body)
-        self.assertNotIn('knowledge/n.md', body)
-        self.assertIn('knowledge/archive/<file>', body)
-        self.assertNotIn('knowledge/r.md', body)        # R9 is no review item on this board: its open counts
-        self.assertIn('1 unused entry to archive or keep', rs[0]['title'])
-        self.assertRegex(rs[0]['title'], r'knowledge: \d+ stale entr(y|ies) to review')
+        self.assertRegex(body, rf'knowledge/a\.md: \d+ commit.*; listed on {k} items in 30 days, opened on none: '
+                               'delete it unless')
+        self.assertRegex(body, rf'knowledge/c\.md: listed on {k} items')
+        for n in ('u', 'f', 'r'):        # r: R99 is no review item on this board, so its open counts
+            self.assertNotIn(f'knowledge/{n}.md', body)
+        self.assertNotIn('archive', body)
+        self.assertEqual(knowstale.listed_entries(body), ['a.md', 'c.md'])
+        self.assertIn('knowledge: 2 entries to keep / rewrite / delete', rs[0]['title'])
         self.assertIs(rs[0]['modify'], False)           # R8894: a review changes only knowledge/
         self.assertIn('move candidate', body)
-        extra = knowstale.unused_extra({'c.md': 3, 'a.md': 3}, [], {'unused_seen': {'c.md': T0}}, T0 + 86400)
-        self.assertEqual(extra, [('a.md', 3)])          # c.md was listed a day ago: not again within 30 days
-        self.assertEqual(knowstale.unused_extra({'c.md': 3}, [], {'unused_seen': {'c.md': T0}}, T0 + 31 * 86400),
-                         [('c.md', 3)])
-        # without transcripts (None) the review is as before, still with the archive question
-        body = knowstale.review_body(self.f.dir, [('a.md', {'stale': 'x'})], 7)
-        self.assertNotIn('ARCHIVE CANDIDATE (', body)
-        self.assertIn('worth keeping', body)
+        extra = knowstale.unused_extra({'c.md': k, 'a.md': k}, [], {'unused_seen': {'c.md': T0}}, T0 + 86400)
+        self.assertEqual(extra, [('a.md', k)])          # c.md was listed a day ago: not again within 30 days
+        self.assertEqual(knowstale.unused_extra({'c.md': k}, [], {'unused_seen': {'c.md': T0}}, T0 + 31 * 86400),
+                         [('c.md', k)])
+
+    def test_written_entries_are_called_up_once(self):
+        """R13311-1: an entry written or changed (not only re-stamped) goes into the next review; the first pass
+        only records what is there; what a review listed is taken as seen once it is over, so the reviewer's own
+        rewrite calls up no new review; the result must name every listed entry."""
+        from brickyard.control import knowstale
+        self.entry('old', anchor='env:setup', expires='never', as_of='2026-11-01')
+        self.assertEqual(self.run_(T0), 'ok')
+        self.assertEqual(self.reviews(), [])
+        self.entry('new', anchor='env:setup', expires='never', as_of='2026-11-01')
+        self.assertIn('review posted', self.run_(T0 + 20))
+        rs = self.reviews()
+        self.assertEqual(len(rs), 1)
+        self.assertRegex(rs[0]['body'], r'knowledge/new\.md: written or changed since the last pass')
+        self.assertNotIn('knowledge/old.md', rs[0]['body'])
+        self.assertEqual(knowstale.unnamed_entries(rs[0], {'explain': 'nothing'}), ['new.md'])
+        self.assertEqual(knowstale.unnamed_entries(rs[0], {'explain': 'new.md: keep — read by every merge'}), [])
+        self.assertEqual(knowstale.unnamed_entries({'type': 'other', 'body': rs[0]['body']}, {}), [])
+        self.entry('new', anchor='env:setup', expires='never', as_of='2026-11-01', note='rewritten by the review')
+        b = self.f.at(T0 + 30)
+        b.claim(rs[0]['id'], 'scripts', 'w1')
+        b.done(rs[0]['id'], 'w1', 'new.md: rewrite')
+        far = T0 + 30 + self.DAY
+        self.assertNotIn('review posted', self.run_(far))        # the review's own rewrite is no new write
+        self.entry('old', anchor='env:setup', expires='never', as_of='2026-12-01')   # a stamp alone (as_of) is no change either
+        self.assertNotIn('review posted', self.run_(far + 600))
+        self.entry('old', anchor='env:setup', expires='never', as_of='2026-12-01', note='a new sentence')
+        self.assertIn('review posted', self.run_(far + 1200))
 
     def test_head_move_recomputes_only_entries_whose_paths_it_touched(self):
         """R3342: a new HEAD alone (every merge) no longer recomputes every entry (~30 s in a daemon tick): only
@@ -752,7 +774,7 @@ class KnowledgeStaleTests(Base):
             self.assertEqual(sorted(shows), sorted([f'{sha}^:src/a.py', f'{sha}:src/a.py']))
             del shows[:]
             self.entry('f2', anchor='code:src/a.py#f', as_of=base)   # a new entry, same commit: no git show
-            self.assertEqual(self.run_(T0 + 10), 'ok')
+            self.assertEqual(self.run_(T0 + 10), 'review posted')    # R13311-1: a new entry is called up
             self.assertEqual(shows, [])
 
     def test_fragment_anchor_not_found_goes_stale_with_its_file(self):
@@ -886,18 +908,13 @@ class KnowledgeStaleTests(Base):
         self.assertEqual(fm['as_of'], _git(self.code, 'rev-parse', '--short', 'HEAD'))
         self.assertEqual(self.run_(T0 + 10), 'ok')
 
-    def test_unreviewed_for_seven_days_is_deleted(self):
-        old = _day(T0 - 8 * self.DAY)
-        self.entry('old', anchor='user:x', expires='never', stale='"was stale"', stale_since=old)
-        self.entry('young', anchor='user:y', expires='never', stale='"was stale"', stale_since=_day(T0 - 2 * self.DAY))
-        self.entry('untracked', commit=False, anchor='user:z', expires='never', stale='"was stale"', stale_since=old)
+    def test_stale_entry_is_never_deleted_by_age(self):
+        """R13311-1: a stale entry waits for the review however long; only the review deletes."""
+        self.entry('old', anchor='user:x', expires='never', stale='"was stale"', stale_since=_day(T0 - 30 * self.DAY))
         out = self.run_(T0)
-        self.assertIn('deleted 1', out)
-        self.assertFalse(os.path.exists(os.path.join(self.kd, 'old.md')))
-        self.assertTrue(os.path.exists(os.path.join(self.kd, 'young.md')))
-        self.assertTrue(os.path.exists(os.path.join(self.kd, 'untracked.md')))   # never deleted without git history
-        self.assertIn('delete knowledge/old.md', _git(self.f.dir, 'log', '-1', '--format=%s'))
-        self.assertEqual(_git(self.f.dir, 'ls-files', 'knowledge/old.md'), '')
+        self.assertNotIn('deleted', out)
+        self.assertTrue(os.path.exists(os.path.join(self.kd, 'old.md')))
+        self.assertIn('knowledge/old.md: was stale', self.reviews()[0]['body'])
 
     def test_throttle_and_review_cooldown(self):
         self.entry('a', anchor='code:src/a.py', as_of=self.base)
@@ -1054,7 +1071,7 @@ class KnowledgeStaleTests(Base):
         self.assertIn('"ab foo" is now "ab bar"', self.fm('cmd')['stale'])
         self.assertNotIn('stale', self.fm('both'))
         self.assertNotIn('stale', self.fm('none'))
-        self.assertIn('still uses a name brickyard renamed', self.reviews()[0]['body'])
+        self.assertIn('"renamed in brickyard": put in the new name', self.reviews()[0]['body'])
         self.assertEqual(pl.knowledge_main(['stamp', self.f.dir, 'knowledge/old.md']), 0)
         self.assertNotIn('stale', self.fm('old'))
         self.assertFalse(self.run_(now + 10).startswith('marked'))     # fired once
