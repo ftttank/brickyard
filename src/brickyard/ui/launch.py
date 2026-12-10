@@ -1,15 +1,12 @@
 """One-click entry (board R1814): start what is down, then open the console in its own window.
 
-`python -m brickyard.ui --family-dir <dir> --launch` -- what a Start-menu / desktop shortcut runs (under pythonw,
-so no black console box). It reuses `daemon start`'s path (`watchdog.ensure`, which spawns detached via
-`detach.spawn`): a daemon or console that already runs is left alone and only the window opens. A family the user
-shut down (power marker) gets its console but not its daemon; the console's Start button is the way back.
-
-`make_shortcut` writes a Windows .lnk through the shell's own COM object (WScript.Shell via PowerShell): nothing is
-installed. It writes into the user's Start menu or desktop, so only run it when the user asked for it.
+`python -m brickyard.ui --family-dir <dir> --launch` (works under pythonw, so no black console box). It reuses
+`daemon start`'s path (`watchdog.ensure`, which spawns detached via `detach.spawn`): a daemon or console that
+already runs is left alone and only the window opens. A family the user shut down (power marker) gets its console
+but not its daemon; the console's Start button is the way back. `--ensure` (the desktop shell under desktop/,
+whose installer makes the Start-menu / desktop shortcuts; R13038 removed the old .lnk maker) opens no window.
 """
 import os
-import subprocess
 import sys
 import time
 
@@ -75,65 +72,3 @@ def tell(lines, failed, msgbox=None):
             msgbox(None, text, 'brickyard', 0x10)
         except Exception:
             pass
-
-
-# ---- shortcut ----------------------------------------------------------------------------------------------------
-
-def gui_python(exe=None, isfile=os.path.isfile):
-    """pythonw.exe next to the running python (no console window), else that python itself."""
-    exe = exe or sys.executable
-    d, base = os.path.split(exe)
-    if base.lower() == 'python.exe':
-        w = os.path.join(d, 'pythonw.exe')
-        if isfile(w):
-            return w
-    return exe
-
-
-def _ps_quote(s):
-    return "'" + str(s).replace("'", "''") + "'"
-
-
-def shortcut_script(where, name, target, args, workdir, icon, desc):
-    """PowerShell that writes <folder>\\<name>.lnk; prints the path. `where`: startmenu | desktop. Folders come
-    from [Environment]::GetFolderPath, which follows OneDrive/known-folder redirection."""
-    folder = {'startmenu': "[Environment]::GetFolderPath('Programs')",
-              'desktop': "[Environment]::GetFolderPath('Desktop')"}[where]
-    return '\n'.join([
-        "$ErrorActionPreference = 'Stop'",
-        f"$p = Join-Path ({folder}) {_ps_quote(name + '.lnk')}",
-        "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($p)",
-        f"$s.TargetPath = {_ps_quote(target)}",
-        f"$s.Arguments = {_ps_quote(args)}",
-        f"$s.WorkingDirectory = {_ps_quote(workdir)}",
-        f"$s.IconLocation = {_ps_quote(icon)}",
-        f"$s.Description = {_ps_quote(desc)}",
-        "$s.Save()",
-        "Write-Output $p",
-    ])
-
-
-def _arg(s):
-    return '"' + s + '"' if (' ' in s or not s) else s
-
-
-def make_shortcut(fdir, where='startmenu', name='brickyard', icon=None, port=None, run=subprocess.run):
-    """-> (ok, message). Target: pythonw -m brickyard.ui --family-dir <fdir> --launch, started in the source dir
-    (so `-m brickyard` imports the checkout that the daemon runs; merged changes apply on the next click)."""
-    if os.name != 'nt':
-        return False, 'shortcuts are made on Windows only'
-    from ..daemon.selfrestart import SRC_DIR
-    fdir = os.path.abspath(fdir)
-    target = gui_python()
-    args = ['-m', 'brickyard.ui', '--family-dir', fdir, '--launch'] + (['--port', str(port)] if port else [])
-    icon = icon or f'{target},0'
-    script = shortcut_script(where, name, target, ' '.join(_arg(a) for a in args), SRC_DIR, icon,
-                             f'brickyard console for {os.path.basename(fdir)}')
-    try:
-        p = run(['powershell', '-NoProfile', '-NonInteractive', '-Command', script],
-                capture_output=True, text=True, timeout=60)
-    except (OSError, subprocess.TimeoutExpired) as e:
-        return False, f'powershell failed: {e}'
-    if p.returncode != 0:
-        return False, f'powershell failed: {(p.stderr or p.stdout or "").strip()}'
-    return True, f'shortcut written: {(p.stdout or "").strip()} -> {target} {" ".join(args)}'

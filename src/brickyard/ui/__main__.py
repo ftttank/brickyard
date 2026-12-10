@@ -40,16 +40,11 @@ def _parser():
                         'else the default browser). With --open or --window, a console that already runs for this '
                         'family is only opened, not started again')
     p.add_argument('--launch', action='store_true',
-                   help='one-click entry (what the shortcut runs): start the daemon and the console detached when '
+                   help='one-click entry: start the daemon and the console detached when '
                         'they are down (as `daemon start`), then open the console in its own window')
     p.add_argument('--ensure', action='store_true',
                    help='as --launch but open no window: start what is down, print `url: <url>` as the last line '
                         '(the desktop shell under desktop/ calls this)')
-    p.add_argument('--make-shortcut', choices=('startmenu', 'desktop'),
-                   help='Windows: write a shortcut to `pythonw -m brickyard.ui --family-dir <dir> --launch` into '
-                        "the user's Start menu or desktop (writes into the user's profile: only when asked)")
-    p.add_argument('--shortcut-name', default='brickyard', help='shortcut name (default brickyard)')
-    p.add_argument('--icon', help='shortcut icon, path[,index] (default: the python icon)')
     return p
 
 
@@ -95,18 +90,12 @@ def main(argv=None):
     if not os.path.isdir(fdir):
         print(f'ui: no such folder {fdir}', file=sys.stderr)
         return 2
-    if a.make_shortcut:   # R1814
-        from .launch import make_shortcut
-        ok, msg = make_shortcut(fdir, a.make_shortcut, a.shortcut_name, a.icon,
-                                a.port if '--port' in argv else None)
-        print(msg, file=sys.stdout if ok else sys.stderr)
-        return 0 if ok else 1
     if a.ensure:   # R12785: the Electron shell starts what is down, then loads the url itself
         from .launch import launch
         code, lines = launch(fdir, a.port, show=False)
         print('\n'.join(lines), flush=True)
         return code
-    if a.launch:   # R1814: the shortcut's entry
+    if a.launch:   # R1814: start what is down, then open the console in an app window
         from .launch import launch, tell
         code, lines = launch(fdir, a.port)
         tell(lines, code != 0)

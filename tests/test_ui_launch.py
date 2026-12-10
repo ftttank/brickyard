@@ -1,6 +1,4 @@
-"""R1814: one-click launch (start what is down, open the window) and the Windows shortcut that runs it."""
-import os
-import subprocess
+"""R1814: one-click launch (start what is down, open the window); R13038 removed the .lnk maker."""
 import tempfile
 import unittest
 from unittest import mock
@@ -79,40 +77,11 @@ class Tell(unittest.TestCase):
         self.assertEqual(boxes, ['bad'])
 
 
-class Shortcut(unittest.TestCase):
-    def test_gui_python(self):
-        exe = os.path.join('C:', os.sep, 'Py', 'python.exe')
-        want = os.path.join('C:', os.sep, 'Py', 'pythonw.exe')
-        self.assertEqual(L.gui_python(exe, isfile=lambda p: p == want), want)
-        self.assertEqual(L.gui_python(exe, isfile=lambda p: False), exe)
-
-    def test_script_quotes_and_folder(self):
-        s = L.shortcut_script('desktop', "it's", 'C:\\P\\pythonw.exe', '-m x', 'C:\\src', 'C:\\P\\pythonw.exe,0', 'd')
-        self.assertIn("GetFolderPath('Desktop')", s)
-        self.assertIn("'it''s.lnk'", s)
-        self.assertIn('WScript.Shell', s)
-        self.assertIn("$s.Arguments = '-m x'", s)
-
-    @unittest.skipUnless(os.name == 'nt', 'Windows only')
-    def test_make_shortcut_runs_powershell(self):
-        calls = []
-
-        def run(argv, **kw):
-            calls.append(argv)
-            return subprocess.CompletedProcess(argv, 0, stdout='C:\\SM\\brickyard.lnk\n', stderr='')
-        d = tempfile.mkdtemp()
-        ok, msg = L.make_shortcut(d, 'startmenu', run=run)
-        self.assertTrue(ok, msg)
-        self.assertEqual(calls[0][0], 'powershell')
-        self.assertIn("GetFolderPath('Programs')", calls[0][-1])
-        self.assertIn('--launch', calls[0][-1])
-        self.assertIn('brickyard.lnk', msg)
-
-    @unittest.skipUnless(os.name == 'nt', 'Windows only')
-    def test_make_shortcut_reports_failure(self):
-        run = lambda argv, **kw: subprocess.CompletedProcess(argv, 1, stdout='', stderr='denied')
-        ok, msg = L.make_shortcut(tempfile.mkdtemp(), run=run)
-        self.assertEqual((ok, 'denied' in msg), (False, True))
+class NoShortcutMaker(unittest.TestCase):
+    def test_make_shortcut_option_is_gone(self):   # R13038: the desktop shell's installer makes the shortcuts
+        with self.assertRaises(SystemExit):
+            uimain._parser().parse_args(['--make-shortcut', 'desktop'])
+        self.assertFalse(hasattr(L, 'make_shortcut'))
 
 
 if __name__ == '__main__':
