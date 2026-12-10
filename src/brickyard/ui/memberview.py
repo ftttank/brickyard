@@ -67,12 +67,15 @@ def state(st, member, own=None):
     out['families'] = [dict(f, dir=None, home=False) for f in st.get('families') or [] if f.get('current')]
     if own is not None:
         out['tasks'] = own['tasks']
-        ny = (own['tasks'].get('counts') or {}).get('needs_you', 0)
-        out['families'] = [dict(f, needs_you=ny) for f in out['families']]
     if 'tasks' in out:
         out['tasks'] = tasks(out['tasks'])
     if 'waiting' in out:
         out['waiting'] = waiting(out['waiting'], None if own is None else own['notices'])
+    # R13527: the picker's number is Needs you + Alerts, both as this member sees them (their own Tasks, R10192,
+    # and the cut Alerts list), not the owner's.
+    ny = ((out.get('tasks') or {}).get('counts') or {}).get('needs_you', 0) or 0
+    al = (out.get('waiting') or {}).get('count', 0) or 0
+    out['families'] = [dict(f, needs_you=ny + al, alerts=al) for f in out['families']]
     d = (st.get('sessions') or {}).get('daemon') or {}
     out['sessions'] = {'daemon': {k: d[k] for k in PICKER_KEYS if k in d}}
     out.update(family_dir=None, member=member)

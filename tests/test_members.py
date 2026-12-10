@@ -114,6 +114,18 @@ class RemoteConsoleTest(ServerBase):
         code, card, _ = self.c.get('/api/card?id=' + res['id'])
         self.assertEqual((code, card.get('member')), (200, 'alice'))
 
+    def test_member_picker_count_uses_cut_alerts(self):
+        # R13527: the member's picker number = their Needs you + their cut Alerts count (questions only),
+        # not the owner's (whose held actions / daemon alerts the member never sees)
+        from brickyard.ui import memberview
+        st = {'families': [{'name': 'fam', 'current': True, 'needs_you': 9, 'alerts': 5}],
+              'tasks': {'counts': {'needs_you': 2}, 'tasks': []},
+              'waiting': {'count': 5, 'items': [{'type': 'question', 'id': 'R1'},
+                                                {'type': 'held', 'id': 'spawn:x'},
+                                                {'type': 'alert', 'level': 'error', 'id': 'daemon-down'}]}}
+        f = memberview.state(st, 'alice')['families'][0]
+        self.assertEqual((f['needs_you'], f['alerts']), (3, 1))
+
     def test_member_state_has_model_pickers_only(self):
         # R10228: the Model / Effort pickers' lists reach the member; nothing else of sessions does
         from brickyard.ui import memberview

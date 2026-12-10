@@ -542,11 +542,16 @@ async function joinClick(st) {
   }
   $('#join-code').value = ''; $('#join-name').value = j.name || ''; $('#join-dlg').showModal(); $('#join-code').focus();
 }
+// R13527: the count is Tasks' Needs you + Alerts (warn/error alerts, held actions, unhosted questions)
+function famNyTitle(f) {
+  if (f.alerts == null) return 'Needs you + Alerts';
+  return `Needs you ${f.needs_you - f.alerts} · Alerts ${f.alerts}`;
+}
 function famRow(f) {
   const pw = f.power || 'unknown';
   // R10564-3: a shared board's count comes from its host; null = not asked yet or the host is not reachable
   const ny = f.needs_you == null ? (f.shared ? '' : '<span class="fam-ny muted" title="Counting…">…</span>')
-    : `<span class="fam-ny${f.needs_you ? ' hot' : ''}" title="Needs you">${f.needs_you}</span>`;
+    : `<span class="fam-ny${f.needs_you ? ' hot' : ''}" title="${esc(famNyTitle(f))}">${f.needs_you}</span>`;
   const word = FAM_POWER[f.power] || '';
   return `<span class="fam-dot ${esc(pw)}"${word ? ` title="${esc(word)}" aria-label="${esc(word)}"` : ''}></span>` +
     `<span class="fam-name">${esc(f.label || f.name)}</span>${ny}`;
@@ -557,7 +562,7 @@ function famMenusClose(except) {
 function renderFamilies(st) {
   const fams = st.families || [];
   const el = $('#family');
-  const sig = JSON.stringify([st.family, fams.map(f => [f.name, f.label, f.home, f.current, f.needs_you, f.power]), st.joining, !!st.member]);
+  const sig = JSON.stringify([st.family, fams.map(f => [f.name, f.label, f.home, f.current, f.needs_you, f.alerts, f.power]), st.joining, !!st.member]);
   if (el.dataset.sig === sig) return;
   el.dataset.sig = sig;
   if (!fams.length) { el.textContent = st.family; return; }

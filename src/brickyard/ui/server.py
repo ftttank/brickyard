@@ -415,19 +415,29 @@ class Families:
     def _count(self, d, key, sig):
         try:
             snap = views.Snapshot(d, self.home.now)
-            n = views.tasks(snap)['counts'].get('needs_you', 0)
+            n, al = self.picker_count(views.tasks(snap), views.waiting(snap))
             pw = views.power_state(snap)['state']
         except Exception as e:   # a broken sibling must not break the console
             print(f'ui: needs-you count for {d}: {e!r}', file=sys.stderr)
-            n = pw = None
+            n = pw = al = None
         with self.lock:
-            self.counts[key] = (sig, n, pw)
+            self.counts[key] = (sig, n, pw, al)
             self.counting.discard(key)
 
+    @staticmethod
+    def picker_count(tasks, waiting):
+        """R13527: the picker's number for a family = its Tasks' Needs you cards + its Alerts count (waiting.count:
+        questions no task hosts, held actions, warn/error alerts; info is not counted). The two do not overlap
+        (views_waiting lists only unhosted, routed questions). -> (sum, alerts part)."""
+        ny = ((tasks or {}).get('counts') or {}).get('needs_you', 0) or 0
+        al = (waiting or {}).get('count', 0) or 0
+        return ny + al, al
+
     def summary(self, d, known=None):
-        """R179/R3277: (needs-you count, power state) of family `d`, each None while not counted yet.
-        `known` = (count, power) the caller has just computed for that family (the current one's
-        /api/state), stored without recounting. Counting is in a background thread (sync: in this one)."""
+        """R179/R3277: (picker count, power state, alerts part) of family `d`, each None while not counted yet.
+        The count is picker_count (R13527: Needs you + Alerts). `known` = that triple the caller has just
+        computed for that family (the current one's /api/state), stored without recounting. Counting is in a
+        background thread (sync: in this one)."""
         key, sig = os.path.normcase(d), self._sig(d)
         with self.lock:
             if known is not None:
@@ -444,7 +454,7 @@ class Families:
                 self._count(d, key, sig)
                 return self.counts[key][1:]
             threading.Thread(target=self._count, args=(d, key, sig), daemon=True).start()
-        return have[1:] if have else (None, None)
+        return have[1:] if have else (None, None, None)
 
     # R10564-3: a shared board's count and dot come from the host (its member /api/state), so no local file
     # signature says when they change: the pair is kept SHARED_TTL seconds, and refreshed from every /api/state
@@ -594,7 +604,8 @@ class Families:
     def info(self, current, current_known=None, shared=None):
         """Each family for the picker: name, dir, home, current, needs_you and (R3277) power =
         running / paused / terminated / never_ticked (views.power_state; None while not counted yet).
-        `current_known` = (needs_you, power) of the current family, from its own fresh state.
+        `current_known` = (needs_you, power, alerts) of the current family, from its own fresh state.
+        R13527: needs_you = Tasks' Needs you + Alerts count (picker_count); alerts = the Alerts part of it.
         R4731: most recently used first (last_used); ties keep the listing order (home, then by name).
         R10564-1: a family that has joined a shared board is followed by that board's item: name =
         members.shared_key(<local family>), label = '<host family> · shared', shared = {family, url, name},
@@ -605,8 +616,9 @@ class Families:
         skey, sknown = shared or (None, None)
         for i, (n, d) in enumerate(self.listing()):
             cur = current is not None and os.path.normcase(d) == os.path.normcase(current.fdir)
-            ny, pw = self.summary(d, current_known if cur else None)
-            out.append({'name': n, 'dir': d, 'home': i == 0, 'current': cur, 'needs_you': ny, 'power': pw})
+            ny, pw, al = self.summary(d, current_known if cur else None)
+            out.append({'name': n, 'dir': d, 'home': i == 0, 'current': cur, 'needs_you': ny, 'power': pw,
+                        'alerts': al})
         out.sort(key=lambda f: -self.last_used(f['dir']))   # stable: ties keep the listing order
         res = []
         for f in out:
@@ -622,7 +634,8 @@ class Families:
 
     def state(self, app):
         st = app.state()
-        known = (st['tasks']['counts'].get('needs_you', 0), (st.get('power') or {}).get('state'))
+        n, al = self.picker_count(st.get('tasks'), st.get('waiting'))
+        known = (n, (st.get('power') or {}).get('state'), al)
         fams = self.info(app, known)
         return dict(st, families=fams, joining=members.joining_status(app.fdir),   # R8635-3
                     console={'boot': BOOT, 'ui': ui_version(), 'stale': console_stale(self.home.fdir)})

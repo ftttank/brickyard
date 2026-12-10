@@ -296,13 +296,34 @@ class FamiliesTest(ServerBase):
         self.c.post('/api/submit', {'text': 'no prefix, nobody routes this'})   # unrouted -> needs you
         code, st, _ = self.c.get('/api/state')
         got = {f['name']: f['needs_you'] for f in st['families']}
-        self.assertEqual(got, {'fam': st['tasks']['counts']['needs_you'], 'other': 0})
+        base = self.c.get('/api/state?family=other')[1]['waiting']['count']   # R13527: its alerts count too
+        self.assertEqual(got, {'fam': st['tasks']['counts']['needs_you'] + st['waiting']['count'], 'other': base})
         self.c.post('/api/submit?family=other', {'text': 'no prefix either'})
         code, st2, _ = self.c.get('/api/state?family=other')
         self.assertGreater(st2['tasks']['counts']['needs_you'], 0)
         code, st, _ = self.c.get('/api/state')
         self.assertEqual({f['name']: f['needs_you'] for f in st['families']}['other'],
-                         st2['tasks']['counts']['needs_you'])
+                         st2['tasks']['counts']['needs_you'] + st2['waiting']['count'])
+
+    def test_picker_count_includes_alerts(self):
+        """R13527: the picker's number is Tasks' Needs you + the Alerts count: a question no task card hosts
+        (an Alerts row, not in Needs you) counts, in the current family and in a sibling counted in the background."""
+        other = self.add_sibling('other')
+        self.srv.families.sync = True
+        pick = lambda st, n: {f['name']: f for f in st['families']}[n]
+        st0 = self.c.get('/api/state')[1]
+        self.board.post('request', 'user', 'female', 'merchant or mine?', instance='f1', wait=True)
+        code, st = self.c.get('/api/state')[:2]
+        self.assertEqual(st['waiting']['count'], st0['waiting']['count'] + 1)
+        self.assertEqual(st['tasks']['counts']['needs_you'], st0['tasks']['counts']['needs_you'])
+        row = pick(st, 'fam')
+        self.assertEqual((row['needs_you'], row['alerts']),
+                         (st['tasks']['counts']['needs_you'] + st['waiting']['count'], st['waiting']['count']))
+        before = pick(st, 'other')
+        Board(os.path.join(other, '_board')).post('request', 'user', 'female', 'left or right?', instance='f2',
+                                                  wait=True)
+        row = pick(self.c.get('/api/state')[1], 'other')
+        self.assertEqual((row['needs_you'], row['alerts']), (before['needs_you'] + 1, before['alerts'] + 1))
 
     def test_power_state_per_family(self):
         """R3277: the picker shows each family's power state; the shutdown marker shows as terminated."""
