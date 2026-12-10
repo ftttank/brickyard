@@ -74,7 +74,7 @@ def test_rules_name_the_home_for_paths_and_git(tmp_path):
     fam, repo = _family(tmp_path)
     h = kn.home(fam)
     rules = kn.write_rules(fam)
-    assert f'under {h}/knowledge/' in rules and f'git -C {h} mv' in rules
+    assert f'under {h}/knowledge/' in rules and f'git -C {h} rm' in rules   # R13568: delete, no archive
     assert f'ab plan knowledge commit "{fam}" -m' in rules      # commits go through the knowledge repo's lock
     assert f'{h}/knowledge/' in kn.write_pointer(fam)
 
