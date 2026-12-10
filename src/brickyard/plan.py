@@ -407,9 +407,37 @@ def lint_main(argv):
         print(f'warning: knowledge/ ... {len(kw) - len(shown)} more (ab plan lint --all)')
     if p is None:
         print(f'warning: {d} has no task_plan.md')
+    goal = goal_problems(d)
+    for g in goal:
+        print(g)
     print(f'knowledge/: {count} files, {total}B; {len(problems)} problem(s)' if kd
           else 'knowledge/: none (plan uses findings.md)')
+    if p is not None:
+        print(f'task_plan.md Goal / Direction: {len(goal)} problem(s)')
     return 1 if problems else 0
+
+
+def goal_problems(plan_dir):
+    """R13580 (R13319, R13383: lint only asked for a non-empty Goal, so a Goal still describing a replaced flow
+    passed): the format problems of planschema.check, the Goal / Direction lines that read as state, and the code
+    names a line mentions that none of the plan's repos has any more (control/goalcheck.py). Reported only: the
+    lines are the user's (R13315), so the exit code stays knowledge/'s admission check."""
+    from .control import goalcheck, planschema
+    try:
+        with open(os.path.join(plan_dir, 'task_plan.md'), encoding='utf-8') as fh:
+            text = fh.read()
+    except OSError:
+        return []
+    out = ['task_plan.md ' + (e[len(planschema.PREFIX):] if e.startswith(planschema.PREFIX) else e)
+           for e in planschema.check(text)]
+    for sec, n, words in goalcheck.state_lines(text):
+        out.append(f'task_plan.md:{n} (## {sec.title()}) reads as state ({", ".join(words)}): how it is done now / how far it '
+                   'got goes into a knowledge entry with an anchor, the line keeps intent and limits; ask the user '
+                   '(R13319)')
+    for sec, n, gone in goalcheck.stale_names(text, kn.repos(plan_dir)):
+        out.append(f'task_plan.md:{n} (## {sec.title()}) names {", ".join(gone)}, found in none of the plan\'s repos: the line '
+                   'may describe what is gone; ask the user (R13319)')
+    return out
 
 
 # ---------------------------------------------------------------- show (R1521: replaces /pln-open)

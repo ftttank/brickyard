@@ -10,7 +10,9 @@ is new (see docs/plan.md for each rule's source):
 - `## Goal` exists, once, and is not empty. (`## Goal Ledger` was dropped, R445 / R449 = B: progress and
   evidence live on the board and in git; a leftover section is not read and not reported.)
 - `## Direction` is optional (a plan may hold still-in-force user decisions as board
-  pending-user items instead); if present, it appears once and is at most 10 lines.
+  pending-user items instead); if present, it appears once (no line cap, R13568).
+What the Goal / Direction lines say is checked by `ab plan lint` (control/goalcheck.py, R13580), not here:
+this check also gates the console's save of task_plan.md, and the user's own wording is not refused.
 - `## Next Step` is retired (live state is the board-state block in dashboard.md).
 A plan may declare its version in a comment `<!-- plan-format: ab/v1 -->`; with none it is read as
 v1, and an unknown version is reported once and not checked further.

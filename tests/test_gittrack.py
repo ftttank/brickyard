@@ -104,6 +104,36 @@ class GitTrackTests(unittest.TestCase):
         self.assertEqual(it['state'], 'done')
         self.assertEqual([s for _, s in next(iter(it['commits'].values()))], [f'{rid}: the fix'])
 
+    def test_done_asks_once_when_the_change_may_overturn_the_goal(self):
+        """R13580 (R13319): a card whose commits remove a function the plan's Direction names, or whose result
+        names a flow the Goal describes in prose, is refused once with those lines; sent again it goes through."""
+        fam = os.path.join(self.tmp.name, 'fam')        # the code repo sits outside the plan dir
+        self.board = os.path.join(fam, '_board')
+        Board(self.board).ensure()
+        with open(os.path.join(fam, 'task_plan.md'), 'w', encoding='utf-8') as fh:
+            fh.write('# P\n\n## Goal\n评论文走逐字主张 → 双人取严 → 脚本把关。\n\n## Direction\n'
+                     '- 合并靠 `merge_two` 取严（R1）\n')
+        self.write('m.py', 'def merge_two(a, b):\n    return max(a, b)\n')
+        self.git('add', '-A')
+        self.git('commit', '-qm', 'base')
+        rid = Board(self.board).post('request', 'w', 'user', 'one judge')['id']
+        self.assertEqual(self.ab('claim', rid)[0], 0)
+        self.write('m.py', 'def judge(a):\n    return a\n')
+        self.git('commit', '-qam', f'{rid}: one judge')
+        args = fields(self.board, explain='一个 AI 任务取代了双人取严')
+        code, out = self.ab('done', rid, *args, '--qa')
+        self.assertNotEqual(code, 0)
+        self.assertIn('task_plan.md:4 (Goal) touches 双人取严', out)
+        self.assertIn('task_plan.md:7 (Direction) touches merge_two', out)
+        code, out = self.ab('done', rid, *args, '--qa')
+        self.assertEqual(code, 0, out)
+        rid2 = Board(self.board).post('request', 'w', 'user', 'other')['id']      # touches no goal line
+        self.assertEqual(self.ab('claim', rid2)[0], 0)
+        self.write('a.txt', 'three\n')
+        self.git('commit', '-qam', f'{rid2}: other')
+        code, out = self.ab('done', rid2, *fields(self.board), '--qa')
+        self.assertEqual(code, 0, out)
+
     def test_no_autocommit_and_no_repos(self):
         rid = Board(self.board).post('request', 'w', 'user', 'a')['id']
         self.ab('claim', rid)

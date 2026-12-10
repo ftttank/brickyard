@@ -616,6 +616,10 @@ def main(argv=None):
             why = _done_gate(b, a, inst, delivers)
             if why:
                 raise BoardError(why)
+            if delivers and not getattr(a, 'force', False):
+                why = _goal_gate(b, a, inst)
+                if why:
+                    raise BoardError(why)
             if delivers:
                 why = _precheck_gate()
                 if why:
@@ -870,6 +874,22 @@ def _done_gate(b, a, inst, delivers):
         if _gate_first_time(b, f'{topic}.{a.id}.{inst or "-"}'):
             return actionrules.render(topic, {}, values, fam)[0]
     return ''
+
+
+def _goal_gate(b, a, inst):
+    """R13580 (R13319): handing in a card whose code commits may overturn a line of the plan's Goal / Direction
+    (control/goalcheck.at_done) is refused once per card and instance with those lines: the instance reads them
+    against its change and asks the user when one no longer holds (the Goal is theirs, R13315). The same call
+    sent again goes through. '' = go on."""
+    from . import actionrules
+    from .control import goalcheck
+    it = b.fold().get(a.id) or {}
+    if it.get('state') != 'claimed' or it.get('instance') != inst or not it.get('git_base'):
+        return ''
+    hits = goalcheck.at_done(actionrules.family_dir_of(board_root=b.root), it, a.fields)
+    if not hits or not _gate_first_time(b, f'goal.{a.id}.{inst or "-"}'):
+        return ''
+    return goalcheck.done_message(a.id, hits)
 
 
 def _gate_first_time(b, key):
