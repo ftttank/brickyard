@@ -2,10 +2,10 @@
 order: 410
 brief: "Audit: review this family's own project against its goal with expert's one-command audit"
 button: Audit
-default: off
+default: on
 input: Optional: narrow or correct the topic (e.g. only one sub-module). To audit a paper or another topic, use expert's audit command directly instead.
-stale_if: expert's audit command (D:/expert/review/run.py audit) is gone or its exit codes change, or no family has turned Audit on (policy manual_skills) for 90 days (R13016, R7066-1, R13195)
-when: The body of the card the Audit button (or `ab plan run <plan> audit`) posts to the family's workload; off unless the family's policy `manual_skills` names `audit`.
+stale_if: expert's audit command (D:/expert/review/run.py audit) is gone or its exit codes change, or no family has pressed Audit for 90 days (R13016, R7066-1, R13195, R13232)
+when: The body of the card the Audit button (or `ab plan run <plan> audit`) posts to the family's workload; on for every family by default (R13232).
 trigger:
   - button
 ---

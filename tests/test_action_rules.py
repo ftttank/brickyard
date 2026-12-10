@@ -206,7 +206,7 @@ class TopicFolders(unittest.TestCase):
         self.assertEqual(sorted(n for n, k in kinds.items() if k == 'principle'), sorted(ar.START))
         manual = [k for k, r in ar.RULES.items() if r['manual']]
         self.assertEqual(manual, ['reflect', 'audit'])  # R8245: the Wiki playbook went; R13016: audit came
-        self.assertEqual([ar.RULES[k]['default'] for k in manual], [True, False])
+        self.assertEqual([ar.RULES[k]['default'] for k in manual], [True, True])  # R13232: audit on for all
         folders = [n for n in folders if n not in manual]
         self.assertEqual(list(ar.TOPICS), ['plan', 'proc', 'refused', 'root-cause', 'commit',
                                            'ask', 'split', 'knowledge', 'knowledge-worktree'])
@@ -319,9 +319,9 @@ class TopicFolders(unittest.TestCase):
 
     def test_manual_skills_of_a_family(self):
         # R4844: the package's on by default, the default-off ones only when the policy names them, a family's own
-        self.assertEqual(list(ar.manual_of(None)), ['reflect'])
-        self.assertEqual(list(ar.manual_of(None, ['wiki'])), ['reflect'])   # R8245: a name of no skill: nothing
-        self.assertEqual(list(ar.manual_of(None, ['audit'])), ['reflect', 'audit'])  # R13016: off until named
+        self.assertEqual(list(ar.manual_of(None)), ['reflect', 'audit'])   # R13232: audit on by default
+        self.assertEqual(list(ar.manual_of(None, ['wiki'])), ['reflect', 'audit'])   # R8245: a name of no skill: nothing
+        self.assertEqual(list(ar.manual_of(None, ['audit'])), ['reflect', 'audit'])  # naming an on one: no change
         self.assertNotIn('reflect', ar.TOPICS)
         with tempfile.TemporaryDirectory() as d:      # R4979: the folder is playbooks/ now
             fam = os.path.join(d, 'pfam')
@@ -329,7 +329,7 @@ class TopicFolders(unittest.TestCase):
             with open(os.path.join(fam, 'skills', 'playbooks', 'ship', 'RULE.md'), 'w', encoding='utf-8') as fh:
                 fh.write('---\norder: 900\nbrief: Ship it\nbutton: Ship\nstale_if: never, a test skill\n'
                          'trigger: button\n---\nShip {plan}.\n')
-            self.assertEqual(list(ar.manual_of(fam)), ['reflect', 'ship'])
+            self.assertEqual(list(ar.manual_of(fam)), ['reflect', 'audit', 'ship'])
             self.assertEqual(ar.manual_of(fam)['ship']['kind'], 'playbooks')
         with tempfile.TemporaryDirectory() as d:      # the old folder name manual/ is still read as playbooks/
             fam = os.path.join(d, 'fam')
@@ -337,9 +337,9 @@ class TopicFolders(unittest.TestCase):
             with open(os.path.join(fam, 'skills', 'manual', 'deploy', 'RULE.md'), 'w', encoding='utf-8') as fh:
                 fh.write('---\norder: 900\nbrief: Deploy it\nbutton: Deploy\nstale_if: never, a test skill\n'
                          'trigger: button\n---\nDeploy {plan}.\n')
-            self.assertEqual(list(ar.manual_of(fam)), ['reflect', 'deploy'])
+            self.assertEqual(list(ar.manual_of(fam)), ['reflect', 'audit', 'deploy'])
             self.assertEqual(ar.manual_of(fam)['deploy']['families'], ('fam',))
-            self.assertEqual(list(ar.manual_of(os.path.join(d, 'other'))), ['reflect'])
+            self.assertEqual(list(ar.manual_of(os.path.join(d, 'other'))), ['reflect', 'audit'])
             with open(os.path.join(fam, 'skills', 'manual', 'deploy', 'RULE.md'), 'a', encoding='utf-8') as fh:
                 pass
             os.replace(os.path.join(fam, 'skills', 'manual', 'deploy', 'RULE.md'),

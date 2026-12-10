@@ -184,7 +184,7 @@ class PlaybooksTest(ServerBase):
     def test_no_wiki_left(self):
         st = self.c.get('/api/state')[1]
         self.assertNotIn('wiki', st)
-        self.assertEqual([m['topic'] for m in st['manual']], ['reflect'])
+        self.assertEqual([m['topic'] for m in st['manual']], ['reflect', 'audit'])  # R13232: audit on by default
         self.assertEqual(self.c.get('/api/wiki')[0], 404)
         self.assertEqual(self.c.post('/api/wiki', {})[0], 404)
         self.assertEqual(self.c.post('/api/manual', {'topic': 'wiki'})[0], 400)

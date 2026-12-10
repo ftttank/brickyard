@@ -108,7 +108,7 @@ DEFAULT_POLICY = {
                                      # (Runtime.memory_snapshot_root), false or "" = off
     'memory_snapshot_every': '1h',   # ... at most this often; a run with no change commits nothing
     'manual_skills': [],             # R4844: the brickyard package's manual skills that are off by default
-                                     # (`default: off`; none since Wiki went, R8245) this family turns on: each
+                                     # (`default: off`; none since Wiki went, R8245; Audit on for all, R13232) this family turns on: each
                                      # gets a row in the console's Playbooks menu (actionrules.manual_of)
     'workdir': None,                 # default working dir for instances (default: the project root)
     'workdirs': {},                  # per-workload working dirs
