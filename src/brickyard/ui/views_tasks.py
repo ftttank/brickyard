@@ -222,29 +222,7 @@ def tasks(snap, page=None, offset=0, limit=DONE_PAGE, reader=USER, joined=None):
             continue
         chosen_from = next((r for r in it.get('refs') or [] if successor_of.get(r) == it['id']), None)
         mine = linked.get(it['id'], []) + linked.get(chosen_from, [])
-        questions = []
-        for x in mine:
-            if snap.is_question(x):
-                q = _question(snap, x)
-                q['followup'] = awaiting_followup(snap, x)
-                q['replies'] = question_replies(snap, x)
-                questions.append(q)
-        c = {'id': it['id'], 'state': it['state'],
-             'unrouted': snap.is_unrouted(it) and it['state'] in ('open', 'claimed'),
-             'open_questions': sum(1 for q in questions if q['state'] in ('open', 'claimed')),
-             # you answered, the asker has not acted on it yet: the task is still open from your side (board R202)
-             'followups': [{'id': q['id'], 'from': q['from']} for q in questions if q['followup']],
-             'waiting': _waiting(snap, it),
-             'merge': awaiting_merge(it),      # R8198: 'pending' / 'failed' (delivered, awaiting merge) or None
-             'unread': it['state'] in ('done', 'cancelled') and not has_read(it, reader, joined),
-             'rewind': rewinds.get(it['id']),
-             'assignee': it.get('assignee'),   # R9168: a member's card: waits for their runner, not this daemon
-             'authorized_quotes': authorized.get(it['id'], []),   # R10271
-             'people': task_people(items, it),                    # R10270: the Mine / All switch
-             'progress': _progress(followups(items, it, cands=mine))}
-        c['stage'] = task_stage(c)
-        c['bucket'] = task_bucket(c)
-        light.append((it, chosen_from, mine, questions, c))
+        light.append((it, chosen_from, mine) + _light_card(snap, it, mine, rewinds, authorized, reader, joined))
     counts = {b: sum(1 for x in light if x[4]['bucket'] == b) for b in BUCKETS}
     finished = {b: [x for x in light if x[4]['bucket'] == b] for b in FINISHED_READ}
     offset, limit = max(0, int(offset or 0)), max(1, int(limit or DONE_PAGE))
@@ -270,6 +248,38 @@ def tasks(snap, page=None, offset=0, limit=DONE_PAGE, reader=USER, joined=None):
     return {'live': len(live), 'total': len(light), 'unread': sum(1 for x in light if x[4]['unread']),
             'counts': counts, 'people_counts': people_counts(light), 'limit': limit, 'more': {b: max(0, len(finished[b]) - limit) for b in FINISHED_READ},
             'tasks': live + rest}
+
+
+def _light_card(snap, it, mine, rewinds, authorized, reader=USER, joined=None, own=True):
+    """One light task card (tasks buckets it; _task_card adds the rest) and the question boxes among `mine` (the
+    records it hosts). -> (questions, card). `own` False (R13079: a card the drawer opens that is not one of the
+    user's tasks): unread only for a notice / report to the user, the one kind of them Mark read takes."""
+    items = snap.items
+    questions = []
+    for x in mine:
+        if snap.is_question(x):
+            q = _question(snap, x)
+            q['followup'] = awaiting_followup(snap, x)
+            q['replies'] = question_replies(snap, x)
+            questions.append(q)
+    unread = (it['state'] in ('done', 'cancelled') if own
+              else it['kind'] in ('notice', 'report') and it.get('to') in snap.human) and not has_read(it, reader, joined)
+    c = {'id': it['id'], 'state': it['state'],
+         'unrouted': own and snap.is_unrouted(it) and it['state'] in ('open', 'claimed'),
+         'open_questions': sum(1 for q in questions if q['state'] in ('open', 'claimed')),
+         # you answered, the asker has not acted on it yet: the task is still open from your side (board R202)
+         'followups': [{'id': q['id'], 'from': q['from']} for q in questions if q['followup']],
+         'waiting': _waiting(snap, it),
+         'merge': awaiting_merge(it),      # R8198: 'pending' / 'failed' (delivered, awaiting merge) or None
+         'unread': unread,
+         'rewind': rewinds.get(it['id']),
+         'assignee': it.get('assignee'),   # R9168: a member's card: waits for their runner, not this daemon
+         'authorized_quotes': authorized.get(it['id'], []),   # R10271
+         'people': task_people(items, it),                    # R10270: the Mine / All switch
+         'progress': _progress(followups(items, it, cands=mine))}
+    c['stage'] = task_stage(c)
+    c['bucket'] = task_bucket(c)
+    return questions, c
 
 
 def _sub_status(s):
@@ -1122,32 +1132,47 @@ def _card_row(o, with_result=False):
     return row
 
 
-def card_view(snap, item_id):
+def card_task(snap, it, reader=USER, joined=None):
+    """R13079 (R13069-2): `it` as the full card the Tasks column draws (_task_card), for the drawer: the user wanted
+    a card opened by its id to look like that card expanded in Tasks (earlier rounds folded, quoted rounds folded,
+    the Quote / Mark read / Rewind row), not every round, note and related card spread out at once. One of the
+    user's tasks gets the records it hosts as in tasks(); any other card (one an agent posted, a notice) the same
+    layout with what it has: its own thread and children; `own` False tells the page it takes no Quote / Rewind."""
+    from .. import rewind
+    items = snap.items
+    own = it['kind'] == 'request' and it.get('from') == USER
+    chosen_from, mine = None, []
+    if own:
+        chosen_from = next((r for r in it.get('refs') or [] if (items.get(r) or {}).get('state') == 'cancelled'
+                            and snap.is_unrouted(items[r])), None)
+        hosts = {it['id'], chosen_from} - {None}
+        mine = [x for x in sorted(items.values(), key=lambda i: i['seq'])
+                if x['id'] != it['id'] and hosts & set(snap.hosts(x))]
+    rew = rewind.status(snap.fdir) if own else {}
+    questions, light = _light_card(snap, it, mine, rew, authorized_quotes(items) if own else {}, reader, joined, own)
+    card = _task_card(snap, it, chosen_from, mine, questions, light, qlines=queue_lines(snap),
+                      status_by={s['instance']: s for s in snap.statuses}, reader=reader, joined=joined)
+    card.update(own=own, kind=it['kind'], parent=it.get('parent'))
+    if not own:
+        card['route'] = {'how': f'posted by {it.get("from") or "?"}', 'reason': ''}
+    return card
+
+
+def card_view(snap, item_id, reader=USER, joined=None):
     """R4160: any card on this board by id (GET /api/card?id=R477), for the console's card drawer: the user
     could not see a card an agent posted to itself (R477, behind notice N479) since the Tasks column lists only
-    the user's own requests. Full text, result (or the wait note while it waits), notes, the cards it names
-    with their results (a notice's 'see R477' shows R477's conclusion under it), the cards that name it, and its
-    children. None when the board has no such id."""
+    the user's own requests. R13079: `task` = the card as Tasks draws it expanded (card_task); a notice / report
+    adds `names`, the cards it points to with their results (its 'see R477' shows R477's conclusion under it).
+    None when the board has no such id."""
     it = snap.items.get(item_id)
     if it is None:
         return None
-    out = _card_row(it, with_result=True)
-    out.update({'body': _clip(it.get('body'), CARD_TEXT_MAX), 'by': it.get('by') or it.get('instance'),
-                'parent': it.get('parent'), 'closed_t': it.get('closed_t'),
-                'wait_on': list((it.get('waiting') or {}).get('pending') or []) if out['waiting'] else [],
-                'notes': [{'t': n['t'], 'from': n.get('from'), 'text': _clip(n.get('text'), CARD_TEXT_MAX)}
-                          for n in (it.get('notes') or []) + (it.get('child_results') or [])]})
-    out['notes'].sort(key=lambda n: n['t'] or 0)
-    named = [snap.items[i] for i in sorted(snap.mentions(it), key=lambda i: snap.items[i]['seq'])
-             if i in snap.items]
-    out['names'] = [_card_row(o, with_result=True) for o in named[:CARD_LINKS_MAX]]
-    kids = set(it.get('children') or [])
-    out['children'] = [_card_row(snap.items[c], with_result=True)
-                       for c in sorted((k for k in kids if k in snap.items), key=lambda k: snap.items[k]['seq'])
-                       ][:CARD_LINKS_MAX]
-    seen = {o['id'] for o in named} | set(kids)
-    by = [o for o in snap.named_by(item_id) if o['id'] not in seen]
-    out['named_by'] = [_card_row(o) for o in by[-CARD_LINKS_MAX:]]
+    out = _card_row(it)
+    out['task'] = card_task(snap, it, reader, joined)
+    if it['kind'] not in ('request', 'incident'):
+        named = [snap.items[i] for i in sorted(snap.mentions(it), key=lambda i: snap.items[i]['seq'])
+                 if i in snap.items]
+        out['names'] = [_card_row(o, with_result=True) for o in named[:CARD_LINKS_MAX]]
     return out
 
 

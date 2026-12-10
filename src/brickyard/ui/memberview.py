@@ -79,9 +79,16 @@ def state(st, member, own=None):
     return out
 
 
-# GET path -> cut of its reply; a MEMBER_GET path not here goes out as is (it holds board fields only: /api/card,
+def card(reply):
+    """GET /api/card: its `task` is a task card (R13079), cut like one in /api/tasks."""
+    if not isinstance(reply, dict) or not reply.get('task'):
+        return reply
+    return dict(reply, task=task(reply['task']))
+
+
+# GET path -> cut of its reply; a MEMBER_GET path not here goes out as is (it holds board fields only:
 # /api/titles, /api/route -- workload names and the routing reason, no spec text)
-REPLY = {'/api/tasks': tasks, '/api/waiting': waiting, '/api/workloads': workloads}
+REPLY = {'/api/tasks': tasks, '/api/waiting': waiting, '/api/workloads': workloads, '/api/card': card}
 
 
 def reply(path, body):

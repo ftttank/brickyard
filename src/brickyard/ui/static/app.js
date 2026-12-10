@@ -285,6 +285,7 @@ async function act(path, body, okMsg) {
     const res = await api(path, body);
     if (okMsg) { const m = typeof okMsg === 'function' ? okMsg(res) : okMsg; if (m) toast(m); }
     await refresh(true);
+    if (!$('#card').hidden) { S.cardSig = ''; loadCard(); }   // R13079: a button pressed in the drawer shows there now
     return res;
   } catch (e) { toast(e.message, true); return null; }
 }
@@ -829,7 +830,10 @@ const SUB_CLS = { done: 'done', cancelled: 'cancelled', working: 'running', queu
   awaiting_merge: 'waiting', merge_failed: 'error' };
 function subBadge(status, member) { return (status === 'queued' && member) ? memberBadge(member) : badge(SUB_LBL[status] || status, SUB_CLS[status]); }
 function memberBadge(m) { return badge(`waiting for ${m}'s runner`, 'open'); }   // R9168
-function taskCard(t) {
+// R13079: `drawer` = the card drawer draws it (loadCard): always expanded, no Expand toggle, its own html ids and
+// Quote box key (the same card can be open in Tasks too); `t.own === false`: not one of your tasks (an agent's card,
+// a notice): no Quote / Rewind / Cancel, which take only your tasks; Mark read only when the board offers it (unread)
+function taskCard(t, drawer) {
   // you answered a question on it and the asker has not acted on the answer yet: still open from your side (R202)
   const fu = t.followups || [];
   const subLive = t.state === 'done' && t.progress && t.progress.live.length;   // R1987: done only once its follow-ups are
@@ -841,16 +845,20 @@ function taskCard(t) {
   const stateBadge = (state === 'queued' && t.assignee) ? memberBadge(t.assignee) : state === 'queued' ? badge('queued', 'open')
     : (state === 'done' && t.merge === 'pending') ? badge('delivered · awaiting merge', 'waiting')
     : (state === 'done' && t.merge === 'failed') ? badge('delivered · merge failed', 'error')
-    : (state === 'waiting' && t.waiting.verifying) ? badge('delivered · verifying', 'done') : badge(state);
+    : (state === 'waiting' && t.waiting.verifying) ? badge('delivered · verifying', 'done')
+    : t.kind === 'notice' ? '' : badge(state);   // R2053: a notice stays 'open' forever: no state badge
+  const own = t.own !== false;
   // R5379/R5407: every card has the toggle and starts folded in every column; S.openCards = the ones you unfolded
-  const opened = S.openCards.has(t.id);
-  const tog = `<button class="small ghost" data-expand="${esc(t.id)}">${opened ? 'Collapse' : 'Expand'}</button>`;
-  const head = `<div class="head"><span class="title">${esc(t.title)}</span>${modifyBadge(t)}${stateBadge}${t.unread ? badge('unread', 'question') : ''}<span class="id">${esc(t.id)}${byMember(t)}${!opened ? ' · ' + age(t.t) + ' ago' : ''}</span>${tog}</div>`;
-  if (!opened) return `<div class="card task folded" id="task-${esc(t.id)}">${head}</div>`;
-  const out = [`<div class="card task${t.unread ? ' unread' : ''}" id="task-${esc(t.id)}">`, head];
+  const opened = drawer || S.openCards.has(t.id);
+  const tog = drawer ? '' : `<button class="small ghost" data-expand="${esc(t.id)}">${opened ? 'Collapse' : 'Expand'}</button>`;
+  const kind = own ? '' : esc(t.kind || '') + ' ';
+  const head = `<div class="head"><span class="title">${esc(t.title)}</span>${modifyBadge(t)}${stateBadge}${t.unread ? badge('unread', 'question') : ''}<span class="id">${kind}${esc(t.id)}${byMember(t)}${!opened ? ' · ' + age(t.t) + ' ago' : ''}</span>${tog}</div>`;
+  const cid = `${drawer ? 'd' : ''}task-${esc(t.id)}`;
+  if (!opened) return `<div class="card task folded" id="${cid}">${head}</div>`;
+  const out = [`<div class="card task${t.unread ? ' unread' : ''}" id="${cid}">`, head];
   const routeTxt = t.unrouted ? `<b>unrouted</b>: ${ticks(t.route.reason)}` :
-    `→ <b>${esc(t.to)}</b> · ${esc(t.route.how)}: ${ticks(t.route.reason)}`;
-  out.push(`<div class="meta">${routeTxt} · ${age(t.t)} ago${t.type ? ' · #' + esc(t.type) : ''}${t.model ? ' · ' + esc(t.model) : ''}${t.effort ? ' · effort ' + esc(t.effort) : ''}${trigTxt(t.trigger)}</div>`);
+    `→ <b>${esc(t.to)}</b> · ${esc(t.route.how)}${t.route.reason ? ': ' + ticks(t.route.reason) : ''}`;
+  out.push(`<div class="meta">${routeTxt} · ${age(t.t)} ago${t.parent ? ' · parent ' + cardLinks(esc(t.parent)) : ''}${t.type ? ' · #' + esc(t.type) : ''}${t.model ? ' · ' + esc(t.model) : ''}${t.effort ? ' · effort ' + esc(t.effort) : ''}${trigTxt(t.trigger)}</div>`);
   // R1987: one line for the sub-items (children / follow-ups); you deal with this card only
   const pg = t.progress;
   if (pg && pg.total) {
@@ -863,7 +871,8 @@ function taskCard(t) {
   if (fu.length) out.push(`<div class="meta">${badge('follow-up', 'claimed')} you answered ${fu.map(f => `<b>${esc(f.id)}</b>`).join(', ')}; waiting for <b>${esc(fu[0].from)}</b> to act on it</div>`);
   if (t.quoted && t.quoted.length) out.push(quotedHtml(t));
   else if (t.text && t.text.trim() !== t.title.trim()) {
-    out.push(`<details${fold(`txt-${t.id}`)}><summary>full text</summary><div class="text">${md(t.text)}</div></details>`);
+    // R13079: an agent's card or a notice: its text is what it says (your task: you wrote it), so it starts open
+    out.push(`<details${fold(`txt-${t.id}`, !own)}><summary>full text</summary><div class="text">${md(t.text)}</div></details>`);
   }
   if (t.unrouted) {
     const cands = t.route.candidates || [];
@@ -922,11 +931,12 @@ function taskCard(t) {
     };
     out.push(`<details${fold(`commits-${t.id}`)}><summary>commits (${t.commits.length})</summary><ul class="children">${t.commits.map(cRow).join('')}</ul></details>`);
   }
-  if ((t.state === 'open' || t.state === 'claimed') && !t.waiting) {
+  if (own && (t.state === 'open' || t.state === 'claimed') && !t.waiting) {
     out.push(`<div class="row"><span class="grow"></span><button class="ghost small" data-cancel="${esc(t.id)}">Cancel task</button></div>`);
   }
   // R771: a task waiting to go live (ab wait) already has its result: it can be quoted too
-  if (t.state === 'done' || t.state === 'cancelled' || t.waiting) out.push(followUp(t));
+  if (own && (t.state === 'done' || t.state === 'cancelled' || t.waiting)) out.push(followUp(t, drawer));
+  else if (!own && t.unread) out.push(`<div class="row"><span class="grow"></span><button class="small ok" data-read="${esc(t.id)}">Mark read</button></div>`);
   out.push('</div>');
   return out.join('');
 }
@@ -1045,8 +1055,9 @@ function queueLine(q) {
 // its commits by the program, no agent, no redo; a conflict comes back as a warning under Alerts)
 const REWIND_STATE = { queued: 'undo queued for the merge queue', merging: 'undo being merged', merged: 'undone (merged)',
   conflict: 'undo refused: conflict', tests_failed: 'undo refused: tests failed', merge_failed: 'undo not merged', failed: 'undo not possible' };
-function followUp(t) {
-  const k = `fu-${t.id}`, id = esc(t.id), mo = modelOptions('');   // R8141: Default; a pick lives in the select (data-k)
+function followUp(t, drawer) {
+  // R13079: the drawer's box has its own key (data-src)
+  const k = `${drawer ? 'd' : ''}fu-${t.id}`, id = esc(t.id), mo = modelOptions('');   // R8141: Default; a pick lives in the select (data-k)
   const eo = effortOptions('', '');   // R4221
   const busy = t.rewind === 'queued' || t.rewind === 'merging';
   const rw = t.state === 'done' && !busy && t.rewind !== 'merged'
@@ -1744,8 +1755,8 @@ async function skillRun() {
 }
 // ------------------------------------------------------------------ card drawer (R4160)
 // Any card on this board by id (GET /api/card): opened from a linked id in agent text or the page
-// url's #R477 (the header's Card id box went in R5051). Shows its text, result, notes, the cards it names with their results (open under a
-// notice: that is its conclusion), its children and the cards that name it. ← goes back along the ids opened.
+// url's #R477 (the header's Card id box went in R5051). Drawn as Tasks draws the card expanded (drawerCard, R13079);
+// a notice adds the cards it points to with their results, open. ← goes back along the ids opened.
 S.cardStack = [];
 function openCard(id, push = true) {
   id = String(id || '').trim().toUpperCase();
@@ -1756,7 +1767,7 @@ function openCard(id, push = true) {
 }
 function closeCard() { $('#card').hidden = true; S.cardStack = []; }
 function cardBack() { if (S.cardStack.length > 1) { S.cardStack.pop(); S.cardSig = ''; loadCard(); } }
-function cardRow(r, notice) {
+function cardRow(r, notice) {   // one card a notice points to (drawerCard)
   const head = `${esc(r.kind)} ${cardLinks(esc(r.id))} ${r.kind === 'notice' ? '' : badge(r.waiting ? 'waiting' : r.state)} ${esc(r.from || '')}${byMember(r)} → ${esc(r.to || '')} · ${idsText(r.title)}${r.t ? ' · ' + age(r.t) + ' ago' : ''}`;
   if (r.result === undefined) return `<div class="crow small">${head}</div>`;
   const k = `cr-${S.cardStack[S.cardStack.length - 1]}-${r.id}`;
@@ -1774,15 +1785,16 @@ async function loadCard() {
   try { c = await api('/api/card?id=' + encodeURIComponent(id)); } catch (e) { S.cardSig = ''; morph(body, `<div class="msg sys">${esc(e.message)}</div>`); return; }
   if (S.cardStack[S.cardStack.length - 1] !== id || $('#card').hidden) return;   // moved on while it loaded
   const sig = JSON.stringify(c); if (sig === S.cardSig) return; S.cardSig = sig;
-  const notice = !['request', 'incident'].includes(c.kind);   // an FYI: the cards it names are its point
-  const sec = (title, rows) => rows.length ? `<h3>${title}</h3>` + rows.map(r => cardRow(r, notice)).join('') : '';
-  morph(body,
-    `<div class="msg agent"><div class="who">${esc(c.kind)} <b>${esc(c.id)}</b> ${c.kind === 'notice' ? '' : badge(c.waiting ? 'waiting' : c.state)} from ${esc(c.from || '')}${c.by && c.by !== c.from ? ' (' + esc(c.by) + ')' : ''}${byMember(c)} →${esc(c.to || '')} · ${age(c.t)} ago` +
-    `${c.parent ? ' · parent ' + cardLinks(esc(c.parent)) : ''}</div><div class="body"><b>${idsText(c.title)}</b>${c.body ? '\n' + md(c.body) : ''}</div></div>` +
-    (c.waiting ? `<div class="msg sys">waiting on ${esc((c.wait_on || []).join(', ') || '…')}</div>` : '') +
-    (c.result ? `<div class="msg agent res"><div class="who">${c.waiting ? 'result (not live yet)' : 'result'}${c.closed_t ? ' · ' + age(c.closed_t) + ' ago' : ''}</div><div class="body">${resAny(c, c.id, `card-${c.id}`)}</div></div>` : '') +
-    c.notes.map(n => `<div class="msg ${n.from === 'user' ? 'user' : 'agent'}"><div class="who">note from ${esc(n.from || '')} · ${age(n.t)} ago</div><div class="body">${md(n.text)}</div></div>`).join('') +
-    sec('Cards it names', c.names) + sec('Sub-cards', c.children) + sec('Named by', c.named_by));
+  morph(body, drawerCard(c));
+}
+// R13079 (R13069-2): the drawer draws a card the way Tasks draws it expanded (taskCard: earlier rounds and quoted
+// rounds folded, the Quote / Mark read / Rewind row), not its own spread of every round, note and related card.
+// A notice / report keeps the cards it points to under it, open (its point is their conclusion).
+function drawerCard(c) {
+  // the thread's message / sub-item anchors get a 'd' so they do not repeat the ids of the same card open in Tasks
+  const html = taskCard(c.task, true).replace(/ id="(m-|sub-)/g, ' id="d$1').replace(/ href="#sub-/g, ' href="#dsub-');
+  const names = c.names || [];
+  return html + (names.length ? `<h3>Cards it points to</h3>` + names.map(r => cardRow(r, true)).join('') : '');
 }
 
 // ------------------------------------------------------------------ settings drawer (R2766 + R2861)

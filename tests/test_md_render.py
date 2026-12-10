@@ -213,6 +213,71 @@ def thread(io):
     return json.loads(r.stdout)
 
 
+DRAWER = r"""
+const fs = require('fs');
+const src = fs.readFileSync(process.argv[1], 'utf8');
+const cut = (x, y) => src.slice(src.indexOf(x), src.indexOf(y));
+global.S = { state: {}, openCards: new Set(), cardStack: ['R1'] }; global.render = () => {};
+global.$ = () => ({ hidden: true }); global.api = async () => ({});
+global.age = () => '1s'; global.questionBox = () => ''; global.modifyBadge = () => ''; global.trigTxt = () => '';
+global.modelOptions = () => ({ ms: [], html: '' }); global.effortOptions = () => ({ ls: [], html: '' });
+global.modifySelect = () => ''; global.quoteModeOf = () => '';
+global.badge = x => x; global.mergeBadge = () => ''; global.bgLine = () => ''; global.tk = () => ''; global.pct = () => '';
+const io = JSON.parse(fs.readFileSync(0, 'utf8'));
+eval(cut('function esc(', 'function age(') + cut('const SUB_LBL', 'function optionButtons(') +
+  cut('function cardRow(', 'async function loadCard(') + cut('function drawerCard(', 'settings drawer (R2766') +
+  `\n;process.stdout.write(JSON.stringify(io.map(c => drawerCard(c))));
+  clearTimeout(REF.timer);`);
+"""
+
+
+def drawer(*cards):
+    r = subprocess.run(['node', '-e', DRAWER, APP], input=json.dumps(list(cards)), stdout=subprocess.PIPE,
+                       stderr=subprocess.PIPE, text=True, encoding='utf-8')
+    if r.returncode:
+        raise AssertionError(r.stderr)
+    return json.loads(r.stdout)
+
+
+@unittest.skipUnless(shutil.which('node'), 'node not installed')
+class DrawerTests(unittest.TestCase):
+    """R13079 (R13069-2): a card opened by its id draws as Tasks draws it expanded."""
+    TASK = {'id': 'R1', 'title': 'count runs', 'state': 'done', 'to': 'w', 't': 0, 'unread': True,
+            'route': {'how': 'rule', 'reason': 'r'}, 'thread': [
+                {'who': 'agent', 'round': 1, 'seq': 2, 't': 1, 'text': 'first answer'},
+                {'who': 'user', 'round': 2, 'seq': 4, 't': 2, 'text': 'again'},
+                {'who': 'agent', 'round': 2, 'seq': 5, 't': 3, 'text': 'second answer'}]}
+
+    def test_own_task_folds_earlier_rounds_and_has_the_button_row(self):
+        (h,) = drawer({'id': 'R1', 'kind': 'request', 'task': dict(self.TASK, own=True)})
+        early = re.search(r'<details class="round"[^>]*>(.*?)</details>', h, re.S)
+        self.assertIn('first answer', early.group(1))                       # round 1 folded
+        self.assertNotIn(' open', re.search(r'<details class="round"[^>]*>', h).group(0))
+        self.assertNotIn('second answer', early.group(1))                   # the last round open
+        self.assertIn('second answer', h)
+        self.assertIn('data-quote="R1" data-src="dfu-R1"', h)              # its own Quote box key
+        self.assertIn('data-rewind="R1"', h)
+        self.assertIn('data-read="R1"', h)
+        self.assertNotIn('data-expand', h)                                  # always expanded, no toggle
+        self.assertIn('id="dtask-R1"', h)
+        self.assertNotIn(' id="m-', h)                                      # no html id shared with the Tasks copy
+        self.assertNotIn('Named by', h)
+
+    def test_notice_keeps_the_card_it_points_to_open_and_no_quote(self):
+        n = {'id': 'N2', 'title': 'run failed', 'state': 'open', 'to': 'user', 't': 0, 'unread': True, 'own': False,
+             'kind': 'notice', 'text': 'run failed\nsee R1', 'route': {'how': 'posted by w', 'reason': ''}, 'thread': []}
+        row = {'id': 'R1', 'kind': 'request', 'state': 'done', 'title': 'look', 'result': 'no path back',
+               'conclusion': 'no path back'}
+        (h,) = drawer({'id': 'N2', 'kind': 'notice', 'task': n, 'names': [row]})
+        self.assertIn('Cards it points to', h)
+        self.assertRegex(h, r'<details class="crow"[^>]* open>')
+        self.assertIn('no path back', h)
+        self.assertNotIn('data-quote', h)
+        self.assertNotIn('data-rewind', h)
+        self.assertIn('data-read="N2"', h)
+        self.assertIn('posted by w ·', h.replace('</b>', ''))
+
+
 TITLED = r"""
 const fs = require('fs');
 const src = fs.readFileSync(process.argv[1], 'utf8');

@@ -9,7 +9,7 @@ GET  /api/route?text=…          what the router would do with this text (no wr
 GET  /api/attach?instance=ID    the conversation with one daemon instance (its turn history; stopped ones too)
 GET  /api/steps?instance=ID&n=N what the instance said and did during turn N (Runtime.turn_steps)
 GET  /api/manual?topic=reflect  the page of one manual skill: open card, the card it posts (R4893)
-GET  /api/card?id=R477          any card on this board: text, result, notes, cards it names / named by (R4160)
+GET  /api/card?id=R477          any card on this board (R4160): `task` = the card as Tasks draws it (R13079), a notice's `names`
 GET  /api/titles?ids=R1,N2      {titles: {id: title}} of the ids that are cards of this board, archived ones too:
                                 the page shows a named card's title beside its id in a result (R6841)
 GET  /api/settings              read-only roster of the files that govern this board, grouped, with paths (R2766);
@@ -841,7 +841,7 @@ def make_handler(fams):
                 '/api/steps': lambda app: self._steps(app, q),
                 '/api/manual': lambda app: self._manual_page(app, q),
                 '/api/settings': lambda app: views.settings(app.snap()),
-                '/api/card': lambda app: self._card(app, q),
+                '/api/card': lambda app: self._card(app, q, member),
                 '/api/titles': lambda app: self._titles(app, q),
                 '/api/cooperate': lambda app: members.cooperate_status(app.fdir),   # R8635-1, owner only
             }
@@ -926,11 +926,11 @@ def make_handler(fams):
                 raise actions.ControlError(f'no manual skill `{topic}` for this plan')
             return v
 
-        def _card(self, app, q):
+        def _card(self, app, q, member=None):
             cid = (q.get('id') or '').strip().upper()
             if not ITEM_ID_RE.fullmatch(cid):
                 raise actions.UsageError('id= must be a card id like R123 or N45')
-            v = views.card_view(app.snap(), cid)
+            v = views.card_view(app.snap(), cid, *app.reader(member))   # R13079: unread is the looker's own
             if v is None:
                 raise actions.ControlError(f'no card {cid} on this board')
             return v

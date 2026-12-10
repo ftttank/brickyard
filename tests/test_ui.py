@@ -1667,17 +1667,39 @@ class CardViewTest(ServerBase):
         code, v, _ = self.c.get('/api/card?id=' + n.lower())
         self.assertEqual(code, 200)
         self.assertEqual((v['id'], v['kind'], v['to']), (n, 'notice', 'user'))
-        self.assertIn(f'{own}: exit code 1', v['body'])
+        self.assertIn(f'{own}: exit code 1', v['task']['text'])
         self.assertEqual([r['id'] for r in v['names']], [own])
         self.assertEqual(v['names'][0]['result'], 'cause: no path from the prison back to the hall')
         code, r, _ = self.c.get('/api/card?id=' + own)
         self.assertEqual(code, 200)
-        self.assertEqual((r['state'], r['result']), ('done', 'cause: no path from the prison back to the hall'))
-        self.assertEqual([x['id'] for x in r['named_by']], [n])
+        # R13079: an agent's own card comes as a task card (own False: no Quote / Rewind), its result in the thread
+        t = r['task']
+        self.assertEqual((t['id'], t['state'], t['own'], t['kind']), (own, 'done', False, 'request'))
+        self.assertEqual(t['route']['how'], 'posted by scripts')
+        self.assertEqual([x['kind'] for x in t['thread'] if x.get('kind') == 'done'], ['done'])
+        self.assertNotIn('named_by', r)
+        self.assertNotIn('names', r)                 # only a notice / report lists the cards it points to
+        self.assertTrue(v['task']['unread'])         # a notice to you: Mark read takes it
         self.assertEqual(self.c.get('/api/card?id=R99999')[0], 404)
         self.assertEqual(self.c.get('/api/card?id=bogus')[0], 400)
 
-    def test_titles_of_named_cards_archived_too(self):
+    def test_user_task_is_the_tasks_card(self):
+        """R13079 (R13069-2): the drawer gets the same card /api/tasks sends for one of your tasks (thread, rounds,
+        sub-cards, the Quote / Rewind fields), so it draws as Tasks expanded, not as its own spread."""
+        tid = self.board.post('request', 'scripts', 'user', 'count the runs', 'how many')['id']
+        self.board.claim(tid, 'scripts', 's1')
+        kid = self.board.post('request', 'scripts', 'scripts', 'count part 2', 'more', parent=tid)['id']
+        self.board.claim(kid, 'scripts', 's2')
+        self.board.done(kid, 's2', '5 more')
+        self.board.done(tid, 's1', '12 runs')
+        code, r, _ = self.c.get('/api/card?id=' + tid)
+        self.assertEqual(code, 200)
+        t = r['task']
+        listed = next(x for x in self.c.get('/api/tasks')[1]['tasks'] if x['id'] == tid)
+        self.assertEqual(set(t) - {'own', 'kind', 'parent'}, set(listed))
+        self.assertEqual((t['own'], t['unread'], t['thread'], t['children']),
+                         (True, True, listed['thread'], listed['children']))
+        self.assertEqual([c['id'] for c in t['children']], [kid])
         """R6841: GET /api/titles gives the title of every asked id that is a card of this board (the page shows
         it beside the id in a result), also of one compaction took out of board.jsonl; other ids are left out."""
         old = self.board.post('request', 'scripts', 'scripts', 'turnaudit counts\n  serial lookups', 'body')['id']
@@ -1699,6 +1721,7 @@ class CardViewTest(ServerBase):
             js = fh.read()
         self.assertIn("return cardLinks(ticks(s)", js)          # every md() text links its card ids
         self.assertIn("api('/api/card?id='", js)
+        self.assertIn('taskCard(c.task, true)', js)              # R13079: the drawer draws the Tasks card
         self.assertIn('[RDCPNI]', js)                            # the same id letters as board.ITEM_ID_RE
 
 
