@@ -359,8 +359,9 @@ def passed_on_this_state(repo):
     return set(rec.get('files') or []), set(rec.get('nodes') or [])
 
 
-def check(repo, base, list_only=False):
-    """-> (exit code, output lines). 2 when the base cannot be resolved; records a pass (see fingerprint)."""
+def check(repo, base, list_only=False, env=None):
+    """-> (exit code, output lines). 2 when the base cannot be resolved; records a pass (see fingerprint). `env`:
+    gate's, so the privacy scan finds the same plan folder gate was given (R13232), else os.environ."""
     pl = plan(repo, base)
     if pl is None:
         return 2, [f'ab precheck: cannot find the merge-base of HEAD and {base} in {repo} (pass --base)']
@@ -390,7 +391,7 @@ def check(repo, base, list_only=False):
     for f, o in bad:
         failed = True
         out.append(f'node --check FAILED {f}\n{o}')
-    hits, note = privacy_scan(repo, base)
+    hits, note = privacy_scan(repo, base, env)
     out.append('commit privacy scan: ' + (note or 'FAILED'))
     if hits:
         failed = True
@@ -481,7 +482,7 @@ def gate(env=None):
             return None
         return ('not done: precheck failed in ' + repo + ' (commit privacy scan):\n'
                 + '\n'.join(f'FAILED commit privacy: {h}' for h in hits[:40]) + '\n' + PRIVACY_FIX)
-    rc, lines = check(repo, base)
+    rc, lines = check(repo, base, env=env)
     if rc != 1:
         return None   # 2: the base cannot be read; the merge queue will say more than a refusal here could
     bad = [x for x in lines if 'FAILED' in x or x.startswith('ERROR')] or lines[-12:]
