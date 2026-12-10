@@ -818,7 +818,9 @@ function renderTasks(st) {
     const left = Math.max(0, (counts[b] || 0) - list.filter(t => t.bucket === b).length);
     return left ? `<button class="small ghost more" data-more="${b}">More ${esc(TASK_BUCKETS[b][0])} (${left} left)</button>` : '';
   }).join('');
-  const html = (list.map(taskCard).join('') ||
+  // R13170: never hand taskCard itself to map: map passes the index as taskCard's `drawer`, so every card but the first drew
+  // as a drawer card (always open, no Expand toggle)
+  const html = (list.map(t => taskCard(t)).join('') ||
     `<div class="empty">${empty} Press <b>+ New task</b> to add one.</div>`) + more;
   rerender($('#tasks'), html);
   drawAllQuoteChips();   // R2855: redraw Quote image chips from quoteImages (the re-render dropped the old nodes)
@@ -850,6 +852,7 @@ function memberBadge(m) { return badge(`waiting for ${m}'s runner`, 'open'); }  
 // Quote box key (the same card can be open in Tasks too); `t.own === false`: not one of your tasks (an agent's card,
 // a notice): no Quote / Rewind / Cancel, which take only your tasks; Mark read only when the board offers it (unread)
 function taskCard(t, drawer) {
+  drawer = drawer === true;   // R13170: only an explicit true is the drawer (a map index once slipped in here)
   // you answered a question on it and the asker has not acted on the answer yet: still open from your side (R202)
   const fu = t.followups || [];
   const subLive = t.state === 'done' && t.progress && t.progress.live.length;   // R1987: done only once its follow-ups are
