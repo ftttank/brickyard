@@ -200,6 +200,20 @@ class CodexTests(NoKeys):
         self.assertIn('hit your usage limit', t['error'])          # the daemon's hit_plan_limit text stays
         self.assertIsNone(rcx.rate_limits_of('{"type": "event_msg", "payload": {"type": "token_count"}}'))
 
+    def test_plan_usage_of_a_real_cli_line(self):
+        # the shape Codex CLI 0.175.0 writes on a free ChatGPT plan: one 30-day window, secondary null
+        rl = {'limit_id': 'codex', 'limit_name': None,
+              'primary': {'used_percent': 3.0, 'window_minutes': 43200, 'resets_at': 1799454272},
+              'secondary': None, 'credits': {'has_credits': False, 'unlimited': False, 'balance': None},
+              'individual_limit': None, 'spend_control_reached': None, 'plan_type': 'free',
+              'rate_limit_reached_type': None}
+        line = lambda r: json.dumps({'timestamp': '2026-12-10T00:24:38.869Z', 'ordinal': 27, 'type': 'event_msg',
+                                     'payload': {'type': 'token_count', 'info': {}, 'rate_limits': r}})
+        self.assertEqual(rcx.rate_limits_of(line(rl)), {'pct': 3.0, 'resets_t': 1799454272.0,
+                                                         'windows': {'thirty_day': {'pct': 3.0,
+                                                                                    'resets_t': 1799454272.0}}})
+        self.assertEqual(rcx.rate_limits_of(line(dict(rl, rate_limit_reached_type='primary')))['pct'], 100.0)
+
     def test_failures_are_classified(self):
         rt = self.rt()
         t = wait_done(rt, rt.start('i12', 'w', 'NOAUTH', self.work, self.env))

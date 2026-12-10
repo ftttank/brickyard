@@ -164,6 +164,8 @@ def _window_name(minutes):
         return 'five_hour'
     if abs(minutes - 10080) <= 60:
         return 'seven_day'
+    if abs(minutes - 43200) <= 1440:   # the free plan's only window (seen on CLI 0.175.0)
+        return 'thirty_day'
     return f'{int(minutes)}_minutes'
 
 
@@ -209,6 +211,8 @@ def rate_limits_of(text):
         wins[_window_name(w.get('window_minutes'))] = {'pct': u, 'resets_t': float(r) if r else None}
         if pct is None or u > pct:
             pct, resets = u, (float(r) if r else None)
+    if pct is not None and (rl.get('rate_limit_reached_type') or rl.get('spend_control_reached')):
+        pct = max(pct, 100.0)   # Codex says a limit is reached: the daemon pauses at >= 100
     return {'pct': pct, 'resets_t': resets, 'windows': wins} if pct is not None else None
 
 
