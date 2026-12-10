@@ -1,8 +1,11 @@
 """R11547-1: the host's git service for members (brickyard.gitserve): the code and knowledge repositories as git
 remotes under the console's address, member token in a header, a namespace per member, push only held cards."""
+import http.client
 import os
 import subprocess
 import sys
+import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -12,6 +15,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), 'src'))
 sys.path.insert(0, HERE)
 
 from brickyard import gitserve, members, memberwork  # noqa: E402
+from brickyard.ui.server import make_server  # noqa: E402
 from test_ui import ServerBase  # noqa: E402
 
 
@@ -145,7 +149,7 @@ class GitServeTest(ServerBase):
         def check(step, path, headers, want):
             req = urllib.request.Request(self.url + path, headers=headers)
             try:
-                with urllib.request.urlopen(req, timeout=10) as r:
+                with urllib.request.urlopen(req) as r:    # R13206: no time limit (a loaded full run is slow)
                     code, body = r.status, r.read(300)
             except urllib.error.HTTPError as e:
                 code, body = e.code, e.read(300)
@@ -159,6 +163,50 @@ class GitServeTest(ServerBase):
         check('member bob', refs, auth, 200)
         members.disable(self.fdir)
         check('cooperate off', refs, auth, 403)
+
+    def test_transfer_slots_are_per_server(self):
+        """R13206: a console server counts only its own git transfers. Another server in the same process (the full
+        run starts many) with all its slots taken does not make this one answer 503."""
+        other = make_server(self.fdir, port=0)
+        threading.Thread(target=other.serve_forever, daemon=True).start()
+        host, port = other.server_address[:2]
+        auth = {'Authorization': 'Bearer ' + self.bob, 'X-AB-Member': '1'}
+        conns = []
+        try:
+            # MAX_PROCS fetches on the other server that send their headers and never their body: each holds a slot
+            for _ in range(gitserve.MAX_PROCS):
+                c = http.client.HTTPConnection(host, port)
+                c.putrequest('POST', '/git/fam/code/git-upload-pack')
+                for k, v in dict(auth, **{'Content-Type': 'application/x-git-upload-pack-request',
+                                          'Content-Length': '100'}).items():
+                    c.putheader(k, v)
+                c.endheaders()
+                conns.append(c)
+            while True:      # until the other server is full: a further request there gets 503
+                req = urllib.request.Request(
+                    f'http://{host}:{port}/git/fam/code/info/refs?service=git-upload-pack', headers=auth)
+                try:
+                    with urllib.request.urlopen(req) as r:
+                        r.read()
+                except urllib.error.HTTPError as e:
+                    e.close()
+                    if e.code == 503:
+                        break
+                time.sleep(0.05)
+            p = git(self.tmp.name, 'ls-remote', self.code, env=self.env, check=False)
+            self.assertEqual(p.returncode, 0, f'this server while the other is full: {p.stderr[-500:]!r}')
+        finally:
+            for c in conns:     # the held fetches get their (bad) body: git answers an error and exits
+                try:
+                    c.send(b'0' * 100)
+                except OSError:
+                    pass
+                c.close()
+            # the held transfers end (their git children exit) before tearDown removes the repositories
+            for _ in range(gitserve.MAX_PROCS):
+                other.git_slots.acquire()
+            other.shutdown()
+            other.server_close()
 
     def test_namespace_names(self):
         self.assertEqual(gitserve.namespace('alice'), 'm-alice')

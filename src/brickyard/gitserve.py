@@ -20,7 +20,8 @@ cannot be pushed. The merge train takes a delivered card branch from there (core
 pushes is merged by the host, never written to the knowledge repository's branch by the member.
 
 The transfer runs in a `git http-backend` child process (CGI) per request, streamed from the console's request
-thread outside the family lock, at most MAX_PROCS at once (503 beyond): a clone never holds up claims or hand-ins.
+thread outside the family lock, at most MAX_PROCS at once per console server (503 beyond; the server owns its
+slots, R13206: a second server in the same process counts its own): a clone never holds up claims or hand-ins.
 """
 import os
 import re
@@ -36,7 +37,6 @@ SERVICES = ('git-upload-pack', 'git-receive-pack')
 MAX_PROCS = 4
 TIMEOUT_S = 3600            # one transfer at most this long; the child is killed after it
 CHUNK = 1 << 16
-_SLOTS = threading.BoundedSemaphore(MAX_PROCS)
 ZERO = '0' * 40
 HOOK = """#!/bin/sh
 # brickyard gitserve (R11547-1): a member pushes only refs/heads/ab/<id> of a card their runner holds now
@@ -237,11 +237,17 @@ def _body_chunks(rfile, headers):
         yield data
 
 
-def serve(h, fdir, family, which, tail, query, member, items_of, cooperate_on):
+def slots():
+    """-> the transfer slots of one console server (it keeps them as `git_slots`): MAX_PROCS at once."""
+    return threading.BoundedSemaphore(MAX_PROCS)
+
+
+def serve(h, fdir, family, which, tail, query, member, items_of, cooperate_on, slots):
     """One /git/ request from member `member` on handler `h` (BaseHTTPRequestHandler): checks, then the
     http-backend child streams the reply. `items_of()` -> the folded board (asked only for a push);
-    `cooperate_on` = the board shares now (a fetch needs it; a push of a held card does not, like `done`).
-    GitServeError before anything was sent; after that a failure only ends the connection."""
+    `cooperate_on` = the board shares now (a fetch needs it; a push of a held card does not, like `done`);
+    `slots` = the serving console's transfer slots (slots()). GitServeError before anything was sent; after that a
+    failure only ends the connection."""
     svc = service_of(h.command, tail, query)
     repo, base = target(fdir, family, which)
     ns = namespace(member)
@@ -253,14 +259,14 @@ def serve(h, fdir, family, which, tail, query, member, items_of, cooperate_on):
         hooks = hooks_dir(fdir)
     elif not cooperate_on:
         raise GitServeError('cooperate is off on this board: the owner has to switch it on', 403)
-    if not _SLOTS.acquire(blocking=False):
+    if not slots.acquire(blocking=False):
         raise GitServeError(f'the host serves {MAX_PROCS} git transfers at once already: try again in a minute', 503)
     try:
         if tail == '/info/refs' or svc == 'git-upload-pack':
             refresh(repo, base, ns)
         _run(h, cgi_env(repo, ns, member, h.command, tail, query, h.headers, allow, hooks))
     finally:
-        _SLOTS.release()
+        slots.release()
 
 
 def _run(h, env):

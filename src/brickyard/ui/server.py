@@ -788,7 +788,7 @@ def make_handler(fams):
                     with app.lock:
                         return Board(paths(app.fdir)['board']).fold()
                 gitserve.serve(self, app.fdir, family, which, tail, u.query, member, items,
-                               bool(members.cooperate_brief(app.fdir).get('enabled')))
+                               bool(members.cooperate_brief(app.fdir).get('enabled')), self.server.git_slots)
             except gitserve.GitServeError as e:
                 refuse(str(e), e.http)
             except BoardError as e:
@@ -1173,6 +1173,7 @@ def make_server(family_dir, host='127.0.0.1', port=8765, runtime=None, runtime_e
     fams = Families(app, family_factory)
     srv = ConsoleServer((host, port), make_handler(fams))
     srv.daemon_threads = True
+    srv.git_slots = gitserve.slots()      # R13206: this server's git transfers, not the process's
     srv.app = app
     srv.families = fams
     return srv
