@@ -338,9 +338,10 @@ def settings_entries(snap):
     from ..daemon.policy import APPROVAL_FILE
     for label, what, p in (
             ('guardrails.json', 'Guardrail metrics: a few numbers judged every day over all families; a card goes '
-             'out only when a day falls outside its usual range. Edited in the file.', spec_path(snap.fdir)),
+             'out only when a day falls outside its usual range. Edited in the Memory section.',
+             spec_path(snap.fdir)),
             ('approval.json', 'Approval classes of this family (require_approval): kinds of action that wait for '
-             'you. Added to the policy file\'s list, never removing a class there. Edited in the file.',
+             'you. Added to the policy file\'s list, never removing a class there. Edited in the Memory section.',
              os.path.join(snap.fdir, kn.HOME_DIR, APPROVAL_FILE))):
         if os.path.isfile(p):
             out.append(_settings_entry(label, what, p, g3))
@@ -370,7 +371,14 @@ def settings(snap):
             'adapter': cur, 'adapters': adapter_choices(cur), 'accounts': account_choices(cur),
             'worktrees': worktree_settings(snap), 'code_repos': code_repo_settings(snap),
             'policy': policy_settings(snap), 'goal': goal_setting(snap),
-            'userprefs': userprefs_setting(), 'entries': settings_entries(snap)}
+            'userprefs': userprefs_setting(), 'entries': settings_entries(snap),
+            'memory': _memory_listing(snap)}
+
+
+def _memory_listing(snap):
+    """R13384: the drawer's Memory section (ui.memory.listing): every memory kind, its entries, add/edit/delete."""
+    from .memory import listing
+    return listing(snap.fdir)
 
 
 def userprefs_setting():

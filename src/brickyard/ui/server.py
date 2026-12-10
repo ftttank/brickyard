@@ -48,7 +48,12 @@ POST /api/goal     {goal}                          -> replace task_plan.md's `##
 POST /api/userprefs {text, base}                   -> save the user's config.toml (User preferences box, R2458):
                                                      valid TOML, only [user] language/explain_in/style
                                                      may change; 409 when the file changed since `base`
-POST /api/pause    {}                             -> family power (R2267): pause (every workload Desired=paused)
+GET  /api/memory?kind=K&name=N  one memory entry for the Memory section's editor: {text, base, exists} (R13384);
+                                no kind: {memory: every kind with its entries}
+POST /api/memory   {op: save|delete, kind, name?, text?, base, reason?} -> add / edit / delete one entry of any
+                                                     memory kind (ui/memory.py: the reader's check, a done item
+                                                     from the user, a commit); 409 when it changed since `base`
+POST /api/pause    {}                           -> family power (R2267): pause (every workload Desired=paused)
 POST /api/terminate {}                            -> family power: terminate (stop the daemon, marker set)
 POST /api/start    {}                             -> family power: start / resume (remove marker, un-pause, start)
 POST /api/family   {op: add|rename|remove, name, goal?, new?} -> the picker's add / rename / delete of a
@@ -842,6 +847,7 @@ def make_handler(fams):
                 '/api/steps': lambda app: self._steps(app, q),
                 '/api/manual': lambda app: self._manual_page(app, q),
                 '/api/settings': lambda app: views.settings(app.snap()),
+                '/api/memory': lambda app: self._memory(app, q),
                 '/api/card': lambda app: self._card(app, q, member),
                 '/api/titles': lambda app: self._titles(app, q, member),
                 '/api/cooperate': lambda app: members.cooperate_status(app.fdir),   # R8635-1, owner only
@@ -926,6 +932,14 @@ def make_handler(fams):
             if v is None:
                 raise actions.ControlError(f'no manual skill `{topic}` for this plan')
             return v
+
+        def _memory(self, app, q):
+            """R13384: GET /api/memory: the Memory section's listing, or one entry's text and base."""
+            from . import memory
+            kind = (q.get('kind') or '').strip()
+            if not kind:
+                return {'memory': memory.listing(app.fdir)}
+            return memory.read(app.fdir, kind, q.get('name') or '')
 
         def _card_app(self, app, fam, member):
             """R13077: the App a `<family>:<id>` id names (fam None or the page's own family: `app`). A member sees
@@ -1138,6 +1152,8 @@ def make_handler(fams):
                 '/api/policy': lambda: actions.set_policy(f, g('scope'), g('changes'), app.now),
                 '/api/goal': lambda: actions.set_goal(f, g('goal', ''), app.now),
                 '/api/userprefs': lambda: actions.set_userprefs(f, g('text'), g('base', ''), app.now),
+                '/api/memory': lambda: actions.set_memory(f, g('op', ''), g('kind', ''), g('name', ''), g('text'),
+                                                          g('base', ''), g('reason', ''), app.now),
                 '/api/account': lambda: actions.set_account(f, g('op', ''), g('name'), g('token'), app.now),
                 '/api/pause': lambda: actions.pause_family(f, app.now),
                 '/api/terminate': lambda: actions.terminate_family(f, app.now),

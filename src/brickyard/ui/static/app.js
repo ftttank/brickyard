@@ -1842,7 +1842,7 @@ async function loadSettings() {
     s.entries.forEach(e => { let g = groups.find(x => x.name === e.group); if (!g) { g = { name: e.group, rows: [] }; groups.push(g); } g.rows.push(e); });
     S.worktrees = s.worktrees || null;
     S.policy = s.policy || null;
-    body.innerHTML = adapterPickerHtml(S.adapters, s.adapter) + accountPickerHtml(s.accounts) + (TOKEN ? '' : '<section id="coop-sec" class="setgrp adapter-pick"><h3>Cooperate</h3><div class="muted small">loading…</div></section>') + worktreesHtml(s.worktrees) + codeReposHtml(s.code_repos) + policyHtml(S.policy) + groups.map(g => `<section class="setgrp"><h3>${esc(g.name)}</h3>` + g.rows.map(e => `
+    body.innerHTML = adapterPickerHtml(S.adapters, s.adapter) + accountPickerHtml(s.accounts) + (TOKEN ? '' : '<section id="coop-sec" class="setgrp adapter-pick"><h3>Cooperate</h3><div class="muted small">loading…</div></section>') + worktreesHtml(s.worktrees) + codeReposHtml(s.code_repos) + policyHtml(S.policy) + memoryHtml(s.memory) + groups.map(g => `<section class="setgrp"><h3>${esc(g.name)}</h3>` + g.rows.map(e => `
       <div class="setrow${e.exists ? '' : ' missing'}">
         <div class="setrow-head">
           <span class="setrow-label">${esc(e.label)}</span>
@@ -1891,6 +1891,73 @@ async function saveUserprefs() {
     m.className = 'small muted';
     m.textContent = !r.changed ? 'Nothing to save: the file is unchanged' : `Saved (${r.id}; ${r.keys.length ? r.keys.join(', ') : 'comments only'}); new instances get it`;
   } catch (e) { m.className = 'small warn'; m.textContent = e.message; }
+}
+// R13384 (R13306-2): the Memory section — one place to add, edit and delete every kind of this plan's memory
+// (knowledge, archive, its own skills, task_plan.md, guardrails.json, approval.json), all through POST /api/memory
+// (ui/memory.py: the file's own check, a done item from you, a commit). A delete asks why.
+function memoryHtml(list) {
+  if (!list || !list.length) return '';
+  return `<section class="setgrp" id="mem-sec"><h3>Memory</h3>
+    <div class="setrow-what muted small">Add, edit or delete any of this plan's memory. Each save is checked the way the file's reader checks it, shows on the board as done by you, and is committed; a delete needs a reason.</div>` +
+    list.map(memKindHtml).join('') + '</section>';
+}
+function memKindHtml(m) {
+  let pick;
+  if (m.many) {
+    const opts = m.entries.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join('');
+    pick = `<select class="mem-pick"${m.entries.length ? '' : ' disabled'}><option value="">${m.entries.length ? 'pick an entry' : 'none yet'}</option>${opts}</select>
+      <button class="small" data-mem="open">Open</button><button class="small ghost" data-mem="new">New</button>`;
+  } else {
+    pick = m.exists ? '<button class="small" data-mem="open">Edit</button>'
+      : m.create ? '<button class="small ghost" data-mem="new">Create</button>' : badge('missing', 'error');
+  }
+  return `<div class="setrow mem-kind" data-kind="${esc(m.kind)}" data-many="${m.many ? 1 : 0}" data-del="${m.delete ? 1 : 0}">
+    <div class="setrow-head"><span class="setrow-label">${esc(m.label)}</span>${m.many ? ` <span class="muted small">${m.entries.length}</span>` : ''}<span class="grow"></span></div>
+    <div class="setrow-what muted small">${esc(m.what)}</div>
+    <div class="adapter-row">${pick}</div>
+    <div class="mem-edit goal-edit" hidden>
+      <input class="mem-name mono" placeholder="${m.kind === 'skills' ? 'jit/<name>, principle/<name> or playbooks/<name>' : '<name> (file name without .md)'}" autocomplete="off" hidden style="width:100%;box-sizing:border-box">
+      <textarea class="mem-text mono" rows="14" spellcheck="false" style="width:100%;box-sizing:border-box"></textarea>
+      <input class="mem-reason" placeholder="Why (kept with the change; required to delete)" autocomplete="off" style="width:100%;box-sizing:border-box">
+      <div class="adapter-row"><button class="small" data-mem="save">Save</button><button class="small ghost" data-mem="delete">Delete</button><button class="small ghost" data-mem="close">Close</button>
+      <span class="mem-msg small muted"></span></div></div>
+    <div class="setrow-path mono">${esc(m.path)}</div></div>`;
+}
+async function memoryButton(btn) {
+  const row = btn.closest('.mem-kind'), kind = row.dataset.kind, many = row.dataset.many === '1';
+  const ed = row.querySelector('.mem-edit'), name = row.querySelector('.mem-name'), text = row.querySelector('.mem-text');
+  const reason = row.querySelector('.mem-reason'), msg = row.querySelector('.mem-msg');
+  const say = (t, warn) => { msg.className = 'mem-msg small ' + (warn ? 'warn' : 'muted'); msg.textContent = t; };
+  const op = btn.dataset.mem;
+  try {
+    if (op === 'close') { ed.hidden = true; return; }
+    if (op === 'new') {
+      ed.hidden = false; ed.dataset.name = ''; ed.dataset.base = ''; ed.dataset.isnew = '1';
+      name.hidden = !many; name.value = ''; text.value = ''; reason.value = '';
+      row.querySelector('[data-mem="delete"]').hidden = true; say(''); return;
+    }
+    if (op === 'open') {
+      const n = many ? row.querySelector('.mem-pick').value : '';
+      if (many && !n) { toast('Pick an entry first', true); return; }
+      const r = await api(`/api/memory?kind=${encodeURIComponent(kind)}&name=${encodeURIComponent(n)}`);
+      ed.hidden = false; ed.dataset.name = n; ed.dataset.base = r.base || ''; ed.dataset.isnew = '';
+      name.hidden = true; text.value = r.text; reason.value = '';
+      row.querySelector('[data-mem="delete"]').hidden = row.dataset.del !== '1'; say(r.path); return;
+    }
+    const isnew = ed.dataset.isnew === '1', n = isnew ? name.value.trim() : (ed.dataset.name || '');
+    if (isnew && many && !n) { say('Give the new entry a name', true); return; }
+    if (op === 'delete') {
+      if (!reason.value.trim()) { say('Say why it is deleted', true); reason.focus(); return; }
+      if (!confirm(`Delete ${n || kind}?`)) return;
+    }
+    const r = await api('/api/memory', { op: op === 'delete' ? 'delete' : 'save', kind, name: n, text: text.value, base: ed.dataset.base || '', reason: reason.value });
+    if (!r.changed) { say('Nothing to save: unchanged'); return; }
+    say(`${r.op === 'delete' ? 'Deleted' : 'Saved'} (${r.id}${r.commit ? ', commit ' + r.commit.slice(0, 8) : ''})`);
+    if (r.op === 'delete') { setTimeout(loadSettings, 800); return; }
+    ed.dataset.base = r.base || ''; ed.dataset.name = n; ed.dataset.isnew = ''; name.hidden = true;
+    row.querySelector('[data-mem="delete"]').hidden = row.dataset.del !== '1';
+    if (isnew) setTimeout(loadSettings, 800);
+  } catch (e) { say(e.message, true); }
 }
 async function revealPath(path) {
   try { await api('/api/reveal', { path }); toast('Opened in the file manager'); }
@@ -2539,7 +2606,8 @@ $('#settings-body').addEventListener('click', e => {
   if (e.target.closest('#policy-save')) return savePolicy();
   if (e.target.closest('#goal-save')) return saveGoal();
   if (e.target.closest('#userprefs-save')) return saveUserprefs();
-  const pr = e.target.closest('button[data-pol-reset]'); if (pr) return resetPolicyKey(pr.dataset.polReset);
+  const mb = e.target.closest('.mem-kind button[data-mem]'); if (mb) return memoryButton(mb);   // R13384
+  const pr =e.target.closest('button[data-pol-reset]'); if (pr) return resetPolicyKey(pr.dataset.polReset);
   const cc = e.target.closest('#coop-copy');   // R8635-2
   if (cc) return navigator.clipboard.writeText(cc.dataset.code).then(() => toast('Code copied'), err => toast('Copy failed: ' + err.message, true));
   if (e.target.closest('#coop-regen')) return coopOp('regen');

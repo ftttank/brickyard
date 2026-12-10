@@ -309,6 +309,25 @@ def set_userprefs(fdir, text, base, now=None):
     return {'text': new, 'base': nbase, 'changed': True, 'keys': keys, 'id': ev['id']}
 
 
+def set_memory(fdir, op, kind, name='', text=None, base='', reason='', now=None):
+    """R13384 (R13306-2): the drawer's Memory section: add / edit / delete one entry of any memory kind through
+    the one shared path (ui.memory.change: the reader's own check, a done item from the user, a commit citing
+    it). -> what change() returns, plus `memory`, the section's new listing."""
+    from . import memory
+
+    def record(title, body, result):
+        b = _board(fdir)
+        ev = b.post('request', USER, USER, title, body, instance=UI_INSTANCE)
+        b.claim(ev['id'], USER, UI_INSTANCE, lease_s=600)
+        b.done(ev['id'], UI_INSTANCE, result)
+        return ev['id']
+    try:
+        res = memory.change(fdir, op, kind, name or '', text, base or '', reason or '', record)
+    except LookupError as e:
+        raise Conflict(str(e)) from None
+    return dict(res, memory=memory.listing(fdir))
+
+
 def set_account(fdir, op, name=None, token=None, now=None):
     """R478: the settings drawer's account picker. `op`: use (select `name`; empty / "default" = the CLI's own
     login), add (store `name` with `token`, replacing an existing one, and select it), remove. Accounts are

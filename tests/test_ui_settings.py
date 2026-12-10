@@ -43,6 +43,57 @@ class SettingsTest(ServerBase):
         with open(p, encoding='utf-8') as fh:
             self.assertEqual(fh.read(), text)
 
+    def test_memory_add_edit_delete_every_kind(self):
+        """R13384 (R13306-2): the drawer's Memory section lists every memory kind; POST /api/memory adds, edits and
+        deletes through one path: the file's reader check refuses a bad save (file untouched), a stale base is 409,
+        a delete needs a reason, a name cannot leave the kind's folder, and each change is a done item from the
+        user and a commit citing it in the repository that holds the file."""
+        import subprocess
+        kinds = [m['kind'] for m in self.c.get('/api/settings')[1]['memory']]
+        self.assertEqual(kinds, ['knowledge', 'archive', 'skills', 'plan', 'guardrails', 'approval'])
+        hd = os.path.join(self.fdir, '.brickyard')
+        os.makedirs(os.path.join(hd, 'knowledge'))
+        subprocess.run(['git', 'init', '-q', hd], check=True)
+        entry = '---\ntitle: A finding\nanchor: brickyard:src/x.py\nevidence: R1\n---\nWhat holds.\n'
+        post = lambda **b: self.c.post('/api/memory', b)    # noqa: E731
+        # add (no file yet: base ''), then the reader check refuses a bad edit and leaves the file as it was
+        code, r, _ = post(op='save', kind='knowledge', name='finding', text=entry, base='')
+        self.assertEqual((code, r['changed']), (200, True), r)
+        p = os.path.join(hd, 'knowledge', 'finding.md')
+        it = self.items()[r['id']]
+        self.assertEqual((it['from'], it['state']), ('user', 'done'))
+        log = subprocess.run(['git', '-C', hd, 'log', '-1', '--format=%s'], capture_output=True, text=True).stdout
+        self.assertTrue(log.startswith(f'{r["id"]}: console: user added knowledge/finding.md'), log)
+        self.assertIn('finding', next(m for m in r['memory'] if m['kind'] == 'knowledge')['entries'])
+        got = self.c.get('/api/memory?kind=knowledge&name=finding')[1]
+        self.assertEqual((got['text'], got['base']), (entry, r['base']))
+        self.assertEqual(post(op='save', kind='knowledge', name='finding', text=entry.replace('evidence: R1\n', ''),
+                              base=r['base'])[0], 400)
+        with open(p, encoding='utf-8') as fh:
+            self.assertEqual(fh.read(), entry)
+        # edit over a stale base -> 409; over the right one -> saved
+        self.assertEqual(post(op='save', kind='knowledge', name='finding', text=entry + 'x\n', base='0')[0], 409)
+        code, r2, _ = post(op='save', kind='knowledge', name='finding', text=entry + 'More.\n', base=r['base'])
+        self.assertEqual((code, r2['changed']), (200, True))
+        # a name may not leave the folder; a delete needs a reason; then it is gone and committed
+        self.assertEqual(post(op='save', kind='knowledge', name='../escape', text=entry, base='')[0], 400)
+        self.assertEqual(post(op='delete', kind='knowledge', name='finding', base=r2['base'])[0], 400)
+        code, r3, _ = post(op='delete', kind='knowledge', name='finding', base=r2['base'], reason='superseded')
+        self.assertEqual(code, 200)
+        self.assertFalse(os.path.exists(p))
+        self.assertIn('Why: superseded', self.items()[r3['id']]['body'])
+        # a one-file kind: approval.json is created, checked by its reader, deleted
+        self.assertEqual(post(op='save', kind='approval', text='{"require_approval": "x"}', base='')[0], 400)
+        code, ra, _ = post(op='save', kind='approval', text='{"require_approval": ["install"]}\n', base='')
+        self.assertEqual(code, 200)
+        self.assertTrue(os.path.isfile(os.path.join(hd, 'approval.json')))
+        self.assertEqual(post(op='delete', kind='approval', base=ra['base'], reason='not needed')[0], 200)
+        # task_plan.md cannot be deleted; a skill with a bad front matter is refused
+        plan = self.c.get('/api/memory?kind=plan')[1]
+        self.assertEqual(post(op='delete', kind='plan', base=plan['base'], reason='x')[0], 400)
+        self.assertEqual(post(op='save', kind='skills', name='jit/mine', text='no front matter\n', base='')[0], 400)
+        self.assertFalse(os.path.exists(os.path.join(hd, 'skills', 'jit', 'mine')))
+
     def test_userprefs_shown_and_saved(self):
         """R2458: the User preferences row carries config.toml as text; POST /api/userprefs saves it when only
         [user] language/explain_in/style change, refuses ask_user_for / other keys / bad TOML / a
@@ -433,7 +484,8 @@ class SettingsTest(ServerBase):
         resets a key with {"reset": true}."""
         js = self.c.get('/app.js')[1]
         for s in ("api('/api/policy', { scope: S.policyScope || 'family', changes })", '{ reset: true }',
-                  'worktreesHtml(s.worktrees) + codeReposHtml(s.code_repos) + policyHtml(S.policy) + groups.map(',
+                  'worktreesHtml(s.worktrees) + codeReposHtml(s.code_repos) + policyHtml(S.policy) + '
+                  'memoryHtml(s.memory) + groups.map(',
                   '<option value="global"', 'Saved; applies after the daemon restarts',
                   'Saved; applies on the next tick', 'applies after daemon restart',
                   'Stored in <span class="mono">${esc(p.path)}'):
