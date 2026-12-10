@@ -31,7 +31,8 @@ budgets (plan_budget_kb, default 30)
     findings.md over the budget needs judgment (each entry's Keep
     while), so it becomes one `type: plan-trim` request to the family's workload: never two open at once,
     and none within plan_trim_cooldown (default 24h) of the last one closing. A plan with a knowledge/ dir
-    (R1351) is measured there instead: any entry file over FILE_BUDGET (6KB; the 40KB dir cap went in R2137).
+    gets no trim card at all (R13568: no size cap on knowledge; knowstale's keep / rewrite / delete review is
+    the only way it shrinks).
 
 (The goal-drift check that compared a `## Goal Ledger` table with the board went with the Ledger itself,
 R445 / R449 = B: nobody kept the table up, so the check had nothing true to compare.)
@@ -433,59 +434,28 @@ def trim_target(view, family_name):
     return None
 
 
-def _knowledge_trim(family):
-    """R1351: a plan with knowledge/ -> None when every file is <= FILE_BUDGET, else (title, body) of the plan-trim
-    request. No knowledge/ -> False (use the findings.md rule). R2137: no whole-dir cap any more (R1880's 90%/75%
-    rule went with it); the dir size is shown in the console's Cost & health panel."""
-    u = kn.usage(family)
-    if u is None:
-        return False
-    total, big = u
-    if not big:
-        return None
-    kd = kn.knowledge_dir(family).replace('\\', '/')
-    kh = os.path.dirname(kd)        # R9083-2: knowledge git runs where knowledge/ is
-    over = [f'{len(big)} file(s) over {kn.FILE_BUDGET // 1024}KB: '
-            + ', '.join(f'{n} ({b // 1024}KB)' for n, b in big[:10])]
-    title = 'knowledge/ over budget: ' + '; '.join(over)
-    body = ('; '.join(over) + ' (reconcile checks it every tick; R1125 Q4, R1351). '
-            f'Read the entries in `{kd}`. Delete each entry whose `keep-while` no longer holds, or that another entry '
-            'supersedes (its history stays in git log; no archive file): '
-            f'`git -C "{kh}" rm -q knowledge/<file>`. Merge entries on the same point into one file. Shorten a '
-            'file over the per-file budget by rewriting it to what holds now (drop replaced states and per-task '
-            'history, R474), or split it into entries that stand on their own (each with its own '
-            '`title:` and `evidence:`). Run the plan lint, then commit with the paths: '
-            f'`ab plan knowledge commit "{family.replace(chr(92), "/")}" -m "R<id>: trim knowledge" knowledge/<files>`. Do not touch task_plan.md. '
-            'Done when every file is within budget, or when nothing more can go: say which entries you kept and '
-            'why.')
-    return title, body
-
-
 def request_trim(family, name, board_root, view, policy, now):
+    """The findings.md rule, for a plan without knowledge/. R13568: a plan with knowledge/ gets no trim card: no
+    entry has a size cap; what goes is decided one by one in knowstale's keep / rewrite / delete review."""
+    if kn.knowledge_dir(family):
+        return 'ok'
     limit = float(policy.get('plan_budget_kb') or 30) * 1024
     fp = os.path.join(family, 'findings.md')
-    kt = _knowledge_trim(family)
-    if kt is None:
-        return 'ok'
     size = _size(fp)
-    if kt is False and size <= limit:
+    if size <= limit:
         return 'ok'
     trims = [i for i in view['items'].values() if i.get('type') == TRIM_TYPE]
     if any(i['state'] in ('open', 'claimed') for i in trims):
         return 'open'
     cool = float(policy.get('plan_trim_cooldown') or 0)
-    # R1499: the cooldown is per subject; a findings.md trim closing must not hold back a knowledge/ one
-    same = [i for i in trims if str(i.get('title') or '').startswith('knowledge/') == bool(kt)]
+    # R1499: the cooldown is per subject; an old knowledge/ trim card does not hold back a findings.md one
+    same = [i for i in trims if not str(i.get('title') or '').startswith('knowledge/')]
     last = max([i.get('closed_t') or 0 for i in same] + [0])
     if last and now - last < cool:
         return 'cooldown'
     wl = trim_target(view, name)
     if not wl:
         return 'no-workload'
-    if kt:
-        Board(board_root, clock=lambda: now).post('request', wl, 'reconcile', kt[0], kt[1], type=TRIM_TYPE,
-                                                  modify=False)      # R8894: knowledge/ only
-        return 'posted'
     fp_posix = fp.replace('\\', '/')
     body = (f'findings.md is {size // 1024}KB, over the {int(limit // 1024)}KB budget (reconcile checks it every '
             f'tick; R727). Read `{fp_posix}`; for each `###` entry whose `Keep while:` no longer holds, or that '
@@ -536,13 +506,7 @@ def upkeep(paths, view, policy, now, runner=None, secs=None):
             secs['knowledge'] = time.monotonic() - t
         if r is not None:
             out['knowledge'] = r
-    # R6643: small incremental condense cards while idle (knowcondense.py); not in the tick that just posted a
-    # review (the view was read before it, so the condense gate cannot see it yet)
-    if policy.get('knowledge_condense', 1) and 'review posted' not in str(out.get('knowledge') or ''):
-        from .knowcondense import check as condense
-        r = condense(family, paths['name'], paths['board'], view, policy, now, state, wl_for=trim_target)
-        if r is not None:
-            out['condense'] = r
+    state.pop('condense', None)          # left by the removed condense cards (R13568)
     if state != before:
         write_json(spath, state)
     return out

@@ -50,7 +50,7 @@ class SettingsTest(ServerBase):
         user and a commit citing it in the repository that holds the file."""
         import subprocess
         kinds = [m['kind'] for m in self.c.get('/api/settings')[1]['memory']]
-        self.assertEqual(kinds, ['knowledge', 'archive', 'skills', 'plan', 'guardrails', 'approval'])
+        self.assertEqual(kinds, ['knowledge', 'skills', 'plan', 'guardrails', 'approval'])
         hd = os.path.join(self.fdir, '.brickyard')
         os.makedirs(os.path.join(hd, 'knowledge'))
         subprocess.run(['git', 'init', '-q', hd], check=True)

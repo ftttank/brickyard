@@ -72,10 +72,10 @@ class KnowledgeRulesHook(unittest.TestCase):
         for lint in ('ab plan lint', None):
             t = ar.text('knowledge', '/plan', lint)
             self.assertEqual(t, kn.write_rules('/plan', lint))
-            for left in ('{plan}', '{knowledge-cmd}', '{lint-then}', '{entries-max}', '{entry-kb}'):
+            for left in ('{plan}', '{knowledge-cmd}', '{lint-then}'):
                 self.assertNotIn(left, t)
-            self.assertIn(f'at most {kn.FILE_ENTRIES_MAX} entries per file', t)
-            self.assertIn(f'At most {kn.FILE_BUDGET // 1024}KB per entry', t)
+            self.assertIn('No length or count limit', t)        # R13568: no size / count cap
+            self.assertNotIn('knowledge/archive', t)
             self.assertIn('{name: checkout}', t)                 # braces of the text itself are left alone
             self.assertEqual('`ab plan lint "/plan"` until clean, then ' in t, bool(lint))
         # the start brief says its words in the step on recording knowledge, not in the topics line

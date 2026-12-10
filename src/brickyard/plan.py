@@ -16,12 +16,14 @@ Moved here from planning-with-files' scripts/plan_lint.py and scripts/archive_pl
 output), so the daemon, the briefs and reconcile no longer call a file in the agent's home skill dir.
 
 Lint conventions (planning-with-files SKILL.md, "Plan file lifecycle"):
-- task_plan.md state zone = everything above "## Phases" / "## Archived Phases". Budget 4KB. The reconcile
-  `<!-- board-state ... -->` block never counts.
-- No "## Goal Ledger" any more (R445 / R449 = B): a leftover one is not read; it only counts toward the 4KB.
-- Daemon-managed plan = task_plan.md has "## Workloads": no Next Step, "## Direction" (max 10 lines).
+- task_plan.md state zone = everything above "## Phases" / "## Archived Phases"; its size is reported, never
+  capped (R13568: no byte / line / entry-count limit on memory). The reconcile `<!-- board-state ... -->` block
+  never counts.
+- No "## Goal Ledger" any more (R445 / R449 = B): a leftover one is not read.
+- Daemon-managed plan = task_plan.md has "## Workloads": no Next Step, a "## Direction" (no line cap, R13568).
 - findings.md live part (all but "## Archived Findings") <= 30KB, unless the plan has knowledge/: then one
-  entry per knowledge/<slug>.md with front matter (title, evidence required), each <= 6KB (no dir cap since R2137).
+  entry per knowledge/<slug>.md with front matter (title, evidence, anchor required); no size or count cap
+  (R13568).
 - progress.md live part (all but "## Archived Sessions") <= 30KB; session blocks: see session_blocks().
 Never raises on malformed input.
 
@@ -48,12 +50,9 @@ import time
 from . import knowledge as kn
 from .frontmatter import front_matter  # noqa: F401  (lives there so a hook can read it cheaply, R1250)
 
-STATE_BUDGET = 4096
 NEXT_STEP_MAX = 10
-DIRECTION_MAX = 10
 FINDINGS_BUDGET = 30 * 1024
 PROGRESS_BUDGET = 30 * 1024
-KNOWLEDGE_FILE_MAX = kn.FILE_BUDGET   # R2137: no whole-dir cap any more
 KNOWLEDGE_REQUIRED = ('title', 'evidence')
 BOARD_STATE_START = '<!-- board-state'   # control/planstate.py START / END
 BOARD_STATE_END = '<!-- /board-state -->'
@@ -187,7 +186,7 @@ def knowledge_dir(plan_dir):
 
 def knowledge_lint(kdir):
     """-> (problems, total_bytes, file_count). problems: list of 'name: what'. Per file: front matter, non-empty
-    title and evidence, size <= 6KB. Dir: no duplicate titles (no total cap since R2137). Only *.md directly in kdir;
+    title and evidence, anchor (no size cap, R13568). Dir: no duplicate titles or anchors. Only *.md directly in kdir;
     names starting with '_' or '.' are skipped."""
     problems, total, titles, count, anchors = [], 0, {}, 0, {}
     try:
@@ -206,10 +205,6 @@ def knowledge_lint(kdir):
             problems.append(f'{n}: unreadable ({e})')
             continue
         total += len(raw)
-        size = len(raw)
-        if size > KNOWLEDGE_FILE_MAX:
-            problems.append(f'{n}: {size}B > {KNOWLEDGE_FILE_MAX}B: rewrite it to what holds now (drop what was '
-                            'replaced), or split the entry')
         fm = front_matter(raw.decode('utf-8', errors='replace'))
         if fm is None:
             problems.append(f'{n}: no front matter (--- title/evidence ... ---)')
@@ -269,16 +264,12 @@ def knowledge_warnings(kdir, plan_dir=None):
     entries. A missing anchor is a knowledge_lint problem (R2156). plan_dir: where reconcile's runtime marks are
     (R11095-3); without it no entry is reported stale."""
     out, today = [], datetime.date.today().isoformat()
-    per_file = {}
     marks = kn.read_marks(plan_dir) if plan_dir else {}
     for n, fm in _entries(kdir):
         fm = kn.with_marks(fm, n, marks) if marks else fm
         a = fm.get('anchor')
         if not (isinstance(a, str) and a.strip()):
             continue
-        na = kn.norm_anchor(a)
-        if na.partition(':')[0] not in kn.NON_CODE_KINDS + ('tool',):
-            per_file.setdefault(kn.anchor_file(na), []).append(n)
         if not (isinstance(fm.get('as_of'), str) and fm['as_of'].strip()):
             out.append(f'{n}: no as_of: run `ab plan knowledge stamp <plan_dir> knowledge/{n}`')
         if isinstance(fm.get('stale'), str) and fm['stale'].strip():   # R2155: reconcile's mark
@@ -287,12 +278,8 @@ def knowledge_warnings(kdir, plan_dir=None):
         exp = fm.get('expires')
         if isinstance(exp, str) and kn._DATE_RE.match(exp.strip()) and exp.strip() < today:
             out.append(f'{n}: expired {exp.strip()}: re-check it (new expires) or delete it')
-    shape = []      # R474: listed first, the stale marks (often dozens) must not push them past the first 10
-    for f, ns in sorted(per_file.items()):      # R442: `path#symbol` anchors may split a file, but not without end
-        if len(ns) > kn.FILE_ENTRIES_MAX:
-            shape.append(f'{len(ns)} entries on {f} (max {kn.FILE_ENTRIES_MAX}): merge related ones before adding '
-                         f'another ({", ".join(ns)})')
-    return shape + _shape_warnings(kdir) + _unmapped_warnings(kdir) + out
+    # R474: the shape notes first, the stale marks (often dozens) must not push them past the first 10
+    return _shape_warnings(kdir) + _unmapped_warnings(kdir) + out
 
 
 def unmapped_anchor_repos(kdir, mapped):
@@ -319,9 +306,9 @@ def _unmapped_warnings(kdir):
 
 
 def _shape_warnings(kdir):
-    """R474: entries that were appended to instead of rewritten: within 10% of the per-file cap ("written until
-    the lint stopped it"), or with more than HISTORY_LINES_MAX body lines led by an R id / a date (a per-task log,
-    the reader has to work out which state is the current one)."""
+    """R474: entries that were appended to instead of rewritten: more than HISTORY_LINES_MAX body lines led by an
+    R id / a date (a per-task log, the reader has to work out which state is the current one). A format check,
+    not a length one: the near-the-size-cap note went with the cap (R13568)."""
     out = []
     for n, _fm in _entries(kdir):
         try:
@@ -333,9 +320,6 @@ def _shape_warnings(kdir):
         if hist > kn.HISTORY_LINES_MAX:
             out.append(f'{n}: {hist} lines start with an R id or a date: it reads as a history; rewrite it to what '
                        'holds now (drop what was replaced, R ids go to evidence:)')
-        elif kn.NEAR_FULL <= len(raw) <= KNOWLEDGE_FILE_MAX:
-            out.append(f'{n}: {len(raw)}B of {KNOWLEDGE_FILE_MAX}B: before adding to it, drop what no longer holds '
-                       'or split it by `#symbol`')
     return out
 
 
@@ -363,14 +347,9 @@ def _entries(kdir):
 def warnings(plan_dir, p, budgets=True):
     """budgets=False skips size/length/progress-hygiene checks (reconcile owns them on daemon-managed plans)."""
     w = []
-    if budgets:
-        if p['state_bytes'] > STATE_BUDGET:
-            parts = 'Goal/Direction' if p.get('daemon_managed') else 'Goal/Next Step'
-            w.append(f'state zone {p["state_bytes"]}B > {STATE_BUDGET}B: rewrite {parts} shorter')
+    if budgets:     # R13568: no state-zone byte or Direction line cap any more
         if p['next_step_lines'] > NEXT_STEP_MAX:
             w.append(f'Next Step is {p["next_step_lines"]} lines (max {NEXT_STEP_MAX}): rewrite, never append')
-        if p.get('direction_lines', 0) > DIRECTION_MAX:
-            w.append(f'Direction is {p["direction_lines"]} lines (max {DIRECTION_MAX}): shorten (only on a user decision)')
         kd = knowledge_dir(plan_dir)
         if kd:
             problems = knowledge_lint(kd)[0]
@@ -854,16 +833,12 @@ def _target(t, repo_map):
     return kn.norm_anchor('_:' + s)[2:].lstrip('/')
 
 
-def find_entries(plan_dir, target, archive=False):
-    """-> [(name, field, value, relation)] of entries whose anchor or watch covers the target or lies inside it.
-    archive=True (R6638): the entries of knowledge/archive/ instead; there a target no anchor covers also matches
-    as a word (case-insensitive) in the title, keywords or body (field 'text'), since most archived entries are
-    notes not tied to code."""
-    kd = kn.archive_dir(plan_dir) if archive else kn.knowledge_dir(plan_dir)
+def find_entries(plan_dir, target):
+    """-> [(name, field, value, relation)] of entries whose anchor or watch covers the target or lies inside it."""
+    kd = kn.knowledge_dir(plan_dir)
     if not kd:
         return []
     t = _target(target, kn.repos(plan_dir))
-    word = target.strip().casefold()
     out = []
     for n, fm in _entries(kd):
         fields = [('anchor', fm['anchor'])] if isinstance(fm.get('anchor'), str) and fm['anchor'].strip() else []
@@ -873,15 +848,6 @@ def find_entries(plan_dir, target, archive=False):
             if rel:
                 out.append((n, field, v, rel))
                 break
-        else:
-            if archive and word:
-                try:
-                    with open(os.path.join(kd, n), encoding='utf-8', errors='replace') as fh:
-                        text = fh.read()
-                except OSError:
-                    continue
-                if word in text.casefold():
-                    out.append((n, 'text', target.strip(), 'mentions'))
     return out
 
 
@@ -984,8 +950,6 @@ def knowledge_main(argv):
     f = sub.add_parser('find')
     f.add_argument('plan_dir')
     f.add_argument('target')
-    f.add_argument('--archive', action='store_true', help='search knowledge/archive/ instead (R6638: entries '
-                   'kept for history; a word also matches title/body there)')
     s = sub.add_parser('stamp')
     s.add_argument('plan_dir')
     s.add_argument('files', nargs='*')
@@ -1002,7 +966,6 @@ def knowledge_main(argv):
     sub.add_parser('stale').add_argument('plan_dir')
     li = sub.add_parser('list', help='every entry: file name and title (R3403)')
     li.add_argument('plan_dir')
-    li.add_argument('--archive', action='store_true', help='the entries of knowledge/archive/ instead (R6638)')
     au = sub.add_parser('audit', help='did instances open the entries their brief / the file hook listed? '
                                       '(R3433; reads instance transcripts, writes nothing)')
     au.add_argument('plan_dir')
@@ -1023,10 +986,6 @@ def knowledge_main(argv):
     pr.add_argument('plan_dir')
     pr.add_argument('--min', type=float, default=None, help='score floor (tuning; default knowhints.PAIR_MIN)')
     pr.add_argument('--top', type=int, default=None, help='pairs per entry (default knowhints.PAIR_TOP)')
-    cg = sub.add_parser('condense', help='the groups of overlapping entries reconcile would post as '
-                                         'knowledge-condense cards, in order (R10259; ignores the per-entry cooldown)')
-    cg.add_argument('plan_dir')
-    cg.add_argument('--min', type=float, default=None, help='pair score floor (tuning; default knowcondense.GROUP_MIN)')
     co = sub.add_parser('commit', help='commit knowledge/ (or skills/) files of the knowledge home, in the '
                                        "knowledge repository's lock (waits while the push thread moves it)")
     co.add_argument('plan_dir')
@@ -1070,15 +1029,6 @@ def knowledge_main(argv):
             print(f'knowledge/{e["name"]}\t{e["title"]}')
             for c, sc, shared in hits:
                 print(f'  {sc:.2f}\tknowledge/{c["name"]}\t{c["title"]}\t({" ".join(shared[:6])})')
-        return 0
-    if a.cmd == 'condense':
-        from .control import knowcondense as kc
-        gs = kc.groups(a.plan_dir, min_score=kc.GROUP_MIN if a.min is None else a.min)
-        for seed, near in gs:
-            print(kc._line(seed)[2:])
-            for x, sc in near:
-                print('  ' + kc._line(x, sc)[2:])
-        print(f'{len(gs)} groups, {sum(1 + len(n) for _, n in gs)} entries')
         return 0
     if a.cmd == 'near':      # R6636: merge / new / none, before writing (Mem0's UPDATE / ADD / NOOP)
         from .board import Board
@@ -1204,9 +1154,8 @@ def knowledge_main(argv):
         return 0
     if a.cmd == 'list':      # R3403: the whole catalogue, for a worker the brief's shortlist did not serve
         from . import knowhints
-        pre = kn.ARCHIVE_DIR + '/' if a.archive else ''
-        for e in knowhints.load(a.plan_dir, archive=a.archive):
-            print(f'{pre}{e["name"]}\t{e["title"]}{"  (stale)" if e["stale"] else ""}')
+        for e in knowhints.load(a.plan_dir):
+            print(f'{e["name"]}\t{e["title"]}{"  (stale)" if e["stale"] else ""}')
         return 0
     if a.cmd == 'commit':
         return knowledge_commit(a.plan_dir, a.files, a.message)
@@ -1214,14 +1163,11 @@ def knowledge_main(argv):
         print(kn.write_rules(a.plan_dir.replace('\\', '/').rstrip('/'), os.environ.get('AB_PLAN_LINT') or None))
         return 0
     if a.cmd == 'find':
-        hits = find_entries(a.plan_dir, a.target, archive=a.archive)
-        fd, rel_dir = (kn.archive_dir(a.plan_dir), f'knowledge/{kn.ARCHIVE_DIR}') if a.archive else (kd, 'knowledge')
+        hits = find_entries(a.plan_dir, a.target)
         for n, field, v, rel in hits:
-            print(f'{rel_dir}/{n}\t{field}: {v}\t({rel})\t{kn.entry_title(os.path.join(fd, n))}')
+            print(f'knowledge/{n}\t{field}: {v}\t({rel})\t{kn.entry_title(os.path.join(kd, n))}')
         if not hits:
-            print(f'no archived entry is anchored on or mentions {a.target}' if a.archive else
-                  f'no entry is anchored on {a.target}: add a new one with `anchor:` '
-                  '(entries kept for history: add --archive)')
+            print(f'no entry is anchored on {a.target}: add a new one with `anchor:`')
         return 0
     repo_map = kn.repos(a.plan_dir)
     if a.files:

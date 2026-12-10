@@ -11,9 +11,9 @@ import re
 
 KNOWLEDGE_DIR = 'knowledge'
 FINDINGS = 'findings.md'
-FILE_BUDGET = 6 * 1024      # R1125 Q4: one entry file; R2834: 4KB -> 6KB
-# R2137: the whole-dir cap (40KB, R1125 Q4 / R1880's 90%->75% trim) is gone; the size is shown in the console's
-# Cost & health panel instead, and stale entries are to be found by their anchor (R2132), not by a size cap
+# R13568: no size cap on an entry or the dir, and no count cap per file: whether a sentence stays is decided one by
+# one (keep / rewrite / delete, knowstale's review card), never by its length. The size is shown in the console's
+# Cost & health panel.
 
 _TITLE_RE = re.compile(r'^title\s*:\s*(.+?)\s*$', re.M)
 
@@ -108,21 +108,6 @@ def knowledge_dir(plan_dir):
         return ''
     d = os.path.join(home(plan_dir), KNOWLEDGE_DIR)
     return d if os.path.isdir(d) else ''
-
-
-ARCHIVE_DIR = 'archive'     # R6638: knowledge/archive/ -- kept for history, out of every live path (below)
-
-
-def archive_dir(plan_dir):
-    """R6638: -> `<plan_dir>/knowledge/archive` when it is a directory, else ''. Archived entries (a removed
-    feature, a study / paper note, a one-off) stay in git but are not live knowledge: every reader that lists
-    entries uses entry_files(knowledge_dir) = only files directly under knowledge/, so the start brief and file
-    hook matching (knowhints, file_knowledge), staleness and review items (knowstale), the size and lint counts
-    and Reflect's reading leave them out. Only `ab plan knowledge find|list --archive` look in here, and a
-    'knowledge: <x>' line may still cite one (names())."""
-    kd = knowledge_dir(plan_dir)
-    d = os.path.join(kd, ARCHIVE_DIR) if kd else ''
-    return d if d and os.path.isdir(d) else ''
 
 
 def entry_files(kdir):
@@ -254,12 +239,13 @@ def names(plan_dir):
     """-> the set of names a 'knowledge: <x>' line may cite: every entry's slug (file name without .md) and its
     title when the plan has knowledge/, plus every `###` heading of findings.md (both are accepted so a result
     written before or after the switch is not refused). R2155: entries reconcile marked stale are left out until
-    re-checked (`ab plan knowledge stamp` ends the mark). R6638: archived entries (knowledge/archive/) count too."""
+    re-checked (`ab plan knowledge stamp` ends the mark). R13568: no archive layer; an entry no one will read is
+    deleted (git log keeps it)."""
     out = set()
-    kd, ad = knowledge_dir(plan_dir), archive_dir(plan_dir)
+    kd = knowledge_dir(plan_dir)
     stale = stale_names(plan_dir)
-    for p in (entry_files(kd) if kd else []) + (entry_files(ad) if ad else []):
-        if os.path.dirname(p) == kd and os.path.basename(p) in stale:
+    for p in entry_files(kd) if kd else []:
+        if os.path.basename(p) in stale:
             continue
         out.add(os.path.basename(p)[:-3])
         t = entry_title(p)
@@ -291,24 +277,6 @@ def cites_known(cited, known):
         return True
     ks = {_norm(k) for k in known}
     return c in ks or any(k.startswith(c) for k in ks if len(c) >= 8)
-
-
-def usage(plan_dir):
-    """-> (total bytes of knowledge/*.md, [(name, bytes) of files over FILE_BUDGET]) or None without knowledge/."""
-    kd = knowledge_dir(plan_dir)
-    if not kd:
-        return None
-    total, big = 0, []
-    for p in entry_files(kd):
-        try:
-            with open(p, 'rb') as fh:
-                n = len(fh.read())
-        except OSError:
-            continue
-        total += n
-        if n > FILE_BUDGET:
-            big.append((os.path.basename(p), n))
-    return total, big
 
 
 def size(plan_dir):
@@ -365,9 +333,7 @@ def norm_anchor(a):
 
 
 _FRAGMENT_RE = re.compile(r'[#:][^/]*$')
-FILE_ENTRIES_MAX = 5        # R442: more entries than this on one file -> lint warning (merge first); R2834: 3 -> 5
 # R474: an entry says what holds now; what it replaced goes (git log keeps it), the R ids go to `evidence:`.
-NEAR_FULL = FILE_BUDGET * 9 // 10       # at or over this -> lint warning: rewrite or split before it hits the cap
 HISTORY_LINES_MAX = 2                   # more body lines led by an R id / a date -> lint warning: reads as a log
 _HISTORY_LINE_RE = re.compile(r'^\s*(?:[-*]\s+)?(?:R\d+\b|\d{4}-\d{2}-\d{2}\b)')
 

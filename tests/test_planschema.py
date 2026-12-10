@@ -77,7 +77,7 @@ class CheckTests(unittest.TestCase):
                 + '\n## Next Step\ndo x\n')
         errs = ' | '.join(planschema.check(text))
         self.assertIn('`## Goal` is empty', errs)
-        self.assertIn('`## Direction` has 11 lines', errs)
+        self.assertNotIn('Direction', errs)          # R13568: no line cap on `## Direction`
         self.assertIn('`## Next Step`: retired', errs)
 
     def test_headings_in_code_fence_are_ignored(self):

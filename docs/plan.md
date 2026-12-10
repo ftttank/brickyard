@@ -22,7 +22,7 @@ Encountered, Notes, …).
 |---|---|---|---|---|
 | `## Goal` | yes | a user-decided item only | not empty (HTML comments don't count) | SKILL.md State zone; task_plan commit-msg hook (R1129) |
 | `## Goal Ledger` | dropped (R445 / R449 = B) | nobody | not read, not required, not reported: progress and evidence are the board and git log; acceptance criteria that matter go in `## Goal` | was SKILL.md "Goal Ledger" |
-| `## Direction` | yes | a user-decided item only, citing it | at most 10 lines (comments and blank lines don't count): rules still in force that need judgment | SKILL.md State zone (R718); R1002 |
+| `## Direction` | yes | a user-decided item only, citing it | rules still in force that need judgment; no line cap (R13568) | SKILL.md State zone (R718); R1002 |
 | `## Workloads` | yes (defines daemon-managed) | the user | see control.md | control.md |
 | `## Current Phase` | no | — | only a pointer to `## Board state` in dashboard.md | R1129 |
 | `## Phases`, `## Archived Phases` | no | history: instances don't add phases; the archiver moves old ones out | not checked | SKILL.md (daemon-managed: instances don't touch phases) |
@@ -39,7 +39,7 @@ Each known section once: a second `## Goal` (etc.) is reported, and only the fir
 | done-item log | the board (`ab list --state done`, kept 600 + `_board/archive`); optionally also `progress.md` `## Session YYYY-MM-DD (board log)` when `plan_log` is on | board is the source; reconcile mirrors to progress.md only with `plan_log=1` (off by default since R2312, R727); instances never write progress.md |
 | budgets / archiving | `*_archive.md` | reconcile runs `plan_archive_cmd` (control.md, plan-file budgets) |
 | knowledge | `knowledge/<slug>.md` | instances, one entry per file, linted before commit (SKILL.md "Knowledge directory") |
-| knowledge upkeep cards | the board: `knowledge-review` (stale entries, `control/knowstale.py`); `knowledge-condense` (R6643, `control/knowcondense.py`: while the workload's ready queue is empty and no review or condense card is open, one card per group of overlapping live entries, any anchor (R10259: a seed and its neighbours with a `knowhints.similar_pairs` score of 0.4+, at most 5; seeds near the size cap rank higher; `ab plan knowledge condense <plan_dir>` previews them); merge / trim a repeated paragraph to a pointer / delete / move into a code comment or docs / `git mv` to `knowledge/archive/`, incremental edits only; policy `knowledge_condense` (1), `knowledge_condense_cooldown` (2h), `knowledge_condense_per_day` (3); an entry comes again after 14 days) | reconcile |
+| knowledge upkeep cards | the board: `knowledge-review` (`control/knowstale.py`): the one way knowledge shrinks; no archive layer, condense card or size / count cap (R13568) | reconcile |
 
 ## Manual mode: a board family without a daemon (R1536)
 
@@ -82,12 +82,11 @@ board unless noted, and take the plan dir as their argument.
 | Command | Does | Replaces |
 |---|---|---|
 | `ab plan show <dir>` | read-only summary: Goal, knowledge/ size, the board's open items, warnings | `/pln-open`'s resume summary |
-| `ab plan lint <dir>` | knowledge/ admission check + budget warnings; exit 1 on a knowledge problem | `plan_lint.py` |
+| `ab plan lint <dir>` | knowledge/ admission check (front matter, anchors; no size or count cap, R13568) + warnings; exit 1 on a knowledge problem | `plan_lint.py` |
 | `ab plan knowledge find <dir> <path\|anchor>` | entries whose `anchor:` or `watch:` covers the path (a directory anchor covers its files) or lies under it; run before writing knowledge, update the hit instead of adding (R2154) | — |
 | `ab plan knowledge hints <dir> <id>... [--scores]` | the entries a start brief lists for these board items (`brickyard/knowhints.py`: the entry anchored on a file the item names, and entries sharing rare words with it, Chinese by character pairs; an entry's `keywords:` adds words its title lacks). `--scores`: the 6 best with score and shared words (R576); `+` lines are the brief's weaker matches, titles only, as many as clear `knowhints.RELATED_MIN` (R3403) | — |
 | `ab plan knowledge near <dir> [<id>] [--text "<what you learned>"]` | before recording what an item taught (R6636, Mem0's ADD/UPDATE/NOOP): the 1-3 existing entries closest to the finding and the item (`knowhints.nearest`, same scoring as `hints` without its bar), then the choice: merge into one / add a new entry / `--knowledge none`. `ab done` prints the same list when it refuses a result whose `--knowledge` field names no entry | — |
 | `ab plan knowledge list <dir>` | every entry's file name and title (the catalogue the start brief points at, R3403) | — |
-| `… find --archive <dir> <path\|anchor\|word>`, `… list --archive <dir>` | `knowledge/archive/`: entries kept for history (a removed feature, study / paper notes, one-offs; moved there with `git mv`). Only these two commands read it: no start brief or file hook match, no staleness mark or review item, not in the lint, size or Reflect; a `knowledge:` line may still cite them. With `--archive`, find also matches a word in the title or body (R6638) | — |
 | `ab plan knowledge stamp <dir> [<file>...]` | writes `as_of:` (anchor repo's HEAD, `tool:` version, else today); no file = every anchored entry without one. Repo names map to checkouts via policy.json `code_repos`, else each `worktrees.*.repo` basename. Lint: anchor unique (watch may overlap), `user:`/`env:` need `expires: <date\|never>`, a missing anchor is a problem (R2156; missing `as_of` and a past `expires` only warn) | — |
 | `ab plan archive <dir>` | move old phases / sessions out to `*_archive.md` (reconcile runs it too) | `archive_plan.py`, `/pln-end` step 4 |
 | `ab plan init <dir>`, `ab plan adopt <dir>` | make a dir a board family (see Manual mode above, R1536) | `/pln-open` new plan |

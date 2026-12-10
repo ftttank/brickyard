@@ -1898,7 +1898,7 @@ async function saveUserprefs() {
   } catch (e) { m.className = 'small warn'; m.textContent = e.message; }
 }
 // R13384 (R13306-2): the Memory section — one place to add, edit and delete every kind of this plan's memory
-// (knowledge, archive, its own skills, task_plan.md, guardrails.json, approval.json), all through POST /api/memory
+// (knowledge, its own skills, task_plan.md, guardrails.json, approval.json), all through POST /api/memory
 // (ui/memory.py: the file's own check, a done item from you, a commit). A delete asks why.
 function memoryHtml(list) {
   if (!list || !list.length) return '';

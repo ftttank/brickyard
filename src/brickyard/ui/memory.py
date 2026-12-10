@@ -1,7 +1,7 @@
 """R13384 (R13306-2): one fixed console entry to add, edit and delete every kind of this plan's memory, through one
 shared path (R13359: the kinds do not each get their own).
 
-The kinds (KINDS): live knowledge entries, archived ones, the plan's own skills (rule layer), task_plan.md (goal,
+The kinds (KINDS): knowledge entries (no archive layer since R13568), the plan's own skills (rule layer), task_plan.md (goal,
 direction, phases), guardrails.json and approval.json. Each is a file or a set of files under a root; adding is
 saving a name that does not exist yet, editing is saving over a `base` (the sha256 of the text the box was loaded
 with: a file changed meanwhile is refused, not overwritten), deleting needs a reason (R13359: a deletion says why).
@@ -39,8 +39,6 @@ def _hd(fdir):
 KINDS = {
     'knowledge': {'label': 'Knowledge entries', 'many': True,
                   'what': 'knowledge/<name>.md: verified findings a new worker is pointed to by title.'},
-    'archive': {'label': 'Archived knowledge', 'many': True,
-                'what': 'knowledge/archive/<name>.md: kept for history, out of every live path.'},
     'skills': {'label': 'This plan\'s skills (rule layer)', 'many': True,
                'what': 'skills/<jit|principle|playbooks>/<name>/RULE.md: rules for this family only. The skills '
                        'for every plan are brickyard code: change them through a card.'},
@@ -68,8 +66,6 @@ def _one_path(fdir, kind):
 def _dir(fdir, kind):
     if kind == 'knowledge':
         return os.path.join(_root(fdir), 'knowledge')
-    if kind == 'archive':
-        return os.path.join(_root(fdir), 'knowledge', 'archive')
     return os.path.join(_root(fdir), 'skills')
 
 
@@ -159,7 +155,7 @@ def problems(fdir, kind, p):
     """The reader's own check of `kind` as the files are now -> [problem]. The same check the code that reads
     the file uses, so a save the console lets in is one that reader takes."""
     try:
-        if kind in ('knowledge', 'archive'):
+        if kind == 'knowledge':
             from ..plan import knowledge_lint
             d = os.path.dirname(p)
             return knowledge_lint(d)[0] if os.path.isdir(d) else []

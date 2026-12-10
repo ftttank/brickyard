@@ -152,8 +152,8 @@ Every start gets a self-contained brief (written to `_runtime/briefs/<instance>-
     and the successor brief say "edit/add knowledge/<slug>.md, run the plan lint (runtime `tool_cmds()['lint']`,
     exported to instances as `AB_PLAN_LINT`), `git -C <plan> commit … -- knowledge/<file>`"; the R1025 check
     turns on with knowledge/ alone and then needs the line to name an entry (slug, title, or an old findings.md
-    `###` heading) or none (findings.md-only plans: any knowledge line, as before); plan-trim fires on the dir
-    a file > 4KB (no dir cap since R2137) instead of findings.md > 30KB.
+    `###` heading) or none (findings.md-only plans: any knowledge line, as before); plan-trim never fires on
+    knowledge/ (R13568: no size cap; knowstale's review decides entry by entry), only on findings.md > 30KB.
   - One brief, no role: landed in R368 (registry `role` is always `peer` since the job channel was removed in R2108; `briefs.peer_brief`). Triage
     (R370: the router marked a request with 2+ questions, 2+ numbered parts or >1200 characters
     `type=triage`, "only split, do not implement") was removed in R2007: it read only the words and was rarely
@@ -371,7 +371,7 @@ default next to the repo; `name`, default `<repo>-wt-{short}`; `branch`, default
   a turn in flight ends with the old instance. An item parked on `ab wait --on user` is re-opened by the answer
   (`orphan_replies`) and the fresh instance that takes it gets a worktree on the ordinary path.
   R8894: every request / incident to a worker carries a value, so no worker sorts its item by itself. The
-  daemon's and reconcile's own cards state it: knowledge review / condense / trim and plan-budget cards False
+  daemon's and reconcile's own cards state it: knowledge review / trim and plan-budget cards False
   (they change only plan files and knowledge/), eta checks False (read-only), a kept process that stopped
   True, a `[merge]` card True, a recheck or after-merge card as the card it continues, the new card for an
   answer True with Allow changes, else from the items it names (none named or none says: False). A worker's card inherits (`_inherit_modify`);

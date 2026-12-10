@@ -23,7 +23,6 @@ REQUIRED = ('goal',)
 RETIRED = {'next step': 'retired under the daemon: live state is `## Board state` in dashboard.md '
                         '(`ab inbox --all`); remove the section'}
 KNOWN = REQUIRED + ('direction', 'workloads', 'current phase', 'phases', 'archived phases', 'decisions made') + tuple(RETIRED)
-DIRECTION_MAX = 10
 _VER = re.compile(r'<!--\s*plan-format:\s*(\S+?)\s*-->', re.I)
 _H2 = re.compile(r'^##\s+(.+?)\s*#*\s*$')
 _COMMENT = re.compile(r'<!--.*?-->', re.S)
@@ -130,11 +129,7 @@ def check(text):
         first.setdefault(name, (head, body))
     if 'goal' in first and not _content(first['goal'][1]):
         errs.append('`## Goal` is empty')
-    if 'direction' in first:
-        n = len(_content(first['direction'][1]))
-        if n > DIRECTION_MAX:
-            errs.append(f'`## Direction` has {n} lines (at most {DIRECTION_MAX}: only rules still in force, '
-                        'each citing its item)')
+    # R13568: no line cap on `## Direction` (a cap cuts rules still in force; what stays is decided line by line)
     for name, why in RETIRED.items():
         if name in first:
             errs.append(f'`## {first[name][0]}`: {why}')

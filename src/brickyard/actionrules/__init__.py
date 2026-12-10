@@ -518,16 +518,15 @@ def fill(body, values):
 
 def _values(body, plan_dir, lint_cmd):
     """The values a topic's body may name: `{plan}`, and (the knowledge topic does, R1252) `{knowledge-cmd}` the
-    `… plan knowledge` command, `{lint-then}` the lint step (empty without a lint command), `{entries-max}` /
-    `{entry-kb}` the limits lint enforces. brickyard.knowledge is imported only for a body that names one."""
+    `… plan knowledge` command, `{lint-then}` the lint step (empty without a lint command). brickyard.knowledge
+    is imported only for a body that names one. (R13568: `{entries-max}` / `{entry-kb}` went with the limits.)"""
     out = {'plan': plan_dir, 'lint-then': ''}
     if '{khome}' in body:
         from .. import knowledge as kn
         out['khome'] = kn.home(plan_dir) if os.path.isabs(plan_dir) else plan_dir
-    if '{knowledge-cmd}' in body or '{entries-max}' in body or '{entry-kb}' in body:
+    if '{knowledge-cmd}' in body:
         from .. import knowledge as kn
-        out.update({'knowledge-cmd': kn.find_cmd(lint_cmd), 'lint-then': kn.lint_then(plan_dir, lint_cmd),
-                    'entries-max': kn.FILE_ENTRIES_MAX, 'entry-kb': kn.FILE_BUDGET // 1024})
+        out.update({'knowledge-cmd': kn.find_cmd(lint_cmd), 'lint-then': kn.lint_then(plan_dir, lint_cmd)})
     return out
 
 

@@ -134,14 +134,13 @@ def _names(path, anchor):
     return anchor == path or anchor.endswith('/' + path) or path.startswith(anchor + '/')
 
 
-def load(plan_dir, archive=False):
+def load(plan_dir):
     """-> [{'name', 'title', 'anchor', 'head': terms, 'body': terms, 'noncode', 'stale', 'text', 'sig'}] of the
     entries of the plan's knowledge/. noncode: anchored on user:/env:/tool:; text: title + body (for cross_pairs);
-    sig: hash of that text (a rewrite makes its pairings new again). archive=True (R6638): the entries of
-    knowledge/archive/ instead (only `knowledge list|find --archive` ask for them)."""
+    sig: hash of that text (a rewrite makes its pairings new again)."""
     from .plan import front_matter
-    kd = kn.archive_dir(plan_dir) if archive else kn.knowledge_dir(plan_dir)
-    marks = {} if archive else kn.read_marks(plan_dir)     # R11095-3: stale marks are runtime state
+    kd = kn.knowledge_dir(plan_dir)
+    marks = kn.read_marks(plan_dir)     # R11095-3: stale marks are runtime state
     out = []
     for p in kn.entry_files(kd) if kd else ():
         n = os.path.basename(p)
@@ -223,36 +222,6 @@ def cross_pairs(plan_dir, entries=None, min_score=None, top=None):
         hits = [h for h in both if h[1] >= (PAIR_MIN if min_score is None else min_score)][:PAIR_TOP if top is None else top]
         if hits:
             out.append((e, hits))
-    return out
-
-
-def similar_pairs(plan_dir, entries=None, min_score=0.0):
-    """R10259: -> {(name a, name b): (score, shared terms)} (a < b) of every two live (not stale) entries that
-    share terms, any anchor: the overlap a knowledge-condense card is about. Same pair score as cross_pairs
-    (mean of score() both ways + PAIR_HEAD_W x the head-to-head overlap), but over all live entries, not only
-    user:/env:/tool: x code: entries on one code file each tell a different part of it (R6754), the duplicates
-    sit across files. One score() per entry (~150 x 150, a few seconds)."""
-    entries = load(plan_dir) if entries is None else entries
-    live = [x for x in entries if not x['stale']]
-    hdf = {}
-    for x in entries:
-        for t in x['head']:
-            hdf[t] = hdf.get(t, 0) + 1
-    hidf = {t: math.log(len(entries) / c) + 0.2 for t, c in hdf.items()}
-    w = lambda s: sum(hidf[t] for t in s)
-    fwd = {x['name']: {r['name']: r for r in score(plan_dir, {'title': x['title'], 'body': x['text']}, entries)}
-           for x in live}
-    out = {}
-    for i, a in enumerate(live):
-        for b in live[i + 1:]:
-            ra, rb = fwd[a['name']].get(b['name']), fwd[b['name']].get(a['name'])
-            if not (ra or rb):
-                continue
-            heads = w(a['head'] & b['head']) / (min(w(a['head']), w(b['head'])) or 1.0)
-            sc = ((ra['score'] if ra else 0.0) + (rb['score'] if rb else 0.0)) / 2 + PAIR_HEAD_W * heads
-            if sc >= min_score:
-                shared = (ra or rb)['shared']
-                out[tuple(sorted((a['name'], b['name'])))] = (sc, shared)
     return out
 
 

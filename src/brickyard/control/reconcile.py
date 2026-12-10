@@ -64,16 +64,12 @@ DEFAULT_POLICY = {
     'plan_knowledge_stale': 1,  # 1: mark knowledge/ entries stale when their anchor code moved / expired (R2155); 0: never
     'plan_knowledge_every': 300.0,        # seconds between two staleness checks (git log per entry, cached)
     'knowledge_review_cooldown': 21600.0, # no new knowledge-review request this soon after the last one closed
-    # R6643: while idle, one small knowledge-condense card per group of overlapping entries (R10259): merge / delete /
-    # move / archive, incrementally (knowcondense.py). 3 a day, 2 h apart: the ~17 groups (12-07) are swept in about
-    # 6 days, each card is one short turn, and user work never waits (it needs an empty ready queue).
-    'knowledge_condense': 1,              # 1: post condense cards; 0: never
-    'knowledge_condense_cooldown': 7200.0,  # no new condense card this soon after the last one was posted
-    'knowledge_condense_per_day': 3,      # at most this many condense cards in 24 h
+    # R13568: knowledge_condense / _cooldown / _per_day (the R6643 condense cards) are gone with the cards, and
+    # R13382 dropped knowledge_stale_delete (7-day auto delete): one keep / rewrite / delete review (knowstale.py) is
+    # the only way knowledge shrinks; load_policy skips old keys.
 }
 _DURATIONS = ('stale_after', 'idle_after', 'unblock_after', 'unread_after', 'unclaimed_after', 'plan_archive_retry',
-              'plan_trim_cooldown', 'plan_knowledge_every', 'knowledge_review_cooldown',
-              'knowledge_condense_cooldown')
+              'plan_trim_cooldown', 'plan_knowledge_every', 'knowledge_review_cooldown')
 _RAW = ('plan_archive_cmd',)
 KIND_ORDER = ('start', 'scale', 'pause', 'unowned', 'unblock', 'stale', 'unread')
 HUMAN_ADDRESSES = ('user', 'human')

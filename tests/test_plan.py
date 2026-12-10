@@ -4,6 +4,8 @@ import os
 import subprocess
 import sys
 
+import pytest
+
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'src'))
 
 from brickyard import cli  # noqa: E402
@@ -24,7 +26,7 @@ def test_lint_flags_header_size_and_budget(tmp_path):
     assert count == 3
     assert any(p.startswith('nohead.md: no front matter') for p in problems)
     assert 'noev.md: front matter has no evidence' in problems
-    assert any(p.startswith('big.md: ') and '> 6144B' in p for p in problems)
+    assert not any(p.startswith('big.md: ') and 'B >' in p for p in problems)     # R13568: no size cap
     for i in range(11):     # R2137: no whole-dir cap: ~43KB of valid entries is not a problem
         (k / f'f{i}.md').write_text(f'---\ntitle: "t{i}"\nevidence: "R{i}"\nanchor: tool:t{i}\nexpires: never\n---\n' + 'y' * 3900, encoding='utf-8')
     problems, total, _ = pl.knowledge_lint(str(k))
@@ -106,7 +108,7 @@ def test_parse_plan_state_zone_skips_board_state_and_ledger(tmp_path):
         '## Direction\n- one\n## Workloads\n<!-- board-state x -->\n' + 'z\n' * 3000 + '<!-- /board-state -->\n'
         '## Phases\n', encoding='utf-8')
     p = pl.parse_plan(str(tmp_path))
-    assert p['daemon_managed'] and p['direction_lines'] == 1 and p['state_bytes'] < pl.STATE_BUDGET
+    assert p['daemon_managed'] and p['direction_lines'] == 1 and p['state_bytes'] < 1024
     assert 'ledger' not in p and pl.warnings(str(tmp_path), p) == []     # R445: a leftover Ledger is not read
 
 
@@ -357,8 +359,9 @@ def test_knowledge_find_dir_anchor_covers_files_and_paths_map_to_repos(tmp_path)
     assert 'other' in kn.repos(str(plan))
 
 
-def test_fragment_anchors_are_found_by_file_and_too_many_on_one_file_warn(tmp_path):
-    """R442: `path#symbol` stays a distinct anchor for the duplicate check, but find goes by the file."""
+def test_fragment_anchors_are_found_by_file_and_any_number_on_one_file(tmp_path):
+    """R442: `path#symbol` stays a distinct anchor for the duplicate check, but find goes by the file.
+    R13568: no cap on the entries of one file (the 5-per-file warning went)."""
     repo, plan = _anchored_plan(tmp_path)
     k = plan / 'knowledge'
     for s in ('Snapshot', 'monitors', 'settings', 'deliver', 'tick'):
@@ -373,17 +376,14 @@ def test_fragment_anchors_are_found_by_file_and_too_many_on_one_file_warn(tmp_pa
     assert hit('brickyard:src/brickyard/daemon') == four
     assert hit('brickyard:src/brickyard/plan.py') == ['plan.md']
     assert pl.knowledge_lint(str(k))[0] == []                                 # distinct fragments: no duplicate
-    w = [x for x in pl.knowledge_warnings(str(k)) if 'entries on' in x]
-    assert len(w) == 1 and w[0].startswith(f'6 entries on brickyard:src/brickyard/daemon/core.py (max {pl.kn.FILE_ENTRIES_MAX})')
-    assert 'v-colon.md' in w[0]
-    (k / 'v-colon.md').unlink()
-    assert not [x for x in pl.knowledge_warnings(str(k)) if 'entries on' in x]
+    assert not [x for x in pl.knowledge_warnings(str(k)) if 'entries on' in x]     # 6 on one file: no warning
     _entry(k, 'z-dup.md', title='dup', evidence='R1', anchor='Brickyard:src/brickyard/daemon/core.py#snapshot')
     assert pl.knowledge_lint(str(k))[0][0].startswith('z-dup.md: same anchor as v-Snapshot.md')
 
 
-def test_entries_near_the_cap_or_shaped_as_a_history_warn_before_stale_ones(tmp_path):
-    """R474: an entry is rewritten to the current state, not appended to per task."""
+def test_entries_shaped_as_a_history_warn_before_stale_ones_and_size_never_counts(tmp_path):
+    """R474: an entry is rewritten to the current state, not appended to per task. R13568: no size cap, no
+    near-the-cap warning: a long entry neither warns nor blocks."""
     from brickyard import knowledge as kn
     k = tmp_path / 'knowledge'
     k.mkdir()
@@ -393,18 +393,15 @@ def test_entries_near_the_cap_or_shaped_as_a_history_warn_before_stale_ones(tmp_
                                                             'as_of': '1'}}, 'stamp': {}})   # R11095-3: runtime
     (k / 'log.md').write_text(fm % ('l', 'l', '') + 'Now it is x.\nR12: was y.\n- R13/R14: then z.\n'
                               '2026-11-21 measured 1.7 s.\nSee R15 for more.\n', encoding='utf-8')
-    (k / 'full.md').write_text(fm % ('f', 'f', '') + 'x' * (kn.NEAR_FULL - 20), encoding='utf-8')
+    (k / 'full.md').write_text(fm % ('f', 'f', '') + 'x' * 20000, encoding='utf-8')
     (k / 'ok.md').write_text(fm % ('o', 'o', '') + 'R1: one led line is provenance.\nR2: two are fine.\n',
                              encoding='utf-8')
     assert kn.history_lines((k / 'log.md').read_text(encoding='utf-8')) == 3
     w = pl.knowledge_warnings(str(k), str(tmp_path))
-    assert w[0].startswith('full.md: ') and 'drop what no longer holds' in w[0]
-    assert w[1].startswith('log.md: 3 lines start with an R id or a date')
-    assert w[2].startswith('a-stale.md: stale')                          # shape warnings come first
-    assert not any(x.startswith('ok.md') for x in w) and len(w) == 3
+    assert w[0].startswith('log.md: 3 lines start with an R id or a date')
+    assert w[1].startswith('a-stale.md: stale')                          # shape warnings come first
+    assert not any(x.startswith(('ok.md', 'full.md')) for x in w) and len(w) == 2
     assert pl.knowledge_lint(str(k))[0] == []                            # warnings only: nothing blocks a commit
-    (k / 'full.md').write_text(fm % ('f', 'f', '') + 'x' * pl.KNOWLEDGE_FILE_MAX, encoding='utf-8')
-    assert 'rewrite it to what holds now' in pl.knowledge_lint(str(k))[0][0] and kn.usage(str(tmp_path))[1]
 
 
 def test_knowledge_cli_find_and_stamp(tmp_path, capsys, monkeypatch):
@@ -424,33 +421,22 @@ def test_knowledge_cli_find_and_stamp(tmp_path, capsys, monkeypatch):
     assert txt.count('as_of') == 1 and 'as_of: def5678' in txt
 
 
-def test_archived_entries_are_out_of_live_paths_but_found_with_archive(tmp_path, capsys):
-    """R6638: knowledge/archive/ is not live (hints, lint, size, list, find) but `--archive` finds it and a
-    knowledge: line may still cite it."""
+def test_no_archive_layer(tmp_path, capsys):
+    """R13568: knowledge/archive/ is gone (an entry no one will read is deleted, git log keeps it): find and list
+    have no --archive, and a file left in a subfolder is neither live nor citable."""
     from brickyard import knowledge as kn, knowhints
     _repo, plan = _anchored_plan(tmp_path)
-    k = plan / 'knowledge'
-    ad = k / 'archive'
+    ad = plan / 'knowledge' / 'archive'
     ad.mkdir()
     _entry(ad, 'gone.md', title='job path removed', evidence='R1', anchor='brickyard:src/brickyard/ui/app.js')
-    _entry(ad, 'study.md', title='memory survey', evidence='R2', anchor='user:research', expires='never')
-    (ad / 'study.md').write_text((ad / 'study.md').read_text(encoding='utf-8') + 'Mem0 writes with NOOP.\n',
-                                 encoding='utf-8')
-    live = {n for n, *_ in pl.find_entries(str(plan), 'brickyard:src/brickyard/ui/app.js')}
-    assert live == {'ui.md'}                                               # find: the archive is not live
+    assert {n for n, *_ in pl.find_entries(str(plan), 'brickyard:src/brickyard/ui/app.js')} == {'ui.md'}
     assert 'gone.md' not in {e['name'] for e in knowhints.load(str(plan))}
-    assert pl.knowledge_lint(str(k))[2] == 3                               # lint counts only live entries
-    assert kn.size(str(plan))['files'] == 3
-    assert {'gone', 'job path removed', 'study'} <= kn.names(str(plan))    # still citable
-    assert [n for n, *_ in pl.find_entries(str(plan), 'brickyard:src/brickyard/ui', archive=True)] == ['gone.md']
-    assert [n for n, *_ in pl.find_entries(str(plan), 'mem0', archive=True)] == ['study.md']   # a word in the body
-    assert cli.main(['plan', 'knowledge', 'find', '--archive', str(plan), 'NOOP']) == 0
-    assert 'knowledge/archive/study.md\ttext: NOOP' in capsys.readouterr().out
-    assert cli.main(['plan', 'knowledge', 'list', str(plan), '--archive']) == 0
-    out = capsys.readouterr().out
-    assert 'archive/gone.md\tjob path removed' in out and 'ui.md' not in out
-    assert cli.main(['plan', 'knowledge', 'list', str(plan)]) == 0
-    assert 'gone.md' not in capsys.readouterr().out
+    assert not {'gone', 'job path removed'} & kn.names(str(plan))
+    for argv in (['find', '--archive', str(plan), 'x'], ['list', str(plan), '--archive']):
+        with pytest.raises(SystemExit):
+            cli.main(['plan', 'knowledge', *argv])
+    assert cli.main(['plan', 'knowledge', 'find', str(plan), 'brickyard:src/nothing.py']) == 0
+    assert '--archive' not in capsys.readouterr().out
 
 
 def test_stamp_value_uses_repo_head_else_date(tmp_path):
@@ -496,7 +482,7 @@ def test_write_rules_and_pointer(tmp_path, capsys, monkeypatch):
     r = kn.write_rules(d, 'ab plan lint')
     for s in ('Updating = rewriting', 'only adds lines', 'inside a sentence', '`evidence:`', 'expires',
               f'ab plan knowledge stamp "{d}" knowledge/<file>', f'`ab plan lint "{d}"` until clean',
-              f'ab plan knowledge commit "{d}" -m "R<id>: <what>" knowledge/<file>', 'at most 5 entries per file', '6KB', 'split by `#symbol`',
+              f'ab plan knowledge commit "{d}" -m "R<id>: <what>" knowledge/<file>', 'No length or count limit', 'its own `repo:path#symbol` entry',
               'code_repos', 'auto-commits', 'never checked', '`file:<path>`'):   # R1218: anchor/staleness rules
         assert s in r, s
     monkeypatch.setenv('AB_PLAN_LINT', 'ab plan lint')

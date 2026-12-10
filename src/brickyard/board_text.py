@@ -391,11 +391,11 @@ QUOTE_MARK = '\n\nQuoting R'      # where a Quote's block starts under the user'
 
 # R3109: card types whose title and body code writes from a template (posted as from=user by a console button or
 # `ab plan …`, or by the daemon): their words ("delete", "remove mechanism", each skill's stale_if) are not the
-# user's. Same strings as plan.REFLECT_TYPE, planupkeep.TRIM_TYPE/BUDGET_TYPE, knowstale.REVIEW_TYPE, knowcondense.CONDENSE_TYPE,
+# user's. Same strings as plan.REFLECT_TYPE, planupkeep.TRIM_TYPE/BUDGET_TYPE, knowstale.REVIEW_TYPE,
 # console.TYPE, selfrestart.TYPE, core.DENIAL_TYPE (not imported: board_text sits below them). R8245: the Wiki
 # playbook's types ('wiki-refresh', 'manual:wiki') went with it; MANUAL_PREFIX still covers an old `manual:wiki` card.
+# R13568: 'knowledge-condense' went with its cards (they were from reconcile, never a user's words).
 TEMPLATE_TYPES = frozenset({'reflect', 'plan-trim', 'plan-budget', 'knowledge-review',
-                            'knowledge-condense',
                             'restart-console', 'restart-daemon', 'permission-denials',
                             'manual:reflect'})
 MANUAL_PREFIX = 'manual:'   # R4844: every manual skill's card (plan.MANUAL_TYPE) is a template too

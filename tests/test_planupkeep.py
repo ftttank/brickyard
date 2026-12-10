@@ -231,38 +231,18 @@ class BudgetTests(Base):
         n = [i for i in self.f.board.fold(now=T0).values() if i.get('type') == pu.TRIM_TYPE]
         self.assertEqual(len(n), 2)
 
-    def test_knowledge_dir_budget_replaces_findings(self):
-        """R1351: with knowledge/, the trim rule is a file > FILE_BUDGET (R2137: no dir cap); findings.md size no longer counts."""
+    def test_knowledge_dir_never_posts_a_trim(self):
+        """R13568: with knowledge/ no trim card at all: no size cap on an entry or the dir (R2137 dropped the dir
+        cap, R13568 the 6KB one); findings.md size no longer counts either."""
         kd = os.path.join(self.f.dir, 'knowledge')
         os.makedirs(kd)
         self.write(os.path.join(self.f.dir, 'findings.md'), '# Findings\n' + 'y' * 2000)   # over 1KB, ignored
-        self.write(os.path.join(kd, 'a.md'), '---\ntitle: A\nevidence: x\n---\nbody\n')
+        self.write(os.path.join(kd, 'big.md'), '---\ntitle: Big\nevidence: x\n---\n' + 'z' * 70000)
+        for n in range(15):
+            self.write(os.path.join(kd, f'e{n}.md'), '---\ntitle: E\nevidence: x\n---\n' + 'z' * 3900)
         _, view, _ = self.f.run(T0, plan_budget_kb=1)
         self.assertEqual(view['plan_upkeep']['trim'], 'ok')
-        self.write(os.path.join(kd, 'big.md'), '---\ntitle: Big\nevidence: x\n---\n' + 'z' * 7000)
-        _, view, _ = self.f.run(T0 + 10, plan_budget_kb=1)
-        self.assertEqual(view['plan_upkeep']['trim'], 'posted')
-        it = [i for i in self.f.board.fold(now=T0).values() if i.get('type') == pu.TRIM_TYPE][0]
-        self.assertIn('big.md', it['title'])
-        self.assertIn('git -C', it['body'])
-        self.assertNotIn('--invalidate', it['body'])
-        self.assertIs(it['modify'], False)                     # R8894: knowledge/ only
-
-    def test_knowledge_dir_total_has_no_cap(self):
-        """R2137: a big knowledge/ dir no longer asks for a trim; only a file over FILE_BUDGET does."""
-        kd = os.path.join(self.f.dir, 'knowledge')
-        os.makedirs(kd)
-        for n in range(15):                                    # ~58KB, over the old 40KB cap
-            self.write(os.path.join(kd, f'e{n}.md'), '---\ntitle: E\nevidence: x\n---\n' + 'z' * 3900)
-        self.assertIsNone(pu._knowledge_trim(self.f.dir))
-        self.assertFalse(pu._knowledge_trim(self.tmp.name))   # no knowledge/: the findings.md rule
-        _, view, _ = self.f.run(T0)
-        self.assertEqual(view['plan_upkeep']['trim'], 'ok')
-        self.write(os.path.join(kd, 'big.md'), '---\ntitle: Big\nevidence: x\n---\n' + 'z' * 7000)
-        title, body = pu._knowledge_trim(self.f.dir)
-        self.assertTrue(title.startswith('knowledge/'))        # the per-subject cooldown keys on this prefix
-        self.assertIn('big.md', title)
-        self.assertNotIn('40KB', title + body)
+        self.assertEqual([i for i in self.f.board.fold(now=T0).values() if i.get('type') == pu.TRIM_TYPE], [])
 
     def test_board_log_trimmed_line_by_line_and_index_compacted(self):
         """R1499: two day blocks, keep 3 -> archive_plan moved nothing; reconcile now trims the board log itself."""
@@ -308,15 +288,15 @@ class BudgetTests(Base):
         self.assertEqual(view['plan_upkeep']['archive'], 'backoff')
         self.assertEqual(view['plan_upkeep']['budget'], 'open')
 
-    def test_findings_trim_cooldown_does_not_block_knowledge_trim(self):
+    def test_old_knowledge_trim_card_does_not_block_findings_trim(self):
+        """R1499: the cooldown is per subject; an old knowledge/ trim card (none are posted since R13568) closing
+        does not hold back a findings.md one."""
         b = self.f.at(T0)
-        r = b.post('request', 'scripts', 'reconcile', 'findings.md over budget (31KB > 30KB): archive stale entries',
-                   'x', type=pu.TRIM_TYPE)
+        r = b.post('request', 'scripts', 'reconcile', 'knowledge/ over budget: 1 file(s) over 6KB', 'x',
+                   type=pu.TRIM_TYPE)
         b.claim(_id(r), 'scripts', 'w1')
         b.done(_id(r), 'w1', 'trimmed')
-        kd = os.path.join(self.f.dir, 'knowledge')
-        os.makedirs(kd)
-        self.write(os.path.join(kd, 'big.md'), '---\ntitle: Big\nevidence: x\n---\n' + 'z' * 7000)
+        self.write(os.path.join(self.f.dir, 'findings.md'), '# Findings\n' + 'y' * 2000)
         _, view, _ = self.f.run(T0 + 60, plan_budget_kb=1)
         self.assertEqual(view['plan_upkeep']['trim'], 'posted')
 
@@ -1086,75 +1066,21 @@ class KnowledgeStaleTests(Base):
         self.assertNotIn('knowledge', view['plan_upkeep'])
 
 
-class KnowledgeCondenseTests(Base):
-    """R6643/R10259: while idle, reconcile posts one small knowledge-condense card per group of overlapping live
-    entries (any anchor), at most knowledge_condense_per_day a day, knowledge_condense_cooldown apart, never two
-    open."""
+class KnowledgeCondenseRemovedTests(Base):
+    """R13568: the condense cards (R6643/R10259) are gone: overlapping entries post no card, and the old policy
+    keys knowledge_condense / _cooldown / _per_day are ignored, not an error."""
     setUp = KnowledgeStaleTests.setUp
-    entry = KnowledgeStaleTests.entry
 
-    def text_entry(self, name, title, text, anchor):
-        self.write(os.path.join(self.kd, name + '.md'),
-                   f'---\ntitle: {title}\nevidence: R100\nanchor: {anchor}\nas_of: {self.base}\nexpires: never\n---\n{text}\n')
-        _git(self.f.dir, 'add', '--', f'knowledge/{name}.md')
-        _git(self.f.dir, 'commit', '-q', '-m', 'add', '--', f'knowledge/{name}.md')
-
-    def cards(self):
-        return [i for i in self.f.board.fold().values() if i.get('type') == 'knowledge-condense']
-
-    def up(self, t, **pol):
-        pol.setdefault('plan_knowledge_every', 0)
-        _, view, _ = self.f.run(t, **pol)
-        return view['plan_upkeep'].get('condense')
-
-    def test_overlap_groups_gates_and_cooldowns(self):
-        e = self.text_entry
-        # two overlapping pairs, each across two code files; the a-pair shares more words
-        e('a1', 'kumquat ledger shard rotation', 'kumquat ledger shard rotation walrus quorum', 'code:src/a.py')
-        e('a2', 'kumquat ledger shard rotation notes', 'kumquat ledger shard rotation walrus quorum', 'code:src/b.py')
-        e('b1', 'pelican sundial cache', 'pelican sundial cache marble', 'code:src/b.py')
-        e('b2', 'pelican sundial cache again', 'pelican sundial cache lantern', 'code:src/a.py')
-        # one file, distinct topics: no group (R6754: entries on one file tell different parts of it)
-        for i, w in enumerate(('violin harbor', 'tundra compass', 'saffron engine', 'orchid tunnel')):
-            e(f'c{i}', w, f'{w} {w}', 'code:src/a.py')
-        self.assertEqual(self.up(T0, knowledge_condense=0), None)
-        self.assertEqual(self.cards(), [])
-        b = self.f.at(T0)
-        busy = _id(b.post('request', 'scripts', 'user', 'user work'))  # ready backlog: no condense
-        self.assertEqual(self.up(T0 + 1), 'busy')
-        b.claim(busy, 'scripts', 'w-1')
-        b.done(busy, 'w-1', 'ok')
-        self.assertEqual(self.up(T0 + 2), 'posted a1')                  # closest pair first
-        cs = self.cards()
-        self.assertEqual(len(cs), 1)
-        self.assertEqual(cs[0]['title'], 'knowledge: condense 2 entries like a1')
-        self.assertIn('- knowledge/a2.md', cs[0]['body'])
-        self.assertNotIn('knowledge/c0.md', cs[0]['body'])
-        self.assertIn('context collapse', cs[0]['body'])
-        self.assertIn('condensed: merged', cs[0]['body'])
-        self.assertIs(cs[0]['modify'], False)                           # R8894: knowledge/ only
-        self.assertEqual(self.up(T0 + 3), 'open')
-        self.f.at(T0 + 4).claim(cs[0]['id'], 'scripts', 'w-2')
-        self.f.at(T0 + 5).done(cs[0]['id'], 'w-2', 'condensed: merged 0, deleted 0, archived 0, moved 0, kept 2')
-        self.assertEqual(self.up(T0 + 6), 'cooldown')
-        self.assertEqual(self.up(T0 + 7300), 'posted b1')               # a1, a2 wait ENTRY_COOLDOWN
-        c = [x for x in self.cards() if x['state'] == 'open'][0]
-        self.assertIn('- knowledge/b2.md', c['body'])                    # across anchor files
-        self.assertEqual(self.up(T0 + 7301), 'open')
-        self.f.at(T0 + 7302).claim(c['id'], 'scripts', 'w-3')
-        self.f.at(T0 + 7303).done(c['id'], 'w-3', 'ok')
-        self.assertEqual(self.up(T0 + 7300 * 3), 'none')               # c* overlap nothing, a* and b* cooling down
-        self.assertEqual(len(self.cards()), 2)
-
-    def test_day_cap(self):
-        from brickyard.control.knowcondense import gate
-        view = {'items': {}, 'workloads': [{'name': 'w', 'ready': [], 'claimed': [], 'max': 2}]}
-        pol = {'knowledge_condense_cooldown': 0, 'knowledge_condense_per_day': 2}
-        self.assertIsNone(gate(view, pol, T0, {'posted': [T0 - 10]}, 'w'))
-        self.assertEqual(gate(view, pol, T0, {'posted': [T0 - 10, T0 - 20]}, 'w'), 'day-cap')
-        self.assertIsNone(gate(view, pol, T0, {'posted': [T0 - 90000, T0 - 20]}, 'w'))
-        view['workloads'][0]['claimed'] = [1, 2]
-        self.assertEqual(gate(view, pol, T0, {}, 'w'), 'busy')
+    def test_no_card_and_old_keys_ignored(self):
+        for n, anchor in (('a1', 'code:src/a.py'), ('a2', 'code:src/b.py')):
+            self.write(os.path.join(self.kd, n + '.md'),
+                       f'---\ntitle: kumquat ledger shard rotation {n}\nevidence: R100\nanchor: {anchor}\n'
+                       f'as_of: {self.base}\nexpires: never\n---\nkumquat ledger shard rotation walrus quorum\n')
+        _, view, _ = self.f.run(T0, plan_knowledge_every=0, knowledge_condense=1, knowledge_condense_cooldown='2h',
+                                knowledge_condense_per_day=3)
+        self.assertNotIn('condense', view['plan_upkeep'])
+        self.assertNotIn('knowledge_condense', view['policy'])
+        self.assertEqual([i for i in self.f.board.fold().values() if i.get('type') == 'knowledge-condense'], [])
 
 
 class CodifyRemovedTests(Base):
