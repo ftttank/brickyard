@@ -29,10 +29,22 @@ which says nothing about how full the context is, and Codex compacts its context
 None and the daemon never rotates a Codex instance for context. `cost_usd` is None (a ChatGPT plan has no per-turn
 price) unless the option `prices` = {input, cached_input, output} (USD per 1M tokens, for API-key use) is set.
 
+Plan usage (R12787): `codex exec --json` reports no limits, but Codex's session log
+(<CODEX_HOME>/sessions/YYYY/MM/DD/rollout-<time>-<thread>.jsonl) records each model call's token_count event with
+rate_limits (primary = 5-hour, secondary = weekly window, used_percent and reset time); telemetry reads the newest
+into plan_usage_pct / plan_usage_resets_t / plan_usage_windows, so the daemon schedules by Codex's own limit.
+
+Home and environment (R12787): CODEX_HOME is brickyard's own (~/.config/brickyard/codex-home, option codex_home;
+'user' = the user's ~/.codex), so the user's Codex config (MCP servers, profiles, hooks) does not apply to agents
+and their session logs stay apart; it needs its own login (login_hint). The child environment is an allow-list
+(ENV_ALLOW, option env_allow), not the daemon's whole environment. A failed turn's error is classified
+(error_kind: plan_limit, auth, certificate, network, model) and prefixed with a plain hint.
+
 Options: exe ($AB_CODEX_EXE, `codex` on PATH, else the CLI inside the newest openai.chatgpt VS Code extension),
 model, sandbox (workspace-write | read-only | danger-full-access), network (false: workspace-write without
 network), add_dirs, config (["key=value", ...] passed as -c), profile, extra_args, prices, log_dir, python,
-dry_run. Credentials: the CLI's own login (`codex login`, ~/.codex/auth.json) or $CODEX_API_KEY.
+dry_run, codex_home, env_allow. Credentials: the CLI's own login into the Codex home (`codex login` with
+CODEX_HOME set, stored in <home>/auth.json) or $CODEX_API_KEY.
 """
 import glob
 import json
@@ -57,10 +69,50 @@ SANDBOXES = ('read-only', 'workspace-write', 'danger-full-access')
 RESULT_TAIL = 400
 # Variables of a Codex or Claude Code session the daemon may have been started from (the editor's own go through
 # brickyard.runtime.editor_env), and (R1574) the API keys of the other backends, which the shell commands Codex runs
-# must not see. CODEX_HOME and CODEX_API_KEY are the user's settings for Codex itself and pass through.
+# must not see. Applied after ENV_ALLOW too (an AB_ or CODEX_ name may match the allow-list).
 DROP_ENV = ('CODEX_THREAD_ID', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED',
             'CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_SSE_PORT',
             'AB_INSTANCE') + tuple(OTHER_BACKEND_KEYS)
+# R12787: the child environment is an allow-list (everything else in the daemon's environment stays out, so a key
+# of a backend added later cannot leak by default): what the OS, a shell, git, Python/Node and proxies/certificates
+# need, Codex's own settings, and brickyard's AB_ variables. Names compare upper-case (Windows names are not
+# case-sensitive). The option env_allow adds names (a trailing * = a prefix).
+ENV_ALLOW = ('PATH', 'PATHEXT', 'SYSTEMROOT', 'SYSTEMDRIVE', 'WINDIR', 'COMSPEC', 'OS', 'TEMP', 'TMP', 'TMPDIR',
+             'HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'USERNAME', 'USERDOMAIN', 'USER', 'LOGNAME',
+             'COMPUTERNAME', 'HOSTNAME', 'APPDATA', 'LOCALAPPDATA', 'PROGRAMDATA', 'ALLUSERSPROFILE', 'PUBLIC',
+             'PROGRAMFILES', 'PROGRAMFILES(X86)', 'PROGRAMW6432', 'COMMONPROGRAMFILES', 'COMMONPROGRAMFILES(X86)',
+             'COMMONPROGRAMW6432', 'NUMBER_OF_PROCESSORS', 'PROCESSOR_ARCHITECTURE', 'PROCESSOR_IDENTIFIER',
+             'PSMODULEPATH', 'SHELL', 'TERM', 'LANG', 'LANGUAGE', 'TZ', 'XDG_RUNTIME_DIR', 'XDG_CONFIG_HOME',
+             'XDG_CACHE_HOME', 'XDG_DATA_HOME', 'DISPLAY', 'SSH_AUTH_SOCK', 'VIRTUAL_ENV', 'NVM_DIR',
+             'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'SSL_CERT_FILE', 'SSL_CERT_DIR',
+             'REQUESTS_CA_BUNDLE', 'CURL_CA_BUNDLE', 'NODE_EXTRA_CA_CERTS', 'RUST_LOG',
+             'CODEX_API_KEY', 'OPENAI_BASE_URL', 'CODEX_CA_CERTIFICATE')
+ENV_ALLOW_PREFIXES = ('LC_', 'GIT_', 'PYTHON', 'CONDA', 'AB_', 'CODEX_')
+# R12787: the Codex home brickyard gives its agents (config, login, session logs), not the user's ~/.codex: the
+# user's own config.toml (MCP servers, profiles, notify hooks, approval settings) does not apply to them. Log in
+# once into it (login_hint). The option codex_home='user' keeps $CODEX_HOME / ~/.codex.
+PRIVATE_HOME = ('codex-home',)   # under brickyard.confdir (~/.config/brickyard/codex-home)
+ROLLOUT_TAIL = 262144   # bytes of the session log read for the newest rate-limit reading
+# R12787: what a failed turn's text says went wrong, first match wins (the raw text stays in the error)
+ERROR_KINDS = (
+    ('plan_limit', re.compile(r'usage limit|hit your [^.]{0,40}limit|rate.?limit|\b429\b|quota|insufficient_quota',
+                              re.I)),
+    ('auth', re.compile(r'\b401\b|unauthori[sz]ed|not logged in|not signed in|codex login|log ?in again|'
+                        r'refresh token|token (?:is )?expired|invalid[_ ]api[_ ]key|authentication', re.I)),
+    ('certificate', re.compile(r'certificate|UnknownIssuer|CERT_|self[- ]signed|tls handshake', re.I)),
+    ('network', re.compile(r'error sending request|connection (?:refused|reset|closed)|dns error|failed to lookup|'
+                           r'timed? ?out|stream disconnected|failed to connect|network is unreachable|'
+                           r'os error 10060|os error 10061', re.I)),
+    ('model', re.compile(r'model[^.]{0,60}(?:not found|does not exist|not supported|unsupported|not available)|'
+                         r'unsupported model', re.I)),
+)
+ERROR_HINTS = {
+    'plan_limit': 'Codex plan usage limit',
+    'auth': 'Codex is not logged in for brickyard ({login})',
+    'certificate': 'TLS certificate problem (a proxy that re-signs traffic: set SSL_CERT_FILE / CODEX_CA_CERTIFICATE)',
+    'network': 'network error reaching the model',
+    'model': 'the model option names a model this login cannot use',
+}
 # R1574: where VS Code keeps extensions: stable, Insiders, and the server side of a Remote / WSL / SSH window
 # (the same roots as adapters/claude_code/runtime_claude.py EXTENSION_ROOTS)
 EXTENSION_ROOTS = ('.vscode', '.vscode-insiders', '.vscode-server')
@@ -95,6 +147,69 @@ def find_exe():
 
 def toml_str(s):
     return json.dumps(str(s))   # a TOML basic string is a JSON string for these values
+
+
+def classify_error(text):
+    """R12787: the kind of a failed turn's error text (ERROR_KINDS), or None."""
+    for kind, rx in ERROR_KINDS:
+        if text and rx.search(text):
+            return kind
+    return None
+
+
+def _window_name(minutes):
+    if not isinstance(minutes, (int, float)):
+        return 'window'
+    if abs(minutes - 300) <= 5:
+        return 'five_hour'
+    if abs(minutes - 10080) <= 60:
+        return 'seven_day'
+    return f'{int(minutes)}_minutes'
+
+
+def _iso_t(s):
+    import datetime
+    try:
+        return datetime.datetime.fromisoformat(str(s).replace('Z', '+00:00')).timestamp()
+    except ValueError:
+        return None
+
+
+def rate_limits_of(text):
+    """R12787: the newest plan-usage reading in a Codex session log (rollout-*.jsonl): the last
+    event_msg/token_count with rate_limits {primary, secondary: {used_percent, window_minutes, resets_at (epoch s)
+    | resets_in_seconds (from the line's timestamp)}} -> {'pct', 'resets_t', 'windows': {name: {pct, resets_t}}}
+    (pct = the fullest window), or None. `codex exec --json` itself reports no limits; the session log does."""
+    last = None
+    for line in text.splitlines():
+        if '"rate_limits"' not in line:
+            continue
+        try:
+            o = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(o, dict):
+            continue
+        p = o.get('payload') if isinstance(o.get('payload'), dict) else o
+        if isinstance(p.get('rate_limits'), dict):
+            last = (p['rate_limits'], _iso_t(o['timestamp']) if o.get('timestamp') else None)
+    if not last:
+        return None
+    rl, t0 = last
+    wins, pct, resets = {}, None, None
+    for key in ('primary', 'secondary'):
+        w = rl.get(key)
+        if not isinstance(w, dict) or not isinstance(w.get('used_percent'), (int, float)):
+            continue
+        r = w.get('resets_at')
+        if not isinstance(r, (int, float)):
+            s = w.get('resets_in_seconds')
+            r = t0 + s if isinstance(s, (int, float)) and t0 else None
+        u = float(w['used_percent'])
+        wins[_window_name(w.get('window_minutes'))] = {'pct': u, 'resets_t': float(r) if r else None}
+        if pct is None or u > pct:
+            pct, resets = u, (float(r) if r else None)
+    return {'pct': pct, 'resets_t': resets, 'windows': wins} if pct is not None else None
 
 
 def parse_events(text):
@@ -155,7 +270,8 @@ class CodexRuntime(Runtime):
     name = 'codex'
 
     def __init__(self, exe=None, model=None, sandbox='workspace-write', network=False, add_dirs=(), config=(),
-                 profile=None, extra_args=(), prices=None, log_dir=None, python='python', dry_run=False):
+                 profile=None, extra_args=(), prices=None, log_dir=None, python='python', dry_run=False,
+                 codex_home=None, env_allow=()):
         if sandbox not in SANDBOXES:
             raise RuntimeError_(f'sandbox {sandbox!r} not one of {", ".join(SANDBOXES)}')
         exe = exe or find_exe() or ('codex' if dry_run else None)
@@ -169,6 +285,44 @@ class CodexRuntime(Runtime):
         self.extra_args = list(extra_args)
         self.prices = dict(prices) if prices else None
         self.log_dir, self.python, self.dry_run = log_dir, python, dry_run
+        self.codex_home = codex_home          # None = brickyard's private home, 'user' = $CODEX_HOME / ~/.codex
+        self.env_allow = [str(x).upper() for x in env_allow]
+
+    # ---------- the Codex home (config, login, session logs) ----------
+    def home(self):
+        """The CODEX_HOME the agents run with (R12787): the option codex_home, 'user' = the user's own
+        ($CODEX_HOME, else ~/.codex), default brickyard's private one under ~/.config/brickyard."""
+        if self.codex_home == 'user':
+            return os.environ.get('CODEX_HOME') or os.path.join(os.path.expanduser('~'), '.codex')
+        if self.codex_home:
+            return os.path.abspath(os.path.expanduser(self.codex_home))
+        from brickyard import confdir
+        return confdir.config_path(*PRIVATE_HOME)
+
+    def login_hint(self):
+        """The command that logs the CLI in for the agents (into home())."""
+        exe = self.exe[-1] if self.exe else 'codex'
+        if self.codex_home == 'user':
+            return f'run: {exe} login'
+        if os.name == 'nt':
+            return f"run in PowerShell: $env:CODEX_HOME='{self.home()}'; & '{exe}' login"
+        return f'run: CODEX_HOME={shlex.quote(self.home())} {shlex.quote(exe)} login'
+
+    def plan_usage(self, session):
+        """R12787: the newest rate-limit reading of the thread's session log
+        (<home>/sessions/YYYY/MM/DD/rollout-<time>-<thread>.jsonl), or None."""
+        if not session:
+            return None
+        hits = glob.glob(os.path.join(glob.escape(self.home()), 'sessions', '*', '*', '*', f'rollout-*{glob.escape(session)}.jsonl'))
+        if not hits:
+            return None
+        try:
+            with open(max(hits, key=os.path.getmtime), 'rb') as fh:
+                fh.seek(0, os.SEEK_END)
+                fh.seek(max(0, fh.tell() - ROLLOUT_TAIL))
+                return rate_limits_of(fh.read().decode('utf-8', 'replace'))
+        except OSError:
+            return None
 
     # ---------- commands the agent runs ----------
     def tool_cmds(self):
@@ -231,9 +385,18 @@ class CodexRuntime(Runtime):
             args += ['-c', 'sandbox_workspace_write.writable_roots=[' + ', '.join(toml_str(d) for d in dirs) + ']']
         return args + self._common() + [session, '-']
 
+    def _allowed(self, name):
+        n = name.upper()
+        if n in ENV_ALLOW or n.startswith(ENV_ALLOW_PREFIXES):
+            return True
+        return any(n == a or (a.endswith('*') and n.startswith(a[:-1])) for a in self.env_allow)
+
     def child_env(self, env):
-        e = editor_env(dict(os.environ), drop=DROP_ENV)
+        """R12787: only ENV_ALLOW (+ the option env_allow) of the daemon's environment, minus DROP_ENV and the
+        editor's variables; then the daemon's per-instance `env` and CODEX_HOME = home()."""
+        e = editor_env({k: v for k, v in os.environ.items() if self._allowed(k)}, drop=DROP_ENV)
         e.update({k: str(v) for k, v in (env or {}).items()})
+        e['CODEX_HOME'] = self.home()
         src = os.path.join(REPO, 'src')
         pp = e.get('PYTHONPATH')
         if src not in (pp or '').split(os.pathsep):
@@ -293,6 +456,7 @@ class CodexRuntime(Runtime):
         if not os.path.isdir(workdir):
             raise RuntimeError_(f'working dir does not exist: {workdir}')
         os.makedirs(tp['dir'], exist_ok=True)
+        os.makedirs(self.home(), exist_ok=True)   # the CLI refuses a CODEX_HOME that does not exist
         with open(tp['prompt'], 'w', encoding='utf-8', newline='\n') as fh:
             fh.write(text)
         with open(tp['prompt'], 'rb') as fin, open(tp['out'], 'wb') as fout, open(tp['err'], 'wb') as ferr:
@@ -385,17 +549,27 @@ class CodexRuntime(Runtime):
         tele['session'] = tele.get('session') or self.session_of(handle)
         tele['cost_usd'] = self._cost(tele.pop('usage', None))
         tele.pop('steps', None)
-        if not tele['ended']:
-            if self.alive(handle):
+        err = ''
+        if not tele['ended'] or not tele['ok']:
+            if not tele['ended'] and self.alive(handle):
                 return {'ended': False, 'ok': None}
-            err = ''
             try:
                 with open(handle.get('err') or '', encoding='utf-8', errors='replace') as fh:
                     err = ' '.join(fh.read().split())[-300:]
             except OSError:
                 pass
+        if not tele['ended']:
             tele.update(ended=True, ok=False, error=tele.get('error') or ('codex exited without finishing the turn'
                                                                         + (f': {err}' if err else '')))
+        pu = self.plan_usage(tele['session'])
+        if pu:
+            tele.update(plan_usage_pct=pu['pct'], plan_usage_resets_t=pu['resets_t'],
+                        plan_usage_windows=pu['windows'] or None)
+        if not tele['ok']:
+            kind = classify_error(f'{tele.get("error") or ""} {err}')
+            if kind:   # R12787: the kind first, in plain words, then Codex's own text
+                tele['error_kind'] = kind
+                tele['error'] = ERROR_HINTS[kind].format(login=self.login_hint()) + ': ' + (tele.get('error') or err)
         return tele
 
     # ---------- optional: turn history for the console ----------

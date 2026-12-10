@@ -3,7 +3,9 @@ events of one turn, the shapes of codex-rs/exec/src/exec_events.rs. Records its 
 in $FAKE_CODEX_LOG (one JSON line per run).
 
 The prompt steers it: `FAIL` -> turn.failed, `CRASH` -> exits without events, `SLOW` -> sleeps 30 s first,
-`FLAKY` -> an `error` event (a stream retry) before a normal turn.
+`FLAKY` -> an `error` event (a stream retry) before a normal turn, `NOAUTH` -> a 401 failure, `LIMIT` -> the
+usage-limit failure. With $CODEX_HOME set it appends a token_count event with rate limits to the thread's session
+log (<home>/sessions/2026/12/09/rollout-…-<thread>.jsonl), primary 42 % (100 % with LIMIT), secondary 7 %.
 
 Like the real 0.171 CLI, `exec resume` rejects the options of `exec` alone after `resume` (exit 2, clap's message).
 """
@@ -43,6 +45,23 @@ def main():
     thread = argv[-2] if 'resume' in argv else str(uuid.uuid4())   # resume [options] <thread> -
     emit(type='thread.started', thread_id=thread)
     emit(type='turn.started')
+    home = os.environ.get('CODEX_HOME')
+    if home:   # the session log with a token_count event carrying rate limits, as the real CLI writes it
+        d = os.path.join(home, 'sessions', '2026', '12', '09')
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, f'rollout-2026-12-09T10-00-00-{thread}.jsonl'), 'a', encoding='utf-8') as fh:
+            used = 100.0 if 'LIMIT' in prompt else 42.0
+            fh.write(json.dumps({'timestamp': '2026-12-09T10:00:00.000Z', 'type': 'event_msg', 'payload': {
+                'type': 'token_count', 'info': None, 'rate_limits': {
+                    'primary': {'used_percent': used, 'window_minutes': 300, 'resets_at': 1765290000},
+                    'secondary': {'used_percent': 7.0, 'window_minutes': 10080, 'resets_in_seconds': 3600}}}}) + '\n')
+    if 'NOAUTH' in prompt:
+        emit(type='error', message='unexpected status 401 Unauthorized: Missing bearer or basic authentication')
+        emit(type='turn.failed', error={'message': 'unexpected status 401 Unauthorized'})
+        return 1
+    if 'LIMIT' in prompt:
+        emit(type='turn.failed', error={'message': "You've hit your usage limit. Try again at 3:04 PM."})
+        return 1
     if 'FAIL' in prompt:
         emit(type='turn.failed', error={'message': 'model refused'})
         return 1

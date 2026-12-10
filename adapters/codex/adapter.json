@@ -6,6 +6,6 @@
     "sandbox": "workspace-write",
     "network": false
   },
-  "credentials": "The Codex CLI's own login (`codex login`, stored in ~/.codex/auth.json), or CODEX_API_KEY. The other backends' API keys (DEEPSEEK_API_KEY, GEMINI_API_KEY, ...) are removed from its environment. Without the option `prices` (USD per 1M tokens: input, cached_input, output) turns report no cost, as on a ChatGPT plan.",
+  "credentials": "Agents run with brickyard's own Codex home (~/.config/brickyard/codex-home; option codex_home, 'user' = your ~/.codex), so your Codex config (MCP servers, profiles, hooks) does not apply to them; log in once into it: set CODEX_HOME to that folder and run `codex login` (a failed turn prints the exact command), or set CODEX_API_KEY. Only an allow-list of environment variables reaches codex (system, shell, git, Python, proxy/certificate, CODEX_*, AB_*; option env_allow adds names); other backends' API keys never do. Plan usage (5-hour and weekly windows) is read from Codex's session log. Without the option `prices` (USD per 1M tokens: input, cached_input, output) turns report no cost, as on a ChatGPT plan.",
   "install": "The `codex` CLI on PATH (npm i -g @openai/codex), or the Codex extension for VS Code / Insiders / VS Code Server (its bundled CLI is found automatically), or AB_CODEX_EXE."
 }

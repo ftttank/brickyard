@@ -165,9 +165,54 @@ class CodexTests(NoKeys):
         for k in ('GIT_ASKPASS', 'ENABLE_IDE_INTEGRATION', 'TERM_PROGRAM', 'TERM_PROGRAM_VERSION',
                   'VSCODE_GIT_IPC_HANDLE', 'CLAUDECODE', 'CODEX_THREAD_ID'):
             self.assertNotIn(k, e)
-        self.assertEqual((e['GIT_EDITOR'], e['CODEX_HOME'], e['AB_INSTANCE']), ('true', 'h', 'i1'))
+        private = os.path.join(self.root, '.config', 'brickyard', 'codex-home')
+        self.assertEqual((e['GIT_EDITOR'], e['CODEX_HOME'], e['AB_INSTANCE']), ('true', private, 'i1'))
+        with mock.patch.dict(os.environ, outer):
+            self.assertEqual(self.rt(codex_home='user').child_env(self.env)['CODEX_HOME'], 'h')
         with mock.patch.dict(os.environ, {'GIT_ASKPASS': '/usr/local/bin/my-askpass'}):
             self.assertEqual(rt.child_env(self.env)['GIT_ASKPASS'], '/usr/local/bin/my-askpass')   # the user's own
+
+    def test_only_allowed_variables_reach_codex(self):
+        outer = {'SOME_NEW_BACKEND_TOKEN': 's', 'AWS_SECRET_ACCESS_KEY': 'a', 'MY_TOOL_HOME': 'm', 'LC_ALL': 'C',
+                 'HTTPS_PROXY': 'http://p:1', 'AB_ACCOUNTS': 'x'}
+        with mock.patch.dict(os.environ, outer):
+            e = self.rt().child_env(self.env)
+            e2 = self.rt(env_allow=['my_tool_*']).child_env(self.env)
+            self.assertTrue(wait_done(self.rt(), self.rt().start('i9', 'w', 'go', self.work, self.env))['ok'])
+        for k in ('SOME_NEW_BACKEND_TOKEN', 'AWS_SECRET_ACCESS_KEY', 'MY_TOOL_HOME'):
+            self.assertNotIn(k, e)
+        for k in ('PATH', 'LC_ALL', 'HTTPS_PROXY', 'AB_ACCOUNTS', 'AB_FAMILY_DIR', 'PYTHONPATH'):
+            self.assertIn(k, e)
+        self.assertEqual(e2['MY_TOOL_HOME'], 'm')
+        self.assertNotIn('SOME_NEW_BACKEND_TOKEN', self.calls()[0]['env'])
+
+    def test_plan_usage_read_from_the_session_log(self):
+        rt = self.rt()
+        h = rt.start('i10', 'w', 'go', self.work, self.env)
+        t = wait_done(rt, h)
+        self.assertTrue(os.path.isdir(rt.home()))
+        self.assertEqual((t['plan_usage_pct'], t['plan_usage_resets_t']), (42.0, 1765290000.0))
+        self.assertEqual(t['plan_usage_windows']['five_hour'], {'pct': 42.0, 'resets_t': 1765290000.0})
+        week = t['plan_usage_windows']['seven_day']   # resets_in_seconds counts from the line's timestamp
+        self.assertEqual((week['pct'], week['resets_t']), (7.0, rcx._iso_t('2026-12-09T10:00:00Z') + 3600))
+        t = wait_done(rt, rt.start('i11', 'w', 'LIMIT', self.work, self.env))
+        self.assertEqual((t['ok'], t['plan_usage_pct'], t['error_kind']), (False, 100.0, 'plan_limit'))
+        self.assertIn('hit your usage limit', t['error'])          # the daemon's hit_plan_limit text stays
+        self.assertIsNone(rcx.rate_limits_of('{"type": "event_msg", "payload": {"type": "token_count"}}'))
+
+    def test_failures_are_classified(self):
+        rt = self.rt()
+        t = wait_done(rt, rt.start('i12', 'w', 'NOAUTH', self.work, self.env))
+        self.assertEqual((t['ok'], t['error_kind']), (False, 'auth'))
+        self.assertIn('not logged in', t['error'])
+        self.assertIn(rt.home(), t['error'])                      # says how to log in, into which home
+        self.assertIn('401 Unauthorized', t['error'])
+        for text, kind in (('error sending request for url (https://chatgpt.com/backend-api/codex/responses)',
+                            'network'),
+                           ('invalid peer certificate: UnknownIssuer', 'certificate'),
+                           ("The 'gpt-9' model is not supported when using Codex with a ChatGPT account.", 'model'),
+                           ('model refused', None)):
+            self.assertEqual(rcx.classify_error(text), kind, text)
 
     def test_other_backends_keys_do_not_reach_codex(self):
         rt = self.rt()
