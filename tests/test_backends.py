@@ -1,5 +1,6 @@
-"""The API-key backends ported from PR #1 (R1544): DeepSeek and Gemini (API key), plus what they changed in Vertex.
-No model is called and no money is spent: DeepSeek talks to a local fake HTTP server, Gemini to a fake `requests`."""
+"""The API-key backend ported from PR #1 (R1544): DeepSeek, over its tool loop (tool_loop.py). The Gemini and
+Vertex adapters were removed in R12838 (the ACP adapter replaces them).
+No model is called and no money is spent: DeepSeek talks to a local fake HTTP server."""
 import http.server
 import json
 import os
@@ -8,24 +9,21 @@ import sys
 import tempfile
 import threading
 import time
-import types
 import unittest
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(REPO, 'src'))
-for sub in ('deepseek', 'gemini', 'vertex'):
+for sub in ('deepseek',):
     sys.path.insert(0, os.path.join(REPO, 'adapters', sub))
 
 from brickyard import adapters  # noqa: E402
 from brickyard.runtime import load_runtime  # noqa: E402
 from brickyard.winproc import background_kw  # noqa: E402
 import deepseek_client as dc  # noqa: E402
-import gemini_client as gc  # noqa: E402
 import runtime_deepseek as rds  # noqa: E402
-import runtime_gemini as rgm  # noqa: E402
-import runtime_vertex as rv  # noqa: E402
+import tool_loop as rv  # noqa: E402
 
 # Monday 2026-11-23 02:30 UTC is peak; Saturday 2026-11-21 02:30 UTC is off-peak
 PEAK_T = 1795401000.0
@@ -54,8 +52,7 @@ class NoKeys(unittest.TestCase):
         self._env.start()
         for k in KEY_VARS:
             os.environ.pop(k, None)
-        self._files = [mock.patch.object(dc, 'API_KEY_FILE', os.path.join(self.root, 'no-deepseek-key')),
-                       mock.patch.object(gc, 'API_KEY_FILE', os.path.join(self.root, 'no-gemini-key'))]
+        self._files = [mock.patch.object(dc, 'API_KEY_FILE', os.path.join(self.root, 'no-deepseek-key'))]
         for p in self._files:
             p.start()
 
@@ -74,15 +71,15 @@ class NoKeys(unittest.TestCase):
 class DiscoveryTests(NoKeys):
     def test_backends_are_listed_and_load_without_credentials(self):
         found = {a['folder']: a for a in adapters.discover()}
-        for name in ('deepseek', 'gemini', 'vertex'):
-            self.assertIn(name, found)
-            self.assertIsNone(found[name]['error'], name)
-            rt = load_runtime(found[name]['adapter'], found[name]['options'], base_dir=REPO)
-            self.assertEqual(rt.name, name)
-            self.assertTrue(rt.setup_steps('w', self.root, self.root))
-            self.assertIn('brickyard', rt.tool_cmds()['ab'])
-        for name in ('deepseek', 'gemini'):
-            self.assertIn('EXPERIMENTAL', found[name]['manifest']['description'])
+        self.assertIsNone(found['deepseek']['error'])
+        rt = load_runtime(found['deepseek']['adapter'], found['deepseek']['options'], base_dir=REPO)
+        self.assertEqual(rt.name, 'deepseek')
+        self.assertTrue(rt.setup_steps('w', self.root, self.root))
+        self.assertIn('brickyard', rt.tool_cmds()['ab'])
+        self.assertIn('EXPERIMENTAL', found['deepseek']['manifest']['description'])
+        self.assertFalse({'gemini', 'vertex'} & set(found))      # R12838: replaced by the acp adapter
+        # a policy written for the old adapters' options still loads (they are dropped)
+        self.assertNotIn('auth', rds.DeepSeek(location='global', project='p', auth='vertex').worker_options())
 
 
 # ---------------------------------------------------------------- DeepSeek
@@ -396,79 +393,20 @@ class DeepSeekTests(NoKeys):
         self.assertTrue(wait_done(rt, h)['ok'])
 
 
-# ---------------------------------------------------------------- Vertex / Gemini API key
-class FakeResponse:
-    status_code = 200
-    headers = {}
-    text = ''
-
-    def json(self):
-        return {'candidates': [{'content': {'parts': [{'text': 'hello'}]}, 'finishReason': 'STOP'}],
-                'usageMetadata': {'promptTokenCount': 50, 'candidatesTokenCount': 5}}
-
-
-def fake_requests(seen):
-    def post(url, json=None, timeout=None, headers=None):
-        seen.update(url=url, headers=headers, body=json)
-        return FakeResponse()
-    return types.SimpleNamespace(post=post, exceptions=types.SimpleNamespace(Timeout=TimeoutError,
-                                                                              ConnectionError=ConnectionError))
-
-
-class GeminiTests(NoKeys):
-    def test_api_key_mode_sends_the_key_in_a_header(self):
-        seen = {}
-        with mock.patch.dict(os.environ, {'GEMINI_API_KEY': 'g-key'}), \
-                mock.patch.dict(sys.modules, {'requests': fake_requests(seen)}):
-            c = gc.GeminiClient()
-            r = c.complete('sys', [{'role': 'user', 'content': 'hi'}], [])
-        self.assertEqual(c.auth, 'api_key')
-        self.assertEqual(seen['url'], 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent')
-        self.assertNotIn('g-key', seen['url'])
-        self.assertEqual(seen['headers'], {'x-goog-api-key': 'g-key'})
-        self.assertEqual(r.message['content'], 'hello')
-        self.assertGreater(r.usage.usd, 0)
-
-    def test_key_file_and_missing_credentials(self):
-        with self.assertRaisesRegex(RuntimeError, 'GEMINI_API_KEY'):
-            gc.GeminiClient()
-        with self.assertRaisesRegex(RuntimeError, 'AB_GEMINI_SA_FILE'):
-            gc.GeminiClient(auth='vertex')
-        with self.assertRaisesRegex(ValueError, 'auth'):
-            gc.GeminiClient(auth='oauth')
-        kf = os.path.join(self.root, 'gk')
-        with open(kf, 'w', encoding='utf-8') as fh:
-            fh.write('from-file')
-        self.assertEqual(gc.GeminiClient(api_key_file=kf)._api_key, 'from-file')
-
-    def test_runtime(self):
-        rt = rgm.Gemini(location='x', project='p')
-        self.assertEqual((rt.name, rt.gemini_opts['auth'], rt.project), ('gemini', 'api_key', None))
-        self.assertTrue(rt._dir('i1', {'AB_RUNTIME_DIR': self.root}).endswith(os.path.join('gemini', 'i1')))
-        self.assertTrue(rt._ledger_path({'AB_RUNTIME_DIR': self.root}).endswith('gemini_spend.jsonl'))
-        with mock.patch.dict(os.environ, {'GEMINI_API_KEY': 'g-key'}):
-            self.assertEqual(rt._build_client().auth, 'api_key')
-
-    def test_vertex_keeps_to_the_service_account(self):
-        policy = {'model': 'gemini-3.8-flash', 'location': 'global', 'project': 'my-proj', 'max_usd': 1}   # no auth
-        with mock.patch.dict(os.environ, {'GEMINI_API_KEY': 'g-key'}):
-            with self.assertRaisesRegex(RuntimeError, 'no Vertex credentials'):
-                rv.Vertex(**policy)._build_client()      # an API key in the env does not switch Vertex over
-            c = rv.Vertex(**dict(policy, auth='api_key'))._build_client()
-        self.assertEqual(c.auth, 'api_key')
-        self.assertTrue(c.url.startswith('https://generativelanguage.googleapis.com/'), c.url)   # no project URL
-        rt = rv.Vertex(client=object())
-        self.assertTrue(rt._dir('i1', {'AB_RUNTIME_DIR': self.root}).endswith(os.path.join('vertex', 'i1')))
-        self.assertTrue(rt._ledger_path({'AB_RUNTIME_DIR': self.root}).endswith('vertex_spend.jsonl'))
+# ---------------------------------------------------------------- the tool loop's files
+class ToolLoopFileTests(NoKeys):
+    def test_paths_and_mode(self):
+        rt = rds.DeepSeek(client=object())
+        self.assertTrue(rt._dir('i1', {'AB_RUNTIME_DIR': self.root}).endswith(os.path.join('deepseek', 'i1')))
+        self.assertTrue(rt._ledger_path({'AB_RUNTIME_DIR': self.root}).endswith('deepseek_spend.jsonl'))
         self.assertEqual(rt.mode, 'thread')             # an injected client cannot cross a process boundary
-        self.assertEqual(rv.Vertex().mode, 'process')
-        self.assertNotIn('auth', rds.DeepSeek().worker_options())
+        self.assertEqual(rds.DeepSeek().mode, 'process')
         with self.assertRaises(Exception):
-            rv.Vertex(mode='fork')
+            rv.ToolLoop(mode='fork')
 
     def test_turn_file_appears_only_when_complete(self):
         d = os.path.join(self.root, 's')
-        agent = rv.VertexAgent(d, None, self.root)
+        agent = rv.ToolLoopAgent(d, None, self.root)
 
         def half(obj, fh, **kw):
             fh.write('{"ended": tr')
@@ -479,7 +417,7 @@ class GeminiTests(NoKeys):
         out = os.path.join(d, 'turn-1.json')
         self.assertFalse(os.path.exists(out))
         agent._write_turn(1, {'ended': True, 'ok': True, 'turn': 1}, [{'kind': 'text', 'text': 'x'}])
-        rt = rv.Vertex(client=object(), mode='process')
+        rt = rv.ToolLoop(client=object(), mode='process')
         handle = {'stop_file': os.path.join(d, 'stop'), 'out': out, 'pid': 1}
         self.assertFalse(rt.alive(handle))
         self.assertTrue(rt.telemetry(handle)['ok'])
@@ -492,9 +430,9 @@ class GeminiTests(NoKeys):
                            ('turn-11.json.tmp', {})):
             with open(os.path.join(d, name), 'w', encoding='utf-8') as fh:
                 json.dump(data, fh)
-        hist = rv.Vertex(client=object()).turn_history({'dir': d})
+        hist = rv.ToolLoop(client=object()).turn_history({'dir': d})
         self.assertEqual([(x['n'], x['ok']) for x in hist], [(1, True), (10, False)])
-        self.assertEqual(rv.Vertex._next_turn(d), 11)
+        self.assertEqual(rv.ToolLoop._next_turn(d), 11)
 
 
 if __name__ == '__main__':

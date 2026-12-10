@@ -28,8 +28,6 @@ dependencies = []
 [project.optional-dependencies]
 # pytest-xdist: the merge queue runs the full suite in parallel when it is importable (R2221); without it, serially
 test = ["pytest", "pytest-xdist"]
-# adapters/gemini and adapters/vertex only (Gemini client, Vertex runtime); they live outside the package
-gemini = ["requests", "google-auth"]
 
 [project.urls]
 Homepage = "https://github.com/ftttank/brickyard"

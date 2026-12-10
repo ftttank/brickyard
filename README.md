@@ -78,8 +78,9 @@ Running real agents (Claude Code) takes the manual setup in "Trying VE" below.
 - **Single user, single machine.** The board is a local file; there are no accounts, no network protocol
   and no access control. The console binds to `127.0.0.1`.
 - **Claude Code is the only agent backend in daily use.** `adapters/claude_code` is the one that is
-  exercised; `adapters/vertex` is a working second runtime (Gemini on Vertex AI); `adapters/gemini` holds the
-  Gemini model client it uses. The core contains no vendor names (a test enforces it), and
+  exercised; `adapters/codex` (Codex CLI) and `adapters/acp` (any agent CLI that speaks the Agent Client
+  Protocol, Gemini CLI by default) drive other vendors' own CLIs; `adapters/deepseek` is experimental. The
+  core contains no vendor names (a test enforces it), and
   `docs/adapters.md` describes how to add a backend.
 - **The Claude Code adapter expects a "planning-with-files" setup** (plan folders under `.planning/`, a few
   hook scripts and skills under `~/.claude`) that is not part of this repo yet. Without it, the demo, the
@@ -162,8 +163,8 @@ Apache License 2.0, see `LICENSE`.
 git clone <this repo> brickyard            # 下文 <REPO> = 它的绝对路径
 pip install -e <REPO>[test]                 # Python ≥ 3.11，核心只用标准库
 ```
-Gemini 适配器（只做基准评测用）另需 `requests`、`google-auth`（`pip install -e <REPO>[gemini]`），
-凭据只从环境变量 `AB_GEMINI_SA_FILE` 或 `AB_GEMINI_SECRETS` 读。
+用 Gemini 时走 ACP 适配器（`adapters/acp`）：装好 Gemini CLI（`npm i -g @google/gemini-cli`）并用它自己登录一次；
+brickyard 不存凭据。已设 `AB_GEMINI_SA_FILE`（Vertex 服务账号）的，Gemini CLI 照样用它走 Vertex。
 
 ### 2. 选一个项目和计划
 项目用 planning-with-files 的布局：家族顶层计划 `<project>/.planning/<family>/`，各工作线 `<project>/.planning/<family>--<workload>/`。

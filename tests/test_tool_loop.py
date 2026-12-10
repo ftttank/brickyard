@@ -1,5 +1,5 @@
-"""Vertex Runtime adapter (R2860): the tool-calling loop, multi-turn resume, budget gate and telemetry,
-exercised with a fake ModelClient so no Vertex creds or real spend are needed."""
+"""The tool loop of the DeepSeek adapter (R2860, for Vertex until R12838): the tool-calling loop, multi-turn resume,
+budget gate and telemetry, exercised with a fake ModelClient so no creds or real spend are needed."""
 import os
 import sys
 import tempfile
@@ -9,11 +9,10 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(REPO, 'src'))
-sys.path.insert(0, os.path.join(REPO, 'adapters', 'vertex'))
+sys.path.insert(0, os.path.join(REPO, 'adapters', 'deepseek'))
 
-from brickyard import adapters  # noqa: E402
 from brickyard.llm import Budget, MeteredClient, Reply, Usage  # noqa: E402
-import runtime_vertex as rv  # noqa: E402
+import tool_loop as rv  # noqa: E402
 
 
 class FakeClient:
@@ -53,7 +52,7 @@ class AgentLoopTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def agent(self, client):
-        return rv.VertexAgent(self.sess, client, self.work, max_steps=8, tool_timeout=30)
+        return rv.ToolLoopAgent(self.sess, client, self.work, max_steps=8, tool_timeout=30)
 
     def test_bash_tool_runs_and_output_comes_back(self):
         fc = FakeClient(say('running', call('bash', command='echo hello-ab')),
@@ -93,10 +92,10 @@ class AgentLoopTests(unittest.TestCase):
 
     def test_multi_turn_resume_from_disk(self):
         fc1 = FakeClient(say('', call('end_turn', note='turn one')))
-        rv.VertexAgent(self.sess, fc1, self.work).run_turn('first task', 'sys')
+        rv.ToolLoopAgent(self.sess, fc1, self.work).run_turn('first task', 'sys')
         # a fresh agent (as `send` builds) loads the saved conversation and continues it
         fc2 = FakeClient(say('', call('end_turn', note='turn two')))
-        a2 = rv.VertexAgent(self.sess, fc2, self.work)
+        a2 = rv.ToolLoopAgent(self.sess, fc2, self.work)
         self.assertEqual(a2.state['turn'], 1)
         tele = a2.run_turn('second task', 'sys')
         self.assertEqual(tele['turn'], 2)
@@ -130,7 +129,7 @@ class RuntimeTests(unittest.TestCase):
     def test_start_runs_a_turn_and_telemetry_reads_it(self):
         fc = FakeClient(say('working', call('bash', command='echo started-ok')),
                         say('', call('end_turn', note='finished the item')))
-        rt = rv.Vertex(client=fc, ledger=os.path.join(self.tmp.name, 'l.jsonl'))
+        rt = rv.ToolLoop(client=fc, ledger=os.path.join(self.tmp.name, 'l.jsonl'))
         inst = rt.new_instance_id()
         h = rt.start(inst, 'w', 'claim and do R1', self.work, self.env)
         self.assertEqual(h['instance'], inst)
@@ -142,7 +141,7 @@ class RuntimeTests(unittest.TestCase):
 
     def test_send_continues_and_rejects_concurrent_turn(self):
         fc = FakeClient(say('', call('end_turn', note='t1')), say('', call('end_turn', note='t2')))
-        rt = rv.Vertex(client=fc, ledger=os.path.join(self.tmp.name, 'l.jsonl'))
+        rt = rv.ToolLoop(client=fc, ledger=os.path.join(self.tmp.name, 'l.jsonl'))
         inst = rt.new_instance_id()
         h = rt.start(inst, 'w', 'first', self.work, self.env)
         self.assertTrue(self.wait_done(rt, h))
@@ -152,27 +151,20 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(rt.telemetry(h2)['result'], 't2')
 
     def test_tool_cmds_and_describe(self):
-        rt = rv.Vertex(client=FakeClient())
+        rt = rv.ToolLoop(client=FakeClient())
         self.assertEqual(rt.tool_cmds()['ab'], 'python -m brickyard')
-        self.assertIn('vertex', rt.describe_start('i', 'w', 'b', self.work, self.env).lower())
+        self.assertIn('toolloop', rt.describe_start('i', 'w', 'b', self.work, self.env).lower())
 
     def test_setup_steps_mention_headless(self):
-        steps = rv.Vertex(client=FakeClient()).setup_steps('w', None, self.work)
+        steps = rv.ToolLoop(client=FakeClient()).setup_steps('w', None, self.work)
         self.assertTrue(any('headless' in s.lower() for s in steps))
 
-
-class ManifestTests(unittest.TestCase):
-    def test_discovered_and_resolves(self):
-        found = {a['folder']: a for a in adapters.discover()}
-        self.assertIn('vertex', found)
-        self.assertIsNone(found['vertex']['error'])
-        self.assertEqual(found['vertex']['adapter'], 'adapters/vertex/runtime_vertex.py:Vertex')
-        self.assertIn('max_usd', found['vertex']['options'])
-
-    def test_loads_via_runtime_loader(self):
-        from brickyard.runtime import load_runtime
-        rt = load_runtime('adapters/vertex/runtime_vertex.py:Vertex', {'client': None}, base_dir=REPO)
-        self.assertEqual(rt.name, 'vertex')
+    def test_the_base_has_no_client_of_its_own(self):
+        """R12838: the Gemini client went with the vertex / gemini adapters; only a subclass builds one."""
+        rt = rv.ToolLoop()
+        self.assertEqual((rt.mode, rt.known_models()), ('process', set()))
+        with self.assertRaisesRegex(Exception, 'no model client'):
+            rt._build_client()
 
 
 if __name__ == '__main__':

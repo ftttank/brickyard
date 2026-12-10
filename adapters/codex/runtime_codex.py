@@ -56,14 +56,15 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
-for _p in (os.path.join(REPO, 'src'), os.path.join(REPO, 'adapters', 'vertex')):
-    if _p not in sys.path:
-        sys.path.insert(0, _p)
+if os.path.join(REPO, 'src') not in sys.path:
+    sys.path.insert(0, os.path.join(REPO, 'src'))
 
 from brickyard.procs import pid_alive, proc_ctime, proc_exe, same_process  # noqa: E402
 from brickyard.runtime import Runtime, RuntimeError_, clip, editor_env  # noqa: E402
 from brickyard.winproc import background_kw  # noqa: E402
-from runtime_vertex import SECRET_ENV as OTHER_BACKEND_KEYS  # noqa: E402
+
+# The credentials of the other backends (R1574; held here since R12838 removed the vertex adapter it came from).
+OTHER_BACKEND_KEYS = ('AB_GEMINI_SA_FILE', 'AB_GEMINI_SECRETS', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'DEEPSEEK_API_KEY')
 
 SANDBOXES = ('read-only', 'workspace-write', 'danger-full-access')
 RESULT_TAIL = 400

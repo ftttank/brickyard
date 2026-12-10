@@ -1,7 +1,7 @@
 {
   "name": "deepseek",
   "runtime": "runtime_deepseek.py:DeepSeek",
-  "description": "EXPERIMENTAL (tested only against a fake server): headless brickyard agent on the DeepSeek API; the tool-calling loop of the vertex adapter, multi-turn, budget-capped. Standard library only.",
+  "description": "EXPERIMENTAL (tested only against a fake server): headless brickyard agent on the DeepSeek API; its own tool-calling loop (tool_loop.py), multi-turn, budget-capped. Standard library only.",
   "options": {
     "model": "deepseek-flash",
     "thinking": true,

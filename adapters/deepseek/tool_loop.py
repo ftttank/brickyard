@@ -1,11 +1,12 @@
-"""Vertex Runtime adapter: a real, headless brickyard agent backed by Google Vertex-AI Gemini (R2860, from
-R2839 part 2/3). Not a sample: it claims board items and runs multi-turn tasks through a real tool-calling loop.
+"""The tool-calling loop of the DeepSeek adapter (R2860 wrote it for Vertex Gemini; R12838 removed the Gemini and
+Vertex adapters, which the ACP adapter replaces, and moved what DeepSeek still uses here; it goes when R12776-3
+removes DeepSeek). Not an adapter by itself: runtime_deepseek.DeepSeek subclasses ToolLoop and builds the client.
 
-It implements `brickyard.runtime.Runtime` (new_instance_id / start / send / alive / stop / telemetry / health /
+ToolLoop implements `brickyard.runtime.Runtime` (new_instance_id / start / send / alive / stop / telemetry / health /
 describe_* / setup_steps / tool_cmds / turn_history). The agent is driven by a `ModelClient` (llm.ModelClient):
-in production the Vertex Gemini client in `adapters/gemini/gemini_client.py`, wrapped in `llm.MeteredClient` over
-an `llm.Budget` so real spend has a hard cap. In tests a fake client is injected (`Vertex(client=...)`) so the
-tool loop and telemetry can be exercised without creds or money.
+the subclass's `_build_client`, wrapped in `llm.MeteredClient` over an `llm.Budget` so real spend has a hard cap.
+In tests a fake client is injected (`ToolLoop(client=...)`) so the tool loop and telemetry can be exercised
+without creds or money.
 
 Model of a turn: the brief / wake text becomes a
 user message; the agent loops `client.complete(system, history, tools)` -> run each tool call -> feed results back,
@@ -17,24 +18,23 @@ until it calls `end_turn`, stops calling tools, hits max_steps, or the budget re
   end_turn(note)           finish the turn
 
 Multi-turn & resume: the conversation (system + full message history + turn counter) is persisted to
-`<runtime_dir>/vertex/<instance>/session.json` after every turn, so `send` continues the same conversation and a
+`<runtime_dir>/<name>/<instance>/session.json` after every turn, so `send` continues the same conversation and a
 `stop`ped instance resumes from disk. Each turn also writes `turn-<n>.json` (telemetry) and `turn-<n>.log` (steps).
 
-Each turn runs in its own worker process (`python runtime_vertex.py --run-turn <dir>/turn-<n>.job.json`, mode
+Each turn runs in its own worker process (`python tool_loop.py --run-turn <dir>/turn-<n>.job.json`, mode
 "process", the default): `start`/`send` write the job and return at once, `alive` checks the worker (pid and
 creation time), `telemetry` reads the turn file, `stop` drops a stop file the worker checks between steps (and
 ends the process if it is still there after 10 s). So a turn outlives the daemon, a one-shot `tick` and a console
 that sent it. This is a per-turn runtime (no process is kept between turns). With an injected client (tests) the
 turn runs in a thread of the caller instead (mode "thread"): a client object can't cross a process boundary.
 
-Options (adapter.json `options`, passed to Vertex(**options)):
-  model (gemini-3.8-flash), location (global), project (else the service-account's), max_usd (hard spend cap,
-  default 25), max_steps (tool-loop steps per turn, 40), tool_timeout (per bash command, 120 s),
-  max_tool_output (chars kept per tool result, 12000), ledger (spend ledger path), max_output (model tokens, 2048).
+Options (passed to ToolLoop(**options) by the subclass):
+  model, max_usd (hard spend cap, default 25), max_steps (tool-loop steps per turn, 40), tool_timeout (per bash
+  command, 120 s), max_tool_output (chars kept per tool result, 12000), ledger (spend ledger path), max_output
+  (model tokens, 2048), window (context size).
 The model picked for a task (AB_MODEL, set by the daemon) replaces `model` for its turns when this runtime has a
 price for it (known_models); any other value is ignored.
-Credentials: the same service-account JSON as the Gemini client (AB_GEMINI_SA_FILE or AB_GEMINI_SECRETS,
-no default file); loaded lazily on the first real turn, so this module imports and lists without Google libraries present.
+The client is built lazily on the first real turn, so this module imports and lists without credentials.
 """
 import importlib.util
 import inspect
@@ -57,12 +57,10 @@ from brickyard.llm import Budget, MeteredClient, BudgetExceeded, Usage  # noqa: 
 from brickyard.procs import pid_alive, proc_ctime, proc_exe, same_process  # noqa: E402
 from brickyard.winproc import background_kw  # noqa: E402
 
-DEFAULT_MODEL = 'gemini-3.8-flash'
-CONTEXT_WINDOWS = {}          # per-model override; the default below covers the Gemini 3.x family
 DEFAULT_CONTEXT_WINDOW = 1_000_000
 RESULT_TAIL = 400
-# Credentials of this adapter family. The worker reads them to build its client; the agent's bash tool never gets
-# them, since a tool result goes back to the model, into session.json and onto the console.
+# Model-backend credentials. The worker reads its own to build its client; the agent's bash tool never gets any,
+# since a tool result goes back to the model, into session.json and onto the console.
 SECRET_ENV = ('AB_GEMINI_SA_FILE', 'AB_GEMINI_SECRETS', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'DEEPSEEK_API_KEY')
 # Variables of an agent session the daemon may have been started from (the editor's own go through editor_env);
 # the daemon sets AB_INSTANCE for each instance itself.
@@ -87,13 +85,6 @@ def _dump(path, data):
                 raise
             time.sleep(0.05)
 
-
-def _gemini_module():
-    gem_dir = os.path.join(REPO, 'adapters', 'gemini')
-    if gem_dir not in sys.path:
-        sys.path.insert(0, gem_dir)
-    import gemini_client
-    return gemini_client
 
 BASE_SYSTEM = """You are a headless brickyard work session (an autonomous AI agent, no human watching). Your job is
 to take one board item addressed to your workload and carry it out, then stop.
@@ -134,10 +125,10 @@ def tool_specs():
     ]
 
 
-class VertexAgent:
+class ToolLoopAgent:
     """The in-process turn engine: a conversation on disk plus a real tool-calling loop over a ModelClient.
 
-    Separated from the Runtime so it can be unit-tested directly with a fake ModelClient (no threads, no Gemini).
+    Separated from the Runtime so it can be unit-tested directly with a fake ModelClient (no threads, no model).
     """
 
     def __init__(self, session_dir, client, workdir, env=None, max_steps=40, tool_timeout=120.0,
@@ -286,35 +277,30 @@ class VertexAgent:
         return f'wrote {len(text)} chars to {path}'
 
 
-class Vertex(Runtime):
-    """brickyard Runtime over Vertex Gemini. Entry point of adapters/vertex/adapter.json."""
-    name = 'vertex'
-    label = 'Vertex-Gemini'          # in the setup step: "You are a headless <label> agent"
+class ToolLoop(Runtime):
+    """brickyard Runtime over a ModelClient the subclass builds (_build_client, known_models, context_window)."""
+    name = 'toolloop'
+    label = 'tool-loop'              # in the setup step: "You are a headless <label> agent"
     stop_grace = 10.0                # stop(): seconds a worker process gets to end its turn before it is killed
-    default_auth = 'vertex'          # this backend is the service account; the gemini one passes auth='api_key'
     secret_env = SECRET_ENV          # kept from the agent's bash tool
 
-    def __init__(self, model=DEFAULT_MODEL, location='global', project=None, max_usd=25.0, max_steps=40,
-                 tool_timeout=120.0, max_tool_output=12000, ledger=None, max_output=2048, client=None,
-                 window=None, mode=None, **gemini_opts):
+    def __init__(self, model='fake', max_usd=25.0, max_steps=40, tool_timeout=120.0, max_tool_output=12000,
+                 ledger=None, max_output=2048, client=None, window=None, mode=None):
         if mode not in (None, 'process', 'thread'):
             raise RuntimeError_(f'mode {mode!r}: process or thread')
         self.model = model
-        self.location = location
-        self.project = project
         self.max_usd = float(max_usd)
         self.max_steps = int(max_steps)
         self.tool_timeout = float(tool_timeout)
         self.max_tool_output = int(max_tool_output)
         self.ledger = ledger
         self.max_output = int(max_output)
-        self.gemini_opts = gemini_opts
-        self.window = window or CONTEXT_WINDOWS.get(model, DEFAULT_CONTEXT_WINDOW)
+        self.window = window or self.context_window(model)
         self._client = client            # injected (tests) or built lazily on the first turn
         self._budget = None
         self._threads = {}               # instance -> {'thread', 'stop', 'turn'}
         self._lock = threading.Lock()
-        # process: every turn runs in its own worker process (`python runtime_vertex.py --run-turn <job>`), so a
+        # process: every turn runs in its own worker process (`python tool_loop.py --run-turn <job>`), so a
         # turn outlives the daemon, a one-shot `tick` and the console that sent it. thread: in the caller's
         # process (an injected client can't cross a process boundary, so that is the mode for tests).
         self.mode = mode or ('thread' if client is not None else 'process')
@@ -323,18 +309,17 @@ class Vertex(Runtime):
     def worker_options(self, model=None):
         """The options that rebuild this runtime in a turn's worker process (`model`: the turn's, see model_for)."""
         model = model or self.model
-        return dict(self.gemini_opts, model=model, location=self.location, project=self.project,
-                    max_usd=self.max_usd, max_steps=self.max_steps, tool_timeout=self.tool_timeout,
+        return dict(model=model, max_usd=self.max_usd, max_steps=self.max_steps, tool_timeout=self.tool_timeout,
                     max_tool_output=self.max_tool_output, ledger=self.ledger, max_output=self.max_output,
                     window=self.window if model == self.model else self.context_window(model))
 
-    # ---- the model of a turn ----
+    # ---- the model of a turn (the subclass's) ----
     def known_models(self):
         """The models this runtime has prices for: the ones a task may pick (AB_MODEL)."""
-        return set(_gemini_module().PRICES)
+        return set()
 
     def context_window(self, model):
-        return CONTEXT_WINDOWS.get(model, DEFAULT_CONTEXT_WINDOW)
+        return DEFAULT_CONTEXT_WINDOW
 
     def model_for(self, env):
         """The model of a turn: the one picked for the instance's item (AB_MODEL, set by the daemon) when this runtime
@@ -344,7 +329,7 @@ class Vertex(Runtime):
             return m
         return self.model          # an injected client (thread mode) has its model fixed
 
-    # ---- model client + budget (lazy: no Google libs / creds needed to import or list) ----
+    # ---- model client + budget (lazy: no creds needed to import or list) ----
     def _ledger_path(self, env):
         if self.ledger:
             return self.ledger
@@ -359,15 +344,7 @@ class Vertex(Runtime):
         return MeteredClient(self._client, self._budget, max_output=self.max_output, tag=tag)
 
     def _build_client(self):
-        opts = dict(self.gemini_opts)
-        opts.setdefault('auth', self.default_auth)   # a policy written before `auth` existed: still the service account
-        c = _gemini_module().GeminiClient(model=self.model, location=self.location, max_output=self.max_output, **opts)
-        if self.project and c.auth == 'vertex':      # override the service-account's project
-            c.project = self.project
-            host = 'aiplatform.googleapis.com' if self.location == 'global' else f'{self.location}-aiplatform.googleapis.com'
-            c.url = (f'https://{host}/v1/projects/{self.project}/locations/{self.location}'
-                     f'/publishers/google/models/{self.model}:generateContent')
-        return c
+        raise RuntimeError_(f'{type(self).__name__}: no model client (a subclass builds it)')
 
     # ---- paths / env ----
     def _dir(self, inst, env):
@@ -405,7 +382,7 @@ class Vertex(Runtime):
         d = self._dir(inst, env)
         os.makedirs(d, exist_ok=True)
         stop = threading.Event()
-        agent = VertexAgent(d, self._metered(env, tag=inst), workdir, env=self.child_env(env),
+        agent = ToolLoopAgent(d, self._metered(env, tag=inst), workdir, env=self.child_env(env),
                             max_steps=self.max_steps, tool_timeout=self.tool_timeout,
                             max_tool_output=self.max_tool_output, window=self.window, stop_event=stop,
                             drop_env=self.secret_env)
@@ -509,7 +486,7 @@ class Vertex(Runtime):
                 time.sleep(0.5)
         threading.Thread(target=watch, daemon=True).start()
         try:
-            agent = VertexAgent(d, self._metered(job['env'], tag=inst), job['workdir'], env=self.child_env(job['env']),
+            agent = ToolLoopAgent(d, self._metered(job['env'], tag=inst), job['workdir'], env=self.child_env(job['env']),
                                 max_steps=self.max_steps, tool_timeout=self.tool_timeout,
                                 max_tool_output=self.max_tool_output, window=self.window, stop_event=stop,
                                 drop_env=self.secret_env)
@@ -651,7 +628,7 @@ class Vertex(Runtime):
 
 
 def run_turn_job(path):
-    """`python runtime_vertex.py --run-turn <job.json>`: rebuild the runtime the job names and run its turn."""
+    """`python tool_loop.py --run-turn <job.json>`: rebuild the runtime the job names and run its turn."""
     with open(path, encoding='utf-8') as fh:
         job = json.load(fh)
     spec = importlib.util.spec_from_file_location('_ab_turn_' + os.path.splitext(os.path.basename(job['module']))[0],
