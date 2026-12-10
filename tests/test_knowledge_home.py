@@ -104,7 +104,7 @@ def test_knowstale_commits_in_the_home(tmp_path):
         subprocess.run(['git', '-C', h, 'config', k, v], check=True)
     subprocess.run(['git', '-C', h, 'add', 'knowledge'], check=True)
     assert knowstale._commit(h, ['knowledge/moved.md'], 'add')
-    assert knowstale._tracked(h, 'knowledge/moved.md')
+    assert knowstale._git(['ls-files', '--error-unmatch', '--', 'knowledge/moved.md'], h)[0] == 0
 
 
 def test_denied_skill_commits_in_the_knowledge_repo(tmp_path):
