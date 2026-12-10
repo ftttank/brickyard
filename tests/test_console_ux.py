@@ -171,7 +171,8 @@ class OptionsServerTest(ServerBase):
         self.assertIn('if (d.expand)', js)
         self.assertIn('.card.task.folded', self.c.get('/app.css')[1])
         # R5379/R5407: every card has the toggle and starts folded in every column; unfolded ones live in S.openCards
-        self.assertIn('const opened = S.openCards.has(t.id);', js)
+        # (R13079: the card drawer draws the same card always expanded)
+        self.assertIn('const opened = drawer || S.openCards.has(t.id);', js)
         self.assertNotIn('closedCards', js)
         self.assertIn('cards: [...S.openCards]', js)                      # kept across the console's reload
         self.assertIn('S.openCards.delete(d.read)', js)                   # R5939: Mark read folds it into Done
