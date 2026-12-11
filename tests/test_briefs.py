@@ -17,7 +17,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), 'src'))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), 'adapters', 'claude_code'))
 
-from brickyard import handoff  # noqa: E402
+from brickyard import handoff, knowhints  # noqa: E402
 from brickyard.daemon import briefs, worktrees  # noqa: E402
 import handoff_hook  # noqa: E402
 
@@ -233,6 +233,13 @@ class HeadlessMustTests(unittest.TestCase):
             self.assertNotIn(rid, rules)
             parts.append(rules)
         self.assertEqual(parts[0], parts[1])    # word for word: one shared cache prefix
+
+    def test_stale_hint_brings_the_check_on_use_rule(self):     # R13998-1
+        rule = 'marked `(stale)` had a commit on its anchor'
+        for title, want in (('K', False), ('K' + knowhints.STALE_TAG, True)):
+            pre = {'id': 'R1', 'lines': ['id: R1'], 'hints': [('k.md', title)]}
+            b = briefs.start_brief(self.FULL_POL, CMDS, [], 'fam', 'fam', '/b', self.plan, False, preclaim=pre)
+            self.assertEqual(rule in b, want)
 
     SELF_SORT = 'Before you act, sort the item (R843)'
     LIVE = '`done` means live'

@@ -349,10 +349,18 @@ def related(plan_dir, it, limit=LIMIT, items=None):
     unless the item names its anchored file), best first: as many as clear it, at most RELATED_MAX. The brief lists them
     by title only, so the worker sees what else exists on the topic and opens what fits (the Agent Skills way:
     the model picks, the matcher only shortlists). An item that points nowhere (FLAT) gets no strong list; its
-    candidates then show up here, best first."""
-    rows = score(plan_dir, it, items=items)
+    candidates then show up here, best first.
+    R13998-1: a title of an entry with a stale mark that still holds ends in STALE_TAG, so the worker knows to
+    check it against the anchored code it reads (start-item-knowledge)."""
+    entries = load(plan_dir)
+    rows = score(plan_dir, it, entries=entries, items=items)
+    stale = {e['name'] for e in entries if e['stale']}
+    tag = lambda pairs: [(n, t + STALE_TAG if n in stale else t) for n, t in pairs]    # noqa: E731
     strong = hints(plan_dir, it, limit, rows=rows)
     have = {n for n, _t in strong}
     more = [(r['name'], r['title']) for r in rows if r['name'] not in have and r['score'] >= RELATED_MIN
             and len(r['shared']) >= RELATED_TERMS and (r['head'] >= RELATED_HEAD or r['named'])]
-    return strong, more[:RELATED_MAX]
+    return tag(strong), tag(more[:RELATED_MAX])
+
+
+STALE_TAG = '  (stale)'     # as `ab plan knowledge list` marks it

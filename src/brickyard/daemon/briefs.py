@@ -18,6 +18,7 @@ named in one line (`start-skills`); a rule that fits only some items goes in by 
 import os
 
 from .. import actionrules
+from .. import knowhints
 from .. import knowledge as kn
 from .. import userprefs
 from . import worktrees
@@ -132,7 +133,8 @@ def _start(pol, cmds, setup, family, workload, board_root, plan_dir, handoff=Fal
              'asks': bool(asks),
              'field': 'brief-plan' if plan_dir else 'brief',    # R6802: start-fields lists every field
              'checklist': modify == 'discuss',                  # R8584: ...and a Plan card's --checklist
-             'hints': bool(hints or more), 'hooks': bool(hooks), 'parallel': bool(parallel)}
+             'hints': bool(hints or more), 'hooks': bool(hooks), 'parallel': bool(parallel),
+             'stale-hints': any((t or '').endswith(knowhints.STALE_TAG) for _n, t in hints + more)}
     # R3438: `family` may be the family's folder (the daemon passes it, so the family's own skills count)
     values = {'workload': workload, 'family': actionrules.family_name(family), 'ab-full': full,
               # R381: a fresh worker's brief spells the full command (~150 chars) out once; its steps say `ab`

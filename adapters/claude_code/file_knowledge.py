@@ -27,6 +27,10 @@ TOOLS = ('Read', 'Edit', 'Write', 'MultiEdit')
 WATCH_MAX = 3           # of the watching entries over the bar, per call
 HOOK_MIN = 0.15         # = knowhints.HOOK_MIN (kept here so the hook imports no matcher on the hot path)
 REPO_TTL = 600          # seconds: policy.json (repo map) changes rarely
+# R13998-1 (check on use): an entry with a stale mark that still holds is tagged '(stale)', and this line follows
+STALE_NOTE = ('(stale): a commit touched its anchor since it was stamped. If you read that code this turn, compare '
+              'the entry with it sentence by sentence: still right, stamp it; wrong, rewrite it (then stamp and '
+              'commit it as the knowledge rules say). Did not read that code: leave it, rely on it with care.')
 
 
 def state_dir(env):
@@ -202,6 +206,18 @@ def context(data, env, sd=None):
     return '\n'.join(parts) if parts else None
 
 
+def _stale(plan, kd, names):
+    """R13998-1: -> the ones of `names` whose stale mark still holds (read fresh: marks are runtime state, not in
+    the cached index). Never raises."""
+    from brickyard import knowledge as kn
+    try:
+        marks = kn.read_marks(plan)
+        return {n for n in names if n in (marks.get('stale') or {})
+                and kn.stale_mark(marks, n, kn.entry_as_of(os.path.join(kd, n)))}
+    except Exception:
+        return set()
+
+
 def _knowledge(path, env, sd, inst, seen=None):
     """-> the lines naming the knowledge entries on `path` (absolute) as one text, or None."""
     plan = knowledge_plan(env)
@@ -230,8 +246,12 @@ def _knowledge(path, env, sd, inst, seen=None):
     kd = kn.knowledge_dir(plan).replace('\\', '/').rstrip('/')     # R9083-2: plan folder or <repo>/.brickyard
     lines = [f'[brickyard] Knowledge entries on {target} (files under {kd}/; each named once per '
              f'instance; read the ones that fit):']
-    lines += [f'- {n} — {t}' for n, t in a_new + s_new]
-    lines += [f'- {n} (watches it) — {t}' for n, t in w_new]
+    st = _stale(plan, kd, shown)
+    tag = lambda n: '  (stale)' if n in st else ''      # noqa: E731  R13998-1: as knowhints.STALE_TAG
+    lines += [f'- {n} — {t}{tag(n)}' for n, t in a_new + s_new]
+    lines += [f'- {n} (watches it) — {t}{tag(n)}' for n, t in w_new]
+    if st:
+        lines.append(STALE_NOTE)
     if more:
         lines.append(f'- {more} more on parts of it or watching it, not matching your task: '
                      f'`ab plan knowledge find "{p}" {target}`')

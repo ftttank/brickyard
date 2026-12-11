@@ -150,6 +150,7 @@ FACTS = {
     'knowledge': 'the plan folder has a knowledge/ folder',
     'asks': 'the family policy names things that need the user, and the brief has no sort step that lists them',
     'hints': 'knowledge entries were found that may bear on the item',
+    'stale-hints': 'one of those entries carries a stale mark that still holds (R13998-1: check on use)',
     'hooks': 'the runtime installs the action rules hook, so it gives each Just-in-time skill at its moment '
              '(R6275; a runtime with `action_rule_hooks`)',
     'parallel': 'the runtime can send several tool calls in one message and its brief is to say so (R6750; a '

@@ -91,6 +91,19 @@ class FileKnowledge(unittest.TestCase):
         self.assertNotIn('a-anchor.md', t)
         self.assertIn('2 more on parts', t)
 
+    def test_stale_entry_tagged_with_the_check_on_use_note(self):
+        # R13998-1: a stale mark that still holds (entry as_of unchanged) is tagged; the note follows once
+        from brickyard import knowledge as kn
+        kn.write_marks(self.plan, {'stale': {'b-dir.md': {'why': 'x', 'since': '2026-12-01', 'as_of': ''},
+                                             'd-other.md': {'why': 'x', 'since': '2026-12-01', 'as_of': 'old'}},
+                                   'stamp': {}})
+        t = self.ctx(os.path.join(self.repo, 'src', 'x.py'))
+        self.assertIn('- b-dir.md — About src  (stale)', t)
+        self.assertIn(fk.STALE_NOTE, t)
+        t = self.ctx(os.path.join(self.repo, 'src', 'y.py'))      # d-other was re-stamped since its mark
+        self.assertIn('- d-other.md — About y\n', t + '\n')
+        self.assertNotIn(fk.STALE_NOTE, t)
+
     def test_nothing_to_say(self):
         self.assertIsNone(self.ctx(os.path.join(self.tmp.name, 'elsewhere.py')))   # in no mapped repo
         self.assertIsNone(self.ctx(os.path.join(self.kd, 'a-anchor.md')))          # the plan's own files

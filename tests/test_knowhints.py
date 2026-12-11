@@ -171,6 +171,19 @@ def test_related_lists_what_a_flat_item_would_have_hidden(tmp_path):
     assert all(n.startswith('merge-queue-') for n, _t in more)
 
 
+def test_related_tags_an_entry_whose_stale_mark_still_holds(tmp_path):
+    # R13998-1 (check on use): the worker is told which listed entry went stale; a re-stamp (new as_of) clears it
+    from brickyard import knowledge as kn
+    plan = _plan(tmp_path)
+    kn.write_marks(plan, {'stale': {'brief-composition.md': {'why': 'x', 'since': '2026-12-01', 'as_of': ''},
+                                    'ab-code-map.md': {'why': 'x', 'since': '2026-12-01', 'as_of': 'old'}},
+                          'stamp': {}})
+    strong, _more = knowledge_related(plan, R542)
+    assert strong == [(n, t + knowhints.STALE_TAG) for n, t in knowledge_hints(plan, R542)]
+    _s, more = knowledge_related(plan, R576)
+    assert all(not t.endswith(knowhints.STALE_TAG) for n, t in more if n == 'ab-code-map.md')
+
+
 def test_terms_and_item_text():
     t = knowhints.terms('开工说明的 peer_brief 在 daemon/briefs.py，不是 R542')
     assert {'开工', '工说', '说明', 'peer', 'brief', 'daemon', 'briefs', 'r542'} <= t
