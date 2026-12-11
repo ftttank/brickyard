@@ -199,8 +199,17 @@ def _procs():
             ('console', console.find_record, console.is_running))   # R60: a sibling's console
 
 
+def _verdict_key(it):
+    """R14002: a verdict is about one card's wait as it stood when planned: its id and what the wait is checked by
+    (loaded.restart_target: the commit it names / its branch landed as). A wait re-pointed before apply has
+    another key, so apply finds no verdict for it and it keeps waiting until the next plan."""
+    from . import loaded
+    kind, shas = loaded.restart_target(it)
+    return (it['id'], kind, tuple(shas))
+
+
 def plan_restart_waits(t):
-    """-> {'procs': [(proc, start, {commit: loaded verdict})], 'logs'}: for each running daemon / console, the
+    """-> {'procs': [(proc, start, {verdict key: loaded verdict})], 'logs'}: for each running daemon / console, the
     moment its code counts from and, for every wait on its restart that names a commit, whether it has it."""
     from . import loaded
     base_loaded = getattr(t, 'card_loaded', loaded.card_loaded)       # tests swap
@@ -222,7 +231,7 @@ def plan_restart_waits(t):
                 if w and it['state'] == 'claimed' and key in w['on'] and key not in w['resolved'] \
                         and (w.get('commit') or it.get('merge')):
                     # R12137: by the commit its branch landed as (merge record), plain ancestry; None: can't tell
-                    verdicts[it['id']] = base_loaded(it, rec)
+                    verdicts[_verdict_key(it)] = base_loaded(it, rec)
             out.append((proc, start, verdicts))
         except Exception as e:      # never fail a tick over this
             logs.append(('restart_waits_error', {'proc': proc, 'error': repr(e)[:200]}))
@@ -233,8 +242,8 @@ def apply_restart_waits(t, p):
     for what, kw in p['logs']:
         t.log(what, **kw)
     for proc, start, verdicts in p['procs']:
-        try:    # a commit the plan did not look at (a wait posted since) keeps waiting until the next plan
-            n = t.board.resolve_restarts(proc, start, loaded=lambda it, v=verdicts: v.get(it['id'], False))
+        try:    # a commit the plan did not look at (a wait posted or re-pointed since) waits for the next plan
+            n = t.board.resolve_restarts(proc, start, loaded=lambda it, v=verdicts: v.get(_verdict_key(it), False))
             if n:
                 t.log('restart_waits_met', proc=proc, n=n)
         except Exception as e:

@@ -1244,6 +1244,36 @@ class WaitingTests(unittest.TestCase):
             console.is_running = orig
         self.assertEqual(self.b.fold()[rid]['state'], 'done')
 
+    def test_plan_verdict_does_not_carry_over_to_a_wait_changed_before_apply(self):
+        """R14002: the head thread plans while the card waits on commit X (loaded); before the tick applies it,
+        the card is re-pointed at commit Y (not loaded). The plan's verdict was about X: Y keeps waiting."""
+        import json
+        from types import SimpleNamespace
+        from brickyard.daemon import headclock, selfrestart
+        fdir = self.tmp.name
+        rid = self.user_item()
+        os.makedirs(os.path.dirname(selfrestart.record_path(fdir)), exist_ok=True)
+        with open(selfrestart.record_path(fdir), 'w', encoding='utf-8') as fh:
+            json.dump({'pid': os.getpid(), 'started_t': self.clock.t - 100}, fh)
+        self.b.wait(rid, 'i1', ['restart:daemon'], 'x\n' + V, commit='aaaaaaa')
+        t = SimpleNamespace(dry=False, family_dir=fdir, board=self.b, now=self.clock.t,
+                            restart_code_newer={'daemon': lambda r: 1.0, 'console': lambda r: True},
+                            card_loaded=lambda it, rec: it['waiting']['commit'] == 'aaaaaaa',
+                            log=lambda what, **kw: None)
+        plan = headclock.plan_restart_waits(t)
+        self.clock.t += 5
+        self.b.wait(rid, 'i1', ['restart:daemon'], 'y\n' + V, commit='bbbbbbb')
+        headclock.apply_restart_waits(t, plan)
+        it = self.b.fold()[rid]
+        self.assertEqual(it['state'], 'claimed')
+        self.assertEqual(it['waiting']['pending'], ['restart:daemon'])
+        # the next plan sees Y and judges it on its own
+        headclock.apply_restart_waits(t, headclock.plan_restart_waits(t))
+        self.assertEqual(self.b.fold()[rid]['waiting']['pending'], ['restart:daemon'])
+        t.card_loaded = lambda it, rec: True
+        headclock.apply_restart_waits(t, headclock.plan_restart_waits(t))
+        self.assertEqual(self.b.fold()[rid]['state'], 'done')
+
 
 class MonitorsViewTests(unittest.TestCase):
     """R2889: the console Monitors group — one read-only row per machine-decidable wait gate the daemon
