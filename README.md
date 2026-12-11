@@ -14,17 +14,38 @@ planes [3, 4, 5] schedule well but still keep one long session per large task.
 *Fig. 1. Three paths: where memory lives, who plans.*
 
 ## 2. Our idea
-No LLM session outlives one round. A worker that needs sub-tasks posts child cards and exits; a new
-session resumes the parent later. Each worker gets only its card's context. All memory lives outside
-sessions. A deterministic daemon, not an LLM, starts and stops workers.
+**One round = one card.** Every request, question and follow-up is a card on a shared board. A worker
+instance is started for one card and stopped once it holds no card: no LLM session outlives its card.
+A worker that needs sub-tasks posts child cards and waits on them; a follow-up from the user is a new
+card that quotes the old one; a worker whose context reaches a set size (150k tokens by default) writes a
+hand-off and a fresh instance continues the same card. Each worker gets only its card's context: the
+card, the thread it builds on, and the knowledge entries on the files it touches. All memory lives
+outside sessions (board, plan files, knowledge entries anchored to code, git). A deterministic daemon,
+not an LLM, starts and stops workers.
 
 It is Kubernetes' design applied to LLM workers (Fig. 2) [10]: workers as stateless Pods, the board as
-etcd, the daemon as the reconcile loop, merge-queue tests as admission control. Where the analogy breaks
-we add patches; those are not the contribution.
+etcd, the daemon as the reconcile loop, merge-queue tests as admission control. The daemon is still one
+centre on one machine (it starts workers and runs the merge queue); it is plain code, not a model. Where
+the analogy breaks we add patches; those are not the contribution.
 
 ![Fig. 2](docs/figures/fig2-arch-k8s.svg)
 
 *Fig. 2. Our components and their Kubernetes counterparts.*
+
+### What this design buys (mechanisms; PRELIMINARY, no comparative measurement yet)
+- **Effectively unbounded context.** No single context has to hold the project. Long work is split into
+  cards, each starting fresh with only what it needs; a card that outgrows its window is handed to a fresh
+  instance. What one card learns reaches later ones through its result and through knowledge entries
+  anchored to code, which expire when that code changes. The limit is what earlier cards wrote down: this
+  is external memory, not a solved long-term memory.
+- **Every task of a project in one framework.** Code changes, questions to the user, reviews, audits and
+  follow-up checks are all cards on the project's one board, run by one daemon under one policy (daily
+  budget, parallel caps, which actions must be asked first). Workers run in parallel; the merge queue
+  serialises their code through the tests; the user answers everything in one console.
+- **Lower spend (expected, not measured).** Each model call carries one card's context instead of a
+  whole long session (Fig. 4 shows the per-call gap); scheduling is plain code and costs no tokens; a
+  worker with no card is stopped; a daily budget caps the total. No same-task comparison against a
+  long-session setup has been run, so no saving is claimed as a number.
 
 ## 3. Why feasible
 Anthropic's C-compiler run [7] (~16 parallel containers, ~2 weeks, ~2,000 cold-start sessions) already
@@ -70,22 +91,27 @@ ab --board <dir>/_board init
 ab --board <dir>/_board --as docs post --to scripts --title "fix the sync script"
 ab --board <dir>/_board --as scripts inbox
 ```
-Running real agents (Claude Code) takes the manual setup in "Trying VE" below.
+Running real agents (Claude Code) takes the steps in the Chinese section "试用" below.
 
 ## Current limits
 - **Windows only in practice.** Developed and run on Windows 11. The core has POSIX branches (file locks,
   process flags), but the daemon, watchdog and resident supervisor have never been run on Linux or macOS.
-- **Single user, single machine.** The board is a local file; there are no accounts, no network protocol
-  and no access control. The console binds to `127.0.0.1`.
+- **One owner host.** The board, the daemon and the merge queue stay on one machine; the board is a local
+  file and the console binds to `127.0.0.1`. Others can join as members (`src/brickyard/members.py`): the
+  owner turns on Cooperate, which publishes the console through Tailscale Funnel; each member uses a
+  per-person token and gets code from the host's git service (`gitserve.py`). This puts the console on
+  the public internet while Cooperate is on. The member side is unfinished (no hooks or policy for a
+  member's agent, no `ab wait` over the API); answers and quota are still the owner's alone.
 - **Claude Code is the only agent backend in daily use.** `adapters/claude_code` is the one that is
   exercised; `adapters/codex` (Codex CLI) and `adapters/acp` (any agent CLI that speaks the Agent Client
   Protocol, Gemini CLI by default) drive other vendors' own CLIs; `adapters/deepseek` runs Claude Code itself
   on DeepSeek's Anthropic-compatible endpoint (not yet run with a real DeepSeek key). The
   core contains no vendor names (a test enforces it), and
   `docs/adapters.md` describes how to add a backend.
-- **The Claude Code adapter expects a "planning-with-files" setup** (plan folders under `.planning/`, a few
-  hook scripts and skills under `~/.claude`) that is not part of this repo yet. Without it, the demo, the
-  board CLI, the console and the tests work; the full agent loop needs manual wiring.
+- **The full agent loop has not been tried on a clean machine.** Nothing is installed into `~/.claude` or
+  a project's settings: each Claude Code instance gets its hooks on its own process (`--settings`, from
+  `adapters/claude_code/hook_entry.py`) and skills are off. What it needs is a plan folder with a board and
+  the policy file (steps in "试用" below); only the maintainer's machine has run it.
 - **Not on PyPI.** `adapters/` and `docs/rules.md` are outside the Python package, so use a git clone
   (`pip install -e .`), not a built wheel.
 - Docs under `docs/` are written for the agents and the maintainer. Ids like `R123` in comments and commit
@@ -137,13 +163,15 @@ daemon posts a notice instead. If the run copy cannot start, the running daemon 
 ```
 {"seq":12,"t":1763400131.2,"ts":"2026-11-17T11:22:11-06:00","op":"post","id":"R12","kind":"request","to":"scripts","from":"docs","title":"…","body":"…","after":[],"refs":[]}
 {"seq":13,…,"op":"claim","id":"R12","by":"scripts","instance":"3cb73573","lease_s":14400}
-{"seq":14,…,"op":"done","id":"R12","instance":"3cb73573","result":"scripts/sync.py fixed; restart the service"}
+{"seq":14,…,"op":"done","id":"R12","instance":"3cb73573","fields":{"conclusion":"scripts/sync.py fixed; restart the service","explain":"…","basis":[…]}}
 ```
+A `done` event carries the result as `fields` (the JSON handed in with `--fields-file`); older events may
+carry a `result` string instead.
 `board.md` is a regenerated view. State is always recomputed from the log.
 
 ## Tests
 ```
-python -m pytest tests -n auto        # about 900 tests, no model calls; drop `-n auto` without pytest-xdist
+python -m pytest tests -n auto        # the whole suite, no model calls; drop `-n auto` without pytest-xdist
 python -m pytest tests/test_board.py  # one file
 ```
 
@@ -154,11 +182,12 @@ one section a day (the day's first merge train writes what landed since the last
 ## License
 Apache License 2.0, see `LICENSE`.
 
-## 试用 VE（Trying VE）：接上 Claude Code 的完整步骤（中文）
+## 试用：接上 Claude Code 的完整步骤（中文）
 
-**VE 是什么**：基准里胜出的协作架构。各会话不再互发消息，请求和结果都发到共享看板、按 workload 名字寄送；
-某个 workload 积压独立任务时自动多开实例并行做；请求方标了 `--wait`，做事方完成后会叫醒它。
-默认全自动（设计 §7d）：启动、上下文到 15 万 token（rotate_at_tokens）轮换、扩缩、暂停/恢复都由常驻进程按你设的策略执行，只有超出策略的动作才问你。
+**它怎么干活**：会话之间不互发消息，请求和结果都发到共享看板、按 workload 名字寄送。一轮 = 一张卡：
+守护进程（daemon）为一张卡起一个实例，实例手里没有卡了就被停掉（一卡一实例，没有一直开着的 worker）；
+某个 workload 积压独立的卡时并行多开实例；请求方标了 `--wait`，做事方完成后会叫醒它。
+默认全自动：起实例、上下文到 15 万 token（rotate_at_tokens）时交接给新实例接着做同一张卡、扩缩、暂停/恢复都由守护进程按你设的策略执行，只有超出策略的动作才问你。
 
 ### 1. 安装
 ```
@@ -173,7 +202,7 @@ brickyard 不存凭据。已设 `AB_GEMINI_SA_FILE`（Vertex 服务账号）的�
 ```
 python -m brickyard --board <project>/.planning/<family>/_board init      # 建看板（只新建这个目录）
 ```
-在 `<family>/task_plan.md` 里加一张规格表（reconcile 和常驻进程都读它）：
+在 `<family>/task_plan.md` 里加一张规格表（reconcile 和守护进程都读它）：
 ```
 ## Workloads
 | Workload | Kind | Executor | Desired | Max | Owns | Notes |
@@ -183,28 +212,28 @@ python -m brickyard --board <project>/.planning/<family>/_board init      # 建�
 ```
 
 ### 3. 不用给自己的会话装任何东西
-常驻进程启动的实例自带规则（启动 brief + 当下给出的 action rule）和 hook（只加在那个进程上，不动
+守护进程启动的实例自带规则（启动 brief + 当下给出的 action rule）和 hook（只加在那个进程上，不动
 `~/.claude` 和项目的 settings）。你自己开的交互会话不接看板 hook、也没有单独的规则文件：要交给看板的事用
 `python "<REPO>/adapters/claude_code/abx.py" ab post …` 发出去，headless 实例做不了的步骤用 `/unblock` 一次做完。
 
-### 4. 启动常驻进程
+### 4. 启动守护进程
 ```
 python -m brickyard.daemon --family-dir <project>/.planning/<family> init-policy     # 写 ~/.config/brickyard/policy.json 模板（已有则不动），然后改
 python -m brickyard.daemon --family-dir <project>/.planning/<family> tick --dry-run   # 只打印它会做什么
-python -m brickyard.daemon --family-dir <project>/.planning/<family> run             # 常驻；Ctrl-C 停
+python -m brickyard.daemon --family-dir <project>/.planning/<family> run             # 一直运行；Ctrl-C 停
 ```
-`init-policy` 写进去的默认运行时是 **resident（常驻）**：每个实例是一个一直开着的
-`claude -p --input-format stream-json` 进程，由一个小 supervisor 托管，监听自己的 `127.0.0.1` 端口
+`init-policy` 写进去的默认运行时是 **resident**：每个实例是一个 `claude -p --input-format stream-json`
+进程，从起实例开着，到它手里的卡结束、实例被停为止（中间等子卡或等你回答时进程留着，回来接着同一个会话），由一个小 supervisor 托管，监听自己的 `127.0.0.1` 端口
 （默认 47200–47299，像每个实例一个 uvicorn worker）。守护进程只往端口发回合、读 `/health`；
 守护进程或控制台重启不影响它们，重启后按 `_runtime/instances.json` 里记的端口和 pid 重新接上，不会重复启动；
 supervisor 或 claude 进程死了，实例记为 failed，再按原规则补一个新实例。
-权限默认 `acceptEdits` + 需要询问的一律拒绝，只放行看板命令、计划挂载脚本和 planning skill。
-- 资源：每个常驻实例约 200–400 MB 内存（claude 进程，外加你设置里的 MCP 服务器）+ 约 30 MB（supervisor），
+权限默认 `acceptEdits` + 需要询问的一律拒绝，只放行看板命令（`abx.py` shim）；skill 和斜杠命令关掉。
+- 资源：每个开着的实例约 200–400 MB 内存（claude 进程，外加你设置里的 MCP 服务器）+ 约 30 MB（supervisor），
   空闲时不调用模型、几乎不占 CPU；6 个实例约 1.5–4.5 GB。
-- 花费上限：守护进程照旧在当天预算用完后不再发回合；但常驻进程没法按回合设 `--max-budget-usd`
+- 花费上限：守护进程照旧在当天预算用完后不再发回合；但 resident 模式的进程没法按回合设 `--max-budget-usd`
   （那是整个进程寿命的上限），需要的话设 `runtime.options.max_process_usd`。
 - 想回到“每回合一个 `claude -p --resume` 进程”：`policy.json` 里 `runtime.options.mode` 改成 `per_turn`。
-- 在终端里接着某个实例聊：先停掉它的常驻进程（spec 里 Desired 改成 `paused` 等下一次 tick，或
+- 在终端里接着某个实例聊：先停掉它的进程（spec 里 Desired 改成 `paused` 等下一次 tick，或
   `python -m brickyard.resident stop --port <端口>`），再 `cd <workdir> && claude --resume <实例 id>`。
   同一个会话不要让两个进程同时开着。
 
@@ -221,13 +250,13 @@ supervisor 或 claude 进程死了，实例记为 failed，再按原规则补一
 ### 6. 看状态
 ```
 python -m brickyard.control reconcile --family-dir <project>/.planning/<family>   # 生成 <family>/dashboard.md
-python -m brickyard.daemon --family-dir <project>/.planning/<family> status       # 实例（含常驻端口）、花费、等你处理的、最近动作
+python -m brickyard.daemon --family-dir <project>/.planning/<family> status       # 实例（含 resident 端口）、花费、等你处理的、最近动作
 ```
 `dashboard.md` 顶部"Waiting on you"就是要你批的；批：`python -m brickyard.daemon ... approve <id>`。
 
 ### 7. 卸载 / 回滚
-1. 停常驻进程（Ctrl-C）。各实例的常驻 claude 进程不随它退出：先把 spec 里各 workload 的 Desired 改成 `paused`
+1. 停守护进程（Ctrl-C）。各实例的 claude 进程不随它退出：先把 spec 里各 workload 的 Desired 改成 `paused`
    再跑一次 `tick`（会先交接再停），或逐个 `python -m brickyard.resident stop --port <端口>`（端口见 `status`）。
-2. 删掉 `<project>/.claude/settings.json` 里上面加的三条 hook，和 `CLAUDE.md` 里那段。
+2. 不用删 hook 或规则文件：实例的 hook 只加在它自己的进程上，`~/.claude` 和项目的 settings、`CLAUDE.md` 都没被改过。
 3. 把 `<family>/_board` 改名（hook 立刻全部静默）；`_runtime/`、`decisions.jsonl` 留作记录。
 项目文件和计划文件本身不会被这些步骤改动。
