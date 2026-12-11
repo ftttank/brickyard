@@ -279,7 +279,7 @@ def knowledge_warnings(kdir, plan_dir=None):
         if isinstance(exp, str) and kn._DATE_RE.match(exp.strip()) and exp.strip() < today:
             out.append(f'{n}: expired {exp.strip()}: re-check it (new expires) or delete it')
     # R474: the shape notes first, the stale marks (often dozens) must not push them past the first 10
-    return _shape_warnings(kdir) + _unmapped_warnings(kdir) + out
+    return _shape_warnings(kdir) + _unmapped_warnings(kdir, plan_dir) + out
 
 
 def unmapped_anchor_repos(kdir, mapped):
@@ -296,10 +296,14 @@ def unmapped_anchor_repos(kdir, mapped):
     return out
 
 
-def _unmapped_warnings(kdir):
+def _unmapped_warnings(kdir, plan_dir):
     """R1144: say it where the entry is written, not only in the console: a typo or placeholder (`repo:`) as the
-    repo name otherwise goes unnoticed until someone reads the settings drawer. One line per name."""
-    mapped = {k.casefold() for k in kn.repos(os.path.dirname(os.path.abspath(kdir)))}
+    repo name otherwise goes unnoticed until someone reads the settings drawer. One line per name.
+    R14004: the mapping is read from plan_dir (the caller's), never guessed from kdir's parent: a card's knowledge
+    worktree (_runtime/kwt/<id>/knowledge) has no policy above it. No plan_dir: no check."""
+    if not plan_dir:
+        return []
+    mapped = {k.casefold() for k in kn.repos(plan_dir)}
     return [f'anchors name repo "{name}", which no worktree or code_repos row maps (never checked for staleness): '
             f'fix the name or add the repo ({", ".join(ns)})'
             for name, ns in sorted(unmapped_anchor_repos(kdir, mapped).items())]

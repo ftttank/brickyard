@@ -328,8 +328,13 @@ def test_lint_warns_on_anchor_repo_names_nothing_maps(tmp_path):
     """R1144: a placeholder `repo:` anchor was only visible in the console's settings drawer."""
     _repo, plan = _anchored_plan(tmp_path)
     k = plan / 'knowledge'
-    unm = lambda: [x for x in pl.knowledge_warnings(str(k)) if 'which no worktree' in x]
+    unm = lambda: [x for x in pl.knowledge_warnings(str(k), str(plan)) if 'which no worktree' in x]
     assert unm() == []                                   # brickyard (worktree), tool: — all fine
+    # R14004: a card's knowledge worktree lies outside the plan dir: the mapping comes from plan_dir, not kdir/..
+    kwt = tmp_path / 'elsewhere' / 'kwt' / 'R1' / 'knowledge'
+    kwt.mkdir(parents=True)
+    _entry(kwt, 'ui.md', title='ui notes', evidence='R1', anchor='brickyard:src/brickyard/ui/')
+    assert [x for x in pl.knowledge_warnings(str(kwt), str(plan)) if 'which no worktree' in x] == []
     _entry(k, 'typo.md', title='typo', evidence='R1', anchor='repo:adapters/x.py', watch='[Other:y.py, nope:z.py]')
     w = unm()
     assert len(w) == 2 and w[0].startswith('anchors name repo "nope"') and w[1].startswith('anchors name repo "repo"')
