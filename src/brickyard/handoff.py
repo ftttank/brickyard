@@ -1,6 +1,6 @@
-"""Hand-off records: rolling replacement of a long-lived workload instance.
+"""Hand-off records: rolling replacement of a workload instance on the card(s) it holds.
 
-When an instance of a long-lived workload has to retire (its context is nearly
+When an instance has to retire before its card is done (its context is nearly
 full), it writes a hand-off for its successor:
 
   doing     what it was in the middle of

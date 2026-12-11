@@ -40,15 +40,6 @@ class WakeSteps:
         return {i['instance'] for i in self.items.values()
                 if i['id'] in related and i['state'] == 'claimed' and i.get('instance') in ours}
 
-    def parked(self, rec):
-        """R1682: it holds a claim and has a question to the user it posted still unanswered (`ab post --to user`
-        and keep the item claimed): its task is not over, so it does not take a second one -- the user's answer
-        would otherwise wait for that other task's turn to end. (`ab wait --on user` moves the claim to the
-        workload, item instance None, so that instance holds nothing and already ends: one task per instance.)"""
-        return self.holds_claims(rec) and any(
-            q.get('poster') == rec['id'] and q.get('to') in HUMAN and q['state'] in ('open', 'claimed')
-            for q in self.items.values())
-
     def lost_handovers(self):
         """R5644: an answer wakes() handed to an instance ('instance:<id>' on the question) that ended without acting
         on it -- no own board event after the hand-over (the daemon's release + hand-off note when an account hits
@@ -148,6 +139,11 @@ class WakeSteps:
                         holders.add(it['instance'])
             if not lines:
                 continue
+            if not holders & ours:
+                # R13880: no live instance holds the cards these lines are about; they are not handed to some other
+                # idle instance of the workload (that fallback is gone): the card's next instance reads the notes
+                wrec['seq'] = self.board_seq()
+                continue
             idle = [r for r in recs if not r['turn'].get('running') and not r.get('merging')]
             if not idle or self.slots() <= 0:
                 continue   # delivered when one is idle / a turn slot frees up (its hooks may show it sooner)
@@ -159,10 +155,9 @@ class WakeSteps:
             if self.approved(key):
                 self.consume(key)
             mine = [r for r in idle if r['id'] in holders]
-            if holders & ours and not mine:
+            if not mine:
                 continue   # the holder is in a turn: it gets the note when that ends (its inbox hook may show it sooner)
-            free = [r for r in idle if not self.parked(r)]
-            rec = self.idlest(mine or free or idle)
+            rec = self.idlest(mine)
             # R3056: hand each reply's answer to `rec` on the question itself before sending it; a line whose
             # answer another taker got first (a resumed item, a forward item) is dropped
             lost = set()

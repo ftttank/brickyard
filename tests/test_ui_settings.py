@@ -543,9 +543,8 @@ class SettingsTest(ServerBase):
         self._global_policy({})
         pol = self.c.get('/api/settings')[1]['policy']
         rows, idle = {r['key'] for r in pol['rows']}, {r['key']: r['why'] for r in pol['idle']}
-        # defaults: merge_cadence on, cold wake on
+        # defaults: merge_cadence on
         self.assertIn('restart_quiet', idle)
-        self.assertIn('cold_wake_idle_s', rows)
         self.assertEqual(rows & set(idle), set())
         self.assertEqual(rows | set(idle), set(P.POLICY_PANEL))
         self.assertIn('Not shown, no effect in this plan now', self.c.get('/app.js')[1])
@@ -555,15 +554,16 @@ class SettingsTest(ServerBase):
         # R5168: pr_watch_every went with the PR review feature
         # R5216: the four wake.* switches went with the `work` wake (the rest are always on)
         # R5253: worker_one_task went: one task per instance is fixed
+        # R13880: cold_wake_idle_s / cold_wake_tokens went with the cold wake
         for gone in ('max_per_workload', 'pr_watch_to', 'pr_watch_every', 'wake', 'wake.reply', 'wake.work',
-                     'wake.reconcile', 'wake.note', 'worker_one_task'):
+                     'wake.reconcile', 'wake.note', 'worker_one_task', 'cold_wake_idle_s', 'cold_wake_tokens'):
             self.assertNotIn(gone, P.POLICY_PANEL)
             self.assertNotIn(gone, P.DEFAULT_POLICY)
             self.assertNotIn(gone, P.TEMPLATE)
-        self._global_policy({'merge_cadence': 0, 'cold_wake_tokens': None})
+        self._global_policy({'merge_cadence': 0, 'cold_wake_tokens': None})   # an old key left in the file: ignored
         k = keys()
         self.assertIn('restart_quiet', k)
-        self.assertNotIn('cold_wake_idle_s', k)
+        self.assertNotIn('cold_wake_tokens', k)
 
     def test_policy_groups_are_folded_drawers(self):
         """R3732: each policy group (Capacity, Approval, ...) is its own drawer, folded unless the user opened it."""
@@ -575,20 +575,20 @@ class SettingsTest(ServerBase):
         gpath, name = self._global_policy({'_note': 'keep me', 'max_total': 9, 'families': {'other': {'x': 1}}})
         own = {'usd_per_day': 10, 'scale_by_backlog': False}   # ServerBase's, kept
         code, res, _ = self.c.post('/api/policy', {'changes': {
-            'merge_cadence': '10m', 'auto_restart': False, 'max_total': 3, 'interval': '30s', 'cold_wake_tokens': None}})
+            'merge_cadence': '10m', 'auto_restart': False, 'max_total': 3, 'interval': '30s', 'approval_ttl': None}})
         self.assertEqual(code, 200, res)
         self.assertEqual(sorted(res['changed']),
-                         ['auto_restart', 'cold_wake_tokens', 'interval', 'max_total', 'merge_cadence'])
+                         ['approval_ttl', 'auto_restart', 'interval', 'max_total', 'merge_cadence'])
         self.assertTrue(res['restart'])           # interval is read once at daemon start
         g = json.load(open(gpath, encoding='utf-8'))
         self.assertEqual(g['families'][name], {**own, 'max_total': 3, 'merge_cadence': '10m', 'auto_restart': False,
-                                               'interval': '30s', 'cold_wake_tokens': None})
+                                               'interval': '30s', 'approval_ttl': None})
         self.assertEqual((g['_note'], g['max_total'], g['families']['other']), ('keep me', 9, {'x': 1}))
         self.assertFalse(os.path.exists(os.path.join(self.fdir, 'policy.json')))   # R4805: never a family file
         rows = {r['key']: r for r in res['policy']['rows']}
         self.assertEqual((rows['max_total']['value'], rows['auto_restart']['value'], rows['auto_restart']['source']),
                          (3, False, 'family'))
-        self.assertEqual((rows['cold_wake_tokens']['value'], rows['cold_wake_tokens']['source']), (None, 'family'))
+        self.assertEqual((rows['approval_ttl']['value'], rows['approval_ttl']['source']), (None, 'family'))
         from brickyard.daemon.policy import load_policy
         self.assertEqual((load_policy(self.fdir)['merge_cadence'], load_policy(self.fdir)['auto_restart']), (600.0, False))
         # reset: the key leaves the family's section and the value is inherited again
@@ -596,7 +596,7 @@ class SettingsTest(ServerBase):
             'merge_cadence': {'reset': True}, 'max_total': {'reset': True}, 'auto_restart': {'reset': True}}})
         self.assertEqual((code, res['restart']), (200, False))
         g = json.load(open(gpath, encoding='utf-8'))
-        self.assertEqual(g['families'][name], {**own, 'interval': '30s', 'cold_wake_tokens': None})
+        self.assertEqual(g['families'][name], {**own, 'interval': '30s', 'approval_ttl': None})
         rows = self._policy_rows()
         self.assertEqual((rows['max_total']['value'], rows['max_total']['source']), (9, 'global'))
         self.assertEqual((rows['merge_cadence']['value'], rows['merge_cadence']['source']), ('3m', 'default'))

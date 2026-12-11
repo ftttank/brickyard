@@ -158,7 +158,8 @@ class PolicyTests(Base):
         self.assertEqual(os.path.normcase(call['env']['AB_PLAN_DIR']),
                          os.path.normcase(os.path.join(self.root, '.planning', 'fam--scripts')))
         self.assertEqual(os.path.normcase(call['workdir']), os.path.normcase(self.root))
-        self.assertIn('long-lived workload `scripts`', call['brief'])
+        self.assertIn('instance of the workload `scripts`', call['brief'])
+        self.assertIn('for one card: you end when it is handed in', call['brief'])   # R13880
         self.assertIn('Never start, stop, resume or message other sessions', call['brief'])
         # R585: the policy's class and the user's list say it once (R6228: the short bracket)
         self.assertIn('is irreversible (merging to a shared main branch, and what your system prompt', call['brief'])
@@ -1650,44 +1651,23 @@ class RotationByTokensTests(Base):
         self.tick()
         return inst, rid
 
-    def test_cold_wake_goes_to_a_fresh_successor(self):
-        """R241: idle past the cache life with a large context -> no wake; the daemon writes the hand-off (claims
-        released, the wake lines as threads) and starts a successor from it."""
-        inst, rid = self._idle_holder(80000)
-        self.board.note(rid, 'look at this', by='user')            # R5216: a note wakes, new work does not
-        acts = self.tick(advance=6 * M)
-        self.assertEqual(self.rt.sent(inst), [])                   # the old conversation is not resumed
-        rot = [a for a in acts if a['action'] == 'rotate']
-        self.assertEqual(len(rot), 1)
-        self.assertIn('cold wake: idle 6m >= 5m with context 80k >= 60k', rot[0]['reason'])
-        self.assertEqual(len(self.rt.started()), 2)
-        succ = self.rt.started()[1]
-        self.assertIn('show --latest', succ['brief'])
-        reg = self.reg().data['instances']
-        self.assertEqual((reg[inst]['state'], reg[inst]['successor']), ('stopped', succ['instance']))
-        self.assertEqual(reg[succ['instance']]['reason'], 'rotate')
-        ho = handoff.latest_handoff(self.board, 'scripts')
-        self.assertEqual(ho['instance'], inst)
-        self.assertEqual([e['id'] for e in ho['released']], [rid])
-        self.assertTrue(any('look at this' in t for t in ho['threads']))
-        self.assertEqual(self.board.fold()[rid]['state'], 'open')  # the successor reclaims it
-
-    def test_warm_or_small_instance_is_still_woken(self):
-        inst, rid = self._idle_holder(80000)                       # large but idle under the cache life
-        self.board.note(rid, 'soon', by='user')
-        self.tick(advance=4 * M)
+    def test_long_idle_large_instance_is_woken_in_its_conversation(self):
+        """R13880: the cold wake (R241) is gone: idle 2h with a large context (under rotate_at_tokens), a note on
+        its card wakes the same conversation; no hand-off, no successor."""
+        inst, rid = self._idle_holder(120000)
+        self.board.note(rid, 'later', by='user')                   # R5216: a note wakes, new work does not
+        acts = self.tick(advance=120 * M)
         self.assertEqual(len(self.rt.sent(inst)), 1)
         self.assertEqual(len(self.rt.started()), 1)
+        self.assertEqual([a for a in acts if a['action'] == 'rotate'], [])
+        self.assertIsNone(handoff.latest_handoff(self.board, 'scripts'))
 
-    def test_cold_small_instance_is_still_woken(self):
-        inst, rid = self._idle_holder(40000)                       # idle 2h, but a 40k rewrite is the cheaper way
-        self.board.note(rid, 'later', by='user')
-        self.tick(advance=120 * M)
-        self.assertEqual(len(self.rt.sent(inst)), 1)
-        self.assertEqual(len(self.rt.started()), 1)
-
-    def test_cold_wake_off_by_policy(self):
-        self.write_policy(**dict(self.policy, cold_wake_tokens=None))
+    def test_old_cold_wake_keys_in_a_policy_file_are_ignored(self):
+        """R13880: a policy file that still sets cold_wake_* is read without an error; the keys are dropped."""
+        self.write_policy(**dict(self.policy, cold_wake_idle_s=300, cold_wake_tokens=60000))
+        pol = load_policy(self.fam)
+        self.assertNotIn('cold_wake_idle_s', pol)
+        self.assertNotIn('cold_wake_tokens', pol)
         inst, rid = self._idle_holder(80000)
         self.board.note(rid, 'later', by='user')
         self.tick(advance=120 * M)
@@ -1698,7 +1678,7 @@ class RotationByTokensTests(Base):
         gp = global_policy_path()
         os.remove(gp)
         pol = load_policy(self.fam)
-        self.assertEqual((pol['cold_wake_idle_s'], pol['cold_wake_tokens']), (300, 60000))   # R241, R1777
+        self.assertNotIn('cold_wake_tokens', pol)   # R13880: removed with the cold wake
         self.assertEqual(pol['max_total'], 6)
         self.assertNotIn('max_per_workload', pol)   # R3732: removed; the spec's Max is the per-workload cap
         self.assertTrue(pol['autostart_handoff'])
@@ -2150,7 +2130,7 @@ class PlanUsageTests(Base):
         self.assertEqual(len(sent), 1)
         self.assertIn('cut off by the plan usage limit', sent[0]['text'])
 
-    def test_resume_after_a_long_window_goes_to_a_successor(self):   # R241: same rule as a wake
+    def test_resume_after_a_long_window_wakes_the_same_conversation(self):   # R13880: no cold wake any more
         self.tick()
         inst = self.rt.started()[0]['instance']
         rid = self.board.post('request', 'scripts', 'user', 'do a thing')['id']
@@ -2158,11 +2138,11 @@ class PlanUsageTests(Base):
         self.limit(inst, session=f'sess-{inst}', context_tokens=90000, plan_usage_resets_t=self.now + 2 * 60 * M)
         self.tick()
         acts = self.tick(advance=2 * 60 * M)
-        self.assertEqual(self.rt.sent(inst), [])
-        self.assertIn('rotate', self.kinds(acts))
-        self.assertEqual(len(self.rt.started()), 2)
-        ho = handoff.latest_handoff(self.board, 'scripts')
-        self.assertTrue(any('cut off by the plan usage limit' in t for t in ho['threads']))
+        sent = self.rt.sent(inst)
+        self.assertEqual(len(sent), 1)
+        self.assertIn('cut off by the plan usage limit', sent[0]['text'])
+        self.assertNotIn('rotate', self.kinds(acts))
+        self.assertEqual(len(self.rt.started()), 1)
 
     def test_switching_account_moves_a_cut_instance_to_it(self):   # R1686: no wait for the old account's reset
         self.rt.acct = 'a'
@@ -2241,7 +2221,7 @@ class RotationTests(Base):
         self.tick()
         self.assertEqual(len(self.rt.started()), 2)
         succ = self.rt.started()[1]
-        self.assertIn('next instance of the long-lived workload `scripts`', succ['brief'])
+        self.assertIn('next instance of the workload `scripts` on the card(s)', succ['brief'])
         self.assertIn('show --latest', succ['brief'])
         self.assertEqual(succ['name'], 'fam/scripts#2')
         reg = self.reg().data['instances']
@@ -2391,6 +2371,26 @@ class WakeTests(Base):
         self.assertEqual(len(sent), n0 + 1)
         self.assertIn(f'user note {note["seq"]} on {ev["id"]}', sent[-1]['text'])
         self.assertIn('please also update the docs', sent[-1]['text'])
+
+    def test_note_for_a_card_no_live_instance_holds_wakes_nobody(self):
+        """R13880: the fallback to any idle instance of the workload is gone: a user note on a card held by an
+        instance that is not live does not wake another idle instance; a later note on that one's own card still
+        wakes it with only its own line."""
+        gone = self.board.post('request', 'scripts', 'user', 'held by a gone one')['id']
+        self.board.claim(gone, 'scripts', 'ghost-1')
+        own = self.board.post('request', 'scripts', 'user', 'mine')['id']
+        self.board.claim(own, 'scripts', self.a)
+        self.tick()
+        n0 = len(self.rt.sent(self.a))
+        self.board.note(gone, 'nobody to read this now', by='user')
+        self.tick()
+        self.assertEqual(len(self.rt.sent(self.a)), n0)
+        self.board.note(own, 'for you', by='user')
+        self.tick()
+        sent = self.rt.sent(self.a)
+        self.assertEqual(len(sent), n0 + 1)
+        self.assertIn('for you', sent[-1]['text'])
+        self.assertNotIn('nobody to read this now', sent[-1]['text'])
 
     def test_instance_waiting_on_user_gets_no_new_work(self):
         """R1682: an idle instance that holds a claim and has an unanswered question to the user is not handed a

@@ -23,33 +23,18 @@ class HandoverSteps:
             return f'context {rec["context_tokens"] / 1000:.0f}k tokens >= {tok / 1000:.0f}k'
         return ''
 
-    def cold(self, rec):
-        """R241: -> why a wake for this idle instance should go to a fresh successor instead ('' if not). Past the
-        conversation cache's 5m life (R429, R1777) a wake rewrites the whole context into the cache ($5/M: 60k is
-        ~$0.30), while a new instance starts on the shared cached prefix (~$0.02) and re-reads its task from a
-        hand-off for $0.2-0.4. Below cold_wake_tokens the rewrite is cheaper than re-orienting, so it is woken as before."""
-        idle_s, tok = self.pol.get('cold_wake_idle_s'), self.pol.get('cold_wake_tokens')
-        ended = (rec.get('turn') or {}).get('ended_t')
-        ctx = rec.get('context_tokens') or 0
-        if not idle_s or not tok or not ended or rec['kind'] != 'long' or ctx < tok or self.now - ended < idle_s:
-            return ''
-        return (f'cold wake: idle {(self.now - ended) / 60:.0f}m >= {idle_s / 60:.0f}m with context '
-                f'{ctx / 1000:.0f}k >= {tok / 1000:.0f}k tokens (prompt cache expired: a fresh instance is cheaper)')
-
     def deliver(self, rec, lines):
-        """Hand `lines` to an idle long-lived instance: a wake turn, or (R241, cold()) a hand-off the daemon writes
-        for it (its claims released, `lines` as the open threads) and a successor started from it, so the old
-        conversation is never resumed. -> True when delivered either way."""
+        """Hand `lines` to an idle instance that still holds its card: a wake turn of the same conversation, however
+        long it sat idle (R13880: the cold wake of R241 that handed it to a successor instead is gone; a large
+        context is still rotated at rotate_at_tokens). Only an instance whose item was authorized after it started
+        without a worktree (R3556) is handed on to a successor. -> True when delivered either way."""
         wl = rec['workload']
         it = self.regranted(rec)
         if it:      # R3556: it has no worktree and its item may modify now: a successor with one goes on
             return self.hand_on(rec, [self.GRANTED_LINE.format(id=it['id'])] + list(lines),
                                 f'{it["id"]} was authorized to modify and this instance has no worktree',
                                 'its item was authorized after it started without a worktree, so it was not woken')
-        why = self.cold(rec)
-        if not why or rec.get('merging'):   # merging: send() defers it; the worktree is not to be handed on now
-            return self.send(rec, 'wake', briefs.wake_text(self.cmds, self.board_root, wl, lines, self.held(rec)))
-        return self.hand_on(rec, lines, why, 'the instance was idle and its context large, so it was not woken')
+        return self.send(rec, 'wake', briefs.wake_text(self.cmds, self.board_root, wl, lines, self.held(rec)))
 
     GRANTED_LINE = ('the user authorized {id} (`modify: yes`): you have a worktree, your predecessor had none and '
                     'changed nothing; make the change {id} asks for or proposed')
@@ -76,7 +61,8 @@ class HandoverSteps:
     def hand_on(self, rec, lines, why, note):
         """The daemon writes the hand-off for an idle instance (its claims released, `lines` as the open
         threads; `note` says why it was not woken) and starts a successor from it, in the same worktree.
-        Used for a cold wake (R241) and for moving work off an account over its plan limit (R1686)."""
+        Used for an item authorized after its instance started without a worktree (R3556) and for moving work off
+        an account over its plan limit (R1686)."""
         wl = rec['workload']
         if self.dry:
             self.log('rotate', workload=wl, instance=rec['id'], reason=why, text=lines)

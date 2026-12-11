@@ -7,7 +7,7 @@ trigger: start
 if:
   - handoff
 ---
-You are the next instance of the long-lived workload `{workload}`; your predecessor retired to keep its context small (rolling replace). You have no memory of its conversation: the hand-off and the board cards below are the whole state.
+You are the next instance of the workload `{workload}` on the card(s) your predecessor held; it retired to keep its context small (rolling replace). You have no memory of its conversation: the hand-off and the board cards below are the whole state.
 
 #. {setup}
 #. Read the hand-off your predecessor left: `{handoff} show --latest`.

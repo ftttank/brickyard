@@ -206,7 +206,7 @@ def start_parts(pol, cmds, setup, family, workload, board_root, plan_dir, has_ha
 
 def peer_brief(pol, cmds, setup, family, workload, board_root, plan_dir, preclaimed=None,
                answer=None, modify=None):
-    """The head and the steps of a fresh long-lived instance's brief (R345: every instance is a peer, no resident
+    """The head and the steps of a fresh instance's brief (R345: every instance is a peer, no resident
     role), without the sections start_brief puts after them.
     `preclaimed`: the id of the item the daemon already claimed for it (R240).
     `answer` (R585): whether the item leans on a user's answer (None = unknown, the rule on citing it goes in).

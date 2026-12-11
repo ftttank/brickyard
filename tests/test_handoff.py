@@ -167,8 +167,8 @@ class HandoffCoreTests(Tmp):
             ]
             if pending_message:
                 steps.append(f'The user also asked your predecessor, and it did not get to it: {pending_message}')
-            head = (f'You are the next instance of the long-lived workload `{workload}`; your predecessor retired '
-                    'to keep its context small (rolling replace). You have no memory of its conversation: the '
+            head = (f'You are the next instance of the workload `{workload}` on the card(s) your predecessor held; '
+                    'it retired to keep its context small (rolling replace). You have no memory of its conversation: the '
                     'hand-off and the board cards below are the whole state.')
             out = [head, ''] + [f'{n}. {s}' for n, s in enumerate(steps, 1)]
             if rules:

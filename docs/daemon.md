@@ -15,8 +15,8 @@ policy.json ─┐                         ┌─► runtime.start / send / stop
 spec/status/ ├─► tick: observe → status → reconcile → decide → actuate ─┤        └─ one long-lived agent process
 board        ┘                         └─► decisions.jsonl (by: policy), _runtime/*, _status/*
 ```
-The default runtime is **resident** (see "Resident runtime" below): every instance is one long-lived agent
-process owned by a small supervisor that listens on its own localhost port, like one uvicorn worker per
+The default runtime is **resident** (see "Resident runtime" below): every instance works one card and is one
+agent process, kept running across that card's turns and owned by a small supervisor that listens on its own localhost port, like one uvicorn worker per
 instance. The daemon (kubelet) only starts supervisors, posts turns to their ports and reads their health;
 supervisors survive daemon and console restarts (pod-like). `mode: "per_turn"` keeps the older model: one
 headless process per turn, nothing running between turns.
@@ -100,7 +100,7 @@ python -m brickyard.daemon --family-dir F uninstall-watchdog
    | pause | stop the workload's instances (see Pauses) | the spec says paused, or the family is over the cap; all live instances are the daemon's |
    | stale | R13913: the card goes back to the queue (`give_back`), a fresh instance takes it; a holder that is still a live daemon instance is stopped instead (its cards go back). No instance is pointed at it: one card per instance leaves none free, and the holder cannot be woken (it is the one that looks gone). A card already open again (lease ran out) needs nothing | never: a holder that went quiet may come back, so it is held for the user |
    | unblock / unread / unowned | none (notify class: nothing to approve, never a held action; the console shows an `unowned` as a warn alert, R465). R13913: an `unblock` card is ready backlog that backlog scale starts a fresh instance for | never |
-5. **Rotation** (long-lived workloads), see below.
+5. **Rotation** (an instance whose context grew too large on its card), see below.
 6. **Stopping**: instances being paused.
 7. **Wakes**, see below.
 8. **Console restarts**, see below. (Daemon restarts run between ticks, see below.)
@@ -197,7 +197,7 @@ Every start gets a self-contained brief (written to `_runtime/briefs/<instance>-
   after this check first ran count (registry `denials_v`); a denial the current `extra_allowed_tools` /
   `add_dirs` would now allow (`turnaudit.allowed_by`), from an instance started before policy.json last
   changed, is not counted. Registry `denials[<kind>].written`: the commit, or why nothing was written.
-- **Scaling 0..Max** (R345): the number of instances of a long-lived workload follows its queue. Ready,
+- **Scaling 0..Max** (R345): the number of instances of an AI workload follows its queue (one instance per card). Ready,
   unclaimed items → `scale` up by the backlog, one instance per ready item, up to Max (
   the spec's Max column, `max_total`), and only while `usd_per_day` allows.
   Empty queue and no instance holding a claim → scale to **0**; a new item (a user message included) starts a
@@ -216,12 +216,10 @@ Every start gets a self-contained brief (written to `_runtime/briefs/<instance>-
   whatever the model's window; the runtime reports them as `context_tokens`), **or** the instance posted a
   hand-off on its own (e.g. a hook told it to). R4530 removed the old % of the window threshold
   (`rotate_at_pct`): on a 1M window 85% is 850k and never came first; an old policy file naming it still loads.
-- Cold wake (R241): a wake (reply, note, or the resume after a plan-limit window) for
-  an instance idle at least `cold_wake_idle_s` (default 300 = 5 min; the conversation cache lives 5m, R429/R1777)
-  whose context is at least `cold_wake_tokens` (default 60000) is not sent: the daemon writes the hand-off itself
-  (claims released, the wake lines as open threads), logs `rotate` with `cold wake: …`, and starts the successor.
-  A 60k+ wake past the cache life rewrites the whole conversation cache ($5/M at the 5m tier, ~$0.30 for 60k); a
-  fresh start reads the shared cached prefix and re-orients for ~$0.2–0.4.
+- No cold wake (R13880, was R241): a wake (reply, note, or the resume after a plan-limit window)
+  for an idle instance that still holds its card goes to the same conversation however long it sat idle; only
+  `rotate_at_tokens` hands a large context on. `cold_wake_idle_s` / `cold_wake_tokens` left in a policy file are
+  ignored.
 - In-turn checkpoint (R299, R4440): the daemon gives every turn `AB_ROTATE_TOKENS` = `rotate_at_tokens`; the
   Claude adapter then layers a PostToolUse hook on that process only (`--settings`, not the user's settings
   files): `handoff_hook.py --checkpoint` gives the sent skill `hook-checkpoint` once when the context passes the
@@ -287,11 +285,12 @@ Every start gets a self-contained brief (written to `_runtime/briefs/<instance>-
 | limit resume | the plan-usage window an instance was cut off in (holding a claim) has reset (R1575, `limit_resumes`) |
 New ready work wakes nobody (R5216: the `work` wake and the `wake.*` switches are gone): a fresh instance takes
 it (backlog scale), or a running instance's inbox hook shows it.
-Notices, decisions, changes and reports never wake anyone (§6: no FYI wakes). A wake goes to the instance it is
-about (else the one idle longest); while it is in a turn it waits (the adapter's hooks may show it sooner). A wake
-is one short message: what arrived, then "handle it, record, flush, end your turn". These wakes are always on.
-R13913: reconcile's `unblock` / `stale` proposals wake nobody (one card per instance: an idle instance holds its
-own card); see the proposal table above.
+Notices, decisions, changes and reports never wake anyone (§6: no FYI wakes). A wake goes only to the instance it
+is about; when no live instance holds that card nobody is woken (R13880: the fallback to any idle instance of the
+workload is gone; the card's next instance reads the note). While that instance is in a turn the wake waits (the
+adapter's hooks may show it sooner). A wake is one short message: what arrived, then "handle it, record, flush,
+end your turn". These wakes are always on. R13913: reconcile's `unblock` / `stale` proposals wake nobody (one card
+per instance: an idle instance holds its own card); see the proposal table above.
 
 **Answers nobody is left to take (R646, `orphan_replies`, after the wakes).** With one task per instance the
 instance that asked the user a question has usually stopped before the answer arrives, and a reply wake
@@ -634,7 +633,7 @@ recheck, it is tied to no change.
 | By itself (in policy) | Waits for you | Never |
 |---|---|---|
 | start / scale `ai` workloads within caps and budget | anything over `max_total` / the spec's Max, `usd_per_day` | start `script` or `human` workloads |
-| rotate long-lived instances at `rotate_at_tokens` (150k; successor after hand-off) | rotation successors when `autostart_handoff` is false | interrupt a turn in flight (pauses and rotations wait for the turn to end) |
+| rotate instances at `rotate_at_tokens` (150k; successor after hand-off) | rotation successors when `autostart_handoff` is false | interrupt a turn in flight (pauses and rotations wait for the turn to end) |
 | wake idle instances for replies, user notes, a plan-limit resume (not for new ready work: a fresh instance takes that) | every class listed in `require_approval` (e.g. `scale`, `pause`, `wake`, `rotate`); a `stale` takeover (R13913) | act on `unread` / `unblock` proposals |
 | pause spec-paused workloads and over-cap workloads | idle-pauses of workloads the spec says are running; pauses of workloads with instances it didn't start | install anything, touch `~/.claude`, change permissions |
 | stop an instance whose turn left it no claim (one task per instance) | | pick a permissive permission mode |
@@ -664,10 +663,8 @@ here is this machine's run setting.
 | `approval_ttl` | `1h` | Approval | An approved start that was cleared before it ran carries over this long; empty = never. |
 | `autostart_handoff` | true | Approval | Rotation starts the successor by itself; off: each rotation asks. |
 | `auto_restart` | true | Approval | The daemon restarts the console / itself when their code changed; off: it asks. A notice says which process and which commits (R397). |
-| `rotate_at_tokens` | 150000 | Rotation | Context tokens at which a long-lived instance is rotated, whatever its window. Rotation happens between turns; also the in-turn hand-off reminder (`AB_ROTATE_TOKENS`). |
+| `rotate_at_tokens` | 150000 | Rotation | Context tokens at which an instance is rotated, whatever its window. Rotation happens between turns; also the in-turn hand-off reminder (`AB_ROTATE_TOKENS`). |
 | `rotate_attempts` | 2 | Rotation | Rotation turns without a hand-off before the successor starts from the plan alone. |
-| `cold_wake_idle_s` | 300 | Rotation | A wake for an instance idle this many seconds (the conversation cache lives 5m) ... |
-| `cold_wake_tokens` | 60000 | Rotation | ... with at least this much context goes to a fresh successor instead; empty = off. |
 | `interval` | `5m` | Timing | Safety-net tick of the daemon: every step runs this often; between them a tick runs only when something happened (a board change, a turn end, a commit, a due moment). Read when `daemon run` starts. |
 | `poke_poll` | `0.5s` | Timing | How often the daemon checks for a newly posted item between ticks; 0 or empty = off. Read when `daemon run` starts. |
 | `watchdog_stale` | `30m` | Timing | The watchdog restarts a daemon stuck in one step for this long. At least 3 intervals. A daemon whose process is gone is restarted at once; a long step under this only shows in the console (R10370-1). |
@@ -699,11 +696,13 @@ here is this machine's run setting.
 | (removed) `stop_handoff` | — | — | R7214 (user answer R7181): no hand-off turn on pause; the stopped instance's cards go back to the queue. A `stop_handoff` key left in a policy file is ignored. |
 | (removed) `preclaim` | — | — | R7216 (user answer R7182): a fresh instance always starts with an item the daemon claimed for it and is not started when none can be claimed; the `false` mode (the instance looks in the inbox and claims by itself) is gone, and so are the start skills that told it to. A `preclaim` key left in a policy file is ignored. |
 | (removed) `eta_check` | — | — | R11095-6: no check card and no "stop it?" question for a stuck item any more (they were mostly false alarms under load and loaded the machine further); a stuck item is only red in the console, with Attach / Stop. A `eta_check` key left in a policy file is ignored. |
+| (removed) `cold_wake_idle_s` | — | — | R13880: no cold wake any more. A wake (an answer, a note, the resume after a usage limit) for an idle instance that holds its card goes to the same conversation however long it sat idle; a large context is still rotated at `rotate_at_tokens`. A `cold_wake_idle_s` key left in a policy file is ignored. |
+| (removed) `cold_wake_tokens` | — | — | R13880: gone with `cold_wake_idle_s`. A `cold_wake_tokens` key left in a policy file is ignored. |
 <!-- /policy-table -->
 `init-policy` writes a commented template. Unknown keys and keys starting with `_` are ignored.
 
 ### Suggested policy for a 7-workload project
-Assume a family of this shape: ~5 long-lived AI workloads (shared scripts, a few feature lines, repo
+Assume a family of this shape: ~5 AI workloads (shared scripts, a few feature lines, repo
 upkeep, one-off analyses), 1 script workload (a bot), on one subscription plan.
 ```json
 {

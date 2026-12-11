@@ -51,14 +51,11 @@ DEFAULT_POLICY = {
                                      # same proposal key for this long (not asked twice); null = never carries
     'require_approval': ['spend_over_budget', 'over_cap', 'irreversible', 'direction', 'install'],
     'autostart_handoff': True,       # rotation starts the successor by itself (false: each rotation asks)
-    'rotate_at_tokens': 150000,      # context tokens at which a long-lived instance is rotated, whatever its window
+    'rotate_at_tokens': 150000,      # context tokens at which an instance is rotated, whatever its window
                                      # (R299); also the in-turn guard (AB_ROTATE_TOKENS). The old % threshold
                                      # (rotate_at_pct) is gone (R4530): an old policy file naming it is read, the key ignored
-    'cold_wake_idle_s': 300,         # R241/R1777: a wake for an instance idle this long (s; the conversation's prompt
-                                     # cache lives 5m since its last call, R429) ...
-    'cold_wake_tokens': 60000,       # ... with at least this much context goes to a fresh successor (daemon-written
-                                     # hand-off) instead: rewriting 60k at the 5m write price ($5/M) is ~$0.30, the
-                                     # middle of a fresh start's $0.2-0.4. null: off
+    # R13880: cold_wake_idle_s / cold_wake_tokens are gone: a wake always goes to the same conversation, however long
+    # it sat idle; a key left in a policy file is ignored (REMOVED_DOC).
     # R5253 (user answer R5218=Y): worker_one_task is gone. An instance always ends after a turn that leaves it no
     # claim (one task, one fresh context, R299/R345); a key left in a policy file is ignored.
     # R7216 (user answer R7182=A): preclaim is gone as a switch. A fresh instance always starts with an item the
@@ -171,15 +168,11 @@ POLICY_PANEL = {
     'autostart_handoff': _p('Approval', 'bool', 'Rotation starts the successor by itself; off: each rotation asks.'),
     'auto_restart': _p('Approval', 'bool', 'The daemon restarts the console / itself when their code changed; off: '
                        'it asks.', doc='A notice says which process and which commits (R397).'),
-    'rotate_at_tokens': _p('Rotation', 'int', 'Context tokens at which a long-lived instance is rotated, whatever '
+    'rotate_at_tokens': _p('Rotation', 'int', 'Context tokens at which an instance is rotated, whatever '
                            'its window.', min=1, doc='Rotation happens between turns; also the in-turn hand-off '
                                                      'reminder (`AB_ROTATE_TOKENS`).'),
     'rotate_attempts': _p('Rotation', 'int', 'Rotation turns without a hand-off before the successor starts from '
                           'the plan alone.', min=1),
-    'cold_wake_idle_s': _p('Rotation', 'int', 'A wake for an instance idle this many seconds (the conversation '
-                           'cache lives 5m) ...', min=0),
-    'cold_wake_tokens': _p('Rotation', 'int', '... with at least this much context goes to a fresh successor '
-                           'instead; empty = off.', nullable=True, min=0),
     'interval': _p('Timing', 'duration', 'Safety-net tick of the daemon: every step runs this often; between them '
                    'a tick runs only when something happened (a board change, a turn end, a commit, a due moment).',
                    applies='restart'),
@@ -276,6 +269,10 @@ REMOVED_DOC = {
     'eta_check': 'R11095-6: no check card and no "stop it?" question for a stuck item any more (they were mostly '
                  'false alarms under load and loaded the machine further); a stuck item is only red in the console, '
                  'with Attach / Stop.',
+    'cold_wake_idle_s': 'R13880: no cold wake any more. A wake (an answer, a note, the resume '
+                        'after a usage limit) for an idle instance that holds its card goes to the same conversation '
+                        'however long it sat idle; a large context is still rotated at `rotate_at_tokens`.',
+    'cold_wake_tokens': 'R13880: gone with `cold_wake_idle_s`.',
 }
 
 
@@ -299,8 +296,6 @@ def _on(v):
 PANEL_WHEN = {
     'restart_quiet': lambda get: (None if not _on(get('merge_cadence')) else
                                   'merge_cadence is on: restarts happen in the gap after a merge round'),
-    'cold_wake_idle_s': lambda get: (None if _on(get('cold_wake_tokens')) else
-                                     'cold wake is off (cold_wake_tokens empty)'),
 }
 
 TEMPLATE = {
@@ -808,7 +803,7 @@ def _normalize(raw, overrides=None):
             else:
                 pol[k] = v
     for k in ('max_total', 'max_concurrent_turns', 'rotate_attempts',
-              'rotate_at_tokens', 'cold_wake_idle_s', 'cold_wake_tokens'):
+              'rotate_at_tokens'):
         if pol[k] is not None:
             try:
                 pol[k] = int(pol[k])

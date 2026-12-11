@@ -50,7 +50,7 @@ Telemetry keys (all optional; None = unknown):
     session      str    the product's conversation id (confirms the handle)
     context_pct  float  how full the context window was at the end of the turn (0..100; shown, not acted on)
     context_tokens int  the context's size in tokens at the end of the turn: the daemon rotates at policy
-                        rotate_at_tokens and sends a cold wake to a successor at cold_wake_tokens (R299, R4530)
+                        rotate_at_tokens (R299, R4530)
     tokens      int    tokens of the last turn
     cost_usd     float  cost of the last turn (USD; an estimate where the product only estimates)
     plan_usage_pct float  subscription plan usage reported by the product (0..100)

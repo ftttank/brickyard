@@ -2,7 +2,7 @@
 order: 320
 brief: the daemon tells a worker to hand off (rotation)
 stale_if: rolling replace (rotation at a context threshold) is removed from the daemon
-when: The daemon's message to a long-lived worker between turns once it is due for rotation (its context passed the threshold, or the reason the message names); sent again, up to the policy's `rotate_attempts`, while the worker has not written its hand-off.
+when: The daemon's message to a worker between turns once it is due for rotation (its context passed the threshold, or the reason the message names); sent again, up to the policy's `rotate_attempts`, while the worker has not written its hand-off.
 trigger: daemon rotate
 ---
 [brickyard daemon] Your context is due for rotation ({why}). Rotate now (rolling replace): finish the atomic step you are on and start nothing new.
