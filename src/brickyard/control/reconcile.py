@@ -12,7 +12,7 @@ Proposal kinds (in display order):
            paused but instances are live; or the family is over the instance cap (lowest priority first)
   unowned  an open item nobody can claim (its workload is not in the spec), or one an idle daemon instance of
            its workload, holding nothing, has left unclaimed for unclaimed_after (R465: merely queued is not this)
-  unblock  an item's `after` deps are all done but nobody has claimed it for unblock_after
+  unblock  an item's `after` deps are all done but nobody has claimed it for unblock_after (notify, R13913)
   stale    a claim whose lease ran out, or whose holder's status is stale / ending
   unread   a decision some addressed workloads haven't marked read after unread_after
 
@@ -296,8 +296,9 @@ def candidates(view):
                           for d in it['after'])
             if now - ready_t >= pol['unblock_after']:
                 who = it['to']
-                hint = (f'`{who}` has {live_by_wl.get(who, 0)} live instance(s): point one at it'
-                        if live_by_wl.get(who) else f'no live `{who}` instance: start one or reassign')
+                # R13913: one card per instance: no live instance is pointed at it, a fresh one takes it
+                hint = (f'a fresh `{who}` instance takes it (backlog scale); still unclaimed: a cap, the budget or '
+                        f'the plan limit holds starts, or reassign it')
                 add(_p('unblock', it['id'], f'{it["id"]} -> `{who}` is ready (after {",".join(it["after"])} done) '
                        f'but unclaimed: {one_line(it["title"], 50)}', f'ready for {fmt_age(now - ready_t)}', hint, who))
         if it['kind'] in CLAIMABLE and it['state'] == 'open' and not it.get('expired_from')                 and it['to'] not in view['human'] and it['to'] != '*' and _deps_done(it, items):
@@ -327,7 +328,7 @@ def candidates(view):
         if it['kind'] in CLAIMABLE and it['state'] == 'open' and it.get('expired_from'):
             add(_p('stale', it['id'], f'{it["id"]}: lease of `{it["expired_from"]}` expired; back in the queue: '
                    f'{one_line(it["title"], 50)}', 'no activity from the holder within its lease',
-                   f'have a `{it["to"]}` instance re-claim it, or cancel it', it['to']))
+                   f'nothing to do: a fresh `{it["to"]}` instance takes it, or cancel it', it['to']))
         elif it['state'] == 'claimed':
             st = st_by_inst.get(it['instance'])
             if st and (st['stale'] or st['state'] == 'ending'):
@@ -335,7 +336,8 @@ def candidates(view):
                        else f'holder {it["instance"]} is ending')
                 add(_p('stale', it['id'], f'{it["id"]} held by `{it["by"]}` ({it["instance"]}), holder looks gone: '
                        f'{one_line(it["title"], 50)}', why,
-                       f'holder releases it (`ab release {it["id"]}`) or another instance steals it', it['by']))
+                       f'holder releases it (`ab release {it["id"]}`), or approve: the daemon puts it back in the '
+                       f'queue for a fresh instance (a live daemon holder is stopped first)', it['by']))
 
     known = [w['name'] for w in view['workloads'] if w['name'] not in view['human']]
     for it in sorted(items.values(), key=lambda i: i['seq']):

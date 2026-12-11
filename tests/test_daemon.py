@@ -117,13 +117,32 @@ class StaleGiveBackTests(Base):
         write_status(self.fam, 'scripts', 'ghost', 'running', now=self.now)
         self.now += 3600
         self.tick()
-        self.assertIn('no daemon instance', self.reg().data['held'][f'stale:{rid}']['reason'])
+        self.assertIn('approve to put', self.reg().data['held'][f'stale:{rid}']['reason'])
         self.assertEqual(self.board.fold()[rid]['instance'], 'ghost')
         decide(self.fam, f'stale:{rid}', 'approve', by='user', now=self.now)
         self.tick()
         it = self.board.fold()[rid]
         self.assertNotEqual(it.get('instance'), 'ghost')
         self.assertTrue(any('ghost 失联' in n['text'] for n in it['notes']))
+
+    def test_stale_never_points_an_idle_instance_at_the_card(self):
+        # R13913: one card per instance: an idle daemon instance holds its own card, so a stale card is not handed
+        # to it (`claim --steal`); it is held for the user, and on approval goes back to the queue
+        self.board.post('request', 'scripts', 'user', 'own card')
+        self.tick()
+        inst = self.rt.started()[0]['instance']
+        self.rt.finish(inst)
+        self.tick()
+        self.assertEqual(self.reg().instances[inst]['state'], 'active')   # idle, holding its own card
+        rid = self.hold('ghost')
+        write_status(self.fam, 'scripts', 'ghost', 'running', now=self.now)
+        self.now += 3600
+        self.tick()
+        self.assertEqual(self.rt.sent(inst), [])
+        self.assertIn(f'stale:{rid}', self.reg().data['held'])
+        decide(self.fam, f'stale:{rid}', 'approve', by='user', now=self.now)
+        self.tick()
+        self.assertNotEqual(self.board.fold()[rid].get('instance'), 'ghost')
 
 
 class PolicyTests(Base):
@@ -1941,7 +1960,9 @@ class BudgetTests(Base):
         self.assertAlmostEqual(reg.data['instances'][inst]['cost_usd'], 1.25)
         self.assertEqual(len(reg.data['spend']), 1)
         rid = self.board.post('request', 'scripts', 'user', 'do a thing')['id']
-        self.board.claim(rid, 'scripts', inst)
+        # R13913: a lease over the next day too; with the 4h default the card went back to the queue, and the one
+        # send below was reconcile's stale point (gone), not the note wake
+        self.board.claim(rid, 'scripts', inst, lease_s=2 * 86400)
         self.board.note(rid, 'and this', by='user')                    # a wake for the holder
         self.write_spec('| scripts | long | ai | running | 2 | | |', '| writer | long | ai | running | 1 | | |')
         acts = self.tick()
@@ -2397,17 +2418,17 @@ class WakeTests(Base):
         self.assertEqual(len(self.rt.sent(self.a)), n0 + 1)
         self.assertEqual(self.board.fold()[new['id']]['state'], 'open')
 
-    def test_unblock_points_an_idle_instance(self):
+    def test_unblock_wakes_no_idle_instance(self):
+        # R13913: one card per instance: the idle instance holds its own card, so an unblocked card is not pointed
+        # at it; `unblock` is a notify proposal (never held) and backlog scale starts a fresh instance for it
         r1 = self.board.post('request', 'writer', 'scripts', 'dep')
-        self.board.post('request', 'scripts', 'user', 'after dep', after=[r1['id']])
+        r2 = self.board.post('request', 'scripts', 'user', 'after dep', after=[r1['id']])
         self.board.claim(r1['id'], 'writer', 'w1')
         self.board.done(r1['id'], 'w1', 'ok')
         self.tick()                   # ready now: no wake for new work (R5216)
+        self.tick(advance=31 * M)     # unblocked but unclaimed past unblock_after
         self.assertEqual(self.rt.sent(self.a), [])
-        self.tick(advance=31 * M)     # unblocked but unclaimed past unblock_after: reconcile points one at it
-        self.assertEqual(len(self.rt.sent(self.a)), 1)
-        self.assertIn('reconcile:', self.rt.sent(self.a)[0]['text'])
-        self.assertIn('after dep', self.rt.sent(self.a)[0]['text'])
+        self.assertNotIn(f'unblock:{r2["id"]}', self.reg().data['held'])
 
 
 class PauseTests(Base):

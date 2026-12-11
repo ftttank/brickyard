@@ -25,7 +25,11 @@ from ..control.common import UsageError, dur, read_json
 CLASS_OF_KIND = {
     'start': 'scale', 'scale': 'scale',     # more instances: spends money
     'pause': 'pause',                        # fewer instances: reversible, saves money
-    'unblock': 'wake', 'stale': 'wake',      # point a live instance at an item: one more turn
+    # R13913: one card per instance, so no idle instance is free to point at another card. `unblock` (a ready card
+    # nobody claimed) is a backlog card a fresh instance takes: nothing to actuate. `stale` (its holder looks gone)
+    # puts the card back in the queue once the user approves taking it over.
+    'stale': 'takeover',
+    'unblock': 'notify',
     'unread': 'notify',                      # nothing to actuate: stays with the user
     'unowned': 'notify',                     # nobody can or does claim it: the user decides
 }

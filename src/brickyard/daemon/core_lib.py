@@ -6,7 +6,7 @@ import re
 
 from ..board import picked_option
 
-ACTUATED_KINDS = ('start', 'scale', 'pause', 'unblock', 'stale')
+ACTUATED_KINDS = ('start', 'scale', 'pause', 'stale')   # R13913: `unblock` is notify (backlog scale takes it)
 MAX_FAILS = 3
 MAX_HEALTH_MISSES = 3          # ticks a resident process may not answer (while its pid lives) before it counts as gone
 RESIDENT_KEYS = ('port', 'supervisor_pid', 'child_pid')   # copied from a resident handle into the record

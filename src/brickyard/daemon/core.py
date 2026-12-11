@@ -11,8 +11,8 @@ Order inside a tick:
   5. rotation  context tokens >= rotate_at_tokens, or the instance posted a hand-off: ask for the hand-off turn,
                then start the successor only after the hand-off exists and the predecessor's turn ended
   6. stopping  paused instances, once their turn in flight ended: the cards they hold go back to the queue, then stop
-  7. wakes     an answered question / a user note for the idle instance that holds its card (reconcile
-               unblock/stale and plan-limit resumes go through deliver() too): one more turn (`send`). New ready
+  7. wakes     an answered question / a user note for the idle instance that holds its card (plan-limit resumes
+               go through deliver() too; R13913: reconcile unblock/stale wake nobody): one more turn (`send`). New ready
                work wakes no one (R5216): reconcile's backlog scale starts a fresh instance for it
   7b. orphans  R646: a question to the user answered after its asker's instance stopped (no live long instance
                of that workload): a request to the workload when what it asked about is unfinished, else marked

@@ -98,8 +98,8 @@ python -m brickyard.daemon --family-dir F uninstall-watchdog
    |---|---|---|
    | start / scale | start instance(s) via the runtime | executor `ai`; within `max_total`, the spec's Max, `usd_per_day`; `scale` not in `require_approval` |
    | pause | stop the workload's instances (see Pauses) | the spec says paused, or the family is over the cap; all live instances are the daemon's |
-   | unblock / stale | one more turn for an idle instance of the workload, naming the item | budget left; `wake` not in `require_approval` |
-   | unread / unowned | none (notify class: nothing to approve, never a held action; the console shows an `unowned` as a warn alert, R465) | never |
+   | stale | R13913: the card goes back to the queue (`give_back`), a fresh instance takes it; a holder that is still a live daemon instance is stopped instead (its cards go back). No instance is pointed at it: one card per instance leaves none free, and the holder cannot be woken (it is the one that looks gone). A card already open again (lease ran out) needs nothing | never: a holder that went quiet may come back, so it is held for the user |
+   | unblock / unread / unowned | none (notify class: nothing to approve, never a held action; the console shows an `unowned` as a warn alert, R465). R13913: an `unblock` card is ready backlog that backlog scale starts a fresh instance for | never |
 5. **Rotation** (long-lived workloads), see below.
 6. **Stopping**: instances being paused.
 7. **Wakes**, see below.
@@ -216,7 +216,7 @@ Every start gets a self-contained brief (written to `_runtime/briefs/<instance>-
   whatever the model's window; the runtime reports them as `context_tokens`), **or** the instance posted a
   hand-off on its own (e.g. a hook told it to). R4530 removed the old % of the window threshold
   (`rotate_at_pct`): on a 1M window 85% is 850k and never came first; an old policy file naming it still loads.
-- Cold wake (R241): a wake (reply, note, reconcile point, or the resume after a plan-limit window) for
+- Cold wake (R241): a wake (reply, note, or the resume after a plan-limit window) for
   an instance idle at least `cold_wake_idle_s` (default 300 = 5 min; the conversation cache lives 5m, R429/R1777)
   whose context is at least `cold_wake_tokens` (default 60000) is not sent: the daemon writes the hand-off itself
   (claims released, the wake lines as open threads), logs `rotate` with `cold wake: …`, and starts the successor.
@@ -284,14 +284,14 @@ Every start gets a self-contained brief (written to `_runtime/briefs/<instance>-
 |---|---|
 | reply | a request the workload posted with `--wait` is done / cancelled by someone else; a question to `user`/`human` wakes even without `--wait`, and also on a user note (R561). It goes to the instance that posted it (else one holding a claim on an item the question names: refs, parent, ids in title/body). If neither is live, a closed question's answer is not woken to some other idle instance (it holds its own item and would drop it): `orphan_replies` takes it back to the card that asked (R1134, R3865; below); a user note on a still-open question still goes to the idlest |
 | note | the user added a note to an item an instance of the workload holds (R532): to that holder |
-| reconcile | an `unblock` / `stale` proposal for the workload (stale: "take it over with `--steal`") |
 | limit resume | the plan-usage window an instance was cut off in (holding a claim) has reset (R1575, `limit_resumes`) |
 New ready work wakes nobody (R5216: the `work` wake and the `wake.*` switches are gone): a fresh instance takes
 it (backlog scale), or a running instance's inbox hook shows it.
 Notices, decisions, changes and reports never wake anyone (§6: no FYI wakes). A wake goes to the instance it is
 about (else the one idle longest); while it is in a turn it waits (the adapter's hooks may show it sooner). A wake
-is one short message: what arrived, then "handle it, record, flush, end your turn". These wakes are always on;
-`wake` in `require_approval` makes the reconcile points wait for the user.
+is one short message: what arrived, then "handle it, record, flush, end your turn". These wakes are always on.
+R13913: reconcile's `unblock` / `stale` proposals wake nobody (one card per instance: an idle instance holds its
+own card); see the proposal table above.
 
 **Answers nobody is left to take (R646, `orphan_replies`, after the wakes).** With one task per instance the
 instance that asked the user a question has usually stopped before the answer arrives, and a reply wake
@@ -635,7 +635,7 @@ recheck, it is tied to no change.
 |---|---|---|
 | start / scale `ai` workloads within caps and budget | anything over `max_total` / the spec's Max, `usd_per_day` | start `script` or `human` workloads |
 | rotate long-lived instances at `rotate_at_tokens` (150k; successor after hand-off) | rotation successors when `autostart_handoff` is false | interrupt a turn in flight (pauses and rotations wait for the turn to end) |
-| wake idle instances for replies, user notes, unblock/stale, a plan-limit resume (not for new ready work: a fresh instance takes that) | every class listed in `require_approval` (e.g. `scale`, `pause`, `wake`, `rotate`) | act on `unread` proposals |
+| wake idle instances for replies, user notes, a plan-limit resume (not for new ready work: a fresh instance takes that) | every class listed in `require_approval` (e.g. `scale`, `pause`, `wake`, `rotate`); a `stale` takeover (R13913) | act on `unread` / `unblock` proposals |
 | pause spec-paused workloads and over-cap workloads | idle-pauses of workloads the spec says are running; pauses of workloads with instances it didn't start | install anything, touch `~/.claude`, change permissions |
 | stop an instance whose turn left it no claim (one task per instance) | | pick a permissive permission mode |
 Agents themselves are told (every brief) to ask the user, via a board request to `user`, before

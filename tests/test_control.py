@@ -288,7 +288,7 @@ class ProposalTests(unittest.TestCase):
         self.assertNotIn(f'unblock:{r2}', self.f.ids(T0 + 120, unblock_after='30m'))
         p = self.f.ids(T0 + 60 + 1800, unblock_after='30m')
         self.assertIn(f'unblock:{r2}', p)
-        self.assertIn('no live `scripts` instance', p[f'unblock:{r2}']['action'])
+        self.assertIn('a fresh `scripts` instance takes it', p[f'unblock:{r2}']['action'])   # R13913
         self.f.at(T0 + 2000).claim(r2, 'scripts', 's1')
         self.assertNotIn(f'unblock:{r2}', self.f.ids(T0 + 2001, unblock_after='30m'))
 

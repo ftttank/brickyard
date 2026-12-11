@@ -300,7 +300,7 @@ class StartSteps:
             elif p['kind'] == 'pause':
                 self.do_pause(p, by_user)
             else:
-                self.do_point(p, by_user)
+                self.do_stale(p, by_user)
         # a cleared proposal never comes back under the same id (it gets #<gen>), so its record can go
         current = {p['id'] for p in self.doc['proposals']}
         self.reg.data['actuated'] = {k: v for k, v in self.reg.data['actuated'].items() if k in current}
@@ -449,40 +449,46 @@ class StartSteps:
             self.request_stop(r, p['reason'])
         self.mark(p['id'], 'pause', [r['id'] for r in ours])
 
-    def do_point(self, p, by_user):
-        """unblock / stale: wake an idle daemon instance of the workload about that item."""
-        wl = p['workload']
-        recs = [r for r in self.reg.active(wl) if r['state'] == 'active']
-        idle = [r for r in recs if not r['turn'].get('running')]
-        if not recs:
-            if p['kind'] == 'stale' and by_user and self.give_back(p['subject']):
-                self.mark(p['id'], p['kind'], [])
-                return
-            self.hold(p['id'], f'wake: no daemon instance of `{wl}` to point at it', p['summary'], wl)
+    def do_stale(self, p, by_user):
+        """R13913: a `stale` proposal (the card's holder looks gone). One card per instance: no other instance is
+        free to take it over (an idle one still holds its own card), and the holder itself cannot be woken (it is
+        the one that looks gone, R13880). So the card goes back to the queue and a fresh instance takes it like any
+        ready card (backlog scale), and only once the user approved: a holder that went quiet may come back.
+        - the card is open again (its lease ran out) or finished: nothing to do.
+        - its holder is still live (a daemon instance whose status went stale, or one ending): approved and the
+          instance is the daemon's -> stop it (stop_paused puts its cards back); else held with what to do.
+        - its holder is not live: approved -> give_back; else held for the user."""
+        wl, iid = p['workload'], p['subject']
+        it = self.items.get(iid) or {}
+        if it.get('state') != 'claimed':
+            self.mark(p['id'], 'stale', [])
             return
-        if not idle or self.slots() <= 0:
-            return   # busy: try again next tick
-        if not by_user:
-            why = []
-            if self.over_budget():
-                why.append(f'spend_over_budget: ${self.spent_today():.2f} spent today')
-            if 'wake' in self.pol['require_approval']:
-                why.append('wake: needs approval by policy')
-            if why:
-                self.hold(p['id'], '; '.join(why), p['summary'], wl)
+        holder = it.get('instance')
+        if holder in {i for s in self.live.values() for i in s}:
+            rec = next((r for r in self.reg.active() if r['id'] == holder), None)
+            if by_user and rec:
+                self.request_stop(rec, f'the user approved taking over {iid}: its holder looked gone')
+                self.mark(p['id'], 'stale', [])
                 return
-            self.approve(p, f'in policy: point an idle `{wl}` instance at {p["subject"]}')
-        rec = self.idlest(idle)
-        steal = (f' Its holder looks gone: take it over with `claim {p["subject"]} --steal`.'
-                 if p['kind'] == 'stale' and self.items.get(p['subject'], {}).get('state') == 'claimed' else '')
-        self.deliver(rec, [f'reconcile: {p["summary"]} ({p["reason"]}).{steal}'])
-        self.mark(p['id'], p['kind'], [rec['id']])
+            if rec and rec['state'] == 'rotating':
+                return   # being replaced: its hand-off releases the card, or its successor goes on with it
+            self.hold(p['id'], f'takeover: holder {holder} is still live (not woken: it is the one that looks gone); '
+                               + ('approve to stop it, its cards go back to the queue' if rec else
+                                  'not started by the daemon: release the card in that session or end it'),
+                      p['summary'], wl)
+            return
+        if not by_user:
+            self.hold(p['id'], f'takeover: holder {holder} looks gone; approve to put {iid} back in the queue '
+                               f'(a fresh instance takes it)', p['summary'], wl)
+            return
+        if self.give_back(iid):
+            self.mark(p['id'], 'stale', [])
 
     def give_back(self, iid):
-        """R11199 (R11148 fix A): the user approved taking over card `iid` whose holder looks gone, and the workload
-        has no instance to point at it (R630 sat held 'no daemon instance to point at it' for hours). The card
+        """R11199 (R11148 fix A), R13913: the user approved taking over card `iid` whose holder looks gone. The card
         goes back to open, so the next tick starts a fresh instance that claims it like any ready card. Only while
-        its holder is not live (a live one is pointed at instead). -> True when it was given back."""
+        its holder is not live (a live daemon instance is stopped instead, do_stale). -> True when it was given
+        back."""
         it = self.items.get(iid) or {}
         holder = it.get('instance')
         if it.get('state') != 'claimed' or holder in {i for s in self.live.values() for i in s}:
@@ -496,9 +502,9 @@ class StartSteps:
             self.board.append({'op': 'release', 'id': iid, 'instance': AUTO, 'drop_wait': True}, check)
         except Conflict:
             return False
-        self.board.note(iid, f'持有它的实例 {holder} 失联，用户批准接管，而这个族当时没有能指派的实例：'
+        self.board.note(iid, f'持有它的实例 {holder} 失联，用户批准接管：'
                              f'守护进程把它放回队列（{iso(self.now)}），由新实例接着做。', instance=AUTO)
-        self.log('stale_given_back', id=iid, instance=holder, reason='approved stale, no instance to point at it')
+        self.log('stale_given_back', id=iid, instance=holder, reason='approved stale: holder not live')
         return True
     # ------------------------------------------------------------ actuation primitives
     def idlest(self, recs):
