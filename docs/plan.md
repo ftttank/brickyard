@@ -22,7 +22,7 @@ Encountered, Notes, …).
 |---|---|---|---|---|
 | `## Goal` | yes | a user-decided item only | not empty (HTML comments don't count); intent and limits only: `ab plan lint` reports a Goal / Direction line that reads as state or names code no plan repo has, and `ab done` asks once when a card's commits or result touch a line's names or terms (control/goalcheck.py, R13580) | SKILL.md State zone; task_plan commit-msg hook (R1129) |
 | `## Goal Ledger` | dropped (R445 / R449 = B) | nobody | not read, not required, not reported: progress and evidence are the board and git log; acceptance criteria that matter go in `## Goal` | was SKILL.md "Goal Ledger" |
-| `## Direction` | yes | a user-decided item only, citing it | rules still in force that need judgment; no line cap (R13568) | SKILL.md State zone (R718); R1002 |
+| `## Direction` | no (optional: still-in-force decisions may live as board pending-user items instead; `planschema.REQUIRED` is Goal only) | a user-decided item only, citing it | if present, once; rules still in force that need judgment; no line cap (R13568) | SKILL.md State zone (R718); R1002 |
 | `## Workloads` | yes (defines daemon-managed) | the user | see control.md | control.md |
 | `## Current Phase` | no | — | only a pointer to `## Board state` in dashboard.md | R1129 |
 | `## Phases`, `## Archived Phases` | no | history: instances don't add phases; the archiver moves old ones out | not checked | SKILL.md (daemon-managed: instances don't touch phases) |

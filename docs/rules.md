@@ -155,7 +155,8 @@ per rule; the reasons and history live here (R3180).
 - Done means live (R300) and auto restart (R397): the user judges by what they can see; the merge queue and the
   daemon merge and restart by themselves, so a result never asks the user to merge or restart.
 - Ways of calling (R423): headless instances have nobody to approve a prompt; a refused call kind that repeats
-  goes to the user, who answered "rewrite" for these.
+  (2+ denials) is not asked about since R6087 (the user's answer R6065 was nearly always "rewrite"): the daemon
+  writes it into the family's Just-in-time skill `skills/jit/denied/RULE.md` (daemon.md, turn audit).
 - Unblock items: classifier denials (`rm -rf`, worktree remove, `~/.claude/` writes, anything needing a screen)
   are refused for good headless; the user chose one manual `/unblock` sweep over a resident interactive session
   per family.

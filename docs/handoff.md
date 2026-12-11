@@ -1,11 +1,13 @@
 # Hand-offs (vendor-neutral)
 
-An instance of a long-lived workload that runs until its context is nearly full is **rolled**: the old
-instance writes a hand-off and retires, a fresh one picks up (`brickyard.handoff`). (The separate one-off
-Job channel, `brickyard.jobs`, was removed in R2108: an ordinary instance already does one item and exits.)
+One card, one instance: the daemon starts an instance for one ready card, and the instance ends when it
+holds no card any more (`done`, or its wait settled; `core_lifecycle.done_worker`). An instance whose context
+is nearly full before its card is finished is **rolled**: it writes a hand-off and retires, and a fresh
+instance picks up the same card(s) (`brickyard.handoff`). (The separate one-off Job channel,
+`brickyard.jobs`, was removed in R2108: an ordinary instance already does one item and exits.)
 
-The module starts or stops nothing. Starting an instance is the runtime adapter's task, done by
-a session, the user, or a launcher; the core only records state and renders briefs.
+The module starts or stops nothing. Under the daemon only the daemon starts instances (a rotation's
+successor too); without one, the user or a launcher does. The core only records state and renders briefs.
 
 ## Hand-off record
 Posted to the board as a `notice` from the workload **to itself**, item type `handoff`, JSON body:
@@ -27,11 +29,13 @@ Posted to the board as a `notice` from the workload **to itself**, item type `ha
 ## Rotation protocol (the retiring instance)
 1. Finish the current atomic step; start nothing new.
 2. Flush: new findings into findings.md, progress onto the board (`ab note` on the items you hold).
-   Under the daemon the live state is reconcile's `board-state` block in dashboard.md (R1129) and
-   progress.md is generated (R725), so neither is hand-edited; a plan without a board flushes its status and next step.
+   Under the daemon the live state is the board and reconcile's `board-state` block in dashboard.md (R1129);
+   instances never write progress.md (reconcile appends to it only with policy `plan_log=1`, off by default
+   since R2312); a plan without a board flushes its status and next step.
 3. `python -m brickyard.handoff write --doing "…" --next "…" [--thread "…"]… [--note "…"] [--plan-dir P]`.
-4. Have the successor started with a self-contained brief (`handoff brief` renders the neutral
-   part; adapters prepend their setup steps, e.g. how to arm the plan).
+4. Under the daemon, end the turn: the daemon starts the successor with a self-contained brief. Without
+   one, have the successor started with it (`handoff brief` renders the neutral part; adapters prepend
+   their setup steps, e.g. how to arm the plan).
 5. Stop. Don't keep working in parallel with the successor.
 
 ## Successor protocol
