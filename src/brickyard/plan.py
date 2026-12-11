@@ -1048,7 +1048,8 @@ def knowledge_main(argv):
                 if hit:
                     r = knowstale.with_names(r, hit)
             n_stale += bool(r)
-            print(f'knowledge/{n}\t{"STALE " + r if r else "ok"}\t(marked: {"yes" if fm.get("stale") else "no"})')
+            word = 'STALE ' + r if r else 'unknown (git log failed)' if r is None else 'ok'    # R13889
+            print(f'knowledge/{n}\t{word}\t(marked: {"yes" if fm.get("stale") else "no"})')
         print(f'{n_stale} of {len(rows)} entries stale by the current rule')
         return 0
     if a.cmd == 'pairs':

@@ -829,6 +829,55 @@ class KnowledgeStaleTests(Base):
         _git(self.code, 'commit', '-q', '-m', msg)
         return _git(self.code, 'rev-parse', '--short', 'HEAD')
 
+    def test_git_log_error_is_unknown_not_unchanged(self):
+        """R13889 (audit 1): a failing `git log` is "can't tell": no '' reason, nothing cached, an existing mark kept."""
+        from unittest import mock
+        from brickyard.control import knowstale
+        self.entry('a', anchor='code:src/a.py', as_of=self.base)
+        self.change('src/a.py', 'R200: a changes')
+        self.assertTrue(self.run_(T0).startswith('marked 1'))
+        real_git = knowstale._git
+
+        def git(args, cwd):
+            return (128, 'fatal: broken') if args[0] == 'log' else real_git(args, cwd)
+        fm = {'anchor': 'code:src/a.py', 'as_of': self.base, 'title': 't', 'evidence': 'R100'}
+        heads = {'code': _git(self.code, 'rev-parse', 'HEAD')}
+        cache = {}
+        with mock.patch.object(knowstale, '_git', git):
+            self.assertIsNone(knowstale.code_reason(fm, {'code': self.code}, heads))
+            self.assertIsNone(knowstale.entry_reason(fm, {'code': self.code}, {}, '2020-01-01', heads, cache, 'x.md'))
+            self.assertEqual(cache, {})
+            self.change('src/a.py', 'R201: a again')     # HEAD moves: the cached reason is looked at again
+            self.run_(T0 + 10)
+        self.assertIn('R200', self.fm('a').get('stale', ''))     # the mark is not cleared by a git error
+
+    def test_repo_name_case_does_not_matter(self):
+        """R13889 (audit 9): `Code:src/a.py` and `code:src/a.py` both find a repo registered as `Code`."""
+        from brickyard.control import knowstale
+        self.change('src/a.py', 'R200: a changes')
+        heads = {'Code': _git(self.code, 'rev-parse', 'HEAD')}
+        for anchor in ('Code:src/a.py', 'code:src/a.py'):
+            fm = {'anchor': anchor, 'as_of': self.base, 'title': 't', 'evidence': 'R100'}
+            r = knowstale.code_reason(fm, {'Code': self.code}, heads)
+            self.assertTrue(r and 'R200' in r, (anchor, r))
+            self.assertEqual(knowstale.restamp_value(fm, {'Code': self.code}, heads, '2020-01-01'),
+                             heads['Code'][:10])
+
+    def test_date_as_of_counts_commits_of_that_day(self):
+        """R13889 (audit 21): as_of `YYYY-MM-DD` counts from the start of that day, not its end."""
+        from brickyard.control import knowstale
+        t = datetime(2030, 1, 5, 12, 0).timestamp()
+        with open(os.path.join(self.code, 'src', 'a.py'), 'a', encoding='utf-8') as fh:
+            fh.write('z = 2\n')
+        d = f'@{int(t)} +0000'
+        r = subprocess.run(['git', '-C', self.code, 'commit', '-q', '-am', 'R200: noon that day'], capture_output=True,
+                           text=True, stdin=subprocess.DEVNULL,
+                           env=dict(os.environ, GIT_AUTHOR_DATE=d, GIT_COMMITTER_DATE=d))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        fm = {'anchor': 'code:src/a.py', 'as_of': _day(t), 'title': 't', 'evidence': 'R100'}
+        reason = knowstale.code_reason(fm, {'code': self.code}, {'code': _git(self.code, 'rev-parse', 'HEAD')})
+        self.assertIn('R200', reason)
+
     def test_symbol_anchor_goes_stale_only_when_its_symbol_changes(self):
         """R1488: a commit on the file that leaves the symbol's text alone does not count; one that changes it does."""
         base = self.commit_file('src/a.py', 'def f():\n    return 1\n\n\ndef g():\n    return 1\n\nX = {1: 2}\n', 'R1: defs')

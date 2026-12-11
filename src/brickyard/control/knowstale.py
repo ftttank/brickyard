@@ -133,6 +133,20 @@ def _split(value):
     return kind.strip().casefold(), rest.strip('/')
 
 
+def _repo_key(kind, repo_map):
+    """R13889 (audit 9): the repo_map key a casefolded kind names ('' when none): repo names keep their case in
+    repo_map (a worktree repo's folder name, `code_repos` keys), the anchor's `<repo>:` may be written either way."""
+    if kind in repo_map:
+        return kind
+    return next((k for k in repo_map if k.casefold() == kind), '') if kind else ''
+
+
+def _anchor(fm, repo_map):
+    """-> (repo_map key or '', path) of the entry's anchor."""
+    kind, path = _split(_str(fm, 'anchor'))
+    return _repo_key(kind, repo_map), path
+
+
 def _str(fm, k):
     v = fm.get(k)
     return v.strip() if isinstance(v, str) else ''
@@ -143,7 +157,8 @@ def _code_paths(fm, repo_map):
     out = {}
     for v in [_str(fm, 'anchor')] + kn.as_list(fm.get('watch')):
         kind, path = _split(v)
-        if kind in repo_map:
+        kind = _repo_key(kind, repo_map)
+        if kind:
             out.setdefault(kind, [])
             if path not in out[kind]:
                 out[kind].append(path)
@@ -153,9 +168,11 @@ def _code_paths(fm, repo_map):
 def _since(fm, repo_map):
     """-> (anchor kind, as_of sha or '', ISO time of as_of or '')."""
     as_of = _str(fm, 'as_of')
-    akind, _ = _split(_str(fm, 'anchor'))
+    akind, _ = _anchor(fm, repo_map)
     if kn._DATE_RE.match(as_of):
-        return akind, '', as_of + 'T23:59:59'
+        # R13889 (audit 21): a date says the entry was right some time that day: commits of that day count (its
+        # end, T23:59:59, left out what changed after the stamp the same day)
+        return akind, '', as_of + 'T00:00:00'
     if akind in repo_map and _SHA_RE.match(as_of):
         k = (repo_map[akind], as_of)
         if k not in _TIME_MEMO:
@@ -242,13 +259,15 @@ def _roles(fm, repo_map):
     roles = []
     for i, v in enumerate([_str(fm, 'anchor')] + kn.as_list(fm.get('watch'))):
         kind, path = _split(v)
-        if kind in repo_map:
+        kind = _repo_key(kind, repo_map)
+        if kind:
             roles.append((kind, path, _fragment(v), i == 0))
     return roles
 
 
 def code_reason(fm, repo_map, heads, since_heads=None, commits=None):
-    """-> '' or why the entry's code moved since as_of (the first counted commit).
+    """-> '' or why the entry's code moved since as_of (the first counted commit); None when a git log failed
+    (R13889: unknown, so nothing is cached and no mark is cleared on it).
     since_heads {kind: old HEAD} (R3501): the entry had no counted commit up to those HEADs, so only the commits
     old..HEAD of those repos are looked at (the same counting), not as_of..HEAD again. commits (R3634, with
     since_heads): touched_files(...).commits; the shared log of old..new is filtered by path here (_under, the same
@@ -278,7 +297,7 @@ def code_reason(fm, repo_map, heads, since_heads=None, commits=None):
             spec = [f':(icase){p}' if p else '.' for p in ps]
             rc, out = _git(['log', '--format=\x01%h %cs %s', '--name-only'] + rng + ['--'] + spec, repo_map[kind])
             if rc != 0:
-                continue
+                return None     # R13889 (audit 1): git can't tell, which is not "no commit"
             rows = _parse_log(out)
         hits = []
         for head, files in rows:
@@ -491,8 +510,8 @@ def name_check(fm, text, repo_map, heads):
 def restamp_value(fm, repo_map, heads, today):
     """R8258: the new as_of of a re-stamped entry: its anchor repo's HEAD (the one the diff ran up to), a date for
     an anchor outside the mapped repos (as `ab plan knowledge stamp` writes), '' when the HEAD is unknown."""
-    akind, _ = _split(_str(fm, 'anchor'))
-    if akind in repo_map:
+    akind, _ = _anchor(fm, repo_map)
+    if akind:
         return (heads.get(akind) or '')[:10]
     return today
 
@@ -520,10 +539,13 @@ def entry_reason(fm, repo_map, items, today, heads, cache, name, touched=None):
             if moved and not reason:      # R3501: only the new commits, not as_of..HEAD again
                 reason = code_reason(fm, repo_map, heads, {k: old[k] for k in moved},
                                      getattr(touched, 'commits', None))
+                if reason is None:        # R13889: the old HEADs stay, the next pass asks git again
+                    return None
             hit.update(heads=now_heads, reason=reason)
             return reason
     reason = code_reason(fm, repo_map, heads)
-    cache[name] = {'key': key, 'heads': now_heads, 'reason': reason}
+    if reason is not None:                # R13889: a git error is not cached as "unchanged"
+        cache[name] = {'key': key, 'heads': now_heads, 'reason': reason}
     return reason
 
 
@@ -763,9 +785,10 @@ def _check(family, name, board_root, view, policy, now, state, wl_for, kd, kh, s
         if n in marks['stamp'] and kn.effective_as_of(marks, n, file_as_of) == file_as_of:
             marks['stamp'].pop(n)
         fm = kn.with_marks(raw, n, marks)
-        if _CODE_MARK_RE.match(_str(fm, 'stale')) and not entry_reason(fm, repo_map, view['items'], today, heads,
-                                                                         cache, n, touched):
-            # R1488: marked for a commit that no longer counts (the rule was file-level then; or the symbol is back)
+        if _CODE_MARK_RE.match(_str(fm, 'stale')) and entry_reason(fm, repo_map, view['items'], today, heads,
+                                                                     cache, n, touched) == '':
+            # R1488: marked for a commit that no longer counts (the rule was file-level then; or the symbol is back);
+            # R13889: None (git failed) keeps the mark
             marks['stale'].pop(n)
             cleared.append(n)
             continue
