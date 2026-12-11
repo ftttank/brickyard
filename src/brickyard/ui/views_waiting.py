@@ -3,7 +3,7 @@
 from ..board_base import has_read
 from ..control.reconcile import read_decisions
 from ..daemon.policy import CLASS_OF_KIND
-from .views_snapshot import USER, _clip, daemon_down
+from .views_snapshot import USER, _clip, daemon_down, terminated
 from .views_tasks import _question, eta_alerts
 from .views_sessions import alerts
 
@@ -70,7 +70,8 @@ def waiting(snap):
     out += [dict(a, type='alert') for a in orphan_notices(snap)]
     stale =sorted({p['id'] for p in snap.live_doc['proposals'] if p['state'] == 'open'
                     and CLASS_OF_KIND.get(p['kind']) != 'notify'} - open_saved)
-    if stale and down:   # a ticking daemon records (and decides) them itself (R709)
+    # a ticking daemon records (and decides) them itself (R709); a terminated family's stopped daemon is meant (R13784)
+    if stale and down and not terminated(snap):
         out.append({'type': 'alert', 'level': 'info', 'id': 'reconcile', 'title':
                     f'{len(stale)} proposal(s) not yet recorded: {", ".join(stale[:4])}',
                     'reason': 'the last reconcile / daemon tick is older than the files; press Reconcile to record them',
