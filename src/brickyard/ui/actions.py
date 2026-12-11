@@ -353,7 +353,27 @@ def set_account(fdir, op, name=None, token=None, now=None):
             raise UsageError('op is use | add | remove | model')
     except _accounts.AccountError as e:
         raise UsageError(str(e)) from None
+    wake_daemons(fdir)
     return account_choices(cur)
+
+
+def wake_daemons(fdir):
+    """R13901 (R13880-1): make every family's daemon tick now, not at its next interval. The account file is
+    shared by all families, so a switch can lift a plan-limit hold (plan_limit is per account) and let a cut
+    card get a new instance in any of them. Advances each family's turn-end token (resident.write_turn_poke),
+    which a sleeping daemon compares for change; the board poke token is a post seq and is not written here.
+    Only families that have a runtime dir (a daemon ran there): a never-run family gets no new folder.
+    -> the token paths written."""
+    from ..daemon.console import _sibling_dirs
+    from ..resident import TURN_POKE_FILE, write_turn_poke
+    out = []
+    for d in [os.path.abspath(fdir)] + _sibling_dirs(fdir):
+        rt = runtime_dir(d)
+        if os.path.isdir(rt):
+            p = os.path.join(rt, TURN_POKE_FILE)
+            write_turn_poke(p)
+            out.append(p)
+    return out
 
 
 def _board(fdir):

@@ -714,8 +714,23 @@ class SettingsTest(ServerBase):
             d = self.c.get('/api/state')[1]['sessions']['daemon']
             self.assertEqual((d['account'], d['plan_usage']['pct'], d['plan_limit']), ('second', 7.0, None))
             self.assertEqual(d['plan_windows'], [['week', 3.0], ['week overage included', 7.0]])   # R661: both
+            # R13901: a switch wakes every family's daemon (turn-end token changes); a never-run family gets no folder
+            parent = os.path.dirname(os.path.abspath(self.fdir))
+            sib, cold = os.path.join(parent, 'zz_sib'), os.path.join(parent, 'zz_cold')
+            for d in (sib, cold):
+                os.makedirs(os.path.join(d, '_board'), exist_ok=True)
+            os.makedirs(os.path.join(sib, '_runtime'), exist_ok=True)
+            tokens = [os.path.join(d, '_runtime', 'turn_poke') for d in (self.fdir, sib)]
+            for p in tokens:
+                os.makedirs(os.path.dirname(p), exist_ok=True)
+                with open(p, 'w', encoding='utf-8') as fh:
+                    fh.write('old')
             code, res, _ = self.c.post('/api/account', {'op': 'use', 'name': ''})
             self.assertEqual((code, res['current']), (200, None))
+            for p in tokens:
+                with open(p, encoding='utf-8') as fh:
+                    self.assertNotEqual(fh.read().strip(), 'old', p)
+            self.assertFalse(os.path.exists(os.path.join(cold, '_runtime')))
             d = self.c.get('/api/state')[1]['sessions']['daemon']
             self.assertEqual((d['account'], d['plan_usage']['pct'], d['plan_windows']), (None, 88.0, []))
             self.assertIsNotNone(d['plan_limit'])
