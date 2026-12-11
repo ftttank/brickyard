@@ -820,6 +820,12 @@ class BoardTests(unittest.TestCase):
         with open(b.log, 'a', encoding='utf-8') as fh:
             fh.write('{"seq": 2, "op": "po')
         self.assertEqual(len(b.fold()), 1)
+        # R13890 (R13868-4): the next event starts its own line instead of being glued onto the half line
+        rid = b.post('notice', 'x', 'y', 'after the torn line')['id']
+        self.assertEqual(rid, 'N2')
+        self.assertIn(rid, b.fold())
+        b.post('notice', 'x', 'y', 'and the next')
+        self.assertEqual(len(b.fold()), 3)
 
     def test_view_is_regenerated(self):
         ab(self.dir, 'female', 'f1', 'post', '--to', 'scripts', '--title', 'visible in md')

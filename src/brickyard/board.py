@@ -69,6 +69,16 @@ def _round(e, key):
     return {'fields': event_fields(e, key)}
 
 
+def _ends_line(path):
+    """R13890: is `path` empty or does it end with a newline (no half-written line at its end)?"""
+    with open(path, 'rb') as fh:
+        fh.seek(0, os.SEEK_END)
+        if fh.tell() == 0:
+            return True
+        fh.seek(-1, os.SEEK_END)
+        return fh.read(1) == b'\n'
+
+
 def _new_words(it):
     """R3954: an item folded from before the rename reads with the new word (kind changed)."""
     it['kind'] = OLD_KINDS.get(it.get('kind'), it.get('kind'))
@@ -129,7 +139,7 @@ class Board:
                     try:
                         out.append(json.loads(line))
                     except ValueError:
-                        pass  # a torn line can only be the last one; skip it
+                        pass  # a torn line (a write cut off mid-line; append starts the next on its own line): skip it
         return out
 
     def snapshot(self):
@@ -422,6 +432,10 @@ class Board:
             if ev['op'] == 'post':
                 ev['id'] = KINDS[ev['kind']] + str(seq)
             line = json.dumps(ev, ensure_ascii=False) + '\n'
+            if not _ends_line(self.log):
+                # R13890 (R13868-4): a write cut off mid-line left a half line at the end; the new event starts
+                # its own line (the half line stays, skipped by events()) instead of being glued onto it and lost
+                line = '\n' + line
             with open(self.log, 'a', encoding='utf-8', newline='\n') as fh:
                 fh.write(line)
                 fh.flush()
@@ -1022,7 +1036,13 @@ class Board:
             if dl is None or now < w['t'] + dl:
                 continue
             pend = ', '.join(w['pending'])
-            self.append({'op': 'release', 'id': it['id'], 'instance': AUTO, 'drop_wait': True})
+            # R13890 (R13868-3): re-check under the lock that the card is still in this same wait: another
+            # instance may have resumed it (or resumed and parked it again, a new wait) since the read above
+            try:
+                self.append({'op': 'release', 'id': it['id'], 'instance': AUTO, 'drop_wait': True},
+                            lambda items, i=it['id'], t=w['t']: _still_waiting(items, i, t))
+            except Conflict:
+                continue
             self.note(it['id'], f'因到期放出 (wait deadline {_dur_text(dl)} reached; still unmet: {pend}). '
                                 f'由领取的实例用手头数据出结论，数据不够则说明原因或回问用户。', instance=AUTO)
             n += 1

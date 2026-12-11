@@ -550,11 +550,15 @@ def _holds_card(on):
     return on in ('children', 'user') or on.startswith(('child:', 'after:', 'proc:'))
 
 
-def _still_waiting(items, item_id):
-    """Check for a resume release: the item is still claimed and waiting (no one released / finished it)."""
+def _still_waiting(items, item_id, wait_t=None):
+    """Check for a resume release: the item is still claimed and waiting (no one released / finished it).
+    R13890: `wait_t` (the time of the wait the caller read) also requires it to be that same wait, not a
+    newer one it was parked in after being resumed."""
     it = _get(items, item_id)
     if not (it['state'] == 'claimed' and it.get('waiting')):
         raise Conflict(f'{item_id} is no longer waiting')
+    if wait_t is not None and it['waiting'].get('t') != wait_t:
+        raise Conflict(f'{item_id} is in a newer wait')
 
 
 def user_has_read(child):

@@ -924,6 +924,52 @@ class WaitingTests(unittest.TestCase):
         self.assertIsNone(it['waiting'])
         self.assertTrue(any('到期放出' in n['text'] and 'restart:daemon' in n['text'] for n in it['notes']))
 
+    def _stale_fold(self, stale):
+        """The board read by resolve_expired_waits before someone else changed the card: its first fold
+        returns `stale`, every later one (the append's own check) the real board."""
+        real, calls = self.b.fold, []
+
+        def fold(*a, **k):
+            calls.append(1)
+            return stale if len(calls) == 1 else real(*a, **k)
+        self.b.fold = fold
+
+    def test_expired_wait_not_released_once_resumed_elsewhere(self):
+        """R13890 (R13868-3): the card was resumed and re-claimed after the expiry pass read the board; the
+        pass must not put it back to open under its new holder."""
+        rid = self.user_item()
+        self.clock.t += 10
+        wt = self.clock.t
+        self.b.wait(rid, 'i1', ['restart:daemon'], 'stats\n' + V, deadline_s=86400)
+        stale = self.b.fold()
+        self.b.append({'op': 'release', 'id': rid, 'instance': AUTO, 'drop_wait': True})
+        self.b.claim(rid, 'w', 'i2')
+        self._stale_fold(stale)
+        self.assertEqual(self.b.resolve_expired_waits(wt + 86401), 0)
+        del self.b.fold
+        it = self.b.fold()[rid]
+        self.assertEqual((it['state'], it['instance']), ('claimed', 'i2'))
+        self.assertFalse(any('到期放出' in n['text'] for n in it['notes']))
+
+    def test_expired_wait_not_released_once_rewaited(self):
+        """R13890: resumed and parked again in a new wait (its own deadline not reached): the old wait's
+        expiry does not release the new one."""
+        rid = self.user_item()
+        self.clock.t += 10
+        wt = self.clock.t
+        self.b.wait(rid, 'i1', ['restart:daemon'], 'stats\n' + V, deadline_s=86400)
+        stale = self.b.fold()
+        self.b.append({'op': 'release', 'id': rid, 'instance': AUTO, 'drop_wait': True})
+        self.b.claim(rid, 'w', 'i2')
+        self.clock.t += 100
+        self.b.wait(rid, 'i2', ['restart:daemon'], 'stats\n' + V, deadline_s=86400)
+        self._stale_fold(stale)
+        self.assertEqual(self.b.resolve_expired_waits(wt + 86401), 0)
+        del self.b.fold
+        it = self.b.fold()[rid]
+        self.assertEqual(it['state'], 'claimed')
+        self.assertIsNotNone(it['waiting'])
+
     def test_expired_recheck_posts_its_card_anyway(self):
         """R2388: a recheck whose data never adds up fires at its deadline: the new card says what is unmet,
         and the fresh worker concludes from what was counted. The closed card is not reopened."""
