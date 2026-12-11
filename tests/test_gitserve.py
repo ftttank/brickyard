@@ -69,6 +69,15 @@ class GitServeTest(ServerBase):
         self.env = gitserve.auth_env(self.url, self.tok)
         self.code = gitserve.remote_url(self.url, 'fam', 'code')
 
+    def tearDown(self):
+        # R13789: the server's handler threads are daemon threads (server_close does not join them). A client that
+        # has its answer (test_refusals reads 300 bytes and closes) can still have the transfer's git http-backend
+        # child running in host-repo; on Windows removing the temp folder then fails (WinError 32 on .git). Each
+        # transfer holds a slot until its child has exited: take them all before removing the repositories.
+        for _ in range(gitserve.MAX_PROCS):
+            self.srv.git_slots.acquire()
+        super().tearDown()
+
     def held_card(self, member='alice'):
         cid = self.board.post('request', 'scripts', 'user', 'a task', 'do it')['id']
         self.board.assign(cid, member, 'ui')
