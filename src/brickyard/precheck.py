@@ -55,14 +55,17 @@ def changed_files(repo, base):
 
 
 def _test_files(repo):
+    """{'tests/<sub>/<f>.py': source} for every .py under tests/, subdirectories too (R13868-6: the merge queue's
+    rest after its quick stage is these, so a file left out here never ran there); __pycache__ and dot dirs skipped."""
     d = os.path.join(repo, 'tests')
-    if not os.path.isdir(d):
-        return {}
     out = {}
-    for f in sorted(os.listdir(d)):
-        if f.endswith('.py'):
-            with open(os.path.join(d, f), encoding='utf-8', errors='replace') as fh:
-                out['tests/' + f] = fh.read()
+    for root, dirs, names in os.walk(d):
+        dirs[:] = sorted(x for x in dirs if x != '__pycache__' and not x.startswith('.'))
+        rel = os.path.relpath(root, repo).replace(os.sep, '/')
+        for f in sorted(names):
+            if f.endswith('.py'):
+                with open(os.path.join(root, f), encoding='utf-8', errors='replace') as fh:
+                    out[rel + '/' + f] = fh.read()
     return out
 
 

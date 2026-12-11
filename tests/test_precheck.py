@@ -70,6 +70,20 @@ class PrecheckTests(unittest.TestCase):
         self.assertEqual(pl['js'], ['src/brickyard/ui/static/app.js'])
         self.assertEqual(pl['tests'], ['tests/test_new.py', 'tests/test_render.py', 'tests/test_uses_fake.py'])
 
+    def test_test_files_in_subdirectories_count(self):
+        """R13868-6: the merge queue's rest after the quick stage is plan()['test_files']; a test file in a
+        subdirectory of tests/ was left out of it (only the top level was listed), so it never ran there."""
+        self.w('tests/sub/test_deep.py', 'from brickyard.eta import y\n')
+        self.w('tests/__pycache__/junk.py', '\n')
+        git(self.repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'add', 'tests/sub')
+        git(self.repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'deep')
+        git(self.repo, 'branch', '-f', 'master', 'HEAD')               # base, not a change
+        pl = precheck.plan(self.repo, 'master')
+        self.assertIn('tests/sub/test_deep.py', pl['test_files'])
+        self.assertNotIn('tests/__pycache__/junk.py', pl['test_files'])
+        self.w('src/brickyard/eta.py', 'y = 2\n')
+        self.assertEqual(precheck.plan(self.repo, 'master')['tests'], ['tests/sub/test_deep.py', 'tests/test_eta.py'])
+
     def test_rule_md_brings_the_brief_tests(self):
         # R2551: a skill's RULE.md (start-* or any trigger) runs the start-brief tests, not just files naming RULE.md.
         for t in ('test_briefs.py', 'test_action_rules.py', 'test_handoff.py', 'test_mentions.py'):
