@@ -125,10 +125,13 @@ PATH_CLASSES = {'plan-file': plan_file, 'knowledge-entry': knowledge_entry, 'wor
 def _dir_outside_plan(m, cwd, plans):
     """R6275 (#1): a command trigger whose regex has a `dir` group (`git -C <dir> commit`) fires only when that dir
     (else the call's cwd) is outside every plan dir: a commit of knowledge/ or task_plan.md is not a code commit,
-    so the commit and recheck rules (~3700 chars) are not given for it. A regex without the group: any match."""
+    so the commit and recheck rules (~3700 chars) are not given for it. A regex without the group: any match.
+    R13893: a `cd` group (`cd <dir> && git commit`) is the dir the git command runs in, `dir` taken relative to it."""
     if 'dir' not in m.re.groupindex:
         return True
-    full = _full((m.group('dir') or '').strip('"\'') or cwd or os.getcwd(), cwd)
+    g = m.groupdict()
+    base = _full((g.get('cd') or '').strip('"\'') or cwd or os.getcwd(), cwd)
+    full = _full((g['dir'] or '').strip('"\'') or base, base)
     return outside_plan(full, plans, None) and full not in {_norm(x) for p in plans for x in (p, _home(p))}
 
 

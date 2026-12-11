@@ -118,6 +118,19 @@ class ActionRulesHook(unittest.TestCase):
         self.assertIn(ar.TEST_RULE, t)
         self.assertEqual(t.count('(shown once):'), 1)
 
+    def test_commit_rules_on_a_commit_that_does_not_start_the_command(self):
+        """R13893: a git commit after `&&`, `;`, `|` or a newline is a commit too (it was matched only at the
+        command's start); `cd <dir>` before it is the commit's dir, so a plan-folder commit still gives nothing."""
+        p = self.plan.replace(os.sep, '/')
+        for n, cmd in enumerate(('git -C /wt add a && git -C /wt commit -m "R1: x"', 'cd /wt && git commit -m x',
+                                 'cd "/wt"; git commit -m x', 'git add a\ngit commit -m x')):
+            env = dict(self.env, AB_INSTANCE=f'c{n}')
+            self.assertIn(ar.TEST_RULE, self.call('Bash', env=env, command=cmd) or '', cmd)
+        env = dict(self.env, AB_INSTANCE='c9')
+        for cmd in (f'cd {p} && git commit -m k', f'cd "{p}"; git add k && git commit -m k',
+                    'echo x && python abx.py ab post --body "then git commit it"', 'cd /wt && git log --grep commit'):
+            self.assertIsNone(self.call('Bash', env=env, command=cmd), cmd)
+
     def test_refused_rule_before_a_call_that_is_refused_for_good(self):
         pre = 'PreToolUse'
         self.assertIsNone(self.call('Bash', pre, command='git -C /wt status'))
