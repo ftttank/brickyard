@@ -146,6 +146,16 @@ def test_first_sentence_truncates():
     assert len(codemap._first_sentence(long)) <= codemap.DESC_MAX
 
 
+def test_symbol_blocks_keys_nested_defs_by_dotted_path():
+    """R14001: 'B.m' is B's method even when an earlier class A has an m; bare 'm' stays the first one."""
+    src = ('class A:\n    def m(self):\n        return 1\n\n\n'
+           'class B:\n    def m(self):\n        return 2\n\n    class Inner:\n        def m(self):\n            return 4\n')
+    b = codemap.symbol_blocks('x.py', src)
+    assert 'return 1' in b['A.m'] and 'return 1' in b['m']
+    assert 'return 2' in b['B.m'] and 'return 4' not in b['B.m']
+    assert 'return 4' in b['B.Inner.m']
+
+
 def test_symbols_bad_syntax_no_crash(tmp_path):
     assert codemap._symbols('x.py', 'def (') == []
 

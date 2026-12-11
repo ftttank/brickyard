@@ -114,11 +114,33 @@ def _symbols(path, src):
     return out
 
 
+_DEFS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+
+
+def _qualnames(tree):
+    """-> {id(def/class node): dotted path of the defs/classes around it, e.g. 'B.m'} (R14001)."""
+    qual = {}
+
+    def visit(node, prefix):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, _DEFS):
+                q = f'{prefix}.{child.name}' if prefix else child.name
+                qual[id(child)] = q
+                visit(child, q)
+            else:
+                visit(child, prefix)
+
+    visit(tree, '')
+    return qual
+
+
 def symbol_blocks(path, src):
     """R1488: -> {name: source text} of every symbol in a file (for knowledge staleness by `path#symbol`), first hit
     wins. Python: each def/class (any depth, outermost first) or module-level assignment, lineno..end_lineno. Other
     files: from the top-level line _symbols finds to the next top-level symbol.
-    R3634: one parse per file version; knowstale asks it for many symbols of the same core.py."""
+    R3634: one parse per file version; knowstale asks it for many symbols of the same core.py.
+    R14001: a nested def/class is also keyed by its dotted path ('B.m', 'B.Inner.m'), so an anchor `file#B.m` gets
+    B's m even when an earlier class A has an m too (the bare 'm' still means the first one)."""
     out = {}
     if src is None:
         return out
@@ -129,10 +151,11 @@ def symbol_blocks(path, src):
         except (SyntaxError, ValueError):
             return out
         top = {id(n) for n in tree.body}
+        qual = _qualnames(tree)
         for node in ast.walk(tree):
             names = []
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                names = [node.name]
+            if isinstance(node, _DEFS):
+                names = [node.name] + ([qual[id(node)]] if qual[id(node)] != node.name else [])
             elif isinstance(node, (ast.Assign, ast.AnnAssign)) and id(node) in top:
                 targets = node.targets if isinstance(node, ast.Assign) else [node.target]
                 names = [t.id for t in targets if isinstance(t, ast.Name)]

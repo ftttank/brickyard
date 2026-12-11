@@ -219,8 +219,10 @@ def _blocks(root, rev, path):
 
 
 def _symbol_at(root, rev, path, sym):
+    """R14001: `B.m` is looked up as written (codemap.symbol_blocks keys nested defs by their dotted path); a dotted
+    name not found (e.g. in a JS file, whose index has only top-level names) -> None, so the entry ages by its file."""
     blocks = _blocks(root, rev, path)
-    name = (sym or '').strip().split('.')[-1]
+    name = (sym or '').strip()
     return blocks.get(name) if blocks is not None and name else None
 
 

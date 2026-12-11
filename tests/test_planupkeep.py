@@ -901,6 +901,18 @@ class KnowledgeStaleTests(Base):
         self.assertIn('R202', self.fm('x')['stale'])
         self.assertNotIn('stale', self.fm('f'))
 
+    def test_class_qualified_symbol_watches_its_own_class(self):
+        """R14001: `#B.m` is B's m, not the m of an earlier class A in the same file."""
+        src = 'class A:\n    def m(self):\n        return 1\n\n\nclass B:\n    def m(self):\n        return 2\n'
+        base = self.commit_file('src/a.py', src, 'R1: classes')
+        self.entry('bm', anchor='code:src/a.py#B.m', as_of=base)
+        self.entry('am', anchor='code:src/a.py#A.m', as_of=base)
+        self.commit_file('src/a.py', src.replace('return 2', 'return 3'), 'R200: B.m only')
+        out = self.run_(T0)
+        self.assertTrue(out.startswith('marked 1'), out)
+        self.assertIn('R200', self.fm('bm')['stale'])
+        self.assertNotIn('stale', self.fm('am'))
+
     def test_plain_watch_counts_only_with_the_anchor_file(self):
         """R1488: a watch path alone does not age an entry with a code anchor; with the anchor's file in the same
         commit it does; a watch `path#symbol` counts by its symbol; a non-code anchor keeps watch as before."""
