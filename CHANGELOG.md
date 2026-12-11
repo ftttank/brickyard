@@ -10,6 +10,27 @@ commits behind a section.
 
 <!-- ab publish adds the newest section below this line -->
 
+### 2026-12-11 (GitHub `bf75802` → `a201b0f`; 19 commits, 50 files, +2541 / −1614 lines)
+- trim start rules (principle): drop citation-only card ids, fix stale brief/stale_if lines; headless-must marker for the sort step (`69a00e9`)
+- trim start rules: drop duplicate 'do it' in start-sort-change, history note in start-sort-discuss brief (`f645ec5`)
+- console Memory section: add/edit/delete every memory kind through one path (R13306-2) (`a253b39`)
+- family picker count = Needs you + Alerts (member: cut Alerts); tooltip splits the two (`2dec960`)
+- knowledge: one keep / rewrite / delete review called up on write, code change and unused (R13311-1) (`244a0e2`)
+- test_knowledge_home checks the tracked file with git ls-files (knowstale._tracked is gone with the age delete) (`0f4e4bb`)
+- remove knowledge archive layer, condense cards, 6KB/5-per-file/Direction-10-line/state-zone caps (`6dd88cf`)
+- knowledge home test expects git rm, not mv into archive (`2c9759c`)
+- goal / direction lines, rules, preferences and the two configs go into the knowledge keep / rewrite / delete review when written or changed (R13311-1 / R13315-1) (`2c190df`)
+- Goal / Direction checked against the work: ab done asks once when a card's commits or result touch a line's names or terms; ab plan lint reports lines that read as state or name gone code (R13319, R13315-1) (`b170561`)
+- user preferences as fixed form controls (language dropdown, explanations radio, read-only ask_user_for checkboxes, style box) instead of editing config.toml text (`78339c6`)
+- reword ask_user_for note so the app.js identifier check passes (`598aa47`)
+- preferences get their own Settings section in the drawer; default style moves into principle skills, style becomes empty extra notes (`4651343`)
+- test_waiting uses a 12-char sha (a 7-char prefix can collide with a tree object) (`582cef1`)
+- drop a conflict marker line left in app.js by the rebase onto R13679 (`24cd7e5`)
+- settings drawer: drop the This plan group; Memory rows get Open folder / Copy and the Goal box (`f3b20a9`)
+- no 'proposal(s) not yet recorded' alert for a terminated family (`5ce63f1`)
+- test_gitserve tearDown waits for the server's git transfers to end before removing the temp repos (`9f9b2a2`)
+- knowledge rewrite keeps a number's scope, no moving sentences, replaced number names its result file (`a201b0f`)
+
 ### 2026-12-10 (GitHub `bdaac9e` → `2f548b6`; 99 commits, 234 files, +30534 / −11360 lines)
 - Sync with upstream 580813b (`c3cd181`)
 - Sync with upstream c2d3f7a (`e624c75`)
