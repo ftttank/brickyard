@@ -7,5 +7,9 @@
     "network": false
   },
   "credentials": "Agents run with your own Codex home ($CODEX_HOME, else ~/.codex), so your Codex login, AGENTS.md, skills, hooks and MCP servers apply to them (what brickyard passes and the project's rules win over them; Codex memories are kept off); run `codex login` once if you have not (a failed turn prints the exact command), or set CODEX_API_KEY. Option codex_home='private' runs them in brickyard's own home (~/.config/brickyard/codex-home, its own login, your Codex config does not apply), or codex_home='<folder>'. Only an allow-list of environment variables reaches codex (system, shell, git, Python, proxy/certificate, CODEX_*, AB_*; option env_allow adds names); other backends' API keys never do. Plan usage (5-hour and weekly windows) is read from Codex's session log. Without the option `prices` (USD per 1M tokens: input, cached_input, output) turns report no cost, as on a ChatGPT plan.",
-  "install": "The `codex` CLI on PATH (npm i -g @openai/codex), or the Codex extension for VS Code / Insiders / VS Code Server (its bundled CLI is found automatically), or AB_CODEX_EXE."
+  "install": "The `codex` CLI on PATH (npm i -g @openai/codex), or the Codex extension for VS Code / Insiders / VS Code Server (its bundled CLI is found automatically), or AB_CODEX_EXE.",
+  "login": {
+    "check": ["login", "status"],
+    "command": ["login"]
+  }
 }
