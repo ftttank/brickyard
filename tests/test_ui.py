@@ -989,7 +989,10 @@ class ServerTest(ServerBase):
         self.assertEqual(code, 200)                                    # not an error: falls back
         self.assertIsNone(self.items()[r2['id']]['effort'])            # None = the default (medium)
         self.board.claim(res['id'], res['to'], 's1')
+        self.board.ran(res['id'], 's1', 'm-big', 'high')               # R14213: what it ran on, on its card
         self.board.done(res['id'], 's1', 'ok')
+        t = next(x for x in self.c.get('/api/tasks')[1]['tasks'] if x['id'] == res['id'])
+        self.assertEqual(t['runs'], [{'instance': 's1', 'model': 'm-big', 'effort': 'high'}])
         q = self.c.post('/api/quote', {'id': res['id'], 'text': 'go on'})[1]
         self.assertIsNone(self.items()[q['id']]['effort'])             # the Quote box's own pick only
         q2 = self.c.post('/api/quote', {'id': res['id'], 'text': 'go on again', 'effort': 'low'})[1]

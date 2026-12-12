@@ -68,6 +68,10 @@ def item_lines(it, items=None):
                    'modify: no (not authorized to change what this family maintains: its code, runbooks, skills; '
                    'answer, use the project and write its data; a change you find is needed: propose it in '
                    'the result or a question to the user: the user authorizes it by ticking Allow changes with the answer)')
+    if it.get('runs'):                      # R14213 (board.ran): what each instance that worked it ran on
+        out.append('ran on: ' + '; '.join(f'{r.get("model") or "(CLI default model)"} · effort '
+                                          f'{r.get("effort") or "(CLI default)"} ({r.get("instance")})'
+                                          for r in it['runs']))
     for k in ('trigger', 'done_trigger'):   # R2717: what in the console page sent the post / the answer
         tr = it.get(k)
         if isinstance(tr, dict) and tr:

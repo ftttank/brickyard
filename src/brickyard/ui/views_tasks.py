@@ -386,6 +386,8 @@ def _task_card(snap, it, chosen_from, mine, questions, light, qlines, status_by,
         'modify': it.get('modify'),      # R3556: True / False / None (not stated), board.may_modify
         'discuss': bool(it.get('discuss')),   # R7652: Discuss only (modify is False with it)
         'model': it.get('model'), 'effort': it.get('effort'), 'trigger': it.get('trigger'),   # R2717: what in the page sent it
+        # R14213 (board.ran): what each instance that worked it actually ran on
+        'runs': [{k: r.get(k) for k in ('instance', 'model', 'effort')} for r in it.get('runs') or []],
         'wait': it.get('wait'), 't': it['t'], 'updated_seq': it['updated'],
         'route': _route_info(snap, it, chosen_from), 'claim': claim, 'result': it.get('result'),
         'rounds': result_view(it),       # R9109-4: what the page draws of the result

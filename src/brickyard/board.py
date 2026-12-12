@@ -276,6 +276,14 @@ class Board:
             it = items.get(e.get('id'))
             if it is None:
                 continue
+            if op == 'ran':                  # R14213: model / effort of an instance that worked it (Board.ran)
+                old = next((r for r in it.get('runs') or [] if r.get('instance') == inst), None)
+                row = {'instance': inst, 'model': e.get('model'), 'effort': e.get('effort'),
+                       't': old['t'] if old else e['t']}
+                keep = [r for r in it.get('runs') or [] if r.get('instance') != inst]
+                # neither value: the instance did not work it after all (its model / effort was refused)
+                it['runs'] = sorted(keep + ([row] if row['model'] or row['effort'] else []), key=lambda r: r['t'])
+                continue                     # a record only: not a change the card's readers have to see
             it['updated'] = e['seq']
             if op == 'claim':
                 # R4799: last_claim_t outlives a release/done: the questions asked in that claim are one round
@@ -924,6 +932,21 @@ class Board:
             if it.get('state') == 'claimed' and it.get('instance') == instance:   # its holder acting on it
                 self.ack_answers(item_id, instance)
         return out
+
+    def ran(self, item_id, instance, model, effort):
+        """R14213 (R14126-2): the model and effort the instance `instance` works the card on (the values its process
+        was started with, the model as the CLI reported it once known; None = not known). One row per instance in
+        fold's `runs` (oldest first); a later event for the same instance replaces its values, and one with neither
+        value drops its row (it was refused before doing anything). Written by the daemon (record_runs,
+        model_refused, effort_refused); -> the event, or None when nothing changed."""
+        it = self.fold().get(item_id)
+        if it is None:
+            return None
+        row = next((r for r in it.get('runs') or [] if r.get('instance') == instance), None)
+        if (row and row.get('model') == model and row.get('effort') == effort) or (not row and not (model or effort)):
+            return None
+        return self.append({'op': 'ran', 'id': item_id, 'instance': instance, 'model': model, 'effort': effort},
+                           lambda items: _get(items, item_id))
 
     def record_cause(self, item_id, cause, by, instance):
         """R12158 (R12148-2): the cause of the change the card is about to make (causegate.clean: the five fields of

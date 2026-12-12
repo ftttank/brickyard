@@ -18,7 +18,7 @@ ADAPTER = os.path.join(REPO, 'adapters', 'claude_code')
 sys.path.insert(0, SRC)
 sys.path.insert(0, ADAPTER)
 
-from brickyard import handoff  # noqa: E402
+from brickyard import handoff, itemview  # noqa: E402
 from brickyard.board import Board, Conflict  # noqa: E402
 from brickyard.control.common import read_json, read_jsonl  # noqa: E402
 from brickyard.control.reconcile import decide  # noqa: E402
@@ -482,6 +482,17 @@ class PreclaimTests(Base):   # R240: the daemon claims the item for the instance
         holder = c['instance']
         self.assertEqual(c['env'].get('AB_MODEL'), 'm-big')
         self.assertEqual(self.reg().data['instances'][holder]['model'], 'm-big')
+        # R14213: the card names what its instance runs on from the start
+        self.assertEqual([(r['instance'], r['model'], r['effort']) for r in self.board.fold()[p]['runs']],
+                         [(holder, 'm-big', 'medium')])
+        self.rt.turns[holder]['running'] = False      # the CLI reports the model's full name: it replaces the row
+        self.rt.turns[holder]['tele'] = {'ended': True, 'ok': True, 'session': 's', 'cost_usd': 0.01,
+                                         'model': 'm-big-20261201'}
+        self.tick()
+        self.assertEqual([(r['instance'], r['model']) for r in self.board.fold()[p]['runs']],
+                         [(holder, 'm-big-20261201')])
+        self.assertIn('ran on: m-big-20261201 · effort medium (' + holder + ')',
+                      itemview.item_lines(self.board.fold()[p]))
         self.rt.finish(holder)
         self.tick()
         child = self.board.post('request', 'scripts', 'scripts', 'part', parent=p)['id']   # no model of its own
@@ -553,6 +564,9 @@ class PreclaimTests(Base):   # R240: the daemon claims the item for the instance
         self.assertEqual(self.board.fold()[x]['instance'], new[0]['instance'])
         self.assertEqual(new[0]['env'].get('AB_EFFORT'), 'medium')        # the default this time
         self.assertEqual(new[0]['env'].get('AB_ACCOUNT'), 'a')            # the refused try doesn't pin it
+        # R14213: the refused instance did not work it: only the one that does is on the card
+        self.assertEqual([(r['instance'], r['effort']) for r in self.board.fold()[x]['runs']],
+                         [(new[0]['instance'], 'medium')])
 
     def _accounts(self, cur, names=('a', 'b')):
         self.rt.acct = cur

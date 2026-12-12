@@ -185,6 +185,8 @@ class LifecycleSteps:
         for k in ('context_pct', 'tokens', 'context_tokens'):
             if tele.get(k) is not None:
                 rec[k] = tele[k]
+        if tele.get('model'):    # R14213: the model the CLI says it ran (the card's record, record_runs)
+            rec['model_seen'] = tele['model']
         if tele.get('cost_usd') is not None:
             rec['cost_usd'] = round((rec.get('cost_usd') or 0) + float(tele['cost_usd']), 6)
             self.reg.add_spend(rec['id'], t['n'], tele['cost_usd'], self.now)
@@ -220,6 +222,7 @@ class LifecycleSteps:
             return
         if not ok and tele.get('effort_unavailable') and self.effort_refused(rec):   # R4221
             return
+        self.record_runs(rec)    # R14213: the cards it worked this turn (and the model its CLI reported)
         if t['n'] == 1 and not ok and not tele.get('session'):
             self.finish(rec, 'failed', f'first turn failed: {rec["last_error"]}')
             return

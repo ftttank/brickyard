@@ -110,6 +110,7 @@ class StartSteps:
                     back.append(i['id'])
                 except Exception:
                     pass
+        self.unrecord_runs(rec, back)
         self.log('model_blocked', workload=rec['workload'], instance=rec['id'], model=mdl, account=acct,
                  reason=f'account {acct or DEFAULT_ACCOUNT} may not use model {mdl}: {", ".join(back) or "its work"} '
                         f'starts again on the default model (the next {MODEL_BLOCK_S // 3600}h)')
@@ -142,6 +143,7 @@ class StartSteps:
                     back.append(i['id'])
                 except Exception:
                     pass
+        self.unrecord_runs(rec, back)
         self.log('effort_blocked', workload=rec['workload'], instance=rec['id'], effort=eff, model=mdl,
                  account=acct, reason=f'effort {eff} was refused on model {mdl or "(default)"}: '
                                       f'{", ".join(back) or "its work"} starts again on the default effort '
@@ -203,6 +205,52 @@ class StartSteps:
             self.changed = True
         elif tele.get('ok') is False and tele.get('effort_unavailable') and self.effort_refused(rec):   # R4221
             self.changed = True
+
+    def run_model(self, rec):
+        """R14213: the model instance `rec` runs on: the one its CLI reported (`model_seen`, from the turn's
+        telemetry), else the one it was started with (its card's), else the default its runtime falls back to
+        (the runtime's own, else the settings drawer's, as the adapter's build_args); None = the CLI's own."""
+        if rec.get('model_seen') or rec.get('model'):
+            return rec.get('model_seen') or rec.get('model')
+        if getattr(self.rt, 'model', None):
+            return self.rt.model
+        if getattr(self.rt, 'api', None):
+            return None
+        from .. import accounts
+        return accounts.model()
+
+    def record_runs(self, rec, also=()):
+        """R14213 (R14126-2): write on every card instance `rec` works (holds, waits on or handed in; plus the ids
+        in `also`, e.g. the card it was just started for) the model and effort it runs on (Board.ran), so the
+        console card and `ab show` name them; a card worked by several instances lists each."""
+        if self.dry:
+            return
+        mdl, eff = self.run_model(rec), rec.get('effort')
+        if not (mdl or eff):
+            return
+        ids = list(also)
+        for it in self.items.values():
+            if it['id'] not in ids and rec['id'] in (it.get('instance'), it.get('done_instance'),
+                                                     (it.get('waiting') or {}).get('instance')):
+                row = next((r for r in it.get('runs') or [] if r.get('instance') == rec['id']), None)
+                if not (row and row.get('model') == mdl and row.get('effort') == eff):
+                    ids.append(it['id'])
+        for iid in ids:
+            try:
+                self.board.ran(iid, rec['id'], mdl, eff)
+            except Exception as e:   # a record only: never stops the start or the turn's handling
+                self.log('ran_unrecorded', instance=rec['id'], item=iid, reason=str(e)[:200])
+
+    def unrecord_runs(self, rec, ids):
+        """R14213: the cards `ids` given back because their instance's model / effort was refused before it did
+        anything: its row comes off them (it did not work them)."""
+        if self.dry:
+            return
+        for iid in ids:
+            try:
+                self.board.ran(iid, rec['id'], None, None)
+            except Exception as e:
+                self.log('ran_unrecorded', instance=rec['id'], item=iid, reason=str(e)[:200])
 
     def item_model(self, item_id):
         """R883: the worker model chosen for an item in the console (board `model`), else its nearest
@@ -716,6 +764,7 @@ class StartSteps:
         wrec['count'] = n
         self.reg.instances[inst] = rec
         self.save()                              # record first: a crash can't leave an unrecorded process
+        self.record_runs(rec, [pre['id']] if pre else ())   # R14213: its card names the model / effort
         st['step'] = '写开工说明文件'
         self.write_brief(inst, 1, brief)         # the whole brief, as the instance reads it (rules + first)
         st['launched'] = True    # R11986: from here a failure is the launch's own (below) or after it ran

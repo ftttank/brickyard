@@ -885,6 +885,11 @@ const SUB_CLS = { done: 'done', cancelled: 'cancelled', working: 'running', queu
   awaiting_merge: 'waiting', merge_failed: 'error' };
 function subBadge(status, member) { return (status === 'queued' && member) ? memberBadge(member) : badge(SUB_LBL[status] || status, SUB_CLS[status]); }
 function memberBadge(m) { return badge(`waiting for ${m}'s runner`, 'open'); }   // R9168
+// R14213: the model and effort each instance that worked the card ran on (board `runs`, oldest first)
+function runsTxt(runs) {
+  return 'ran on ' + runs.map(r => `<b>${esc(r.model || 'CLI default model')}</b> · effort <b>${esc(r.effort || 'CLI default')}</b>` +
+    (runs.length > 1 ? ` <span class="id">(${esc(r.instance || '?')})</span>` : '')).join('; ');
+}
 // R13079: `drawer` = the card drawer draws it (loadCard): always expanded, no Expand toggle, its own html ids and
 // Quote box key (the same card can be open in Tasks too); `t.own === false`: not one of your tasks (an agent's card,
 // a notice): no Quote / Rewind / Cancel, which take only your tasks; Mark read only when the board offers it (unread)
@@ -914,7 +919,8 @@ function taskCard(t, drawer) {
   const out = [`<div class="card task${t.unread ? ' unread' : ''}" id="${cid}">`, head];
   const routeTxt = t.unrouted ? `<b>unrouted</b>: ${ticks(t.route.reason)}` :
     `→ <b>${esc(t.to)}</b> · ${esc(t.route.how)}${t.route.reason ? ': ' + ticks(t.route.reason) : ''}`;
-  out.push(`<div class="meta">${routeTxt} · ${age(t.t)} ago${t.parent ? ' · parent ' + cardLinks(esc(t.parent)) : ''}${t.type ? ' · #' + esc(t.type) : ''}${t.model ? ' · ' + esc(t.model) : ''}${t.effort ? ' · effort ' + esc(t.effort) : ''}${trigTxt(t.trigger)}</div>`);
+  out.push(`<div class="meta">${routeTxt} · ${age(t.t)} ago${t.parent ? ' · parent ' + cardLinks(esc(t.parent)) : ''}${t.type ? ' · #' + esc(t.type) : ''}${t.runs && t.runs.length ? '' : (t.model ? ' · ' + esc(t.model) : '') + (t.effort ? ' · effort ' + esc(t.effort) : '')}${trigTxt(t.trigger)}</div>`);
+  if (t.runs && t.runs.length) out.push(`<div class="meta">${runsTxt(t.runs)}</div>`);
   // R1987: one line for the sub-items (children / follow-ups); you deal with this card only
   const pg = t.progress;
   if (pg && pg.total) {

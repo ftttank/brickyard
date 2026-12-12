@@ -28,13 +28,13 @@ eval('const $ = (sel) => document.querySelector(sel);' +
      ';if (inp.stored !== undefined) { localStorage.getItem = () => JSON.stringify(inp.stored); loadFilter(); }' +
      ' else S.filter = inp.filter;' +
      'if (inp.q) { process.stdout.write(JSON.stringify({q: questionBox(inp.q, "tq")})); } else {' +
-     'S.state = inp.state; renderTasks(S.state);' +
+     '(inp.open || []).forEach(i => S.openCards.add(i)); S.state = inp.state; renderTasks(S.state);' +
      'process.stdout.write(JSON.stringify({tasks: els["#tasks"].innerHTML, summary: els["#task-filter > summary"].innerHTML})); }');
 """
 
 
-def render(state, flt, now, stored=None):
-    inp = {'state': state, 'filter': flt, 'now': now}
+def render(state, flt, now, stored=None, open_cards=()):
+    inp = {'state': state, 'filter': flt, 'now': now, 'open': list(open_cards)}
     if stored is not None:
         inp['stored'] = stored
     r = subprocess.run(['node', '-e', RUNNER, APP], input=json.dumps(inp),
@@ -53,6 +53,21 @@ def card(i, bucket, state, t=1000.0):
 
 @unittest.skipUnless(shutil.which('node'), 'node not installed')
 class TaskFilterRenderTests(unittest.TestCase):
+    def test_card_names_the_model_and_effort_it_ran_on(self):   # R14213: board `runs`, each instance once more
+        one = dict(card('R1', 'done', 'done'), model='m-pick', effort='high',
+                   runs=[{'instance': 'i1', 'model': 'm-big', 'effort': 'high'}])
+        two = dict(card('R2', 'done', 'done'), runs=[{'instance': 'i1', 'model': 'm-big', 'effort': 'high'},
+                                                     {'instance': 'i2', 'model': None, 'effort': 'medium'}])
+        picked = dict(card('R3', 'done', 'done'), model='m-pick', effort='low')
+        st = {'tasks': {'tasks': [one, two, picked], 'counts': {'done': 3}, 'limit': 30, 'more': {'done': 0}}}
+        html = render(st, ['done'], 2000.0, open_cards=['R1', 'R2', 'R3'])['tasks']
+        r1, r2, r3 = (html.split('id="task-' + i + '"')[1].split('class="card task')[0] for i in ('R1', 'R2', 'R3'))
+        self.assertIn('ran on <b>m-big</b> · effort <b>high</b></div>', r1)
+        self.assertNotIn('m-pick', r1)          # what it ran on, not the pick, once it ran
+        self.assertIn('<b>m-big</b> · effort <b>high</b> <span class="id">(i1)</span>; '
+                      '<b>CLI default model</b> · effort <b>medium</b> <span class="id">(i2)</span>', r2)
+        self.assertIn(' · m-pick · effort low', r3)   # not run yet: the pick, as before
+
     def test_read_cancelled_card_shows_under_done(self):   # R2064: no Cancelled bucket, it folds into Done
         st = {'tasks': {'tasks': [card('R1', 'needs_you', 'open'), card('R11', 'done', 'cancelled')],
                         'counts': {'needs_you': 1, 'done': 1}, 'limit': 30, 'more': {'done': 0}}}
