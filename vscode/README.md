@@ -13,6 +13,7 @@ a shared board, and a daemon starts and stops them.
   key and offers the Codex sign-in.
 - Open the conversation of a Claude Code or Codex instance.
 - A shared board that someone else hosts, in a tab, with a model menu for new tasks.
+- The pages in English or Simplified Chinese (the 中/EN button).
 
 The extension needs a brickyard checkout (its folder goes in the setting `brickyard.repoPath`) and Python 3.11 or
 newer. Setup and details are in

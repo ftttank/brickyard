@@ -10,12 +10,15 @@
 //   with the names and descriptions this machine's Claude Code CLI gives them (models.ts) and effort on a slider.
 //   The pick goes with the card as the selects' would, so it applies when the owner's daemon runs the card; a
 //   member's runner starts every card with the member's own defaults (R12888).
+// The same server also carries this machine's console into its tab (without the shim: that console draws its own
+// dialogs), so both pages get the language script (i18n.ts) and its 中/EN button.
 // The page sends the member token itself (Authorization: Bearer, read from the link's #token=...); this server
 // neither reads nor keeps it.
 import * as fs from 'fs';
 import * as http from 'http';
 import * as https from 'https';
 import * as path from 'path';
+import { isLang, Lang, LANG_PATH } from './i18n';
 import { ModelMenu } from './models';
 
 export interface Joined {
@@ -61,6 +64,7 @@ const SHIM_PATH = '/__brickyard/shim.js';
 const PICKER_PATH = '/__brickyard/picker.js';
 const MODELS_PATH = '/__brickyard/models';
 const DIALOG_PATH = '/__brickyard/dialog';
+const I18N_PATH = '/__brickyard/i18n.js';
 
 /** The first script (before the page's own). It acts only inside a VS Code webview and posts to that webview
  * alone, as the console's own embed mode does (app.js PARENT). */
@@ -79,9 +83,10 @@ export const SHIM = `(() => {
     } catch (e) { return {}; }
   };
   const str = (v) => (v === undefined || v === null ? '' : String(v));
-  window.confirm = (m) => ask({ kind: 'confirm', message: str(m) }).ok === true;
-  window.prompt = (m, v) => { const r = ask({ kind: 'prompt', message: str(m), value: str(v) }); return r.ok ? str(r.value) : null; };
-  window.alert = (m) => { ask({ kind: 'alert', message: str(m) }); };
+  const msg = (m) => (window.__byTr ? window.__byTr(str(m)) : str(m));   // in the page's language (i18n.ts)
+  window.confirm = (m) => ask({ kind: 'confirm', message: msg(m) }).ok === true;
+  window.prompt = (m, v) => { const r = ask({ kind: 'prompt', message: msg(m), value: str(v) }); return r.ok ? str(r.value) : null; };
+  window.alert = (m) => { ask({ kind: 'alert', message: msg(m) }); };
   window.open = (u) => { if (u) post({ type: 'brickyard.open', url: new URL(String(u), location.href).href }); return null; };
   try {
     if (navigator.clipboard) navigator.clipboard.writeText = (s) => { post({ type: 'brickyard.copy', text: str(s) }); return Promise.resolve(); };
@@ -93,16 +98,23 @@ export const SHIM = `(() => {
 })();
 `;
 
-/** Texts of the picker. */
+/** Texts of the picker, in the page's language (the 中/EN button, i18n.ts). */
 export interface PickerStrings {
   model: string; effort: string; default: string; moreModels: string; useDefault: string; chipTitle: string;
   levels: Record<string, string>;
 }
 
-export const PICKER_STRINGS: PickerStrings = {
-  model: 'Model', effort: 'Effort', default: 'Default', moreModels: 'More models', useDefault: 'Use default',
-  chipTitle: 'Model and effort for this task. They apply when the board owner\'s daemon runs it; a member\'s runner uses its own defaults.',
-  levels: { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max' },
+export const PICKER_STRINGS: Record<Lang, PickerStrings> = {
+  en: {
+    model: 'Model', effort: 'Effort', default: 'Default', moreModels: 'More models', useDefault: 'Use default',
+    chipTitle: 'Model and effort for this task. They apply when the board owner\'s daemon runs it; a member\'s runner uses its own defaults.',
+    levels: { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max' },
+  },
+  zh: {
+    model: '模型', effort: '思考强度', default: '默认', moreModels: '更多模型', useDefault: '恢复默认',
+    chipTitle: '本任务的模型和思考强度。由看板主人的守护进程运行时生效；成员的 runner 使用自己的默认设置。',
+    levels: { low: '低', medium: '中', high: '高', xhigh: '超高', max: '最高' },
+  },
 };
 
 const PICKER_CSS = `.byp-hide{display:none!important}
@@ -137,7 +149,8 @@ color:var(--muted,#8e97a8);cursor:pointer}
  * modelOptions / effortOptions); a pick is made in the select, whose change event refills the Effort select. */
 export function pickerScript(): string {
   return `(() => {
-  const S = ${JSON.stringify(PICKER_STRINGS)};
+  const SETS = ${JSON.stringify(PICKER_STRINGS)};
+  let S = SETS[window.__byLang === 'zh' ? 'zh' : 'en'];
   const CSS = ${JSON.stringify(PICKER_CSS)};
   const lv = (l) => (S.levels && S.levels[l]) || l;
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
@@ -279,6 +292,12 @@ export function pickerScript(): string {
     }, true);
     // after the page's own handler, which refills the Effort select when the model changes
     document.addEventListener('change', (e) => { if (e.target.matches && e.target.matches('select.model, select.effort')) relabel(); });
+    addEventListener('brickyard:lang', (e) => {
+      S = SETS[e.detail === 'zh' ? 'zh' : 'en'];
+      document.querySelectorAll('.byp-chip').forEach((c) => { c.title = S.chipTitle; });
+      relabel();
+      if (pop) draw();
+    });
     addEventListener('resize', close);
     document.addEventListener('scroll', (e) => { if (pop && !pop.el.contains(e.target)) close(); }, true);
     let queued = false;
@@ -297,9 +316,12 @@ export function pickerScript(): string {
 `;
 }
 
-/** The page with the scripts first in <head>: the shim, then the picker (deferred) when there is a model menu. */
-export function withScripts(html: string, picker: boolean): string {
-  const tag = `<script src="${SHIM_PATH}"></script>` + (picker ? `<script src="${PICKER_PATH}" defer></script>` : '');
+export interface PageScripts { i18n?: boolean; shim?: boolean; picker?: boolean }
+
+/** The page with the scripts first in <head>: the language script, the shim, then the picker (deferred). */
+export function withScripts(html: string, s: PageScripts): string {
+  const tag = (s.i18n ? `<script src="${I18N_PATH}"></script>` : '') + (s.shim ? `<script src="${SHIM_PATH}"></script>` : '') +
+    (s.picker ? `<script src="${PICKER_PATH}" defer></script>` : '');
   const m = /<head[^>]*>/i.exec(html);
   return m ? html.slice(0, m.index + m[0].length) + tag + html.slice(m.index + m[0].length) : tag + html;
 }
@@ -322,6 +344,12 @@ function isJson(req: http.IncomingMessage): boolean {
 
 const DIALOG_KINDS: DialogKind[] = ['confirm', 'prompt', 'alert'];
 
+/** The page's language: the script (i18n.ts) with the language now picked, and the 中/EN button's pick. */
+export interface PageLang {
+  script: () => string | undefined;
+  setLang: (l: Lang) => void;
+}
+
 export interface BoardOptions {
   /** Bundled static assets. Requests to the host are for data only. */
   consoleDir?: string;
@@ -329,6 +357,9 @@ export interface BoardOptions {
   /** The picker's names and descriptions (models.ts); the picker is added only when this is given. Undefined
    * from it while this machine's list is not known: the menu shows the model ids. */
   menu?: () => ModelMenu | undefined;
+  /** The dialog shim (default on; this machine's console draws its own dialogs). */
+  shim?: boolean;
+  lang?: PageLang;
   /** The port to listen on when it is free (the page's own storage, as drafts, belongs to its address). */
   port?: number;
 }
@@ -400,6 +431,11 @@ export class SharedBoardServer {
     if (get && !this.visible && p.startsWith('/api/')) return this.reply(res, 409, 'board hidden');
     if (p === SHIM_PATH && get) return this.reply(res, 200, SHIM, 'text/javascript; charset=utf-8');
     if (p === PICKER_PATH && get) return this.reply(res, 200, pickerScript(), 'text/javascript; charset=utf-8');
+    if (p === I18N_PATH && get) {
+      const js = this.opts.lang?.script();
+      return js ? this.reply(res, 200, js, 'text/javascript; charset=utf-8') : this.reply(res, 404, 'no language script');
+    }
+    if (p === LANG_PATH && req.method === 'POST') return isJson(req) ? void this.setLang(req, res) : this.reply(res, 415, 'JSON only');
     if (p === MODELS_PATH && get) {
       const m = this.opts.menu?.();
       return m ? this.reply(res, 200, JSON.stringify(m), 'application/json; charset=utf-8') : this.reply(res, 404, 'no model list');
@@ -415,7 +451,7 @@ export class SharedBoardServer {
     try {
       const raw = fs.readFileSync(path.join(this.opts.consoleDir!, file), 'utf8');
       if (file === 'index.html') {
-        const html = withScripts(raw, !!this.opts.menu);
+        const html = withScripts(raw, { i18n: !!this.opts.lang, shim: this.opts.shim !== false, picker: !!this.opts.menu });
         return this.reply(res, 200, html, 'text/html; charset=utf-8');
       }
       return this.reply(res, 200, raw, file.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8');
@@ -454,6 +490,33 @@ export class SharedBoardServer {
         ans = { ok: false };
       }
       this.reply(res, 200, JSON.stringify(ans), 'application/json; charset=utf-8');
+    });
+  }
+
+  private async setLang(req: http.IncomingMessage, res: http.ServerResponse) {
+    try {
+      const l = JSON.parse((await this.readBody(req, 4096)).toString('utf-8'))?.lang;
+      if (!isLang(l) || !this.opts.lang) return this.reply(res, 400, 'no such language');
+      this.opts.lang.setLang(l);
+      this.reply(res, 200, JSON.stringify({ lang: l }), 'application/json; charset=utf-8');
+    } catch {
+      this.reply(res, 400, 'bad request');
+    }
+  }
+
+  private readBody(req: http.IncomingMessage, max: number): Promise<Buffer> {
+    return new Promise((resolve, reject) => {
+      const chunks: Buffer[] = [];
+      let n = 0;
+      req.on('data', (c: Buffer) => {
+        n += c.length;
+        if (n > max) {
+          req.destroy();
+          reject(new Error('body too large'));
+        } else chunks.push(c);
+      });
+      req.on('end', () => resolve(Buffer.concat(chunks)));
+      req.on('error', reject);
     });
   }
 
@@ -516,7 +579,8 @@ export class SharedBoardServer {
       if (a.status !== 200 || !html || SharedBoardServer.packed(a)) return this.send(res, a);
       const h = { ...a.headers };
       delete h.etag;
-      this.send(res, { ...a, headers: h }, Buffer.from(withScripts(a.body.toString('utf-8'), !!this.opts.menu), 'utf-8'), { 'cache-control': 'no-store' });
+      const scripts = { i18n: !!this.opts.lang, shim: this.opts.shim !== false, picker: !!this.opts.menu };
+      this.send(res, { ...a, headers: h }, Buffer.from(withScripts(a.body.toString('utf-8'), scripts), 'utf-8'), { 'cache-control': 'no-store' });
     } catch (e) {
       this.fail(res, String((e as Error)?.message ?? e));
     }
