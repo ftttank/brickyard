@@ -8,3 +8,8 @@ runs/
 # pip install -e . metadata and setuptools build output
 *.egg-info/
 build/
+# vscode/: written by npm ci, npm test and npm run package
+vscode/node_modules/
+vscode/out/
+vscode/LICENSE
+vscode/*.vsix
