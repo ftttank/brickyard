@@ -37,6 +37,49 @@ export class ConsoleClient {
     }
   }
 
+  /** R14225: hold GET /api/events open (ui/push.py) and hand each `data:` line to `onMsg` as an object; `onEnd`
+   * once, when the stream ends or cannot open (with why). No deadline: the stream is quiet while the board is.
+   * -> a function that closes it (onEnd is then not called). */
+  listen(onMsg: (m: any) => void, onEnd: (why: string) => void): () => void {
+    let over = false;
+    const end = (why: string) => {
+      if (over) return;
+      over = true;
+      onEnd(why);
+    };
+    const req = http.request(this.url('/api/events'), { method: 'GET', headers: { Accept: 'text/event-stream' } }, (res) => {
+      if (res.statusCode !== 200) {
+        res.resume();
+        return end(`HTTP ${res.statusCode}`);
+      }
+      let buf = '';
+      res.setEncoding('utf-8');
+      res.on('data', (d: string) => {
+        buf += d;
+        for (let i = buf.indexOf('\n'); i >= 0; i = buf.indexOf('\n')) {
+          const line = buf.slice(0, i).trim();
+          buf = buf.slice(i + 1);
+          if (!line.startsWith('data:')) continue;
+          try {
+            const m = JSON.parse(line.slice(5));
+            if (m && typeof m === 'object') onMsg(m);
+          } catch {
+            /* not a message */
+          }
+        }
+      });
+      res.on('end', () => end('ended'));
+      res.on('close', () => end('closed'));
+      res.on('error', (e) => end(String(e.message)));
+    });
+    req.on('error', (e) => end(String(e.message)));
+    req.end();
+    return () => {
+      over = true;
+      req.destroy();
+    };
+  }
+
   /** Settles exactly once: on the whole reply, an error, a connection closed before the reply ended, or the
    * deadline (`timeoutMs` for the whole exchange, so a reply cut off mid-body cannot hang the side bar). */
   private request(method: string, url: string, body: unknown, timeoutMs: number, json = true): Promise<any> {

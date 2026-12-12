@@ -489,20 +489,9 @@ test('shared board: the joined board comes from coordinator.json; only its own #
   }
 });
 
-const models = out('models.js');
-
 const listen = (srv, port = 0) => new Promise((r) => srv.listen(port, '127.0.0.1', () => r(srv.address().port)));
-const LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'];
-// the CLI's initialize answer, trimmed
-const CLI_LIST = [
-  { value: 'default', resolvedModel: 'claude-opus-5-5', displayName: 'Default (recommended)', description: 'Opus 5.5 · Best for everyday, complex tasks', supportsEffort: true, supportedEffortLevels: LEVELS },
-  { value: 'opus', resolvedModel: 'claude-opus-5-5', displayName: 'Opus 5.5', description: 'For complex work and everyday tasks', supportsEffort: true, supportedEffortLevels: LEVELS },
-  { value: 'sonnet', resolvedModel: 'claude-sonnet-5-5', displayName: 'Sonnet 5.5', description: 'Most efficient for simpler tasks', supportsEffort: true, supportedEffortLevels: LEVELS },
-  { value: 'claude-haiku-4-5-20251001', resolvedModel: 'claude-haiku-4-5-20251001', displayName: 'Haiku 4.5', description: 'Fastest for quick answers', overflow: true },
-  { value: 'claude-opus-4-6', resolvedModel: 'claude-opus-4-6', displayName: 'Opus 4.6', description: 'Best for everyday, complex tasks', overflow: true, supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high', 'max'] },
-];
 
-test('shared board server: the page opens with embed=vscode and no dialog shim, other requests pass on', async () => {
+test('shared board server: every request passes on as it is, the page included (no shim, no dialogs here)', async () => {
   const seen = [];
   const host = http.createServer((req, res) => {
     let body = '';
@@ -523,19 +512,18 @@ test('shared board server: the page opens with embed=vscode and no dialog shim, 
   const down = new shared.SharedBoardServer('http://127.0.0.1:1', { timeoutMs: 5000 });
   try {
     const port = await s.start();
-    // embed=vscode: the page draws its own dialogs (#ask-dlg) and posts links and copies to the tab, as the local console
-    assert.strictEqual(s.pageUrl({ url: 'x', token: 'abm_1', family: 'fam' }), `http://127.0.0.1:${port}/?family=fam&embed=vscode#token=abm_1`);
-    assert.strictEqual(s.pageUrl({ url: 'x', token: 'abm_1' }), `http://127.0.0.1:${port}/?embed=vscode#token=abm_1`);
-    const pg = await httpReq(port, 'GET', '/?family=fam&embed=vscode', { 'Accept-Encoding': 'gzip' });
+    // the host's own page, told it is in VS Code (it draws its own dialogs, as the local console's tab)
+    assert.strictEqual(s.pageUrl({ url: 'x', token: 'abm_1', family: 'fam' }),
+      `http://127.0.0.1:${port}/?embed=vscode&family=fam#token=abm_1`);
+    const pg = await httpReq(port, 'GET', '/?embed=vscode&family=fam', { 'Accept-Encoding': 'gzip' });
     assert.strictEqual(pg.status, 200);
-    // no model names, no language: nothing added
     assert.strictEqual(pg.body, '<!doctype html><html><head><title>x</title></head><body>ü</body></html>');
-    assert.deepStrictEqual([pg.headers.etag, pg.headers['cache-control']], [undefined, 'no-store']);
-    assert.strictEqual(seen[0].enc, 'identity');   // a page edited here is asked for uncompressed
-    const picker = await httpReq(port, 'GET', '/__brickyard/picker.js');
-    assert.match(picker.body, /\/__brickyard\/models/);
-    new Function(picker.body);   // it parses
-    assert.strictEqual((await httpReq(port, 'GET', '/__brickyard/models')).status, 404);   // no model names here
+    assert.deepStrictEqual([pg.headers.etag, pg.headers['cache-control']], ['"p1"', 'max-age=60']);
+    assert.strictEqual(seen[0].enc, 'gzip');
+    for (const p of ['/__brickyard/shim.js', '/__brickyard/picker.js', '/__brickyard/models']) {
+      assert.strictEqual((await httpReq(port, 'GET', p)).status, 201);   // nothing answered here: the host's answer
+    }
+    seen.splice(1);
     const r = await httpReq(port, 'POST', '/api/read?family=fam', {
       Authorization: 'Bearer abm_1', 'X-AB-UI': '1', 'Content-Type': 'application/json', Origin: `http://127.0.0.1:${port}`,
     }, '{"id":"R1"}');
@@ -557,17 +545,20 @@ test('shared board server: the page opens with embed=vscode and no dialog shim, 
   }
 });
 
-test('shared board server: the picker comes with the model names; state and posts pass through as they are', async () => {
+test('shared board server: state, posts and the change stream pass through; the stream has no timeout', async () => {
   const seen = [];
   const STATE = '{"member":"me","sessions":{"daemon":{"models":["claude-opus-5-5"]}}}';
+  let events;
   const host = http.createServer((req, res) => {
     let body = '';
     req.on('data', (d) => (body += d));
     req.on('end', () => {
       seen.push({ method: req.method, url: req.url, body });
-      if (req.url === '/' || req.url.startsWith('/?')) {
-        res.writeHead(200, { 'Content-Type': 'text/html' });
-        return res.end('<html><head></head><body></body></html>');
+      if (req.url.startsWith('/api/events')) {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.write('data: {"hello":1}\n\n');
+        events = res;
+        return;
       }
       if (req.url.startsWith('/api/state')) {
         if (req.headers['if-none-match'] === '"s1"') { res.writeHead(304, { ETag: '"s1"' }); return res.end(); }
@@ -579,17 +570,25 @@ test('shared board server: the picker comes with the model names; state and post
     });
   });
   const port0 = await listen(host);
-  let menu;
-  const s = new shared.SharedBoardServer(`http://127.0.0.1:${port0}`, { timeoutMs: 5000, menu: () => menu });
+  const s = new shared.SharedBoardServer(`http://127.0.0.1:${port0}`, { timeoutMs: 300 });
+  let stream;
   try {
     const port = await s.start();
-    const pg = await httpReq(port, 'GET', '/?family=fam');
-    assert.strictEqual(pg.body, '<html><head><script src="/__brickyard/picker.js" defer></script></head><body></body></html>');
-    // the names: none until this machine's list is known (the menu shows the model ids then)
-    assert.strictEqual((await httpReq(port, 'GET', '/__brickyard/models')).status, 404);
-    menu = models.menu(CLI_LIST);
-    assert.deepStrictEqual(JSON.parse((await httpReq(port, 'GET', '/__brickyard/models')).body), JSON.parse(JSON.stringify(menu)));
-    // the state is the host's, ETag and 304 included: the menu lists the owner's models, from the page's own select
+    // the change stream: still open and passing on after the request timeout has gone by
+    const got = [];
+    stream = await new Promise((resolve, reject) => {
+      const rq = http.get({ host: '127.0.0.1', port, path: '/api/events?family=fam' }, (res) => {
+        res.setEncoding('utf8');
+        res.on('data', (d) => { got.push(d); if (got.length === 1) resolve(rq); });
+      });
+      rq.on('error', reject);
+    });
+    assert.strictEqual(got.join(''), 'data: {"hello":1}\n\n');
+    await new Promise((r) => setTimeout(r, 600));
+    events.write('data: {"changed":1}\n\n');
+    for (let i = 0; i < 50 && got.length < 2; i++) await new Promise((r) => setTimeout(r, 20));
+    assert.strictEqual(got.join(''), 'data: {"hello":1}\n\ndata: {"changed":1}\n\n');
+    // the state is the host's, ETag and 304 included
     const st = await httpReq(port, 'GET', '/api/state?family=fam');
     assert.deepStrictEqual([st.status, st.headers.etag, st.body], [200, '"s1"', STATE]);
     assert.strictEqual((await httpReq(port, 'GET', '/api/state?family=fam', { 'If-None-Match': '"s1"' })).status, 304);
@@ -598,7 +597,10 @@ test('shared board server: the picker comes with the model names; state and post
     assert.deepStrictEqual([r.status, JSON.parse(r.body)], [400, { error: "unknown model 'x'" }]);
     assert.deepStrictEqual(seen.filter((x) => x.method === 'POST').map((x) => x.body), ['{"text":"a","model":"x"}']);
   } finally {
+    stream?.destroy();
+    events?.end();
     s.close();
+    host.closeAllConnections?.();
     host.close();
   }
 });
@@ -626,65 +628,5 @@ test('shared board server: the next start asks for the same port and gets it whe
     again?.close();
     busy.close();
     host.close();
-  }
-});
-
-test("the picker works on the page's own Model and Effort selects and adds no model to them", () => {
-  const js = shared.pickerScript();
-  new Function(js);
-  assert.match(js, /const values = \(sel\) => \(sel && !sel\.hidden \? \[\.\.\.sel\.options\]\.map\(\(o\) => o\.value\)\.filter\(Boolean\) : \[\]\);/);
-  assert.ok(!/insertAdjacentHTML|createElement\('option'\)/.test(js));
-  // a pick is made in the select; its change event lets the page refill the Effort select
-  assert.match(js, /sel\.dispatchEvent\(new Event\('change', \{ bubbles: true \}\)\);/);
-  // the selects as the console draws them (app.js modelOptions / effortOptions / refillEffort)
-  const app = fs.readFileSync(APP_JS, 'utf-8');
-  assert.match(app, /<select class="model small"/);
-  assert.match(app, /<option value="">Default \(\$\{d\.model \? esc\(d\.model\) : 'CLI'\}\)<\/option>/);
-  assert.match(app, /e\.target\.matches\('select\.model'\)\) \{ refillEffort\(e\.target\); return; \}/);
-});
-
-test('models: one entry per model under its full name (aliases folded in); the CLI runs without session variables', () => {
-  const m = models.menu(CLI_LIST);
-  assert.deepStrictEqual(m.models.map((x) => [x.id, x.name, x.more]), [
-    ['claude-opus-5-5', 'Opus 5.5', false], ['claude-sonnet-5-5', 'Sonnet 5.5', false],
-    ['claude-haiku-4-5-20251001', 'Haiku 4.5', true], ['claude-opus-4-6', 'Opus 4.6', true]]);
-  assert.strictEqual(m.models[0].description, 'For complex work and everyday tasks');
-  assert.deepStrictEqual(models.cliEnv({ PATH: 'p', CLAUDECODE: '1', CLAUDE_CODE_ENTRYPOINT: 'x', VSCODE_PID: '1',
-    ELECTRON_RUN_AS_NODE: '1', CLAUDE_CONFIG_DIR: 'c', ANTHROPIC_API_KEY: 'k' }), { PATH: 'p', CLAUDE_CONFIG_DIR: 'c', ANTHROPIC_API_KEY: 'k' });
-});
-
-test('models: the list from the CLI\'s initialize answer (a stand-in CLI)', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'byd-'));
-  const script = (name, body) => {
-    const f = path.join(dir, name);
-    fs.writeFileSync(f, body);
-    return f;
-  };
-  // answers the initialize request it reads on stdin, after some other output
-  const good = script('good.js', [
-    "let b = '';",
-    "process.stdin.setEncoding('utf8');",
-    "process.stdin.on('data', (d) => {",
-    "  b += d;",
-    "  if (!b.includes('\\n')) return;",
-    "  const req = JSON.parse(b.split('\\n')[0]);",
-    "  if (req.request.subtype !== 'initialize') process.exit(9);",
-    "  process.stdout.write('not json\\n' + JSON.stringify({ type: 'system' }) + '\\n');",
-    `  process.stdout.write(JSON.stringify({ type: 'control_response', response: { subtype: 'success', request_id: req.request_id, response: { models: ${JSON.stringify(CLI_LIST)} } } }) + '\\n');`,
-    "});",
-    "setTimeout(() => {}, 60000);",
-  ].join('\n'));
-  const refuses = script('refuses.js', "process.stdin.once('data', () => process.stdout.write(JSON.stringify({ type: 'control_response', response: { subtype: 'error', error: 'not logged in' } }) + '\\n')); setTimeout(() => {}, 60000);");
-  const ends = script('ends.js', "process.stderr.write('bad flag'); process.exit(3);");
-  const silent = script('silent.js', 'setTimeout(() => {}, 60000);');
-  try {
-    const node = process.execPath;
-    assert.deepStrictEqual(await models.cliModels(node, { args: [good], timeoutMs: 15000 }), CLI_LIST);
-    await assert.rejects(models.cliModels(node, { args: [refuses], timeoutMs: 15000 }), /not logged in/);
-    await assert.rejects(models.cliModels(node, { args: [ends], timeoutMs: 15000 }), /exit 3\).*bad flag/);
-    await assert.rejects(models.cliModels(node, { args: [silent], timeoutMs: 700 }), /no model list in 0\.7 s/);
-    await assert.rejects(models.cliModels(path.join(dir, 'missing.exe'), { timeoutMs: 5000 }));
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

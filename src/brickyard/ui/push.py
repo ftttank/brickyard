@@ -3,7 +3,9 @@
 GET /api/events (?family=, a member's token like /api/state) is one long chunked text/event-stream reply. It starts
 with `data: {"hello": <console boot>}`, then carries `data: {"changed": true}` when what that page shows may have
 changed, `{"runner": true}` when this machine's member runner wrote a different status, and `{"restart": true}`
-just before the console stops to restart on new code. On each line the page reads /api/state (conditional: a 304
+just before the console stops to restart on new code. R14225 (R14170): right after `hello`, and after a change
+only when it moved, `{"summary": {"needs_you": n, "power": state}}` for this reader (what the VS Code extension's
+badge and status bar show; it replaced GET /api/summary and the extension's 5-minute timer). On each line the page reads /api/state (conditional: a 304
 when nothing moved) and what it has open (the card, the attach log, the runner card).
 
 How the console learns of a change without looking on a timer: it listens on a local UDP socket
@@ -25,7 +27,7 @@ import sys
 import threading
 import time
 
-from .. import runner, wakeup
+from .. import members, runner, wakeup
 from ..control.common import paths
 from ..daemon.registry import runtime_dir
 from . import sharedproxy
@@ -43,6 +45,7 @@ class Push:
         self.ver = {}           # family key -> changes told so far
         self.ended = {}         # shared key -> relay streams that ended (the pages' streams end with them)
         self.relays = set()     # shared keys with a relay running
+        self.sums = {}          # shared key -> the {needs_you, power} the host's stream last carried (R14225)
         self.runner_ver = 0
         self.runner_sig = None
         self.closed = False
@@ -152,10 +155,27 @@ class Push:
             self.cond.notify_all()
 
     # ------------------------------------------------------------ one page's stream
-    def stream(self, key, write, family_dir=None, query=''):
+    def stream(self, key, write, family_dir=None, query='', summary=None):
         """Serve one page's stream until the page goes, the console closes or (shared) the relay ends. `write`
         (dict) raises OSError once the page is gone. A shared key needs `family_dir` (the local family that
-        joined) and the page's query for the relay."""
+        joined) and the page's query for the relay. R14225 (R14170): `summary()` -> this reader's
+        {needs_you, power}; it is sent after `hello` and again only when it differs from the last one sent (a
+        shared board's is the one the host's stream last carried)."""
+        if summary is None and sharedproxy.local_of(key):
+            summary = lambda: self.sums.get(key)   # noqa: E731
+        told = [None]
+
+        def tell_summary():
+            if summary is None:
+                return
+            try:
+                s = summary()
+            except Exception as e:   # a broken count must not end the stream
+                print(f'ui: summary for {key}: {e!r}', file=sys.stderr, flush=True)
+                return
+            if s is not None and s != told[0]:
+                told[0] = s
+                write({'summary': s})
         try:
             first = self.sig(key)
         except Exception:
@@ -173,6 +193,7 @@ class Push:
         from .server import BOOT
         try:
             write({'hello': BOOT})
+            tell_summary()
             while True:
                 with self.cond:
                     while (not self.closed and self.ver.get(key, 0) == mine and self.runner_ver == rmine
@@ -187,6 +208,7 @@ class Push:
                 if v != mine:
                     mine = v
                     write({'changed': True})
+                    tell_summary()
                 if rv != rmine:
                     rmine = rv
                     write({'runner': True})
@@ -201,7 +223,14 @@ class Push:
         """Hold the host's /api/events open for shared board `key`; each `changed` line it sends wakes the pages."""
         try:
             for msg in sharedproxy.open_stream(family_dir, '/api/events', query):
-                if msg.get('changed') or msg.get('hello'):
+                s = msg.get('summary')
+                if isinstance(s, dict):   # R14225: the host's count for this member, kept for the picker too
+                    pair = {'needs_you': s.get('needs_you'), 'power': s.get('power')}
+                    with self.cond:
+                        self.sums[key] = pair
+                    self.fams.shared_summary(key, members.shared_board(family_dir),
+                                             (pair['needs_you'], pair['power']))
+                if msg.get('changed') or msg.get('hello') or isinstance(s, dict):
                     self.bump(key)
                 with self.cond:
                     if self.closed or not self.subs.get(key):

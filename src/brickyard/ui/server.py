@@ -5,8 +5,8 @@ GET  /api/state                 everything below in one reply: tasks, waiting, s
                                 sends an ETag, answers If-None-Match with 304 (R1220, STATE_MAX_AGE below);
                                 `console` = {boot, ui, stale}: the page's live update (R1816, BOOT below)
 GET  /api/events                R14211: one long text/event-stream reply telling the page when to read
-                                /api/state again (ui/push.py); members too, with their token
-GET  /api/summary               just this reader's picker count and power state, on explicit request
+                                /api/state again (ui/push.py), and (R14225) this reader's {needs_you, power}
+                                on connect and whenever one of the two moves; members too, with their token
 GET  /api/tasks | /api/waiting | /api/sessions | /api/workloads
 GET  /api/route?text=…          what the router would do with this text (no write)
 GET  /api/attach?instance=ID    the conversation with one daemon instance (its turn history; stopped ones too)
@@ -138,7 +138,7 @@ LOOPBACK = ('127.0.0.1', 'localhost', '::1', '[::1]')
 PROXY_HEADERS = ('X-Forwarded-For', 'X-Forwarded-Host', 'Forwarded', 'X-Real-IP', 'Tailscale-Funnel-Request',
                  'Tailscale-User-Login', 'CF-Connecting-IP',
                  'X-AB-Member')   # R9179: a member's runner names itself remote (it then needs its token)
-MEMBER_GET = {'/api/state', '/api/summary', '/api/tasks', '/api/waiting', '/api/card', '/api/titles', '/api/route',
+MEMBER_GET = {'/api/state', '/api/tasks', '/api/waiting', '/api/card', '/api/titles', '/api/route',
               '/api/workloads', '/api/events'}
 MEMBER_POST = {'/api/submit', '/api/quote', '/api/answer', '/api/read'}
 # R9163 (R9045-1): a member's runner works its cards here (brickyard.memberwork): member token only; the owner
@@ -471,7 +471,8 @@ class Families:
         return have[1:] if have else (None, None, None)
 
     def board_summary(self, app, member):
-        """Same count as this reader's picker, without building the console state or full task cards."""
+        """R14225: what /api/events pushes as `summary`: this reader's picker count and the power state, without
+        building the console state or full task cards."""
         snap = app.snap()
         reader, joined = app.reader(member)
         tasks = views.tasks(snap, reader=reader, joined=joined, counts_only=True)
@@ -492,32 +493,14 @@ class Families:
         return ny, f.get('power') or (st.get('power') or {}).get('state')
 
     def shared_summary(self, key, board, known=None):
-        """Local picker reads never contact a joined host. Only an explicit shared /state or /summary
-        supplies a new pair. A different host, family or member starts with no cached result."""
+        """Local picker reads never contact a joined host. A shared /state, or (R14225) the `summary` line the
+        host pushes on that board's stream, supplies a new pair. A different host, family or member starts with
+        no cached result."""
         with self.lock:
             if known is not None:
                 self.shared_counts[key] = (board,) + tuple(known)
             have = self.shared_counts.get(key)
             return have[1:] if have and have[0] == board else (None, None)
-
-    def fetch_shared_summary(self, key, fdir):
-        """One explicit request. An older host's 403/404 must never trigger a full /api/state request."""
-        board = members.shared_board(fdir)
-        status, data, tag = sharedproxy.forward(fdir, 'GET', '/api/summary', '')
-        if status != 200:
-            return status, data, tag
-        try:
-            reply = json.loads(data)
-        except (ValueError, RecursionError):
-            reply = None
-        n = reply.get('needs_you') if isinstance(reply, dict) else None
-        if type(n) is not int or n < 0:
-            return sharedproxy.unsupported_summary()
-        power = reply.get('power')
-        if power not in ('running', 'paused', 'terminated', 'never_ticked'):
-            power = None
-        self.shared_summary(key, board, (n, power))
-        return 200, {'needs_you': n, 'power': power}, None
 
     @staticmethod
     def _list_tag(fl):
@@ -851,7 +834,7 @@ def make_handler(fams):
             if u.path in STATIC_FILES:
                 return self._static(STATIC_FILES[u.path])
             if u.path == '/api/events':   # R14211: before the shared forward: a shared board's stream is relayed
-                return self._events(q.get('family'), u.query)
+                return self._events(q.get('family'), u.query, member)
             if not member and sharedproxy.local_of(q.get('family')):   # R10564-2: the joined host's board
                 return self._shared('GET', u, q.get('family'), MEMBER_GET)
             if u.path == '/api/state':   # R1220: ETag / 304, cached for conditional polls
@@ -868,7 +851,6 @@ def make_handler(fams):
                 return self._guard(lambda: self._send(200, runner.console_status()))
             routes = {
                 '/api/families': lambda app: {'families': fams.info(app)},
-                '/api/summary': lambda app: fams.board_summary(app, member),
                 '/api/tasks': lambda app: self._tasks(app, q, member),
                 '/api/waiting': lambda app: self._waiting(app, member),
                 '/api/sessions': lambda app: views.sessions(app.snap(), app.runtime),
@@ -898,12 +880,14 @@ def make_handler(fams):
             if hook:
                 hook()
 
-        def _events(self, key, query):
+        def _events(self, key, query, member=None):
             """R14211: GET /api/events, the page's change stream (ui/push.py), chunked until either side ends it.
-            A shared key is relayed from the host (Push.stream starts the relay)."""
+            A shared key is relayed from the host (Push.stream starts the relay). R14225: the stream also carries
+            this reader's {needs_you, power} (board_summary; a shared board's comes from the host's stream)."""
             push = getattr(self.server, 'push', None)
             try:
-                fdir = fams.get(sharedproxy.local_of(key) or key).fdir
+                app = fams.get(sharedproxy.local_of(key) or key)
+                fdir = app.fdir
                 if sharedproxy.local_of(key):
                     sharedproxy.target(fdir)   # 409 here when that family has not joined a board
             except (BoardError, members.MemberError, actions.ControlError) as e:
@@ -926,7 +910,8 @@ def make_handler(fams):
                 data = b'data: ' + json.dumps(msg).encode('utf-8') + b'\n\n'
                 self.wfile.write(b'%x\r\n%s\r\n' % (len(data), data))
                 self.wfile.flush()
-            push.stream(key, write, fdir, query)
+            summary = None if sharedproxy.local_of(key) else (lambda: fams.board_summary(app, member))
+            push.stream(key, write, fdir, query, summary)
             try:
                 self.wfile.write(b'0\r\n\r\n')
                 self.wfile.flush()
@@ -944,8 +929,6 @@ def make_handler(fams):
                 fdir = fams.get(sharedproxy.local_of(key)).fdir
                 if method == 'GET' and u.path == '/api/state':   # R10564-3: this console's picker list in it
                     status, data, etag = fams.shared_state(key, fdir, u.query, self.headers.get('If-None-Match'))
-                elif method == 'GET' and u.path == '/api/summary':
-                    status, data, etag = fams.fetch_shared_summary(key, fdir)
                 else:
                     status, data, etag = sharedproxy.forward(fdir, method, u.path, u.query, body,
                                                              self.headers.get('If-None-Match'))

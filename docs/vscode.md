@@ -41,10 +41,12 @@ The new workload is paused and no daemon starts. [plan.md](plan.md) describes wh
 
 ## Side bar
 
-The Brickyard icon in the activity bar has three views. They read the console's state once each time the side bar
-opens, and again when you click Refresh in a view's title bar. With `brickyard.autoRefresh` on, they also reload
-every `brickyard.refreshSeconds` seconds (300 or more) while the side bar is visible and the VS Code window has
-focus. They do not watch the board files, and they never start a console to read it.
+The Brickyard icon in the activity bar has three views. The extension holds the running console's change stream
+(`GET /api/events`) open; nothing reads on a timer. When the console says the board changed, the views read the
+console's state again if the side bar is visible, else the next time it opens. If the stream ends, the extension
+asks for it once more at once; after a console restart it keeps asking for about 30 seconds. When the console is
+gone, it looks again when the side bar opens or the VS Code window gets focus. The views do not watch the board
+files, and they never start a console to read it.
 
 - Needs You: questions for you, proposals that wait for your approval, tasks without a workload, and alerts. Click
   a question to answer it. A question with options shows them as a list, and one pick answers all rows of a
@@ -55,7 +57,8 @@ focus. They do not watch the board files, and they never start a console to read
   opened as a conversation. The view's "..." menu has Start Daemon, Pause Family, Terminate Family and Choose
   Agent Backend.
 
-The status bar shows how many items need you.
+The status bar and the view badge show how many items need you. The console pushes that count, with the daemon's
+state, as the first message of the stream and again only when one of them changes.
 
 ## Console
 
@@ -71,9 +74,8 @@ delete ask there. Its http(s) links open in the external browser (VS Code may as
 copies go through the editor's clipboard. "Brickyard: Open Console in Browser" opens the same console in a
 browser, and the refresh button in the tab's title bar (Reload Page) loads the page again.
 
-The page reads the board when it opens and again when you click Refresh in its header. Auto off turns on a
-five-minute refresh for that tab. The refresh pauses while the tab is hidden or VS Code is in the background, and
-it is off again after the page reloads.
+The page reads the board when it opens and holds the console's change stream; it reads again only when told of a
+change ([ui.md](ui.md)).
 
 To stop the console, end its `python -m brickyard.ui` process. The board is not affected.
 
@@ -81,27 +83,18 @@ To stop the console, end its `python -m brickyard.ui` process. The board is not 
 
 After this family joins someone else's board (Cooperate, then Join a shared board, in the console), "Brickyard:
 Open Shared Board" opens that board in a tab. The console's family list also offers "<family> · shared", which
-this machine's console serves with its own version of the page. The tab shows the console page bundled with the
-extension (copied from `src/brickyard/ui/static` when the extension is compiled), so a host on an older version
-cannot start its own refresh timers in it. A local server on 127.0.0.1 serves that page with `?embed=vscode`, so,
-as in the console tab, the page draws its own confirm, prompt and alert dialogs and hands links and copies to the
-extension. The server passes the data requests on to the host and adds a script that draws the model menu
-described below. The
-member token stays in the fragment of the page's address; the page sends it to the host itself. While the tab is
-hidden or VS Code is in the background, the local server refuses `/api/` reads and drops the open ones.
+this machine's console serves with its own version of the page. The tab shows the host's own page, opened with
+`?embed=vscode` like the console tab above, so it draws its own dialogs and hands links and copies to the
+extension. A local server on 127.0.0.1 passes every request on to the host as it comes, the change stream without
+a timeout, so the page has an address of its own (its drafts belong to it) and works in a remote window. The
+member token stays in the fragment of the page's address; the page sends it to the host itself. Like the console
+tab, the page reads the board when it opens and again only when the host's stream tells of a change.
+"Brickyard: Open Shared Board in Browser" opens the board through this machine's console
+(`?family=shared:<family>`), so the token is not in the address.
 
-On a shared board, Auto off turns on a five-minute check of `GET /api/summary` (the count of items that need you
-and the daemon's state) instead of the whole board. The full board loads when the tab opens, on Refresh and after
-an action. If the host has no summary route, redirects, or answers with anything but a summary under 4 KiB, the
-check turns itself off and does not fall back to the whole board. "Brickyard: Open Shared Board in Browser" opens
-the board through this machine's console (`?family=shared:<family>`), so the token is not in the address.
-
-A member's state carries the owner's model list (R10228), so the New task box has Model and Effort selects. In the
-tab they become one menu. It lists the owner's models with the names and descriptions this machine's Claude Code
-CLI gives them, with older models under "More models", and shows effort as a slider with the levels the chosen
-model takes. The CLI is asked with a stream-json `initialize` request; it sends no prompt, so no tokens are spent.
-Without the CLI the menu shows the model ids. The pick goes with the card as the selects' would. It applies when
-the owner's daemon runs the card; a member's runner starts every card with the member's own defaults (R12888).
+A member's state carries the owner's model list (R10228), so the New task box has Model and Effort selects with
+the owner's models under their full ids. The pick applies when the owner's daemon runs the card; a member's runner
+starts every card with the member's own defaults (R12888).
 
 ## Daemon
 
@@ -192,8 +185,6 @@ extension starts its own Python processes without the `VSCODE_*`, `ELECTRON_RUN_
 | `brickyard.familyDir` | empty | the family folder to show (`${workspaceFolder}` works); empty: the first one in the workspace |
 | `brickyard.consolePort` | 0 | the port of a console the extension starts; 0 picks a free one |
 | `brickyard.autoStartConsole` | off | start the console when a workspace with a board opens |
-| `brickyard.autoRefresh` | off | reload the side bar on a timer while it is visible and the window has focus |
-| `brickyard.refreshSeconds` | 300 | seconds between those reloads; a smaller value counts as 300 |
 
 ## Limits
 

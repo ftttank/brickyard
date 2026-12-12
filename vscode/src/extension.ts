@@ -9,7 +9,6 @@ import { Controller, sleep } from './controller';
 import { posix, samePath } from './env';
 import * as files from './files';
 import * as model from './model';
-import * as models from './models';
 import { consoleHtml, isWebUrl } from './page';
 import * as proc from './proc';
 import * as shared from './shared';
@@ -71,7 +70,8 @@ export function activate(ctx: vscode.ExtensionContext) {
     waiting.refresh();
     tasks.refresh();
     sessions.refresh();
-    const n = c.state ? model.needsYouCount(c.state) : 0;
+    // R14225: the count the console pushes (its picker's: Needs you + Alerts); the state's until the first push
+    const n = c.summary?.needs_you ?? (c.state ? model.needsYouCount(c.state) : 0);
     waitingView.badge = n ? { value: n, tooltip: t('{0} items need you', n) } : undefined;
     if (c.consoleUp) {
       status.text = `$(checklist) ${n}`;
@@ -144,27 +144,6 @@ export function activate(ctx: vscode.ExtensionContext) {
     return c.family ? shared.joinedBoard(c.family.dir) : undefined;
   }
 
-  // the names and descriptions of this machine's models (models.ts), for the shared board's model menu: asked
-  // once, again after 6 h or on Reload Page
-  let cliList: models.CliModel[] | undefined;
-  let cliAt = 0;
-  let cliLoading: Promise<void> | undefined;
-  function loadModels(force = false): Promise<void> {
-    if (cliLoading) return cliLoading;
-    if (!force && cliList && Date.now() - cliAt < 6 * 3600e3) return Promise.resolve();
-    const exe = files.findClaude(process.env, undefined, undefined, claude.extensionPath());
-    if (!exe) return Promise.resolve();
-    cliLoading = models.cliModels(exe).then((list) => {
-      if (list.length) {
-        cliList = list;
-        cliAt = Date.now();
-      }
-    }).catch((e) => c.log(t('No model list from the Claude Code CLI: {0}', String(e?.message ?? e))))
-      .finally(() => { cliLoading = undefined; });
-    return cliLoading;
-  }
-  // reading /api/state or the model menu never starts the CLI: the list is read when the shared board opens
-  const modelMenu = (): models.ModelMenu | undefined => (cliList ? models.menu(cliList) : undefined);
   // the shared board's local server keeps its port (per board): the page's storage (drafts, theme) belongs to it
   const PORTS = 'brickyard.proxyPorts';
   const portFor = (target: string) => ctx.globalState.get<Record<string, number>>(PORTS)?.[target];
@@ -176,30 +155,14 @@ export function activate(ctx: vscode.ExtensionContext) {
     void vscode.window.showWarningMessage(t('This family has not joined a shared board. Use Join in the console first.'));
   }
 
-  const consoleDir = path.join(ctx.extensionPath, 'out', 'console');
-  // Webviews with retained context may keep their iframe alive while hidden.
-  // Block upstream reads here as well as suspending timers in the page.
-  function watchPanel(p: vscode.WebviewPanel, server: () => shared.SharedBoardServer | undefined) {
-    const sync = () => {
-      const visible = p.visible && vscode.window.state.focused;
-      server()?.setVisible(visible);
-      void p.webview.postMessage({ type: 'brickyard.visibility', visible });
-    };
-    const view = p.onDidChangeViewState(sync);
-    const focus = vscode.window.onDidChangeWindowState(sync);
-    p.onDidDispose(() => { view.dispose(); focus.dispose(); });
-  }
-
-  async function openSharedBoard(reloadModels = false) {
+  async function openSharedBoard() {
     try {
       const board = joined();
       if (!board) return notJoined();
       if (sharedServer && sharedServer.target !== board.url) closeShared();
-      sharedServer ??= new shared.SharedBoardServer(board.url,
-        { consoleDir, menu: modelMenu, port: portFor(board.url) });
+      sharedServer ??= new shared.SharedBoardServer(board.url, { port: portFor(board.url) });
       await sharedServer.start();
       keepPort(board.url, sharedServer.port);
-      await Promise.race([loadModels(reloadModels), sleep(8000)]);   // the menu's model names; a slow CLI only delays the tab
       // the token stays in the #fragment: the page reads it, the address handed on carries none
       const [base, frag] = sharedServer.pageUrl(board).split('#');
       const ext = await vscode.env.asExternalUri(vscode.Uri.parse(base));
@@ -216,9 +179,7 @@ export function activate(ctx: vscode.ExtensionContext) {
           closeShared();
         });
         sharedPanel = p;
-        watchPanel(p, () => sharedServer);
       }
-      sharedServer.setVisible(vscode.window.state.focused);
       sharedPanel.title = t('Shared board · {0}', board.family ?? new URL(board.url).hostname);
       sharedPanel.webview.html = consoleHtml(src, origin);
       sharedPanel.reveal();
@@ -246,7 +207,6 @@ export function activate(ctx: vscode.ExtensionContext) {
           panel = undefined;
         });
         panel = p;
-        watchPanel(p, () => undefined);
       }
       panel.title = `Brickyard · ${c.family?.name ?? ''}`;
       panel.webview.html = consoleHtml(src, origin);
@@ -275,25 +235,20 @@ export function activate(ctx: vscode.ExtensionContext) {
   reg('brickyard.openSharedBoardExternal', async () => {
     const board = joined();
     if (!board) return notJoined();
-    // The remote host may still serve a page that polls once per second. Use
-    // the joined family's local member proxy, keeping its token out of the URL.
+    // through this family's own console (R10564-2), which keeps the member token out of the address
     const cl = await c.ensureConsole(true);
     if (cl && c.family) {
       const url = cl.url('/', { family: 'shared:' + c.family.name });
       await vscode.env.openExternal(await vscode.env.asExternalUri(vscode.Uri.parse(url, true)));
     }
   });
-  reg('brickyard.refresh', async () => {
-    await c.discover();
-    await c.refresh();
-  });
   reg('brickyard.showLog', () => c.out.show());
 
-  // the tab's page loaded again (the panel's html is rebuilt); the shared board also asks for the model names again
+  // the tab's page loaded again (the panel's html is rebuilt)
   reg('brickyard.reloadPage', async () => {
     const onShared = sharedPanel && (sharedPanel.active || !panel?.active);
     if (onShared) {
-      await openSharedBoard(true);
+      await openSharedBoard();
     } else {
       await openConsole();
     }
@@ -698,19 +653,19 @@ export function activate(ctx: vscode.ExtensionContext) {
   });
 
   // ------------------------------------------------------------ start
-  // Aggregate all three trees. Restored views may be visible before the initial discovery finishes.
+  // R14225: the side bar reads the state when it opens after a change it was told of while hidden (Controller
+  // holds the console's /api/events open); nothing reads on a timer. Restored views may be visible before the
+  // first discovery finishes.
   let ready = false;
   const syncSidebar = () => {
-    if (ready) c.syncSidebar(sidebarViews.some((v) => v.visible), vscode.window.state.focused);
+    if (ready) c.setSidebarVisible(sidebarViews.some((v) => v.visible));
   };
   ctx.subscriptions.push(
     ...sidebarViews.map((view) => view.onDidChangeVisibility(syncSidebar)),
-    vscode.window.onDidChangeWindowState(syncSidebar),
+    vscode.window.onDidChangeWindowState((w) => { if (w.focused) c.wake(); }),
     vscode.workspace.onDidChangeWorkspaceFolders(() => void c.discover()),
     vscode.workspace.onDidChangeConfiguration((e) => {
-      const changed = (key: string) => e.affectsConfiguration('brickyard.' + key);
-      if (changed('familyDir')) void c.discover();
-      if (changed('autoRefresh') || changed('refreshSeconds')) c.configurePolling();
+      if (e.affectsConfiguration('brickyard.familyDir')) void c.discover();
     }),
   );
   void (async () => {

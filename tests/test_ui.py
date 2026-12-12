@@ -266,12 +266,40 @@ class ChangeStreamTest(ServerBase):
         self.assertEqual(wakeup.read_port(os.path.join(self.fdir, '_board'), wakeup.CONSOLE_PORT_FILE), port)
         r = self.open_stream()
         self.assertEqual(self.next_msg(r), {'hello': server.BOOT})
+        # R14225: this reader's {needs_you, power} right after hello (it replaced GET /api/summary)
+        self.assertEqual(self.next_msg(r), {'summary': self.srv.families.board_summary(self.srv.families.home, None)})
         self.board.post('request', 'scripts', 'user', 'a new task')    # board.py rings both port files
         self.assertEqual(self.next_msg(r), {'changed': True})
+
+    def test_summary_first_then_only_when_it_moves(self):
+        # R14225 (R14170): the pair goes out on connect and after a change only when it differs from the last one
+        import threading
+        import time
+        push, out = self.srv.push, []
+        vals = iter([{'needs_you': 0, 'power': None}, {'needs_you': 0, 'power': None}, {'needs_you': 1, 'power': None}])
+        t = threading.Thread(target=push.stream, args=(None, out.append, None, '', lambda: next(vals)), daemon=True)
+        t.start()
+
+        def upto(n):
+            end = time.time() + 5
+            while len(out) < n and time.time() < end:
+                time.sleep(0.01)
+            return out[:n]
+        upto(2)
+        push.bump(None)
+        upto(3)
+        push.bump(None)
+        upto(5)
+        push.close()
+        t.join(5)
+        self.assertEqual(out[1:], [{'summary': {'needs_you': 0, 'power': None}}, {'changed': True}, {'changed': True},
+                                   {'summary': {'needs_you': 1, 'power': None}}, {'restart': True}])
+        self.assertEqual(self.c.get('/api/summary')[0], 404)            # the timed read it replaced is gone
 
     def test_a_ring_without_a_change_tells_nobody(self):
         r = self.open_stream()
         self.next_msg(r)
+        self.next_msg(r)                                                # the summary after hello
         push = self.srv.push
         self.assertFalse(push.look())                                  # rung, files as before: no line
         self.assertEqual(push.ver.get(None, 0), 0)
@@ -281,6 +309,7 @@ class ChangeStreamTest(ServerBase):
 
     def test_a_restart_tells_the_page_before_the_stream_ends(self):
         r = self.open_stream()
+        self.next_msg(r)
         self.next_msg(r)
         self.srv.push.close()
         self.assertEqual(self.next_msg(r), {'restart': True})

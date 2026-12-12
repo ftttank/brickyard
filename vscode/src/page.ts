@@ -29,21 +29,10 @@ const vscode = acquireVsCodeApi();
 const frame = document.querySelector('iframe');
 const TYPES = ${JSON.stringify(MESSAGE_TYPES)};
 const ORIGIN = ${JSON.stringify(origin).replace(/</g, '\\u003c')};
-// the tab's visibility, from the extension and from this document: the console pauses its refresh while hidden
-let hostVisible = true;
-function setVisibility() {
-  frame.contentWindow.postMessage({ type: 'brickyard.visibility', visible: hostVisible && !document.hidden }, ORIGIN);
-}
-frame.addEventListener('load', setVisibility);
-document.addEventListener('visibilitychange', setVisibility);
 window.addEventListener('message', (e) => {
   const d = e.data;
-  if (!d) return;
-  if (e.source === frame.contentWindow) {
-    if (e.origin === ORIGIN && TYPES.includes(d.type)) vscode.postMessage({ type: d.type, url: String(d.url || ''), text: String(d.text || '') });
-  } else if (d.type === 'brickyard.visibility') {
-    hostVisible = d.visible === true;
-    setVisibility();
+  if (d && e.source === frame.contentWindow && e.origin === ORIGIN && TYPES.includes(d.type)) {
+    vscode.postMessage({ type: d.type, url: String(d.url || ''), text: String(d.text || '') });
   }
 });
 </script></body></html>`;

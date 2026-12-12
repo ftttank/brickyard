@@ -478,8 +478,9 @@ other route with a shared key is refused here with 403 before anything goes out,
 joined (or has left). When the host cannot be reached the reply is 502 with one plain sentence naming the likely
 cause (sharing / Funnel turned off, the host's console not running, no answer in time, other network trouble),
 shown in the header status and a toast. The shared row's Needs-you number and power dot are the host's, as last
-seen in the shared board's state or in a `GET /api/summary` (`{needs_you, power}`, a member route that builds no
-state); this console never asks the host for them on its own. The shared page's change stream is the host's:
+seen in the shared board's state or in the `summary` line of the host's change stream (R14225: `{needs_you,
+power}` for this member, sent on connect and whenever one of the two moves; there is no `GET /api/summary`);
+this console never asks the host for them on its own. The shared page's change stream is the host's:
 this console holds the host's `/api/events` open with the member token while the page is open and passes each
 change on (R14211). On the shared page the picker still lists this
 console's own families, so you can switch back. There is no

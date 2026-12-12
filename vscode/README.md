@@ -12,7 +12,7 @@ a shared board, and a daemon starts and stops them.
 - "Choose Agent Backend" switches between Claude Code, Codex, DeepSeek and ACP. It asks for a missing DeepSeek API
   key and offers the Codex sign-in.
 - Open the conversation of a Claude Code or Codex instance.
-- A shared board that someone else hosts, in a tab, with a model menu for new tasks.
+- A shared board that someone else hosts, in a tab.
 
 The extension needs a brickyard checkout (its folder goes in the setting `brickyard.repoPath`) and Python 3.11 or
 newer. Setup and details are in

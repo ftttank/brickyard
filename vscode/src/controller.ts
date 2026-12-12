@@ -21,9 +21,12 @@ export class Controller implements vscode.Disposable {
   family?: files.Family;
   client?: ConsoleClient;
   state?: any;
-  private timer?: NodeJS.Timeout;
-  private sidebarActive = false;
-  private sidebarRead = false;
+  /** R14225: the console's pushed {needs_you, power} for this family (the badge and the status bar). */
+  summary?: { needs_you: number | null; power: string | null };
+  private unlisten?: () => void;
+  private restarting = false;
+  private sidebarVisible = false;
+  private stale = true;      // a change was told (or none read yet) while the side bar was hidden
   private disposed = false;
   private lastError = '';
   private refreshing?: Promise<void>;
@@ -74,13 +77,16 @@ export class Controller implements vscode.Disposable {
     void vscode.commands.executeCommand('setContext', 'brickyard.hasFamily', !!fam);
     if (same) return;
     this.family = fam;
+    this.stopListening();
     this.client = undefined;
     this.state = undefined;
+    this.summary = undefined;
+    this.stale = true;
     this.refreshing = undefined;
     void vscode.commands.executeCommand('setContext', 'brickyard.consoleUp', false);
     void this.ctx.workspaceState.update('brickyard.family', fam?.dir);
-    this.configurePolling();
     this.changed.fire();
+    void this.attach();
   }
 
   // ------------------------------------------------------------ console
@@ -127,7 +133,10 @@ export class Controller implements vscode.Disposable {
   /** The console client, starting one when `start` and none is running. */
   async ensureConsole(start: boolean, readState = true): Promise<ConsoleClient | undefined> {
     const connected = this.client && await this.client.ping();
-    if (!connected) this.client = await this.findConsole();
+    if (!connected) {
+      this.stopListening();
+      this.client = await this.findConsole();
+    }
     if (!this.client && start) {
       this.client = await vscode.window.withProgress(
         { location: vscode.ProgressLocation.Notification, title: t('Starting the Brickyard console…') },
@@ -135,13 +144,14 @@ export class Controller implements vscode.Disposable {
       );
     }
     if (readState && this.client && (!connected || this.state === undefined)) await this.refresh();
+    if (this.client && !this.unlisten) this.listen();
     return this.client;
   }
 
   async refresh(sidebarOnly = false): Promise<void> {
     if (this.refreshing) return this.refreshing;
     const family = this.family;
-    const allowed = () => !this.disposed && this.family === family && (!sidebarOnly || this.sidebarActive);
+    const allowed = () => !this.disposed && this.family === family && (!sidebarOnly || this.sidebarVisible);
     const pending = this.doRefresh(allowed).finally(() => {
       if (this.refreshing === pending) this.refreshing = undefined;
     });
@@ -164,14 +174,18 @@ export class Controller implements vscode.Disposable {
           const state = await this.client.get('/api/state');
           if (!allowed()) return;
           this.state = state;
+          this.stale = false;
           this.lastError = '';
+          if (!this.unlisten) this.listen();
         } catch (e: any) {
           if (!allowed()) return;
           const msg = String(e?.message ?? e);
           if (msg !== this.lastError) this.log(t('Console not reachable: {0}', msg));
           this.lastError = msg;
+          this.stopListening();
           this.client = undefined;
           this.state = undefined;
+          this.summary = undefined;
         }
       } else {
         this.state = undefined;
@@ -181,33 +195,100 @@ export class Controller implements vscode.Disposable {
     this.changed.fire();
   }
 
-  /** One read per opening, including a restored tree. Focus changes only pause and resume the timer. */
-  syncSidebar(visible: boolean, focused: boolean) {
+  // ------------------------------------------------------------ told of changes (R14225)
+  /** The side bar opened or closed. Opened: read the state if a change was told while it was hidden (or none was
+   * read yet), and hold the stream again if it had ended. Nothing is read on a timer. */
+  setSidebarVisible(visible: boolean) {
     if (this.disposed) return;
-    if (!visible) this.sidebarRead = false;
-    const active = visible && focused;
-    if (this.sidebarActive !== active) {
-      this.sidebarActive = active;
-      this.configurePolling();
-    }
-    if (active && !this.sidebarRead) {
-      this.sidebarRead = true;
-      if (this.family) void this.refresh(true);
-    }
+    this.sidebarVisible = visible;
+    if (!visible || !this.family) return;
+    if (!this.client || !this.unlisten) void this.attach();
+    else if (this.stale) void this.refresh(true);
   }
 
-  configurePolling() {
-    this.stopPolling();
-    if (this.disposed || !this.sidebarActive || !this.family || this.cfg.get<boolean>('autoRefresh', false) !== true) return;
-    // Older settings can still say 5 seconds. Node treats delays above its 32-bit limit as 1 ms.
-    const seconds = this.cfg.get<number>('refreshSeconds', 300);
-    const every = Number.isFinite(seconds) ? Math.min(2147483, Math.max(300, seconds)) : 300;
-    this.timer = setInterval(() => void this.refresh(true), every * 1000);
+  /** The window got focus again, or the user acted: a stream that ended unexpectedly is opened again. */
+  wake() {
+    if (!this.disposed && this.family && !this.unlisten) void this.attach();
   }
 
-  private stopPolling() {
-    if (this.timer) clearInterval(this.timer);
-    this.timer = undefined;
+  /** Find the running console (never start one) and hold its stream; read the state now if the side bar shows. */
+  async attach(): Promise<void> {
+    const family = this.family;
+    if (!family || this.disposed) return;
+    if (!this.client) {
+      const found = await this.findConsole(() => !this.disposed && this.family === family);
+      if (this.disposed || this.family !== family) return;
+      this.client = found;
+    }
+    if (!this.client) {
+      void vscode.commands.executeCommand('setContext', 'brickyard.consoleUp', false);
+      this.changed.fire();
+      return;
+    }
+    if (!this.unlisten) this.listen();
+    if (this.sidebarVisible && this.stale) await this.refresh(true);
+  }
+
+  /** GET /api/events: `summary` sets the badge and the status bar; `changed` reads the state while the side bar
+   * shows (else it is read on its next opening); `restart` before the console stops for new code. */
+  private listen() {
+    const cl = this.client;
+    if (!cl || this.disposed) return;
+    this.stopListening();
+    const stop = cl.listen((m) => {
+      if (this.client !== cl) return;
+      if (m.hello !== undefined) {
+        this.restarting = false;
+      } else if (m.summary && typeof m.summary === 'object') {
+        this.summary = { needs_you: m.summary.needs_you ?? null, power: m.summary.power ?? null };
+        this.changed.fire();
+      } else if (m.changed) {
+        this.stale = true;
+        if (this.sidebarVisible) void this.refresh(true);
+      } else if (m.restart) {
+        this.restarting = true;
+      }
+    }, (why) => {
+      if (this.unlisten !== stop) return;
+      this.unlisten = undefined;
+      void this.reattach(cl, why);
+    });
+    this.unlisten = stop;
+  }
+
+  /** The stream ended. After `restart`: ask again a few times while the new console comes up (about 30 s).
+   * Otherwise once at once (a proxy may close a quiet connection); then the console counts as gone until the
+   * side bar opens, the window gets focus or the user acts. */
+  private async reattach(cl: ConsoleClient, why: string) {
+    const tries = this.restarting ? 10 : 1;
+    for (let i = 0; i < tries && !this.disposed && this.client === cl; i++) {
+      if (this.restarting) await sleep(3000);
+      const found = await this.findConsole(() => !this.disposed);
+      if (this.disposed || this.client !== cl) return;
+      if (found) {
+        this.client = found;
+        this.restarting = false;
+        this.stale = true;
+        this.listen();
+        if (this.sidebarVisible) void this.refresh(true);
+        return;
+      }
+    }
+    if (this.client !== cl) return;
+    this.log(t('Console not reachable: {0}', why));
+    this.restarting = false;
+    this.client = undefined;
+    this.state = undefined;
+    this.summary = undefined;
+    this.stale = true;
+    void vscode.commands.executeCommand('setContext', 'brickyard.consoleUp', false);
+    this.changed.fire();
+  }
+
+  private stopListening() {
+    const stop = this.unlisten;
+    this.unlisten = undefined;
+    stop?.();
   }
 
   // ------------------------------------------------------------ python
@@ -257,7 +338,7 @@ export class Controller implements vscode.Disposable {
 
   dispose() {
     this.disposed = true;
-    this.stopPolling();
+    this.stopListening();
     this.changed.dispose();
     this.out.dispose();
   }

@@ -94,8 +94,8 @@ class RemoteConsoleTest(ServerBase):
 
     def test_remote_needs_a_member_token(self):
         self.assertEqual(self.c.get('/api/state', headers=FWD)[0], 401)
-        self.assertEqual(self.c.get('/api/summary', headers=FWD)[0], 401)
-        self.assertEqual(self.c.get('/api/summary?family=other', headers=self.auth)[0], 401)
+        self.assertEqual(self.c.get('/api/events', headers=FWD)[0], 401)
+        self.assertEqual(self.c.get('/api/events?family=other', headers=self.auth)[0], 401)
         self.assertEqual(self.c.get('/api/state', headers=dict(FWD, Authorization='Bearer abm_wrong'))[0], 401)
         self.assertEqual(self.c.post('/api/submit', {'text': 'x'}, headers=FWD)[0], 401)
         self.assertEqual(self.c.get('/api/state', headers={'Tailscale-Funnel-Request': '?1'})[0], 401)
@@ -130,7 +130,10 @@ class RemoteConsoleTest(ServerBase):
         self.assertEqual((f['needs_you'], f['alerts']), (3, 1))
 
     def test_summary_is_personal_and_skips_full_state(self):
+        # R14225: the pair /api/events pushes (board_summary); GET /api/summary is gone
         from brickyard.ui import views, views_tasks
+        fams = self.srv.families
+        self.assertEqual(self.c.get('/api/summary', headers=self.auth)[0], 403)
         tid = self.c.post('/api/submit', {'text': '@scripts private task text'})[1]['id']
         self.board.claim(tid, 'scripts', 's1')
         self.board.done(tid, 's1', 'private result')
@@ -142,10 +145,9 @@ class RemoteConsoleTest(ServerBase):
             self.assertEqual(row['needs_you'], 2)  # unread for alice, plus the question only
             with mock.patch.object(self.srv.families.home, 'state', side_effect=AssertionError), \
                     mock.patch.object(views_tasks, '_task_card', side_effect=AssertionError):
-                c, summary, _ = self.c.get('/api/summary', headers=self.auth)
-                self.assertEqual((c, summary), (200, {'needs_you': 2, 'power': row['power']}))
+                self.assertEqual(fams.board_summary(fams.home, 'alice'), {'needs_you': 2, 'power': row['power']})
                 self.assertEqual(self.c.post('/api/read', {'id': tid}, headers=self.auth)[0], 200)
-                self.assertEqual(self.c.get('/api/summary', headers=self.auth)[1]['needs_you'], 1)
+                self.assertEqual(fams.board_summary(fams.home, 'alice')['needs_you'], 1)
 
     def test_member_state_has_model_pickers_only(self):
         # R10228: the Model / Effort pickers' lists reach the member; nothing else of sessions does
@@ -270,7 +272,7 @@ class RemoteConsoleTest(ServerBase):
     def test_revoked_token_is_refused(self):
         members.revoke(self.fdir, 'alice')
         self.assertEqual(self.c.get('/api/state', headers=self.auth)[0], 401)
-        self.assertEqual(self.c.get('/api/summary', headers=self.auth)[0], 401)
+        self.assertEqual(self.c.get('/api/events', headers=self.auth)[0], 401)
 
 
 class CooperateTest(ServerBase):
@@ -632,13 +634,14 @@ class JoinTwoConsolesTest(ServerBase):
         self.assertEqual(members.coordinator(self.jdir)['mode'], 'local')
         self.assertFalse([f for f in self.j.get('/api/state')[1]['families'] if f.get('shared')])   # R10564-1
 
-    def test_shared_summary_only_on_explicit_request(self):
+    def test_shared_summary_comes_from_the_hosts_stream(self):
+        # R14225: no GET /api/summary; the shared item's pair is the `summary` line the host's /api/events carried
         from brickyard.ui import sharedproxy
         q = '?family=shared:fam'
-        self.assertEqual(self.j.get('/api/summary' + q)[0], 409)
         members.join(self.jdir, self.host, members.add(self.fdir, 'bob'))
         members._save_joining(self.jdir, {'state': 'joined', 'family': 'fam', 'name': 'bob', 'url': self.host})
         self.jsrv.families.sync = True
+        self.assertEqual(self.j.get('/api/summary' + q)[0], 403)
 
         def picker(path):
             c, body, _ = self.j.get(path)
@@ -646,83 +649,29 @@ class JoinTwoConsolesTest(ServerBase):
             row = next(f for f in body['families'] if f.get('shared'))
             return row['needs_you'], row['power']
 
+        key, push = 'shared:fam', self.jsrv.push
         with mock.patch.object(sharedproxy, 'forward', wraps=sharedproxy.forward) as forward:
             for path in ('/api/state', '/api/families', '/api/state?family=fam'):
                 self.assertEqual(picker(path), (None, None))
-            forward.assert_not_called()
-            c, summary, _ = self.j.get('/api/summary' + q)
-            self.assertEqual((c, summary), (200, {'needs_you': 0, 'power': 'never_ticked'}))
-            self.assertEqual(picker('/api/families'), (0, 'never_ticked'))
-            self.assertEqual(picker('/api/state'), (0, 'never_ticked'))
-            forward.assert_called_once_with(self.jdir, 'GET', '/api/summary', '')
-            members.revoke(self.fdir, 'bob')
-            self.assertEqual(self.j.get('/api/summary' + q)[0], 401)
+            forward.assert_not_called()                                  # local reads never ask the host
+        host = [{'hello': 'x'}, {'summary': {'needs_you': 3, 'power': 'running'}}]
+        push.subs[key] = 1
+        with mock.patch.object(sharedproxy, 'open_stream', return_value=iter(host)):
+            push._relay(key, self.jdir, '')
+        push.subs[key] = 0
+        self.assertEqual(push.sums[key], {'needs_you': 3, 'power': 'running'})
+        self.assertEqual(picker('/api/families'), (3, 'running'))
+        # a page's stream on that board gets the host's pair right after hello
+        out = []
 
-    def test_old_host_never_falls_back_to_full_state(self):
-        from brickyard.ui import sharedproxy
-        q = '?family=shared:fam'
-        members.join(self.jdir, self.host, members.add(self.fdir, 'bob'))
-        members._save_joining(self.jdir, {'state': 'joined', 'family': 'fam', 'name': 'bob', 'url': self.host})
-        for status in (403, 404):
-            with mock.patch.object(sharedproxy, 'forward', return_value=(status, b'{"error":"old"}', None)) as f:
-                self.assertEqual(self.j.get('/api/summary' + q)[0], status)
-                self.assertEqual(self.j.get('/api/state')[0], 200)
-                f.assert_called_once_with(self.jdir, 'GET', '/api/summary', '')
-        for raw in (b'{"needs_you":1}', b'{"needs_you":1,"power":"unknown","tasks":["not a summary"]}'):
-            with mock.patch.object(sharedproxy, 'forward', return_value=(200, raw, None)):
-                self.assertEqual(self.j.get('/api/summary' + q)[1], {'needs_you': 1, 'power': None})
-        for raw in (b'{}', b'<html>old</html>', b'{"tasks":{"counts":{"needs_you":1}}}'):
-            with mock.patch.object(sharedproxy, 'forward', return_value=(200, raw, None)):
-                c, error, _ = self.j.get('/api/summary' + q)
-                self.assertEqual((c, error['reason']), (502, 'summary_unsupported'))
-
-    def test_summary_does_not_follow_a_redirect_to_full_state(self):
-        from brickyard.ui import sharedproxy
-        calls = []
-
-        def redirect(handler):
-            calls.append(handler.path)
-            handler.send_response(302 if len(calls) == 1 else 200)
-            handler.send_header('Location', '/api/state')
-            handler.send_header('Content-Length', '0')
-            handler.end_headers()
-
-        with mock.patch.object(sharedproxy, 'target', return_value=(self.host, 'test', None)), \
-             mock.patch.object(self.srv.RequestHandlerClass, 'do_GET', redirect):
-            result = sharedproxy.forward(self.jdir, 'GET', '/api/summary', '')
-        self.assertEqual(calls, ['/api/summary'])
-        self.assertEqual(result, sharedproxy.unsupported_summary())
-
-    def test_summary_reads_are_bounded_including_http_errors(self):
-        import io
-        import urllib.error
-        from brickyard.ui import sharedproxy
-        members.join(self.jdir, self.host, members.add(self.fdir, 'bob'))
-        members._save_joining(self.jdir, {'state': 'joined', 'family': 'fam', 'name': 'bob', 'url': self.host})
-
-        class Response(io.BytesIO):
-            status, headers = 200, {}
-            def read(self, size=-1):
-                self.read_size = size
-                return super().read(size)
-
-        def request(status, path, raw):
-            response = Response(raw)
-            def opener(req, timeout=None):
-                if status != 200:
-                    raise urllib.error.HTTPError(req.full_url, status, 'error', {}, response)
-                return response
-            reply = sharedproxy.forward(self.jdir, 'GET', path, '', opener=opener)
-            self.assertTrue(response.closed)
-            return reply, response.read_size
-
-        limit = sharedproxy.SUMMARY_MAX_BYTES
-        large = b'x' * (limit * 10)
-        for status in (200, 404, 502):
-            (c, raw, _), size = request(status, '/api/summary', large)
-            self.assertEqual((c, json.loads(raw)['reason'], size), (502, 'summary_unsupported', limit + 1))
-        self.assertEqual(request(200, '/api/summary', large[:limit])[0][1], large[:limit])
-        self.assertEqual(request(200, '/api/state', large)[0][1], large)
+        def write(m):
+            out.append(m)
+            if len(out) == 2:
+                raise OSError('page gone')
+        push.relays.add(key)                                             # no second relay for this test
+        push.stream(key, write, self.jdir, '')
+        push.relays.discard(key)
+        self.assertEqual(out[1], {'summary': {'needs_you': 3, 'power': 'running'}})
 
     def test_shared_board_through_own_console(self):
         # R10564-2: after joining, the member's own console forwards the board routes to the host with the token
