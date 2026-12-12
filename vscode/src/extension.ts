@@ -8,7 +8,6 @@ import { ConsoleClient } from './client';
 import { Controller, sleep } from './controller';
 import { posix, samePath } from './env';
 import * as files from './files';
-import * as i18n from './i18n';
 import * as model from './model';
 import * as models from './models';
 import { consoleHtml, isWebUrl } from './page';
@@ -166,35 +165,7 @@ export function activate(ctx: vscode.ExtensionContext) {
   }
   // reading /api/state or the model menu never starts the CLI: the list is read when the shared board opens
   const modelMenu = (): models.ModelMenu | undefined => (cliList ? models.menu(cliList) : undefined);
-  // the pages' language (i18n.ts): Chinese under a Chinese VS Code until the 中/EN button picks one; both tabs follow
-  const PAGE_LANG = 'brickyard.pageLang';
-  const pageLang = (): i18n.Lang => {
-    const v = ctx.globalState.get<string>(PAGE_LANG);
-    return i18n.isLang(v) ? v : vscode.env.language.toLowerCase().startsWith('zh') ? 'zh' : 'en';
-  };
-  let dict: i18n.Dict | null | undefined;
-  const zhDict = (): i18n.Dict | undefined => {
-    if (dict === undefined) {
-      try {
-        dict = i18n.readDict(path.join(ctx.extensionPath, 'i18n', 'zh-cn.json'));
-      } catch (e) {
-        dict = null;
-        c.log(String((e as any)?.message ?? e));
-      }
-    }
-    return dict ?? undefined;
-  };
-  const langHandlers: shared.PageLang = {
-    script: () => {
-      const d = zhDict();
-      return d ? i18n.i18nScript(d, pageLang()) : undefined;
-    },
-    setLang: (l) => {
-      void ctx.globalState.update(PAGE_LANG, l);
-      for (const p of [panel, sharedPanel]) void p?.webview.postMessage({ type: 'brickyard.lang', lang: l });
-    },
-  };
-  // each local server keeps its port (per page address): the page's storage (drafts, theme) belongs to it
+  // the shared board's local server keeps its port (per board): the page's storage (drafts, theme) belongs to it
   const PORTS = 'brickyard.proxyPorts';
   const portFor = (target: string) => ctx.globalState.get<Record<string, number>>(PORTS)?.[target];
   const keepPort = (target: string, port: number) => {
@@ -241,7 +212,7 @@ export function activate(ctx: vscode.ExtensionContext) {
       if (!board) return notJoined();
       if (sharedServer && sharedServer.target !== board.url) closeShared();
       sharedServer ??= new shared.SharedBoardServer(board.url, onDialog,
-        { consoleDir, menu: modelMenu, lang: langHandlers, port: portFor(board.url) });
+        { consoleDir, menu: modelMenu, port: portFor(board.url) });
       await sharedServer.start();
       keepPort(board.url, sharedServer.port);
       await Promise.race([loadModels(reloadModels), sleep(8000)]);   // the menu's model names; a slow CLI only delays the tab
@@ -272,30 +243,12 @@ export function activate(ctx: vscode.ExtensionContext) {
     }
   }
 
-  // this machine's console comes through a local server too (shared.ts, without the dialog shim), for the 中/EN
-  // button; without the dictionary it is shown straight from the console
-  let consoleServer: shared.SharedBoardServer | undefined;
-  const closeConsoleServer = () => {
-    consoleServer?.close();
-    consoleServer = undefined;
-  };
-  ctx.subscriptions.push({ dispose: closeConsoleServer });
-
   async function openConsole() {
     try {
       const cl = await c.ensureConsole(true);
       if (!cl) return;
       // embed=vscode: the console draws its own dialogs (the webview sandbox blocks confirm / prompt / alert)
-      let page = cl.url('/', { embed: 'vscode' });
-      const target = new URL(cl.base).origin;
-      if (consoleServer && consoleServer.target !== target) closeConsoleServer();
-      if (zhDict()) {
-        consoleServer ??= new shared.SharedBoardServer(target, onDialog, { shim: false, lang: langHandlers, port: portFor(target) });
-        await consoleServer.start();
-        keepPort(target, consoleServer.port);
-        const u = new URL(page);
-        page = `http://127.0.0.1:${consoleServer.port}${u.pathname}${u.search}`;
-      }
+      const page = cl.url('/', { embed: 'vscode' });
       const ext = await vscode.env.asExternalUri(vscode.Uri.parse(page));
       const src = ext.toString(true);
       const origin = `${ext.scheme}://${ext.authority}`;
@@ -307,12 +260,10 @@ export function activate(ctx: vscode.ExtensionContext) {
         p.onDidDispose(() => {
           sub.dispose();
           panel = undefined;
-          closeConsoleServer();
         });
         panel = p;
-        watchPanel(p, () => consoleServer);
+        watchPanel(p, () => undefined);
       }
-      consoleServer?.setVisible(vscode.window.state.focused);
       panel.title = `Brickyard · ${c.family?.name ?? ''}`;
       panel.webview.html = consoleHtml(src, origin);
       panel.reveal();

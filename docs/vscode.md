@@ -77,19 +77,6 @@ it is off again after the page reloads.
 
 To stop the console, end its `python -m brickyard.ui` process. The board is not affected.
 
-### Page language
-
-The console and shared board pages have a 中/EN button at the top right. It switches the page between Chinese and
-English, both tabs follow, and the choice is kept. Until it is used, the pages follow VS Code's display language.
-The extension shows the page through a local server on 127.0.0.1 that adds a script to it. The script replaces
-the page's buttons, headings, tooltips and status words from the dictionary `vscode/i18n/zh-cn.json`. Task titles,
-task text, messages, tables and code stay as written, and text missing from the dictionary stays in English. The
-page's own code still reads the English text.
-
-`npm run i18n:missing` in `vscode/` lists the console text (`src/brickyard/ui/static/app.js` and `index.html`)
-that the dictionary does not translate and `vscode/i18n/skip.json` does not mark as staying English. It always
-exits 0. `npm run i18n:missing -- --skip-all` adds everything it lists to the skip list.
-
 ## Shared board
 
 After this family joins someone else's board (Cooperate, then Join a shared board, in the console), "Brickyard:
@@ -216,7 +203,6 @@ extension starts its own Python processes without the `VSCODE_*`, `ELECTRON_RUN_
   `python -m brickyard --board <project>/.planning/<family>/_board --as <workload> --instance <id> inbox`, where
   `<id>` is the board's instance id (the first line of the instance's tooltip in Sessions), not a Codex thread
   id, and brickyard is importable (`pip install -e <checkout>`, or `PYTHONPATH=<checkout>/src`).
-- The page translation replaces known texts one by one. Text missing from the dictionary stays in English.
 
 ## Uninstall
 

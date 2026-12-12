@@ -19,7 +19,6 @@
   "categories": [
     "Other"
   ],
-  "l10n": "./l10n",
   "main": "./out/extension.js",
   "activationEvents": [
     "workspaceContains:**/.planning/*/_board/board.jsonl",
@@ -174,7 +173,6 @@
     "compile": "tsc -p ./ && node -e \"require('fs').cpSync('../src/brickyard/ui/static', 'out/console', {recursive:true})\"",
     "watch": "tsc -watch -p ./",
     "test": "npm run compile && node --test \"../tests/vscode/*.test.js\"",
-    "i18n:missing": "node scripts/i18n-missing.js",
     "vscode:prepublish": "npm run compile && node -e \"require('fs').copyFileSync('../LICENSE', 'LICENSE')\"",
     "package": "vsce package --no-dependencies"
   },
