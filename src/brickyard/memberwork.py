@@ -151,13 +151,30 @@ def hold_s(body):
     return max(0, min(HOLD_MAX_S, v))
 
 
-def held_cards(fdir, member, body, lock, clock=None, nap=None):
+def code_head(fdir, family=None):
+    """R14214 (R14137 P7): -> the sha of the branch members clone from the host's git service (gitserve.code_repo:
+    the family's code repository and base), None without one. A runner whose clone is on another HEAD pulls it and
+    restarts on it when no card is in hand, instead of pulling every update_s to find out."""
+    from . import gitserve
+    try:
+        got = gitserve.code_repo(fdir, family)
+    except Exception:       # a policy it cannot read: no head, the runner keeps its own update check
+        return None
+    if not got:
+        return None
+    rc, sha = gitserve._git(got[0], 'rev-parse', '--verify', '-q', f'refs/heads/{got[1]}^{{commit}}')
+    return sha if rc == 0 and re.fullmatch(r'[0-9a-f]{40}', sha or '') else None
+
+
+def held_cards(fdir, member, body, lock, clock=None, nap=None, family=None):
     """R10318 (R10241-1): /api/member/cards that, asked with `hold_s`, holds the call until a card is ready for
     this member or hold_s ran out, so a runner claims a new card about a second after it is posted instead of at
     its next poll. It wakes on the board's poke token, the one the owner's daemon reads (board_base.POKE_OPS:
     post, assign, release, done ... advance it); a lease that runs out moves no token: the hold's end covers it.
     Each look is `cards` under `lock` (the family lock); the wait itself holds no lock. The reply carries
-    `hold_s` only when held, so a runner knows this host holds (an older host answers at once without it)."""
+    `hold_s` only when held, so a runner knows this host holds (an older host answers at once without it).
+    R14214: while cooperate is off a ready card does not end the hold (the runner could not claim it: it would ask
+    again at once and spin); the reply's host.code is code_head, so the runner learns of new code without pulling."""
     import time
     from .board_base import read_poke
     clock, nap = clock or time.monotonic, nap or time.sleep
@@ -168,10 +185,9 @@ def held_cards(fdir, member, body, lock, clock=None, nap=None):
         token = read_poke(root)        # read before the look: a post between the two still wakes the wait
         with lock:
             res = handle('/api/member/cards', fdir, member, body)
-        if not wait:
-            return res
-        if res['ready'] or clock() >= end:
-            return dict(res, hold_s=wait)
+        if not wait or (res['ready'] and res['host']['cooperate']) or clock() >= end:
+            res['host']['code'] = code_head(fdir, family)
+            return dict(res, hold_s=wait) if wait else res
         while read_poke(root) == token and clock() < end:
             nap(HOLD_POLL_S)
 

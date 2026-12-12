@@ -413,7 +413,8 @@ master" is enforced by the host's git service (it accepts only `ab/<id>` of a ca
 
 Setting up a member's machine (the member does this):
 1. Get the join code from the owner, click the join icon next to the family buttons in your own console, apply with
-   the code and a name, and wait for the owner to approve (your console checks every 15 s while open). After
+   the code and a name, and wait for the owner to approve (your console process keeps a call open on the host
+   and hears the decision when it is made, page open or not; the page shows it on its next refresh). After
    approval the family list (top left) has one more item, **&lt;host family&gt; · shared**: pick it to work on the
    shared board in your own console (the token stays in your console's process, never in a link). To leave, click
    the join icon again and confirm; the owner still has to Revoke you on their side.

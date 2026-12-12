@@ -185,6 +185,9 @@ class RunnerTest(ServerBase):
         self.assertEqual(git(host, 'branch', '--list', 'ab/*'), '')
         self.assertEqual(git(host, 'rev-parse', 'master'), master)
         self.assertNotIn(self.tok, git(os.path.join(self.home, 'repo'), 'config', '--list'))   # header, not config
+        # R14214: the cards reply names the sha members clone, so the runner learns of new code without pulling
+        self.assertEqual(r.host.call('/api/member/cards')['host']['code'], master)
+        self.assertTrue(r.host_announces)
 
     def test_knowledge_the_card_writes_goes_to_the_host_and_lands_when_the_card_takes_effect(self):
         """R12075: the agent writes knowledge in the card's own worktree of the knowledge clone (ab/<id>), `ab done`
@@ -393,6 +396,16 @@ class RunnerTest(ServerBase):
         self.assertEqual(r.tick(), [])
         self.assertIn('usd_per_day', r.problems['budget'])
         self.assertEqual(self.items()[b]['state'], 'open')
+        # R14214: `run`'s tick does not ask the host at all until tomorrow, and status.json says it is alive till then
+        calls = []
+        real = r.host.call
+        r.host.call = lambda *a, **k: calls.append(a) or real(*a, **k)
+        self.assertEqual(r.tick(hold=True), [])
+        self.assertEqual(calls, [])
+        self.assertGreater(r.next_wait, 0)
+        self.assertLessEqual(r.next_wait, 86401)
+        with open(os.path.join(self.home, 'status.json'), encoding='utf-8') as fh:
+            self.assertGreaterEqual(json.load(fh)['every_s'], r.next_wait)
 
     def test_held_call_claims_a_new_card_within_a_second(self):
         """R10318 (R10241-1): the host holds the cards call and answers when the poke token says a card came."""
@@ -445,6 +458,39 @@ class RunnerTest(ServerBase):
         self.assertEqual(r.next_wait, self.cfg['poll_s'])  # so no spinning re-ask
         r.wait_all()
         self.assertEqual(self.items()[b]['state'], 'open')
+
+    def test_busy_runner_waits_for_a_free_slot_without_asking(self):
+        """R14214 (R14137 P7): with every slot taken `run` does not ask the host every poll_s: it waits until a
+        card's thread ends (wake); the heartbeats keep status.json fresh meanwhile."""
+        import threading
+        a = self.card('one')
+        go = threading.Event()
+        inner = FakeAgent()
+        r = self.runner(lambda *args: (go.wait(), inner(*args))[1])
+        self.assertEqual(r.tick(), [a])
+        calls = []
+        real = r.host.call
+        r.host.call = lambda path, *x, **k: calls.append(path) or real(path, *x, **k)
+        r.wake.clear()
+        self.assertEqual(r.tick(hold=True), [])
+        self.assertNotIn('/api/member/cards', calls)
+        self.assertIsNone(r.next_wait)
+        go.set()
+        self.assertTrue(r.wake.wait(60))     # the card's thread ended: run asks again now
+        r.wait_all()
+        self.assertEqual(self.items()[a]['state'], 'done', self.out)
+
+    def test_cooperate_off_is_held_too(self):
+        """R14214: a ready card does not end the hold while cooperate is off (it could not be claimed: no spin)."""
+        self.card()
+        members.disable(self.fdir)
+        self.cfg['hold_s'] = 1
+        r = self.runner(FakeAgent())
+        t0 = time.monotonic()
+        self.assertEqual(r.tick(hold=True), [])
+        self.assertGreaterEqual(time.monotonic() - t0, 0.9)
+        self.assertIn('cooperate off', r.problems['cooperate'])
+        self.assertEqual(r.next_wait, 0)
 
     def test_hold_s_must_be_a_number(self):
         with self.assertRaises(runner.HostError) as e:
@@ -613,6 +659,26 @@ class SelfUpdateTest(unittest.TestCase):
         self.assertTrue(self.r.check_update())
         self.assertEqual(self.exits, [runner.RESTART])
         self.assertFalse(self.r.start({'id': 'R2'}))         # restarting: no new claim
+
+    def test_host_named_code_restarts_without_the_timer(self):
+        """R14214 (R14137 P7): the cards reply's host.code replaces the update_s pull: a sha the clone did not
+        start on -> pull and restart when idle; the same sha again pulls no more; the timer thread is off."""
+        runner.PKG_ROOT = self.src
+        self.assertTrue(self.r.enable_self_update())
+        pulls = []
+        real = self.r.repo.pull
+        self.r.repo.pull = lambda: pulls.append(1) or real()
+        self.r.host_code(self.r.started_head)                 # what it runs on: nothing
+        self.assertEqual((pulls, self.r.host_announces), ([], True))
+        th = self.r.start_updater()                           # ends at once: the host announces its code
+        th.join(5)
+        self.assertFalse(th.is_alive())
+        self.r.host_code('f' * 40)                            # a sha the clone never gets (another branch)
+        self.r.host_code('f' * 40)
+        self.assertEqual((len(pulls), self.exits), (1, []))   # pulled once, no restart
+        self.push_new_master()
+        self.r.host_code(git(self.seed, 'rev-parse', 'HEAD'))
+        self.assertEqual(self.exits, [runner.RESTART])
 
     def test_api_refused_pulls_and_restarts(self):
         """R10306-3: the host's 409 for another api number -> pull the clone and restart, not only print it."""

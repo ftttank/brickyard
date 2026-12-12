@@ -77,7 +77,8 @@ GET  /api/cooperate   owner only: {enabled, code, public_url, pending, approved,
 POST /api/cooperate   {op: enable|disable|regen|approve|reject|revoke, id?, name?} owner only (remote: 403);
                       R9104-1: enable/disable only record the request (`switching`), the daemon turns it
 POST /api/join/apply  {code, name, credential?}  no token: a join request to the family whose code matches
-POST /api/join/claim  {credential, family?}      no token: how it stands; the member token once after approval
+POST /api/join/claim  {credential, family?, hold_s?}  no token: how it stands; the member token once after approval;
+                      R14214: with hold_s (<= 25) held while still pending, answered when the owner decides
 
 R8635-3 (the applicant's side, members.joining_op; owner only, as every route outside MEMBER_POST):
 POST /api/joining     {op: apply, code, name, url?} -> send a join request to the host (url default
@@ -643,6 +644,7 @@ class Families:
         n, al = self.picker_count(st.get('tasks'), st.get('waiting'))
         known = (n, (st.get('power') or {}).get('state'), al)
         fams = self.info(app, known)
+        members.watch_join(app.fdir)     # R14214: a console restarted with a join request pending listens again
         return dict(st, families=fams, joining=members.joining_status(app.fdir),   # R8635-3
                     console={'boot': BOOT, 'ui': ui_version(), 'stale': console_stale(self.home.fdir)})
 
@@ -1051,8 +1053,11 @@ def make_handler(fams):
                 if (want and n != want) or not members.find_credential(d, cred):
                     continue
                 app = fams.get(n)
-                with app.lock:
-                    res = members.claim(app.fdir, cred, app.now)
+
+                def look():
+                    with app.lock:
+                        return members.claim(app.fdir, cred, app.now)
+                res = members.held_claim(look, members.join_hold_s(body))   # R14214: held while pending
                 return dict(res, family=n, url=members.PUBLIC_URL)
             return {'state': 'unknown', 'url': members.PUBLIC_URL}
 
@@ -1110,7 +1115,8 @@ def make_handler(fams):
                         mapp = fams.get(body.get('family') or
                                         {k: v[0] for k, v in parse_qs(u.query).items()}.get('family'))
                         if u.path == '/api/member/cards':   # R10318: may hold; takes the lock per look
-                            res = memberwork.held_cards(mapp.fdir, member, body, mapp.lock)
+                            res = memberwork.held_cards(mapp.fdir, member, body, mapp.lock, family=body.get(
+                                'family') or {k: v[0] for k, v in parse_qs(u.query).items()}.get('family'))
                         else:
                             with mapp.lock:
                                 res = memberwork.handle(u.path, mapp.fdir, member, body)

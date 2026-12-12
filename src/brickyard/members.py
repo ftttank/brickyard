@@ -23,6 +23,7 @@ import os
 import re
 import secrets
 import sys
+import threading
 import time
 
 from .lock import FileLock
@@ -226,7 +227,40 @@ def _coop_update(fdir, fn):
             drop = {id(r) for r in sorted(done, key=lambda r: r.get('decided') or 0)[:len(done) - KEEP_DECIDED]}
             c['requests'] = [r for r in c['requests'] if id(r) not in drop]
         _write(path, c)
+    with _COOP_CHANGED:      # R14214: a held /api/join/claim in this process looks again now
+        _COOP_CHANGED.notify_all()
     return res
+
+
+_COOP_CHANGED = threading.Condition()   # R14214: notified on every cooperate.json write in this process
+JOIN_HOLD_MAX_S = 25       # R14214: longest a held /api/join/claim waits (as memberwork.HOLD_MAX_S, under proxy idle timeouts)
+JOIN_HOLD_LOOK_S = 5       # a decision written by another process (a CLI) is seen at the latest after this
+
+
+def join_hold_s(body):
+    """R14214: the `hold_s` an applicant asks for on /api/join/claim, clamped to 0..JOIN_HOLD_MAX_S."""
+    v = body.get('hold_s')
+    if not isinstance(v, (int, float)) or isinstance(v, bool):
+        return 0
+    return max(0, min(JOIN_HOLD_MAX_S, v))
+
+
+def held_claim(look, wait, clock=time.monotonic):
+    """R14214 (R14137 P4): /api/join/claim held while the request is still pending, so the applicant hears of the
+    owner's decision when it is made instead of asking every 15 s. look() -> claim's answer (the caller takes its
+    lock per look; the wait holds none). It wakes on any cooperate.json write in this process (decide), else looks
+    again every JOIN_HOLD_LOOK_S. The answer carries `hold_s` only when held: an older host answers at once
+    without it, and the applicant then asks again later instead of at once."""
+    end = clock() + wait
+    while True:
+        res = look()
+        if not wait:
+            return res
+        left = end - clock()
+        if res.get('state') != 'pending' or left <= 0:
+            return dict(res, hold_s=wait)
+        with _COOP_CHANGED:
+            _COOP_CHANGED.wait(min(left, JOIN_HOLD_LOOK_S))
 
 
 def enable(fdir):
@@ -569,7 +603,8 @@ def cooperate_op(fdir, op, rid=None, name=None, now=None):
 # ------------------------------------------------------------------ joining another board (R8635-3, plan R8524)
 # The applicant's side of Cooperate, run by the applicant's own console (owner-only there: never remote). The
 # console makes a credential, sends code + name + credential to the host's public address (/api/join/apply),
-# keeps the credential, and asks /api/join/claim now and then until the host decides. On approval the token
+# keeps the credential, and holds a call to /api/join/claim until the host decides (R14214: watch_join, one
+# thread per family while the request is pending; no polling). On approval the token
 # goes into this family's coordinator record (join() above), and the family picker lists "<host family> · shared"
 # (R10564-1/-6; the token stays in this process, never in a link).
 #   coordinator.json "joining": {"url", "name", "credential", "family" (on the host), "id", "created",
@@ -656,23 +691,48 @@ def join_apply(fdir, code, name, url=None, now=None, post=None):
     return joining_status(fdir)
 
 
+JOIN_RETRY_S = (30, 300)   # R14214: host unreachable, or an older host that does not hold: again after 30 s, doubling to 300
+JOIN_CHECK_WAIT_S = 2      # R14214: how long the page's `check` waits for the watcher's held call to hear a decision
+_watchers = {}             # R14214: normalised family dir -> its join watcher thread
+_WATCH = threading.Condition()   # guards _watchers; notified after each answer the watcher stored
+
+
 def join_check(fdir, now=None, post=None):
     """Ask the host how the waiting request stands; on approval store the token (join). -> joining_status.
-    Under the coordinator lock for the whole exchange: two pages polling at once must not both claim (the second
-    would hear 'claimed' and lose the token the first got)."""
-    post = post or _post_json
+    R14214: while this console's watcher (watch_join) holds a call to the host, the page's check does not ask the
+    host a second time (two claims at once: the second hears 'claimed' and would lose the token the first got);
+    it waits up to JOIN_CHECK_WAIT_S for the watcher to store a decision and answers what is stored."""
+    if post is None and _watching(fdir):
+        with _WATCH:
+            _WATCH.wait_for(lambda: joining_status(fdir).get('state') != 'pending', JOIN_CHECK_WAIT_S)
+        return joining_status(fdir)
+    return _claim_once(fdir, post or _post_json, 0, now)[0]
+
+
+def _claim_once(fdir, post, hold_s, now=None):
+    """One /api/join/claim exchange for the waiting request. The call is made outside the coordinator lock (a held
+    one lasts up to hold_s: forget and the page must not wait on it); its answer is stored under the lock, and
+    only for the same request (a forget or a new apply meanwhile wins). -> (joining_status, held: the host held
+    the call, ok: the host answered)."""
     path = coordinator_path(fdir)
     os.makedirs(os.path.dirname(path), exist_ok=True)
+    j = _joining(fdir)
+    if not j or j.get('state') != 'pending':
+        return joining_status(fdir), False, True
+    body = {'credential': j.get('credential'), 'family': j.get('family')}
+    if hold_s:
+        status, res = post(j['url'] + '/api/join/claim', dict(body, hold_s=hold_s), timeout=hold_s + JOIN_TIMEOUT)
+    else:
+        status, res = post(j['url'] + '/api/join/claim', body)
     with FileLock(path + '.lock'):
-        j = _joining(fdir)
-        if not j or j.get('state') != 'pending':
-            return joining_status(fdir)
-        status, res = post(j['url'] + '/api/join/claim', {'credential': j.get('credential'),
-                                                         'family': j.get('family')})
-        new = dict(j)
-        new.pop('error', None)
+        cur = _joining(fdir)
         st = res.get('state') if status == 200 else None
-        if st == 'approved' and res.get('token'):
+        if not cur or cur.get('credential') != j.get('credential') or (
+                cur.get('state') != 'pending' and not (st == 'approved' and res.get('token'))):
+            return joining_status(fdir), False, status == 200    # forgotten, replaced or already decided
+        new = dict(cur)
+        new.pop('error', None)
+        if st == 'approved' and res.get('token'):   # the token is given once: keep it whatever was stored
             join(fdir, j['url'], res['token'])
             new.update(state='joined', name=res.get('name') or j.get('name'), joined=now or time.time())
         elif st == 'rejected':
@@ -683,9 +743,55 @@ def join_check(fdir, now=None, post=None):
             new.update(state='lost', error='the token was already handed out once and is gone: apply again')
         elif st != 'pending':
             new['error'] = res.get('error') or f'HTTP {status}'   # stays pending: asked again later
-        if new != j:
+        if new != cur:
             _save_joining(fdir, new)
-    return joining_status(fdir)
+    return joining_status(fdir), bool(status == 200 and res.get('hold_s')), status == 200
+
+
+def _watching(fdir):
+    with _WATCH:
+        th = _watchers.get(os.path.normcase(os.path.abspath(fdir)))
+        return bool(th and th.is_alive())
+
+
+def watch_join(fdir, post=None, sleep=time.sleep):
+    """R14214 (R14137 P4): while this family's join request is pending, one thread of this console holds a call to
+    the host (/api/join/claim with hold_s) and asks again as soon as it is answered, so the decision is stored when
+    the owner makes it, with no page open and no 15 s polling. Started by /api/joining apply and by /api/state
+    (a console restarted with a request still pending). It ends once the request is no longer pending (decided,
+    forgotten). Asked again only after JOIN_RETRY_S when the host cannot be reached or does not hold (an older
+    host). -> the thread, or None when nothing waits."""
+    key = os.path.normcase(os.path.abspath(fdir))
+    with _WATCH:
+        th = _watchers.get(key)
+        if th and th.is_alive():
+            return th
+        j = _joining(fdir)
+        if not j or j.get('state') != 'pending':
+            return None
+        th = threading.Thread(target=_watch_loop, args=(fdir, post or _post_json, sleep), name='join-watch',
+                              daemon=True)
+        _watchers[key] = th
+        th.start()
+    return th
+
+
+def _watch_loop(fdir, post, sleep):
+    retry = JOIN_RETRY_S[0]
+    while True:
+        try:
+            st, held, _ok = _claim_once(fdir, post, JOIN_HOLD_MAX_S)
+        except Exception:        # never a dead watcher thread with the request still pending: try again later
+            st, held = joining_status(fdir), False
+        with _WATCH:
+            _WATCH.notify_all()
+        if st.get('state') != 'pending':
+            return
+        if held:
+            retry = JOIN_RETRY_S[0]
+            continue
+        sleep(retry)
+        retry = min(retry * 2, JOIN_RETRY_S[1])
 
 
 # R10564-1: a joined family's shared board is one more item in its console's family picker. Its key (the `?family=`
@@ -731,7 +837,9 @@ def joining_op(fdir, op, code=None, name=None, url=None, now=None):
     """POST /api/joining (the applicant's console, owner only): apply | check | forget. (R10564-6: no 'open': the
     shared board is an item in this console's family picker; the token never goes into a link.)"""
     if op == 'apply':
-        return {'joining': join_apply(fdir, code, name if isinstance(name, str) else '', url, now)}
+        res = {'joining': join_apply(fdir, code, name if isinstance(name, str) else '', url, now)}
+        watch_join(fdir)       # R14214: hears the owner's decision when it is made
+        return res
     if op == 'check':
         return {'joining': join_check(fdir, now)}
     if op == 'forget':

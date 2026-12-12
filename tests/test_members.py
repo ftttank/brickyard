@@ -4,6 +4,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -521,6 +522,47 @@ class JoinTwoConsolesTest(ServerBase):
         self.c.post('/api/cooperate', {'op': 'enable'})
         members.finish_switch(self.fdir, 'enable', True, 'done')      # R9104-1: what the daemon does
         return self.c.get('/api/cooperate')[1]['code']
+
+    def test_watcher_stores_the_decision_when_it_is_made(self):
+        """R14214 (R14137 P4): after apply the applicant's console holds a claim call on the host; the owner's
+        approval answers it at once and the token is stored with no page asking (no 15 s polling)."""
+        code = self.code()
+        self.assertEqual(self.joining(op='apply', code=code, name='bob', url=self.host)[0], 200)
+        self.assertTrue(members._watching(self.jdir))
+        pend = self.c.get('/api/cooperate')[1]['pending']
+        time.sleep(0.5)                                   # the watcher's call is held on the host by now
+        t0 = time.monotonic()
+        self.assertEqual(self.c.post('/api/cooperate', {'op': 'approve', 'id': pend[0]['id']})[0], 200)
+        with members._WATCH:
+            members._WATCH.wait_for(lambda: members.joining_status(self.jdir)['state'] != 'pending', 20)
+        self.assertEqual(members.joining_status(self.jdir)['state'], 'joined')
+        self.assertLess(time.monotonic() - t0, members.JOIN_HOLD_LOOK_S)   # woken by the decision, not a look
+        self.assertEqual(members.coordinator(self.jdir)['url'], self.host)
+        for _ in range(100):
+            if not members._watching(self.jdir):
+                break
+            time.sleep(0.05)
+        self.assertFalse(members._watching(self.jdir))   # nothing pending: the watcher ended
+        self.assertIsNone(members.watch_join(self.jdir))
+
+    def test_held_claim_answers_on_the_decision(self):
+        """R14214: /api/join/claim with hold_s waits while pending and echoes hold_s; without it, answers at once."""
+        import threading
+        code = self.code()
+        cred = 'c' * 32
+        c, res, _ = self.c.post('/api/join/apply', {'code': code, 'name': 'carol', 'credential': cred},
+                                headers=FWD)
+        self.assertEqual(c, 200, res)
+        self.assertNotIn('hold_s', self.c.post('/api/join/claim', {'credential': cred}, headers=FWD)[1])
+        got = {}
+        th = threading.Thread(target=lambda: got.update(
+            res=self.c.post('/api/join/claim', {'credential': cred, 'hold_s': 25}, headers=FWD)[1]))
+        th.start()
+        time.sleep(0.5)
+        self.assertTrue(th.is_alive())
+        self.assertEqual(self.c.post('/api/cooperate', {'op': 'reject', 'id': res['id']})[0], 200)
+        th.join(10)
+        self.assertEqual((got['res']['state'], got['res']['hold_s']), ('rejected', 25))
 
     def test_apply_approve_open(self):
         code = self.code()

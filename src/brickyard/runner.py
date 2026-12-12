@@ -6,8 +6,9 @@ agents it starts use this machine's own login. The agent command is the config's
 `runner_agent` of the adapter adapters/default_runtime.json names, read from the runner's clone.
 
 Loop (`run`): ask the host for this member's cards (R10318: held by the host up to hold_s until one is ready,
-asked again at once; a host that does not hold, or a runner with no free slot, cooperate off or over budget:
-every poll_s, early when a card's thread ends); claim the ready ones up to
+asked again at once; R14214: cooperate off is held too; no free slot: not asked until a card's thread ends; over
+budget: not asked until tomorrow; a host that does not hold, an unreachable host or a ready card it could not
+claim: again after poll_s); claim the ready ones up to
 max_concurrent_turns and while today's spend is under usd_per_day (both from this machine's config, never the
 host's); work each in a thread:
   1. pull the runner's own clone of the code repository, and its clone of the family's knowledge repository
@@ -37,11 +38,12 @@ git's user.email missing or not a GitHub noreply address (R12041: shown, never c
 
 Self-update (R10306-1): `run` is a small launcher (supervise) that pulls the clone and starts the runner proper as a
 child process on the clone's brickyard (PYTHONPATH=<clone>/src, when the clone is brickyard's own repository; else
-on the copy the launcher runs from, without self-update). The agents' `ab` runs from the clone too. The child checks
-the clone every update_s while no card is in hand (a card's start pulls it as well); on a new HEAD it exits with
-RESTART and the launcher starts it again on the new code. The child installs the clone's pyproject dependencies
-only when they differ from the ones it last installed (home/deps.json). No version is announced by the host: the
-clone is the source. R10306-3: when the host refuses the runner's api number (409, memberwork.check_api) and speaks
+on the copy the launcher runs from, without self-update). The agents' `ab` runs from the clone too. R14214: the
+host's cards reply names the sha of the code its members clone (host.code); one the child did not start on makes it
+pull the clone while no card is in hand (a card's start pulls it as well); on a new HEAD it exits with RESTART and
+the launcher starts it again on the new code. Only a host that names no sha (older) leaves the child pulling every
+update_s to find out. The child installs the clone's pyproject dependencies
+only when they differ from the ones it last installed (home/deps.json). R10306-3: when the host refuses the runner's api number (409, memberwork.check_api) and speaks
 a newer one, the runner pulls the clone at once and restarts on a new HEAD (when no card is in hand), instead of
 only printing the refusal; no newer master yet, a host older than the runner, or a runner not started from its
 clone: it says which, and asks again every poll.
@@ -85,7 +87,8 @@ DEFAULTS = {
     'lease_s': memberwork.MEMBER_LEASE_S,
     'turn_timeout_s': 3600,
     'agent': None,                 # the agent command (brief on stdin); null: Repo.default_agent
-    'update_s': 300,               # R10306-1: check the clone for a new master this often when idle (0: never)
+    'update_s': 300,               # R10306-1: check the clone for a new master this often when idle (0: never);
+                                   # R14214: only until the host names its code sha in a cards reply
 }
 RESTART = launcher.RESTART        # the child's exit code asking the launcher to start it again on the new code
 CHILD_ENV = launcher.ENV
@@ -637,6 +640,7 @@ class Runner:
         """home/status.json, for `status` and the member's console (console_status). Rewritten at every poll, so
         its `t` says the runner is alive; every_s is the longest a poll takes, the console's staleness yardstick."""
         every = int(self.cfg['poll_s']) + max(0, int(self.cfg.get('hold_s') or 0)) + int(self.host.timeout or 0)
+        every = max(every, self.status_every or 0)    # R14214: no poll while busy (heartbeats) or over budget
         with self.lock:
             st = {'t': self.clock(), 'url': self.cfg['url'], 'family': self.cfg['family'],
                   'problems': dict(self.problems), 'working': sorted(self.working),
@@ -701,9 +705,24 @@ class Runner:
     def tick(self, hold=False):
         """Ask the host for this member's cards, show why nothing moves, start ready ones. -> the cards started.
         hold (R10318, `run`): with a free slot and under budget, ask the host to hold the call up to hold_s until
-        a card is ready; sets next_wait: 0 when the host held it and nothing ready was left behind, else poll_s."""
+        a card is ready; sets next_wait: 0 when the host held it and nothing ready was left behind, else poll_s.
+        R14214 (R14137 P7), with hold: no free slot -> the host is not asked, next_wait None (until a card's thread
+        ends: wake; the heartbeats show the runner alive meanwhile); over budget -> not asked until tomorrow."""
         self.next_wait = int(self.cfg['poll_s'])
-        free = int(self.cfg['max_concurrent_turns']) > len(self._busy()) and not self.over_budget()
+        self.status_every = None
+        if hold and self.over_budget():
+            self.budget_said()
+            self.next_wait = self.until_tomorrow()
+            self.status_every = self.next_wait + int(self.host.timeout or 0)
+            self.save_status()
+            return []
+        free = int(self.cfg['max_concurrent_turns']) > len(self._busy())
+        if hold and not free and int(self.cfg.get('hold_s') or 0) > 0:
+            self.next_wait = None
+            self.status_every = int(self.cfg['heartbeat_s']) + int(self.host.timeout or 0)
+            self.save_status()
+            return []
+        free = free and not self.over_budget()
         hold_s = max(0, int(self.cfg.get('hold_s') or 0)) if hold and free else 0
         try:
             res = (self.host.call('/api/member/cards', {'hold_s': hold_s}, timeout=hold_s + self.host.timeout)
@@ -720,9 +739,13 @@ class Runner:
         self.contacted(True, 'answered')
         self.clear('host', f'the host board at {self.cfg["url"]} answers again')
         host = res.get('host') or {}
+        held = bool(hold_s and res.get('hold_s'))   # the host holds (an older one answers without hold_s: keep polling)
+        self.host_code(host.get('code'))
         if not host.get('cooperate', True):
             self.say('cooperate', 'the owner switched cooperate off: no new cards are claimed until they switch it '
                                   'on (cards in hand are finished and handed in)')
+            if held:
+                self.next_wait = 0     # R14214: the host holds while cooperate is off too
         else:
             self.clear('cooperate', 'cooperate is on again')
         merge = host.get('merge') or {}
@@ -732,9 +755,7 @@ class Runner:
         else:
             self.clear('merge', 'the merge queue on the host runs again')
         if self.over_budget():
-            self.say('budget', f'today\'s spend ${self.spent_today():.2f} reached usd_per_day '
-                               f'${float(self.cfg["usd_per_day"]):.2f} in {self.cfg.get("config_path") or "the config"}: '
-                               'no new cards until tomorrow')
+            self.budget_said()
             return []
         self.clear('budget')
         if not host.get('cooperate', True):
@@ -750,9 +771,38 @@ class Runner:
                 continue
             started.append(card['id'])
             slots -= 1
-        if hold_s and res.get('hold_s') and not left:
-            self.next_wait = 0    # the host holds (an older one answers without hold_s: keep polling)
+        if held and not left:
+            self.next_wait = 0
         return started
+
+    def budget_said(self):
+        self.say('budget', f'today\'s spend ${self.spent_today():.2f} reached usd_per_day '
+                           f'${float(self.cfg["usd_per_day"]):.2f} in {self.cfg.get("config_path") or "the config"}: '
+                           'no new cards until tomorrow')
+
+    def until_tomorrow(self):
+        """-> whole seconds from now to just past local midnight, when today's spend starts again at 0."""
+        now = datetime.datetime.fromtimestamp(self.clock())
+        nxt = datetime.datetime.combine(now.date() + datetime.timedelta(days=1), datetime.time())
+        return max(1, int((nxt - now).total_seconds()) + 1)
+
+    def host_code(self, sha):
+        """R14214 (R14137 P7): the host's reply names the sha of the code its members clone (memberwork.code_head).
+        One the clone did not start on -> pull and restart on it now (check_update) when no card is in hand, once
+        per sha (a runner whose `base` is another branch would otherwise pull at every reply). A host that names
+        none (older) leaves the update_s check on."""
+        if not isinstance(sha, str) or not sha:
+            return
+        self.host_announces = True
+        if not self.started_head or sha in (self.started_head, self.checked_code):
+            return
+        with self.lock:
+            if self.claiming or any(th.is_alive() for th in self.working.values()):
+                return         # after the card: the next reply names it again
+        self.checked_code = sha
+        self.check_update()
+        if 'update' in self.problems:     # the pull failed: try again at the next reply
+            self.checked_code = None
 
     def start(self, card):
         with self.lock:
@@ -782,6 +832,9 @@ class Runner:
     restarting = False      # set once, under self.lock, when no card is in hand: start() claims nothing more
     claiming = 0            # start() calls between their check and the card's thread in self.working
     started_head = None     # the clone's HEAD this process started on; None: no self-update
+    host_announces = False  # R14214: the host's cards reply names its code sha: no update_s check needed
+    checked_code = None     # R14214: the last host sha host_code pulled for
+    status_every = None     # R14214: set by tick when the next status write is further off than a poll
 
     @staticmethod
     def exit_process(code):
@@ -846,14 +899,17 @@ class Runner:
         return True
 
     def start_updater(self):
-        """The thread that runs check_update every update_s (main starts it in the launcher's child)."""
+        """The thread that runs check_update every update_s (main starts it in the launcher's child). R14214: only
+        while the host has not named its code sha in a cards reply (an older host); after that host_code does it."""
         every = int(self.cfg.get('update_s') or 0)
         if not self.started_head or every <= 0:
             return None
 
         def loop():
-            while not self.restarting:
+            while not self.restarting and not self.host_announces:
                 time.sleep(every)
+                if self.host_announces:
+                    return
                 try:
                     self.check_update()
                 except Exception as e:     # never stops the runner
@@ -866,6 +922,7 @@ class Runner:
         while not stop.wait(int(self.cfg['heartbeat_s'])):
             try:
                 self.host.call('/api/member/heartbeat', {'instance': inst})
+                self.contacted(True, 'heartbeat answered')   # R14214: the alive signal while no cards call runs
             except Unreachable as e:
                 self.say('host', f'{e}; retrying every {self.cfg["poll_s"]} s (cards in hand go on)')
             except HostError:
@@ -954,7 +1011,9 @@ class Runner:
         while rounds is None or rounds > 0:
             self.wake.clear()
             self.tick(hold=True)
-            if self.next_wait:
+            if self.next_wait is None:
+                self.wake.wait()      # R14214: no free slot: until a card's thread ends
+            elif self.next_wait:
                 self.wake.wait(self.next_wait)
             rounds = None if rounds is None else rounds - 1
 
