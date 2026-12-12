@@ -1,0 +1,1177 @@
+{
+ "now": 1796675492.280303,
+ "family": "demo",
+ "family_dir": "/demo/.planning/demo",
+ "tasks": {
+  "live": 4,
+  "total": 4,
+  "unread": 1,
+  "counts": {
+   "in_progress": 1,
+   "needs_you": 3,
+   "done": 0
+  },
+  "limit": 30,
+  "more": {
+   "done": 0
+  },
+  "tasks": [
+   {
+    "id": "R1",
+    "state": "claimed",
+    "unrouted": false,
+    "open_questions": 0,
+    "followups": [],
+    "waiting": null,
+    "merge": null,
+    "unread": false,
+    "rewind": null,
+    "assignee": null,
+    "progress": null,
+    "stage": "working",
+    "bucket": "in_progress",
+    "title": "mirror bot loses its follow target after a teleport; add a retry",
+    "text": "mirror bot loses its follow target after a teleport; add a retry\nSeen twice yesterday evening. Logs are in scripts/logs/mirror-*.txt",
+    "to": "scripts",
+    "quoted": [],
+    "own_text": null,
+    "type": null,
+    "modify": true,
+    "discuss": false,
+    "model": null,
+    "effort": null,
+    "trigger": null,
+    "wait": true,
+    "t": 1796675491.1654832,
+    "updated_seq": 16,
+    "route": {
+     "how": "chosen",
+     "reason": "sent to `scripts` (picked in the console)"
+    },
+    "claim": {
+     "by": "scripts",
+     "instance": "echo-e5829d82",
+     "instance_name": "demo/scripts#2",
+     "since": 1796675491.28979,
+     "lease_until": 1796689891.6266162,
+     "status_note": "daemon: active",
+     "status_state": "idle",
+     "context_pct": 19.0,
+     "activity": {
+      "since": 1796675491.647637,
+      "state": "waiting",
+      "t": 1796675491.6266162,
+      "waiting_on": [
+       "R21"
+      ]
+     },
+     "eta": {
+      "eta_s": 600.0,
+      "limit_s": 1200.0,
+      "last_t": 1796675491.6884928,
+      "level": "ok",
+      "claim_t": 1796675491.28979
+     }
+    },
+    "result": null,
+    "rounds": [],
+    "timeline": [
+     {
+      "t": 1796675491.28979,
+      "op": "claim",
+      "text": "claimed by `scripts`",
+      "instance": "echo-e5829d82",
+      "instance_name": "demo/scripts#2"
+     }
+    ],
+    "notes": [
+     {
+      "id": "P17",
+      "kind": "report",
+      "from": "scripts",
+      "to": "user",
+      "title": "R1: reproduced; the follow target id changes on teleport",
+      "body": "Next: re-resolve the target by name after a map change. ETA one turn.",
+      "t": 1796675491.5908062,
+      "state": "open",
+      "result": null,
+      "rounds": []
+     }
+    ],
+    "questions": [],
+    "thread": [
+     {
+      "who": "system",
+      "t": 1796675491.28979,
+      "t_end": 1796675491.28979,
+      "round": 1,
+      "events": [
+       {
+        "t": 1796675491.28979,
+        "who": "system",
+        "op": "claim",
+        "text": "claimed by scripts (demo/scripts#2)"
+       }
+      ],
+      "text": "claimed by scripts (demo/scripts#2)"
+     },
+     {
+      "t": 1796675491.5908062,
+      "who": "agent",
+      "kind": "item",
+      "id": "P17",
+      "item_kind": "report",
+      "by": "scripts",
+      "to": "user",
+      "title": "R1: reproduced; the follow target id changes on teleport",
+      "text": "Next: re-resolve the target by name after a map change. ETA one turn.",
+      "state": "open",
+      "result": "",
+      "rounds": [],
+      "round": 1
+     }
+    ],
+    "superseded": null,
+    "commits": [],
+    "merge_info": null,
+    "queue": null,
+    "children": [],
+    "read": false
+   },
+   {
+    "id": "R4",
+    "state": "open",
+    "unrouted": true,
+    "open_questions": 0,
+    "followups": [],
+    "waiting": null,
+    "merge": null,
+    "unread": false,
+    "rewind": null,
+    "assignee": null,
+    "progress": null,
+    "stage": "needs_you",
+    "bucket": "needs_you",
+    "title": "what changed in the last week overall?",
+    "text": "what changed in the last week overall?",
+    "to": "user",
+    "quoted": [],
+    "own_text": null,
+    "type": null,
+    "modify": null,
+    "discuss": false,
+    "model": null,
+    "effort": null,
+    "trigger": null,
+    "wait": true,
+    "t": 1796675491.1972406,
+    "updated_seq": 4,
+    "route": {
+     "how": "unrouted",
+     "reason": "no @prefix and no top workload in the spec",
+     "candidates": [
+      "scripts",
+      "female",
+      "analysis",
+      "upkeep",
+      "mirror"
+     ]
+    },
+    "claim": null,
+    "result": null,
+    "rounds": [],
+    "timeline": [],
+    "notes": [],
+    "questions": [],
+    "thread": [],
+    "superseded": null,
+    "commits": [],
+    "merge_info": null,
+    "queue": null,
+    "children": [],
+    "read": false
+   },
+   {
+    "id": "R2",
+    "state": "claimed",
+    "unrouted": false,
+    "open_questions": 1,
+    "followups": [],
+    "waiting": null,
+    "merge": null,
+    "unread": false,
+    "rewind": null,
+    "assignee": null,
+    "progress": null,
+    "stage": "needs_you",
+    "bucket": "needs_you",
+    "title": "女号：今天把第三章的支线做完",
+    "text": "女号：今天把第三章的支线做完\n顺便记一下卡住的地方",
+    "to": "female",
+    "quoted": [],
+    "own_text": null,
+    "type": null,
+    "modify": true,
+    "discuss": false,
+    "model": null,
+    "effort": null,
+    "trigger": null,
+    "wait": true,
+    "t": 1796675491.181597,
+    "updated_seq": 15,
+    "route": {
+     "how": "chosen",
+     "reason": "sent to `female` (picked in the console)"
+    },
+    "claim": {
+     "by": "female",
+     "instance": "echo-c3194c39",
+     "instance_name": "demo/female#1",
+     "since": 1796675491.28979,
+     "lease_until": 1796689891.6450531,
+     "status_note": "daemon: active",
+     "status_state": "idle",
+     "context_pct": 19.0,
+     "activity": {
+      "since": 1796675491.647637,
+      "state": "waiting",
+      "t": 1796675491.6450531,
+      "waiting_on": [
+       "R20"
+      ]
+     },
+     "eta": {
+      "eta_s": 600.0,
+      "limit_s": 1200.0,
+      "last_t": 1796675491.6884928,
+      "level": "ok",
+      "claim_t": 1796675491.28979
+     }
+    },
+    "result": null,
+    "rounds": [],
+    "timeline": [
+     {
+      "t": 1796675491.28979,
+      "op": "claim",
+      "text": "claimed by `female`",
+      "instance": "echo-c3194c39",
+      "instance_name": "demo/female#1"
+     }
+    ],
+    "notes": [],
+    "questions": [
+     {
+      "id": "R20",
+      "kind": "request",
+      "from": "female",
+      "to": "user",
+      "title": "R2 支线二选一：先救商人还是先去矿洞？",
+      "body": "两条线奖励差不多；先去矿洞能省一次传送，但商人那条有时限（今晚 12 点）。",
+      "t": 1796675491.6183329,
+      "state": "open",
+      "answer": null,
+      "cancelled": null,
+      "answered_t": null,
+      "refs": [
+       "R2"
+      ],
+      "type": null,
+      "options": [],
+      "recommend": null,
+      "discuss": false,
+      "followup": false,
+      "replies": []
+     }
+    ],
+    "thread": [
+     {
+      "who": "system",
+      "t": 1796675491.28979,
+      "t_end": 1796675491.28979,
+      "round": 1,
+      "events": [
+       {
+        "t": 1796675491.28979,
+        "who": "system",
+        "op": "claim",
+        "text": "claimed by female (demo/female#1)"
+       }
+      ],
+      "text": "claimed by female (demo/female#1)"
+     },
+     {
+      "t": 1796675491.6183329,
+      "who": "question",
+      "id": "R20",
+      "round": 1
+     }
+    ],
+    "superseded": null,
+    "commits": [],
+    "merge_info": null,
+    "queue": null,
+    "children": [],
+    "read": false
+   },
+   {
+    "id": "R3",
+    "state": "done",
+    "unrouted": false,
+    "open_questions": 0,
+    "followups": [],
+    "waiting": null,
+    "merge": null,
+    "unread": true,
+    "rewind": null,
+    "assignee": null,
+    "progress": null,
+    "stage": "needs_you",
+    "bucket": "needs_you",
+    "title": "rename the config key `followDist` to `follow_distance`",
+    "text": "rename the config key `followDist` to `follow_distance`",
+    "to": "scripts",
+    "quoted": [],
+    "own_text": null,
+    "type": null,
+    "modify": true,
+    "discuss": false,
+    "model": null,
+    "effort": null,
+    "trigger": null,
+    "wait": true,
+    "t": 1796675491.188906,
+    "updated_seq": 19,
+    "route": {
+     "how": "chosen",
+     "reason": "sent to `scripts` (picked in the console)"
+    },
+    "claim": null,
+    "result": "renamed in scripts/config.py and bot.toml (commit 3f2a9c1)",
+    "rounds": [
+     {
+      "conclusion": "",
+      "explain": "renamed in scripts/config.py and bot.toml (commit 3f2a9c1)",
+      "basis": [],
+      "checklist": [],
+      "dropped": [],
+      "changes": "",
+      "recheck": "",
+      "knowledge": ""
+     }
+    ],
+    "timeline": [
+     {
+      "t": 1796675491.6001303,
+      "op": "claim",
+      "text": "claimed by `scripts`",
+      "instance": "echo-e5829d82",
+      "instance_name": "demo/scripts#2"
+     },
+     {
+      "t": 1796675491.60731,
+      "op": "done",
+      "text": "done",
+      "instance": "echo-e5829d82",
+      "instance_name": "demo/scripts#2"
+     }
+    ],
+    "notes": [],
+    "questions": [],
+    "thread": [
+     {
+      "who": "system",
+      "t": 1796675491.6001303,
+      "t_end": 1796675491.6001303,
+      "round": 1,
+      "events": [
+       {
+        "t": 1796675491.6001303,
+        "who": "system",
+        "op": "claim",
+        "text": "claimed by scripts (demo/scripts#2)"
+       }
+      ],
+      "text": "claimed by scripts (demo/scripts#2)"
+     },
+     {
+      "t": 1796675491.60731,
+      "who": "agent",
+      "kind": "done",
+      "seq": 19,
+      "by": null,
+      "instance": "demo/scripts#2",
+      "text": "renamed in scripts/config.py and bot.toml (commit 3f2a9c1)",
+      "given": 0,
+      "conclusion": null,
+      "rounds": [
+       {
+        "conclusion": "",
+        "explain": "renamed in scripts/config.py and bot.toml (commit 3f2a9c1)",
+        "basis": [],
+        "checklist": [],
+        "dropped": [],
+        "changes": "",
+        "recheck": "",
+        "knowledge": ""
+       }
+      ],
+      "round": 1
+     }
+    ],
+    "superseded": null,
+    "commits": [],
+    "merge_info": null,
+    "queue": null,
+    "children": [],
+    "read": false
+   }
+  ]
+ },
+ "waiting": {
+  "count": 4,
+  "items": [
+   {
+    "type": "proposal",
+    "id": "scale:scripts:2",
+    "kind": "scale",
+    "workload": "scripts",
+    "title": "scale `scripts` 1 -> 2 (max 2)",
+    "reason": "2 ready independent item(s) > 1 live instance(s)",
+    "action": "start one more `scripts` instance; name it `demo/scripts#3`",
+    "t": 1796675491.647637,
+    "held": "scale: listed in require_approval",
+    "actions": [
+     "approve",
+     "reject"
+    ]
+   },
+   {
+    "id": "R21",
+    "kind": "request",
+    "from": "scripts",
+    "to": "user",
+    "title": "May I force-push the cleaned history of the bot repo?",
+    "body": "irreversible: rewrites shared history (policy says ask)",
+    "t": 1796675491.6266162,
+    "state": "open",
+    "answer": null,
+    "cancelled": null,
+    "answered_t": null,
+    "refs": [],
+    "type": "question",
+    "options": [],
+    "recommend": null,
+    "discuss": false
+   },
+   {
+    "level": "warn",
+    "id": "spec",
+    "title": "Spec problem",
+    "reason": "plan format (ab/v1): no `## Goal` section",
+    "type": "alert"
+   },
+   {
+    "level": "warn",
+    "id": "orphans:upkeep",
+    "workload": "upkeep",
+    "pids": [
+     9100020
+    ],
+    "title": "1 orphaned process(es) in `upkeep`: their session ended, they still run",
+    "reason": "pid 9100020 docs live-reload server on :4000 (owner sess-7f3a: its status is stale (last report 3h00m ago)). Stop them yourself if nobody needs them (the console never stops a process); a session that keeps one can take it over with `ab proc add`.",
+    "type": "alert"
+   }
+  ]
+ },
+ "sessions": {
+  "daemon": {
+   "last_tick": 1796675491.6884928,
+   "interval": 60.0,
+   "stale_s": 180.0,
+   "terminated": false,
+   "late": false,
+   "running": null,
+   "has_policy": true,
+   "policy": {
+    "max_total": 3,
+    "max_concurrent_turns": 3,
+    "usd_per_day": 2.0,
+    "rotate_at_tokens": 150000,
+    "require_approval": [
+     "scale",
+     "spend_over_budget",
+     "over_cap",
+     "irreversible",
+     "direction",
+     "install"
+    ]
+   },
+   "account": null,
+   "plan_usage": null,
+   "plan_limit": null,
+   "turns_in_flight": 0,
+   "plan_windows": [],
+   "models": [],
+   "model": null,
+   "efforts": {
+    "*": []
+   },
+   "effort_default": null,
+   "spent_today": 0.1,
+   "usd_per_day": 2.0,
+   "merging": [],
+   "restart_why": {},
+   "merge_round": "next merge round on the next tick, restart after it",
+   "console": {
+    "pid": 88984,
+    "since": 1796675491.7905002
+   },
+   "proc_table_error": null
+  },
+  "monitors": [
+   {
+    "last_check": 1796675491.6884928,
+    "daemon_late": false,
+    "kind": "ready",
+    "on": "ready",
+    "waits_for": "a session to claim it",
+    "verifying": false,
+    "status": "ready, unclaimed · → user",
+    "card": {
+     "id": "R4",
+     "title": "what changed in the last week overall?"
+    },
+    "since": 1796675491.1972406,
+    "progress": "",
+    "qline": null,
+    "done": 0,
+    "total": 0,
+    "deadline": null,
+    "no_deadline": false
+   },
+   {
+    "last_check": 1796675491.6884928,
+    "daemon_late": false,
+    "kind": "ready",
+    "on": "ready",
+    "waits_for": "a session to claim it",
+    "verifying": false,
+    "status": "ready, unclaimed · → user",
+    "card": {
+     "id": "R20",
+     "title": "R2 支线二选一：先救商人还是先去矿洞？"
+    },
+    "since": 1796675491.6183329,
+    "progress": "",
+    "qline": null,
+    "done": 0,
+    "total": 0,
+    "deadline": null,
+    "no_deadline": false
+   },
+   {
+    "last_check": 1796675491.6884928,
+    "daemon_late": false,
+    "kind": "ready",
+    "on": "ready",
+    "waits_for": "a session to claim it",
+    "verifying": false,
+    "status": "ready, unclaimed · → user",
+    "card": {
+     "id": "R21",
+     "title": "May I force-push the cleaned history of the bot repo?"
+    },
+    "since": 1796675491.6266162,
+    "progress": "",
+    "qline": null,
+    "done": 0,
+    "total": 0,
+    "deadline": null,
+    "no_deadline": false
+   },
+   {
+    "last_check": 1796675491.6884928,
+    "daemon_late": false,
+    "kind": "ready",
+    "on": "ready",
+    "waits_for": "a session to claim it",
+    "verifying": false,
+    "status": "ready, unclaimed · → scripts",
+    "card": {
+     "id": "R22",
+     "title": "add a dry-run flag to mirror.py"
+    },
+    "since": 1796675491.6365325,
+    "progress": "",
+    "qline": {
+     "since": 1796675491.6365325,
+     "ahead": 0,
+     "why": [
+      "scale: listed in require_approval"
+     ],
+     "stuck": null
+    },
+    "done": 0,
+    "total": 0,
+    "deadline": null,
+    "no_deadline": false
+   },
+   {
+    "last_check": 1796675491.6884928,
+    "daemon_late": false,
+    "kind": "ready",
+    "on": "ready",
+    "waits_for": "a session to claim it",
+    "verifying": false,
+    "status": "ready, unclaimed · → scripts",
+    "card": {
+     "id": "R23",
+     "title": "log teleports in the mirror loop"
+    },
+    "since": 1796675491.6450531,
+    "progress": "",
+    "qline": {
+     "since": 1796675491.6450531,
+     "ahead": 1,
+     "why": [
+      "scale: listed in require_approval"
+     ],
+     "stuck": null
+    },
+    "done": 0,
+    "total": 0,
+    "deadline": null,
+    "no_deadline": false
+   }
+  ],
+  "residual_worktrees": [],
+  "workloads": [
+   {
+    "name": "scripts",
+    "in_spec": true,
+    "kind": "long",
+    "executor": "ai",
+    "desired": "running",
+    "max": 2,
+    "live": 1,
+    "context_pct": 19.0,
+    "last_activity": 1796675491.6884928,
+    "ready": [
+     "R22",
+     "R23"
+    ],
+    "waiting": [],
+    "claimed": [
+     "R1"
+    ],
+    "instances": [
+     {
+      "id": "echo-e5829d82",
+      "name": "demo/scripts#2",
+      "source": "daemon",
+      "state": "active",
+      "kind": "long",
+      "turn": {
+       "ended_t": 1796675491.5479176,
+       "kind": "start",
+       "n": 1,
+       "running": false,
+       "started_t": 1796675491.28979
+      },
+      "context_pct": 19.0,
+      "tokens": 1000,
+      "cost_usd": 0.05,
+      "usd_today": 0.05,
+      "last_error": null,
+      "stop_reason": null,
+      "last_t": 1796675491.6884928,
+      "claims": [
+       "R1"
+      ],
+      "note": null,
+      "status": "idle",
+      "model": null,
+      "model_default": true,
+      "effort": null,
+      "stale": false,
+      "attachable": true,
+      "history": true,
+      "processes": [
+       {
+        "pid": 9100008,
+        "label": null,
+        "exe": "node.exe",
+        "cmd": null,
+        "how": "discovered",
+        "alive": true,
+        "since": 1796675492.28979,
+        "ppid": 9100004,
+        "depth": 0,
+        "parent_gone": true
+       },
+       {
+        "pid": 9100012,
+        "label": null,
+        "exe": "esbuild.exe",
+        "cmd": null,
+        "how": "discovered",
+        "alive": true,
+        "since": 1796675493.28979,
+        "ppid": 9100008,
+        "depth": 1,
+        "parent_gone": false
+       }
+      ],
+      "actions": [
+       {
+        "t": 1796675491.5479176,
+        "action": "turn_end",
+        "text": "turn 1 ended"
+       },
+       {
+        "t": 1796675491.28979,
+        "action": "start",
+        "text": "started"
+       },
+       {
+        "t": 1796675491.28979,
+        "action": "preclaim",
+        "text": "preclaim: R1"
+       }
+      ],
+      "port": null,
+      "mode": null,
+      "stoppable": true,
+      "clearable": false,
+      "stop_by": null,
+      "gone": null,
+      "health_ok_t": null,
+      "activity": {
+       "since": 1796675491.647637,
+       "state": "waiting",
+       "t": 1796675491.6266162,
+       "waiting_on": [
+        "R21"
+       ]
+      },
+      "asking": [
+       {
+        "id": "R21",
+        "title": "May I force-push the cleaned history of the bot repo?",
+        "answered_t": null,
+        "late": false
+       }
+      ]
+     }
+    ],
+    "orphans": [],
+    "kept": []
+   },
+   {
+    "name": "female",
+    "in_spec": true,
+    "kind": "long",
+    "executor": "ai",
+    "desired": "running",
+    "max": 1,
+    "live": 1,
+    "context_pct": 19.0,
+    "last_activity": 1796675491.6884928,
+    "ready": [],
+    "waiting": [],
+    "claimed": [
+     "R2"
+    ],
+    "instances": [
+     {
+      "id": "echo-c3194c39",
+      "name": "demo/female#1",
+      "source": "daemon",
+      "state": "active",
+      "kind": "long",
+      "turn": {
+       "ended_t": 1796675491.5479176,
+       "kind": "start",
+       "n": 1,
+       "running": false,
+       "started_t": 1796675491.28979
+      },
+      "context_pct": 19.0,
+      "tokens": 1000,
+      "cost_usd": 0.05,
+      "usd_today": 0.05,
+      "last_error": null,
+      "stop_reason": null,
+      "last_t": 1796675491.6884928,
+      "claims": [
+       "R2"
+      ],
+      "note": null,
+      "status": "idle",
+      "model": null,
+      "model_default": true,
+      "effort": null,
+      "stale": false,
+      "attachable": true,
+      "history": true,
+      "processes": [
+       {
+        "pid": 9100016,
+        "label": "route preview server on :8000",
+        "exe": "python.exe",
+        "cmd": "python -m http.server 8000",
+        "how": "registered",
+        "alive": true,
+        "since": 1796673991.72264,
+        "ppid": null,
+        "depth": 0,
+        "parent_gone": null
+       }
+      ],
+      "actions": [
+       {
+        "t": 1796675491.5479176,
+        "action": "turn_end",
+        "text": "turn 1 ended"
+       },
+       {
+        "t": 1796675491.28979,
+        "action": "start",
+        "text": "started"
+       },
+       {
+        "t": 1796675491.28979,
+        "action": "preclaim",
+        "text": "preclaim: R2"
+       }
+      ],
+      "port": null,
+      "mode": null,
+      "stoppable": true,
+      "clearable": false,
+      "stop_by": null,
+      "gone": null,
+      "health_ok_t": null,
+      "activity": {
+       "since": 1796675491.647637,
+       "state": "waiting",
+       "t": 1796675491.6450531,
+       "waiting_on": [
+        "R20"
+       ]
+      },
+      "asking": [
+       {
+        "id": "R20",
+        "title": "R2 支线二选一：先救商人还是先去矿洞？",
+        "answered_t": null,
+        "late": false
+       }
+      ]
+     }
+    ],
+    "orphans": [],
+    "kept": []
+   },
+   {
+    "name": "analysis",
+    "in_spec": true,
+    "kind": "long",
+    "executor": "ai",
+    "desired": "paused",
+    "max": 2,
+    "live": 0,
+    "context_pct": null,
+    "last_activity": null,
+    "ready": [],
+    "waiting": [],
+    "claimed": [],
+    "instances": [],
+    "orphans": [],
+    "kept": []
+   },
+   {
+    "name": "upkeep",
+    "in_spec": true,
+    "kind": "long",
+    "executor": "ai",
+    "desired": "paused",
+    "max": 1,
+    "live": 0,
+    "context_pct": null,
+    "last_activity": 1796664691.72264,
+    "ready": [],
+    "waiting": [],
+    "claimed": [],
+    "instances": [],
+    "orphans": [
+     {
+      "pid": 9100020,
+      "label": "docs live-reload server on :4000",
+      "exe": "python.exe",
+      "cmd": "python -m http.server 4000 -d site",
+      "how": "registered",
+      "alive": true,
+      "since": 1796662891.72264,
+      "ppid": null,
+      "depth": 0,
+      "parent_gone": null,
+      "instance": "sess-7f3a",
+      "owner_name": null,
+      "why": "its status is stale (last report 3h00m ago)"
+     }
+    ],
+    "kept": []
+   },
+   {
+    "name": "mirror",
+    "in_spec": true,
+    "kind": "script",
+    "executor": "script",
+    "desired": "running",
+    "max": 1,
+    "live": 1,
+    "context_pct": null,
+    "last_activity": 1796675491.6303954,
+    "ready": [],
+    "waiting": [],
+    "claimed": [],
+    "instances": [
+     {
+      "id": "mirror-proc",
+      "name": null,
+      "source": "status",
+      "state": "running",
+      "context_pct": null,
+      "tokens": null,
+      "cost_usd": null,
+      "usd_today": null,
+      "last_t": 1796675491.6303954,
+      "claims": [],
+      "note": "round 14 of the mirror loop",
+      "status": "running",
+      "stale": false,
+      "live": true,
+      "attachable": false,
+      "processes": [
+       {
+        "pid": 9100024,
+        "label": "own process (status file)",
+        "exe": "python.exe",
+        "cmd": null,
+        "how": "status",
+        "alive": true,
+        "since": 1796668291.72264,
+        "ppid": null,
+        "depth": 0,
+        "parent_gone": null
+       }
+      ],
+      "actions": []
+     }
+    ],
+    "orphans": [],
+    "kept": []
+   }
+  ],
+  "queue": {
+   "counts": {
+    "working": 2,
+    "done": 4,
+    "open": 5
+   },
+   "claims": [
+    {
+     "id": "R1",
+     "to": "scripts",
+     "by": "scripts",
+     "instance": "echo-e5829d82",
+     "title": "mirror bot loses its follow target after a teleport; add a retry",
+     "lease_until": 1796689891.6266162
+    },
+    {
+     "id": "R2",
+     "to": "female",
+     "by": "female",
+     "instance": "echo-c3194c39",
+     "title": "女号：今天把第三章的支线做完",
+     "lease_until": 1796689891.6450531
+    }
+   ],
+   "expired": 0,
+   "unread_decisions": 0
+  },
+  "health": {
+   "events_24h": 23,
+   "posts_24h": 13,
+   "done_24h": 4,
+   "live_instances": 3,
+   "stale_instances": 1,
+   "tokens_live": 2000,
+   "usd_live": 0.1,
+   "spent_today": 0.1,
+   "spend_7d": [
+    {
+     "day": "2026-12-08",
+     "usd": 0.1
+    }
+   ],
+   "knowledge": null
+  },
+  "activity": [
+   {
+    "t": 1796675491.647637,
+    "action": "held",
+    "text": "held scale:scripts:2: scale: listed in require_approval"
+   },
+   {
+    "t": 1796675491.28979,
+    "action": "approve",
+    "text": "approved start:scripts by policy"
+   },
+   {
+    "t": 1796675491.28979,
+    "action": "held",
+    "text": "held start:mirror: executor script: not started by the daemon"
+   },
+   {
+    "t": 1796675491.28979,
+    "action": "approve",
+    "text": "approved start:female by policy"
+   }
+  ],
+  "activity_total": 4,
+  "actions_file": "_runtime/actions.jsonl"
+ },
+ "workloads": {
+  "targets": [
+   {
+    "name": "scripts",
+    "kind": "long",
+    "executor": "ai",
+    "owns": [
+     "scripts/",
+     "bot config"
+    ],
+    "notes": "shared scripts, mirror bot code, 共享脚本"
+   },
+   {
+    "name": "female",
+    "kind": "long",
+    "executor": "ai",
+    "owns": [
+     "chars/female/"
+    ],
+    "notes": "character route, quests, 女号路线"
+   },
+   {
+    "name": "analysis",
+    "kind": "long",
+    "executor": "ai",
+    "owns": [],
+    "notes": "one-off analyses, reports, comparisons, 统计"
+   },
+   {
+    "name": "upkeep",
+    "kind": "long",
+    "executor": "ai",
+    "owns": [
+     "docs/",
+     "CI"
+    ],
+    "notes": "repo upkeep, docs, tests"
+   },
+   {
+    "name": "mirror",
+    "kind": "script",
+    "executor": "script",
+    "owns": [
+     "game client"
+    ],
+    "notes": "the bot process"
+   }
+  ],
+  "known": [
+   "analysis",
+   "female",
+   "mirror",
+   "scripts",
+   "upkeep"
+  ],
+  "spec_found": true
+ },
+ "attach": {
+  "enabled": true,
+  "runtime": "echo",
+  "instances": [
+   {
+    "id": "echo-c3194c39",
+    "name": "demo/female#1",
+    "workload": "female",
+    "state": "active",
+    "can_send": true,
+    "busy": false
+   },
+   {
+    "id": "echo-e5829d82",
+    "name": "demo/scripts#2",
+    "workload": "scripts",
+    "state": "active",
+    "can_send": true,
+    "busy": false
+   }
+  ]
+ },
+ "reflect": {
+  "request": null
+ },
+ "manual": [
+  {
+   "topic": "reflect",
+   "label": "Reflect",
+   "title": "Reflect: review the records, propose what to delete, merge, then add (needs your approval)",
+   "input": "",
+   "request": null
+  }
+ ],
+ "power": {
+  "state": "running",
+  "can_pause": true,
+  "can_terminate": true,
+  "can_start": false,
+  "start_label": "Start"
+ },
+ "gateway": {
+  "present": false,
+  "path": "~/.mcp-gateway/state",
+  "reason": "no gateway state yet"
+ },
+ "mcp": {
+  "servers": [],
+  "errors": []
+ },
+ "cooperate": {
+  "enabled": false,
+  "pending": 0,
+  "switching": null
+ },
+ "families": [
+  {
+   "name": "demo",
+   "dir": "/demo/.planning/demo",
+   "home": true,
+   "current": true,
+   "needs_you": 3,
+   "power": "running"
+  }
+ ],
+ "joining": {
+  "state": "none"
+ },
+ "console": {
+  "boot": "88984-1796675492",
+  "ui": "915ca4467127",
+  "stale": false
+ }
+}

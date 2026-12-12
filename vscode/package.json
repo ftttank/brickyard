@@ -1,0 +1,185 @@
+{
+  "name": "brickyard-vscode",
+  "displayName": "Brickyard",
+  "description": "%description%",
+  "version": "0.1.0",
+  "publisher": "brickyard",
+  "private": true,
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ftttank/brickyard"
+  },
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "devEngines": {
+    "runtime": { "name": "node", "version": ">=22", "onFail": "error" }
+  },
+  "categories": [
+    "Other"
+  ],
+  "main": "./out/extension.js",
+  "activationEvents": [
+    "workspaceContains:**/.planning/*/_board/board.jsonl",
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "configuration": {
+      "title": "Brickyard",
+      "properties": {
+        "brickyard.repoPath": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "%config.repoPath%"
+        },
+        "brickyard.python": {
+          "type": "string",
+          "default": "python",
+          "markdownDescription": "%config.python%"
+        },
+        "brickyard.familyDir": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "%config.familyDir%"
+        },
+        "brickyard.consolePort": {
+          "type": "number",
+          "default": 0,
+          "minimum": 0,
+          "maximum": 65535,
+          "markdownDescription": "%config.consolePort%"
+        },
+        "brickyard.autoStartConsole": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "%config.autoStartConsole%"
+        },
+        "brickyard.autoRefresh": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "%config.autoRefresh%"
+        },
+        "brickyard.refreshSeconds": {
+          "type": "number",
+          "default": 300,
+          "minimum": 300,
+          "maximum": 2147483,
+          "markdownDescription": "%config.refreshSeconds%"
+        }
+      }
+    },
+    "commands": [
+      { "command": "brickyard.openConsole", "title": "%cmd.openConsole%", "category": "Brickyard", "icon": "$(globe)" },
+      { "command": "brickyard.openConsoleExternal", "title": "%cmd.openConsoleExternal%", "category": "Brickyard", "icon": "$(link-external)" },
+      { "command": "brickyard.openSharedBoard", "title": "%cmd.openSharedBoard%", "category": "Brickyard" },
+      { "command": "brickyard.openSharedBoardExternal", "title": "%cmd.openSharedBoardExternal%", "category": "Brickyard" },
+      { "command": "brickyard.refresh", "title": "%cmd.refresh%", "category": "Brickyard", "icon": "$(refresh)" },
+      { "command": "brickyard.reloadPage", "title": "%cmd.reloadPage%", "category": "Brickyard", "icon": "$(refresh)" },
+      { "command": "brickyard.newTask", "title": "%cmd.newTask%", "category": "Brickyard", "icon": "$(add)" },
+      { "command": "brickyard.selectFamily", "title": "%cmd.selectFamily%", "category": "Brickyard" },
+      { "command": "brickyard.answer", "title": "%cmd.answer%", "category": "Brickyard", "icon": "$(comment)" },
+      { "command": "brickyard.approve", "title": "%cmd.approve%", "category": "Brickyard", "icon": "$(check)" },
+      { "command": "brickyard.reject", "title": "%cmd.reject%", "category": "Brickyard", "icon": "$(close)" },
+      { "command": "brickyard.route", "title": "%cmd.route%", "category": "Brickyard", "icon": "$(arrow-right)" },
+      { "command": "brickyard.markRead", "title": "%cmd.markRead%", "category": "Brickyard", "icon": "$(eye)" },
+      { "command": "brickyard.cancelTask", "title": "%cmd.cancelTask%", "category": "Brickyard" },
+      { "command": "brickyard.openSession", "title": "%cmd.openSession%", "category": "Brickyard", "icon": "$(comment-discussion)" },
+      { "command": "brickyard.stopInstance", "title": "%cmd.stopInstance%", "category": "Brickyard", "icon": "$(debug-stop)" },
+      { "command": "brickyard.startDaemon", "title": "%cmd.startDaemon%", "category": "Brickyard" },
+      { "command": "brickyard.pauseFamily", "title": "%cmd.pauseFamily%", "category": "Brickyard" },
+      { "command": "brickyard.terminateFamily", "title": "%cmd.terminateFamily%", "category": "Brickyard" },
+      { "command": "brickyard.chooseBackend", "title": "%cmd.chooseBackend%", "category": "Brickyard" },
+      { "command": "brickyard.setupWorkspace", "title": "%cmd.setupWorkspace%", "category": "Brickyard" },
+      { "command": "brickyard.showLog", "title": "%cmd.showLog%", "category": "Brickyard" }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        { "id": "brickyard", "title": "Brickyard", "icon": "media/brickyard.svg" }
+      ]
+    },
+    "views": {
+      "brickyard": [
+        { "id": "brickyard.waiting", "name": "%view.waiting%" },
+        { "id": "brickyard.tasks", "name": "%view.tasks%" },
+        { "id": "brickyard.sessions", "name": "%view.sessions%" }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "brickyard.waiting",
+        "contents": "%welcome.noFamily%",
+        "when": "!brickyard.hasFamily"
+      },
+      {
+        "view": "brickyard.waiting",
+        "contents": "%welcome.consoleDown%",
+        "when": "brickyard.hasFamily && !brickyard.consoleUp"
+      },
+      {
+        "view": "brickyard.waiting",
+        "contents": "%welcome.nothing%",
+        "when": "brickyard.hasFamily && brickyard.consoleUp"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        { "command": "brickyard.reloadPage", "when": "activeWebviewPanelId == 'brickyard.console' || activeWebviewPanelId == 'brickyard.sharedBoard'", "group": "navigation" }
+      ],
+      "view/title": [
+        { "command": "brickyard.newTask", "when": "view == brickyard.tasks && brickyard.consoleUp", "group": "navigation@1" },
+        { "command": "brickyard.openConsole", "when": "view == brickyard.tasks && brickyard.hasFamily", "group": "navigation@2" },
+        { "command": "brickyard.refresh", "when": "view =~ /^brickyard\\./ && brickyard.hasFamily", "group": "navigation@9" },
+        { "command": "brickyard.openConsoleExternal", "when": "view == brickyard.tasks && brickyard.hasFamily" },
+        { "command": "brickyard.startDaemon", "when": "view == brickyard.sessions && brickyard.hasFamily", "group": "power@1" },
+        { "command": "brickyard.pauseFamily", "when": "view == brickyard.sessions && brickyard.hasFamily", "group": "power@2" },
+        { "command": "brickyard.terminateFamily", "when": "view == brickyard.sessions && brickyard.hasFamily", "group": "power@3" },
+        { "command": "brickyard.chooseBackend", "when": "view == brickyard.sessions && brickyard.hasFamily" },
+        { "command": "brickyard.selectFamily", "when": "view =~ /^brickyard\\./ && brickyard.manyFamilies" }
+      ],
+      "view/item/context": [
+        { "command": "brickyard.answer", "when": "viewItem == question", "group": "inline" },
+        { "command": "brickyard.approve", "when": "viewItem == decidable", "group": "inline@1" },
+        { "command": "brickyard.reject", "when": "viewItem == decidable", "group": "inline@2" },
+        { "command": "brickyard.route", "when": "viewItem == unrouted", "group": "inline" },
+        { "command": "brickyard.markRead", "when": "viewItem == task.unread", "group": "inline" },
+        { "command": "brickyard.cancelTask", "when": "viewItem == task.live || view == brickyard.tasks && viewItem == unrouted" },
+        { "command": "brickyard.openSession", "when": "viewItem =~ /^instance\\.conv/", "group": "inline@1" },
+        { "command": "brickyard.stopInstance", "when": "viewItem =~ /\\.stoppable$/", "group": "inline@2" }
+      ],
+      "commandPalette": [
+        { "command": "brickyard.answer", "when": "false" },
+        { "command": "brickyard.approve", "when": "false" },
+        { "command": "brickyard.reject", "when": "false" },
+        { "command": "brickyard.route", "when": "false" },
+        { "command": "brickyard.markRead", "when": "false" },
+        { "command": "brickyard.cancelTask", "when": "false" },
+        { "command": "brickyard.stopInstance", "when": "false" },
+        { "command": "brickyard.newTask", "when": "brickyard.hasFamily" },
+        { "command": "brickyard.openSession", "when": "brickyard.hasFamily" },
+        { "command": "brickyard.startDaemon", "when": "brickyard.hasFamily" },
+        { "command": "brickyard.pauseFamily", "when": "brickyard.hasFamily" },
+        { "command": "brickyard.terminateFamily", "when": "brickyard.hasFamily" },
+        { "command": "brickyard.openConsoleExternal", "when": "brickyard.hasFamily" },
+        { "command": "brickyard.openSharedBoard", "when": "brickyard.hasFamily" },
+        { "command": "brickyard.openSharedBoardExternal", "when": "brickyard.hasFamily" },
+        { "command": "brickyard.chooseBackend", "when": "brickyard.hasFamily" },
+        { "command": "brickyard.selectFamily", "when": "brickyard.manyFamilies" },
+        { "command": "brickyard.reloadPage", "when": "brickyard.hasFamily" }
+      ]
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p ./ && node -e \"require('fs').cpSync('../src/brickyard/ui/static', 'out/console', {recursive:true})\"",
+    "watch": "tsc -watch -p ./",
+    "test": "npm run compile && node --test \"../tests/vscode/*.test.js\"",
+    "vscode:prepublish": "npm run compile && node -e \"require('fs').copyFileSync('../LICENSE', 'LICENSE')\"",
+    "package": "vsce package --no-dependencies"
+  },
+  "devDependencies": {
+    "@types/node": "^20.14.0",
+    "@types/vscode": "1.90.0",
+    "@vscode/vsce": "^3.2.0",
+    "typescript": "^5.6.0"
+  }
+}
