@@ -2623,6 +2623,27 @@ $('#manual-menu .msel-menu').addEventListener('click', e => {
   $('#manual-menu').open = false; openSkill(b.dataset.manual);
 });
 document.addEventListener('click', e => { const d = $('#manual-menu'); if (d.open && e.target.isConnected && !d.contains(e.target)) d.open = false; });
+// R14157 (R14133-1): the ? help dialog. Its text (Chinese and English) is /help.html, fetched on each open; the
+// language starts from the browser's and a pick is kept
+function helpLang(l) {
+  document.querySelectorAll('#help-dlg [data-help]').forEach(d => { d.hidden = d.dataset.help !== l; });
+  document.querySelectorAll('#help-dlg [data-helplang]').forEach(b => b.classList.toggle('primary', b.dataset.helplang === l));
+}
+$('#btn-help').addEventListener('click', async () => {
+  try {
+    const r = await fetch('/help.html', { cache: 'no-store' });
+    if (!r.ok) throw new Error(`help: HTTP ${r.status}`);
+    $('#help-body').innerHTML = await r.text();   // our own static file, not user data
+  } catch (e) { toast(e.message, true); return; }
+  let l = null; try { l = localStorage.getItem('helpLang'); } catch (e) { /* storage off */ }
+  helpLang(l || (/^zh/i.test(navigator.language || '') ? 'zh' : 'en'));
+  $('#help-dlg').showModal();
+});
+$('#help-dlg').addEventListener('click', e => {
+  const b = e.target.closest('[data-helplang]');
+  if (b) { helpLang(b.dataset.helplang); try { localStorage.setItem('helpLang', b.dataset.helplang); } catch (e2) { /* storage off */ } return; }
+  if (e.target.id === 'help-close' || e.target === $('#help-dlg')) $('#help-dlg').close();
+});
 $('#btn-settings').addEventListener('click', settingsClick);
 $('#settings-close').addEventListener('click', closeSettings);
 $('#settings-body').addEventListener('click', e => {

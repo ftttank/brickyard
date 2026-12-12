@@ -61,8 +61,12 @@ h3 { font-size: 13px; margin: 10px 0 4px; color: var(--muted); font-weight: 600;
 .fam-ops { display: inline-flex; align-items: center; gap: 2px; margin-left: 2px; }
 .fam-op { width: 20px; height: 20px; }
 /* R563: the New family dialog */
-#fam-dlg, #join-dlg { color: var(--text); background: var(--panel); border: 1px solid var(--line, #8884); border-radius: 10px; padding: 16px; width: min(440px, 92vw); }
-#fam-dlg::backdrop, #join-dlg::backdrop { background: #0006; }
+#fam-dlg, #join-dlg, #help-dlg { color: var(--text); background: var(--panel); border: 1px solid var(--line, #8884); border-radius: 10px; padding: 16px; width: min(440px, 92vw); }
+#fam-dlg::backdrop, #join-dlg::backdrop, #help-dlg::backdrop { background: #0006; }
+#help-dlg { width: min(560px, 92vw); }
+.helpdoc h2 { margin: 0; }
+.helpdoc ol { margin: 6px 0; padding-left: 20px; }
+.helpdoc li { margin: 6px 0; line-height: 1.5; }
 /* R8635-3: the join request's state next to the family buttons (a badge you can click) */
 .join-chip { border: 0; cursor: pointer; margin-left: 6px; }
 .famform p { margin: 0; }

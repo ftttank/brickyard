@@ -18,6 +18,7 @@
     </details>
     <button id="btn-settings" class="ghost" title="Settings">⚙</button>
     <button id="btn-theme" class="ghost" title="Light / dark / system">◐</button>
+    <button id="btn-help" class="ghost" title="Help: the three controls that matter">?</button>
   </div>
 </header>
 
@@ -148,6 +149,20 @@
       <button type="submit" class="primary">Send request</button>
     </div>
   </form>
+</dialog>
+
+<!-- R14157 (R14133-1): the ? help: only the three controls that matter; its Chinese and English text is help.html
+     (the one static file allowed to hold Chinese, R435), loaded on open. A card that changes one of these
+     controls updates help.html too (no automatic check) -->
+<dialog id="help-dlg" aria-label="Help">
+  <div class="famform helpdoc">
+    <h2>Help</h2>
+    <div id="help-body"></div>
+    <div class="row">
+      <span class="grow"></span>
+      <button type="button" class="primary" id="help-close">Close</button>
+    </div>
+  </div>
 </dialog>
 
 <div id="toast" role="status" aria-live="polite"></div>

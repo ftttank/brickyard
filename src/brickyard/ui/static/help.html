@@ -1,0 +1,24 @@
+<!-- R14157 (R14133-1): the body of the console's ? help dialog, loaded into #help-body by app.js. Only the three
+     controls that matter, in Chinese and English (the user's call in R14153). A card that changes one of these
+     controls updates this text too (no automatic check). -->
+<div class="row">
+  <span class="grow"></span>
+  <button type="button" class="small" data-helplang="zh">中文</button>
+  <button type="button" class="small" data-helplang="en">English</button>
+</div>
+<div lang="zh" data-help="zh">
+  <p>其余按键照常用，只有这三处要留意：</p>
+  <ol>
+    <li><b>三档开关</b>（New task 和 Quote 框里）：<b>Default</b> 不改东西，需要时会来问你；<b>Plan</b> 只商量，写出带编号的计划，不改东西；<b>Allow changes</b> 允许它改代码。</li>
+    <li><b>回复改用 Quote</b>：任务做完后要接着说，点结果下面的 <b>quote</b>，在框里写下一步再按 <b>Quote</b>，会开一个带上文的新任务。框里不写字、开关选 Allow changes 再按 Quote，就是“照它的提议去做”。</li>
+    <li><b>回答框的 Allow changes 勾选</b>：任务来问你时，回答框旁有个 Allow changes 勾选框。勾上再回答，才算同时允许它改东西；不勾，选哪个选项都不算授权。</li>
+  </ol>
+</div>
+<div lang="en" data-help="en" hidden>
+  <p>Use everything else as you would expect; only these three need care:</p>
+  <ol>
+    <li><b>The three-way switch</b> (on New task and in the Quote box): <b>Default</b> changes nothing and may ask you for permission; <b>Plan</b> only talks it over into a numbered plan and changes nothing; <b>Allow changes</b> lets it change the code.</li>
+    <li><b>Reply with Quote</b>: to go on after a task is done, open <b>quote</b> under its result, write the next step and press <b>Quote</b>; that starts a new task carrying the thread. An empty box with Allow changes, then Quote, means "make what it proposed".</li>
+    <li><b>The answer box's Allow changes tick</b>: when a task asks you something, its answer box has an Allow changes checkbox. Only with it ticked does your answer also allow changes; unticked, whatever you pick authorizes nothing.</li>
+  </ol>
+</div>

@@ -119,7 +119,8 @@ from . import actions, famadmin, memberview, router, sharedproxy, views
 
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'static')
 STATIC_FILES = {'/': 'index.html', '/index.html': 'index.html', '/app.js': 'app.js', '/app.css': 'app.css',
-                '/idiomorph.js': 'idiomorph.js'}   # R1220: vendored DOM morph (idiomorph 0.7.4, 0BSD), no CDN
+                '/idiomorph.js': 'idiomorph.js',   # R1220: vendored DOM morph (idiomorph 0.7.4, 0BSD), no CDN
+                '/help.html': 'help.html'}   # R14157: the ? help dialog's text, Chinese and English
 # R1220: the page's poll is conditional (If-None-Match). Such a poll may be answered from the last built state
 # while the family's files are unchanged, for at most STATE_MAX_AGE (what no file shows: the process table,
 # runtime telemetry, other families' counts, a flag that turns with the clock such as `late`), and a busy board

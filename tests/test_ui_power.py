@@ -176,6 +176,20 @@ class PowerTest(ServerBase):
             bad = [ln.strip()[:80] for ln in text.splitlines() if cjk.search(ln)]
             self.assertEqual(bad, [], name)
 
+    def test_help_button_and_bilingual_help(self):
+        # R14157: a ? button in the header opens a dialog whose text is help.html, the one static file with
+        # Chinese (the user's call in R14153): the three controls that matter, in Chinese and in English
+        html, js = self.c.get('/')[1], self.c.get('/app.js')[1]
+        self.assertIn('id="btn-help"', html)
+        self.assertIn('id="help-dlg"', html)
+        self.assertIn("fetch('/help.html'", js)
+        code, text = self.c.get('/help.html')[:2]
+        self.assertEqual(code, 200)
+        self.assertIn('data-help="zh"', text)
+        self.assertIn('data-help="en"', text)
+        for word in ('Default', 'Plan', 'Allow changes', 'Quote', '三档开关', '回答框'):
+            self.assertIn(word, text)
+
 
 class PlaybooksTest(ServerBase):
     """R4844 / R4893: the Playbooks menu and the page of one Playbook; R8245: the Wiki button, drawer and
