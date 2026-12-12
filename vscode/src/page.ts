@@ -1,6 +1,7 @@
 // The console tab's webview page (no vscode import; tested under node). The console runs in an iframe there.
 // VS Code sandboxes webviews without allow-modals / allow-popups, so the console, opened with ?embed=vscode,
-// draws its own dialogs and posts links (and copies) to this page, which hands them to the extension.
+// draws its own dialogs and posts links (and copies) to this page, which hands them to the extension. The
+// extension's word that the page language changed goes the other way, into the frame.
 import { randomBytes } from 'crypto';
 
 /** Messages the console may post: open a link outside VS Code, or put text on the clipboard. */
@@ -44,6 +45,9 @@ window.addEventListener('message', (e) => {
   } else if (d.type === 'brickyard.visibility') {
     hostVisible = d.visible === true;
     setVisibility();
+  } else if (d.type === 'brickyard.lang') {
+    // from the extension: the other tab's 中/EN button (i18n.ts)
+    frame.contentWindow.postMessage({ type: 'brickyard.lang', lang: String(d.lang) }, ORIGIN);
   }
 });
 </script></body></html>`;
