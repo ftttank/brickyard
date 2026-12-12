@@ -639,7 +639,6 @@ test("the picker works on the page's own Model and Effort selects and adds no mo
   // the selects as the console draws them (app.js modelOptions / effortOptions / refillEffort)
   const app = fs.readFileSync(APP_JS, 'utf-8');
   assert.match(app, /<select class="model small"/);
-  assert.match(app, /<select class="effort small"/);
   assert.match(app, /<option value="">Default \(\$\{d\.model \? esc\(d\.model\) : 'CLI'\}\)<\/option>/);
   assert.match(app, /e\.target\.matches\('select\.model'\)\) \{ refillEffort\(e\.target\); return; \}/);
 });

@@ -407,6 +407,7 @@ function rerender(el, html) {
   el.querySelectorAll('[data-k]').forEach(f => {
     if (f.tagName !== 'DETAILS' && vals[f.dataset.k] != null && f.value !== vals[f.dataset.k]) f.value = vals[f.dataset.k];
   });
+  el.querySelectorAll('select.model').forEach(refillEffort);   // R14186-1: the effort sliders from the kept model + value
   if (focus) {
     const f = el.querySelector(`[data-k="${CSS.escape(focus)}"]`);
     if (f && f !== document.activeElement) { f.focus(); try { f.setSelectionRange(a, b); } catch (e) { } }
@@ -514,6 +515,7 @@ function restoreDrafts() {
     const k = f.dataset.k;
     if (f.tagName !== 'DETAILS' && r.d && r.d[k] != null && !f.value) f.value = r.d[k];
   });
+  document.querySelectorAll('select.model').forEach(refillEffort);   // R14186-1
   if (r.attach && !$('#attach-text').value) $('#attach-text').value = r.attach;
   if (r.focus) { const f = document.querySelector(`[data-k="${CSS.escape(r.focus)}"]`); if (f) f.focus(); }
   if (r.scroll) scrollTo(r.scroll[0], r.scroll[1]);
@@ -1121,7 +1123,7 @@ const REWIND_STATE = { queued: 'undo queued for the merge queue', merging: 'undo
 function followUp(t, drawer) {
   // R13079: the drawer's box has its own key (data-src)
   const k = `${drawer ? 'd' : ''}fu-${t.id}`, id = esc(t.id), mo = modelOptions('');   // R8141: Default; a pick lives in the select (data-k)
-  const eo = effortOptions('', '');   // R4221
+  const eo = effortOptions('', '', ` data-k="${esc(k)}-effort"`);   // R4221; R14186-1: the slider's value keeps its data-k
   const busy = t.rewind === 'queued' || t.rewind === 'merging';
   const rw = t.state === 'done' && !busy && t.rewind !== 'merged'
     ? `<button class="small" data-rewind="${esc(t.id)}" title="Revert this task's own commits (and its sub-items') through the merge queue. No agent, no redo. A conflict only warns you, listing the lines.">Rewind</button>` : '';
@@ -1137,7 +1139,7 @@ function followUp(t, drawer) {
     // quoted task is a Plan, else Default
     modifySelect(`data-qmod="${id}"`, quoteModeOf(t)) +
     `<select class="model small" data-k="${esc(k)}-model" aria-label="Model" title="Model for the new task"${mo.ms.length ? '' : ' hidden'}>${mo.html}</select>` +
-    `<select class="effort small" data-k="${esc(k)}-effort" aria-label="Effort" title="Reasoning effort for the new task"${eo.ls.length ? '' : ' hidden'}>${eo.html}</select>` +
+    `<span class="effort-pick small" title="Reasoning effort for the new task (only the levels the model takes)"${eo.ls.length ? '' : ' hidden'}>${eo.html}</span>` +
     `<span class="grow"></span><button class="small primary" data-quote="${id}" data-src="${esc(k)}" data-enter-btn="1" title="Send this as a new task that quotes the result">Quote</button></div></details>` +
     (t.unread || rw ? `<div class="row"><span class="grow"></span>${rw}${t.unread ? `<button class="small ok" data-read="${esc(t.id)}">Mark read</button>` : ''}</div>` : '');
 }
@@ -1231,22 +1233,47 @@ function modelOptions(sel) {
   return { ms, sel: ms.includes(sel) ? sel : '', html: `<option value="">Default (${d.model ? esc(d.model) : 'CLI'})</option>` +
     ms.map(m => `<option value="${esc(m)}"${m === sel ? ' selected' : ''}>${esc(m)}</option>`).join('') };
 }
-// R4221: the effort select next to it lists only the levels the picked model takes (state `efforts`:
-// {'*': any model, <model>: its own}); a pick that model lacks shows Default ('' = actions._task_effort's None,
-// the adapter's default_effort). No levels (an adapter without effort): the select hides.
-function effortOptions(model, sel) {
+// R4221: the effort next to it offers only the levels the picked model takes (state `efforts`:
+// {'*': any model, <model>: its own}); a pick that model lacks goes back to Default ('' = actions._task_effort's
+// None, the adapter's default_effort). No levels (an adapter without effort): it hides.
+// R14186-1: it is a slider, in the page itself (browser and VS Code alike): position 0 = Default, 1..n = the
+// model's levels, the level's name beside it. The value sent stays a level name or '' -- it lives in the hidden
+// `input.effort` (data-k on a Quote box, so a redraw keeps it); the slider is only placed from it (effortFill).
+function effortLevels(model) {
   const d = (S.state && S.state.sessions && S.state.sessions.daemon) || {}, t = d.efforts || {};
-  const ls = (model && t[model]) || t['*'] || [], dflt = ls.includes(d.effort_default) ? d.effort_default : ls[0];
-  const pick = ls.includes(sel) ? sel : '';
-  return { ls, html: `<option value="">Default${dflt ? ` (${esc(dflt)})` : ''}</option>` +
-    ls.map(e => `<option value="${esc(e)}"${e === pick ? ' selected' : ''}>${esc(e)}</option>`).join('') };
+  const ls = (model && t[model]) || t['*'] || [];
+  return { ls, dflt: ls.includes(d.effort_default) ? d.effort_default : (ls[0] || '') };
 }
-// R4221: changing the model refills the effort select beside it (New task and Quote boxes alike)
-function refillEffort(mdl) {
-  const ef = mdl.parentElement && mdl.parentElement.querySelector('select.effort'); if (!ef) return;
-  const eo = effortOptions(mdl.value, ef.value);
-  ef.innerHTML = eo.html; ef.hidden = !eo.ls.length;
+function effortName(ls, dflt, pos) { return pos > 0 && ls[pos - 1] ? ls[pos - 1] : `Default${dflt ? ` (${dflt})` : ''}`; }
+// -> { ls, html }: the inside of a `.effort-pick` (attr: e.g. the Quote box's data-k for the value)
+function effortOptions(model, sel, attr = '') {
+  const { ls, dflt } = effortLevels(model), pick = ls.includes(sel) ? sel : '', pos = pick ? ls.indexOf(pick) + 1 : 0;
+  const name = esc(effortName(ls, dflt, pos));
+  return { ls, html: `<input type="hidden" class="effort"${attr} value="${esc(pick)}">` +
+    `<input type="range" class="effort-range" min="0" max="${ls.length}" step="1" value="${pos}" data-levels="${esc(ls.join(' '))}" data-dflt="${esc(dflt)}" aria-label="Effort" aria-valuetext="${name}">` +
+    `<span class="effort-name">${name}</span>` };
 }
+// the slider was moved: its level (or '' at Default) into the value, its name beside it
+function effortSlid(r) {
+  const w = r.closest('.effort-pick'), ls = (r.dataset.levels || '').split(' ').filter(Boolean), pos = +r.value || 0;
+  const h = w && $('input.effort', w); if (h) h.value = ls[pos - 1] || '';
+  const name = effortName(ls, r.dataset.dflt || '', pos), n = w && $('.effort-name', w);
+  if (n) n.textContent = name; r.setAttribute('aria-valuetext', name);
+}
+// put a `.effort-pick` right for `model` from its value: the same levels only move the slider (a drag in
+// progress survives a redraw), other levels redraw it; a value the model lacks goes back to Default
+function effortFill(w, model) {
+  if (!w) return;
+  const h = $('input.effort', w), r = $('input.effort-range', w), { ls } = effortLevels(model);
+  if (h && r && r.dataset.levels === ls.join(' ')) {
+    if (!ls.includes(h.value)) h.value = '';
+    r.value = h.value ? ls.indexOf(h.value) + 1 : 0; effortSlid(r); return;
+  }
+  const eo = effortOptions(model, h ? h.value : '', h && h.dataset.k ? ` data-k="${esc(h.dataset.k)}"` : '');
+  w.innerHTML = eo.html; w.hidden = !eo.ls.length;
+}
+// R4221: changing the model refills the effort beside it (New task and Quote boxes alike)
+function refillEffort(mdl) { effortFill(mdl.parentElement && mdl.parentElement.querySelector('.effort-pick'), mdl.value); }
 // composers: several open at once, drafts kept in this browser only
 function composers() { return store('composers') || []; }
 function saveComposers(list) { store('composers', list); }
@@ -1264,9 +1291,9 @@ function addComposer(c) {
   const mdl = $('select.model', tpl), mo = modelOptions(c.model || '');   // R883; R8141: the draft's pick, else Default
   mdl.innerHTML = mo.html; mdl.hidden = !mo.ms.length;
   mdl.addEventListener('change', () => { const l = composers(); const x = l.find(y => y.key === c.key); if (x) { x.model = mdl.value; saveComposers(l); } });
-  const eff = $('select.effort', tpl), eo = effortOptions(mdl.value, c.effort || '');   // R4221
+  const eff = $('.effort-pick', tpl), eo = effortOptions(mdl.value, c.effort || '');   // R4221; R14186-1: a slider
   eff.innerHTML = eo.html; eff.hidden = !eo.ls.length;
-  eff.addEventListener('change', () => { const l = composers(); const x = l.find(y => y.key === c.key); if (x) { x.effort = eff.value; saveComposers(l); } });
+  eff.addEventListener('input', () => { const l = composers(); const x = l.find(y => y.key === c.key); if (x) { x.effort = $('input.effort', eff).value; saveComposers(l); } });
   $('.submit', tpl).addEventListener('click', e => submitComposer(tpl, e));
   $('.close', tpl).addEventListener('click', () => removeComposer(c.key));
   wireImages(tpl, ta);   // R2820: attach images (📎 button / paste / drag-drop) kept in-memory on the element
@@ -1356,7 +1383,7 @@ async function submitComposer(el, ev) {
  trigger,
                                          modify: modifyValue($('select.modify', el).value),   // R3576/R7652
                                          model: $('select.model', el).value || null,
-                                         effort: $('select.effort', el).value || null,   // R4221
+                                         effort: $('input.effort', el).value || null,   // R4221; R14186-1
                                          images: images.map(im => ({ name: im.name, data: im.data })) },
     r => r.to === 'user' ? `Posted ${r.id}: unrouted, pick a workload` : null);   // R2638: no leftover routing toast on a routed post; the card shows up with its flash highlight
   btn.disabled = false;
@@ -2509,6 +2536,8 @@ document.addEventListener('change', e => {
   const f = e.target.closest('.imgfile[data-qi]'); if (!f) return;
   addQuoteImages(f.dataset.qi, f.files); f.value = '';
 });
+// R14186-1: the effort slider moved (capture: the value is set before a New task box's own listener keeps it)
+document.addEventListener('input', e => { if (e.target.matches && e.target.matches('input.effort-range')) effortSlid(e.target); }, true);
 document.addEventListener('paste', e => {
   const ta = e.target.closest('textarea[data-qi]'); if (!ta) return;
   const fs = e.clipboardData && e.clipboardData.files;
@@ -2578,8 +2607,9 @@ document.addEventListener('click', async e => {
     const r = await act('/api/quote', { id, text, modify, images, model, effort, trigger }, () => null);   // R2638: quote drops its leftover routing toast (the new card shows up flashed)
     if (r) {   // R8141: text, Changes, Model and Effort all back to Default after the send
       document.querySelectorAll(`[data-k="${CSS.escape(d.src)}"]`).forEach(x => { x.value = ''; });
+      if (esel) esel.value = '';   // R14186-1: the value first, then the slider is placed from it
       if (msel) { msel.value = ''; refillEffort(msel); }
-      if (esel) esel.value = '';
+      else if (esel) effortFill(esel.closest('.effort-pick'), '');
       document.querySelectorAll(`select[data-qmod="${CSS.escape(id)}"]`).forEach(x => { x.value = ''; });
       delete quoteImages[id]; delete quoteModify[id]; S.flash = r.id; render(true);
     }

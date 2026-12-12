@@ -133,6 +133,11 @@ select { border: 1px solid var(--line); background: var(--panel); border-radius:
 textarea { width: 100%; resize: vertical; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); padding: 7px 9px; }
 textarea:focus, select:focus, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; }
 .row { display: flex; align-items: center; gap: 8px; margin-top: 6px; flex-wrap: wrap; }
+/* R14186-1: the Effort slider of the New task / Quote box, its level's name beside it */
+.effort-pick { display: inline-flex; align-items: center; gap: 6px; }
+.effort-pick[hidden] { display: none; }
+.effort-pick input[type=range] { width: 90px; margin: 0; accent-color: var(--accent); }
+.effort-name { min-width: 8em; color: var(--muted); white-space: nowrap; }
 .grow { flex: 1; }
 .muted { color: var(--muted); }
 .small { font-size: 12.5px; }

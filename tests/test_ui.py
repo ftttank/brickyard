@@ -1084,10 +1084,12 @@ class ServerTest(ServerBase):
         q2 = self.c.post('/api/quote', {'id': res['id'], 'text': 'go on again', 'effort': 'low'})[1]
         self.assertEqual(self.items()[q2['id']]['effort'], 'low')
         js, html = self.c.get('/app.js')[1], self.c.get('/')[1]
-        self.assertIn('select class="effort small"', html)
-        # R8141: each select starts on a "Default…" option '' and goes back to it after a send; no remembered pick
+        self.assertIn('span class="effort-pick small"', html)        # R14186-1: a slider, not a select
+        self.assertNotIn('select class="effort', html + js)
+        # R8141: each starts on Default ('') and goes back to it after a send; no remembered pick
         self.assertIn('<option value="">Default (${d.model ? esc(d.model) : \'CLI\'})</option>', js)
-        self.assertIn('<option value="">Default${dflt ?', js)
+        self.assertIn('`Default${dflt ? ` (${dflt})` : \'\'}`', js)
+        self.assertIn("if (esel) esel.value = '';", js)
         self.assertIn("if (msel) { msel.value = ''; refillEffort(msel); }", js)
         for gone in ("store('model'", "store('effort'"):
             self.assertNotIn(gone, js)

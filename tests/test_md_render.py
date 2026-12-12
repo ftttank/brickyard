@@ -292,6 +292,68 @@ class DrawerTests(unittest.TestCase):
         self.assertIn('posted by w ·', h.replace('</b>', ''))
 
 
+EFFORT = r"""
+const fs = require('fs');
+const src = fs.readFileSync(process.argv[1], 'utf8');
+const cut = (x, y) => src.slice(src.indexOf(x), src.indexOf(y));
+global.S = { state: { sessions: { daemon: { effort_default: 'medium',
+  efforts: { '*': ['low', 'medium', 'high', 'xhigh', 'max'], 'm-two': ['low', 'high'], 'm-none': [] } } } } };
+global.$ = (sel, el) => el.querySelector(sel);
+// a fake .effort-pick: its hidden value, slider and name
+const pick = (o) => {
+  const h = { value: o.value, dataset: o.k ? { k: o.k } : {} }, n = { textContent: '' };
+  const w = { hidden: false, innerHTML: '', querySelector: s => ({ 'input.effort': h, 'input.effort-range': r, '.effort-name': n })[s] || null };
+  const r = { value: String(o.pos), dataset: { levels: o.levels, dflt: 'medium' }, attrs: {}, closest: () => w,
+    setAttribute(k, v) { this.attrs[k] = v; } };
+  return { w, h, r, n };
+};
+eval(cut('function esc(', 'function age(') + cut('function effortLevels(', '// composers: several open'));
+const out = {};
+out.dflt = effortOptions('', '').html;
+out.high = effortOptions('', 'high', ' data-k="fu-R1-effort"').html;
+out.lacks = effortOptions('m-two', 'max').html;
+out.none = effortOptions('m-none', 'low').ls.length;
+const all = 'low medium high xhigh max';
+let p = pick({ value: '', pos: 4, levels: all }); effortSlid(p.r); out.slid4 = [p.h.value, p.n.textContent, p.r.attrs['aria-valuetext']];
+p = pick({ value: 'xhigh', pos: 0, levels: all }); effortSlid(p.r); out.slid0 = [p.h.value, p.n.textContent];
+p = pick({ value: 'low', pos: 0, levels: all }); effortFill(p.w, ''); out.same = [String(p.r.value),p.n.textContent, p.w.innerHTML];
+p = pick({ value: 'max', pos: 5, levels: all, k: 'fu-R2-effort' }); effortFill(p.w, 'm-two'); out.other = [p.w.innerHTML, p.w.hidden];
+p = pick({ value: 'low', pos: 1, levels: all }); effortFill(p.w, 'm-none'); out.hide = p.w.hidden;
+process.stdout.write(JSON.stringify(out));
+"""
+
+
+@unittest.skipUnless(shutil.which('node'), 'node not installed')
+class EffortSliderTests(unittest.TestCase):
+    """R14186-1: Effort in the New task / Quote box is a slider; the value sent is still a level name or ''."""
+    def test_slider(self):
+        r = subprocess.run(['node', '-e', EFFORT, APP], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           text=True, encoding='utf-8')
+        if r.returncode:
+            raise AssertionError(r.stderr)
+        o = json.loads(r.stdout)
+        # position 0 = Default (the adapter's default level named), 1..n = the model's levels
+        self.assertIn('<input type="hidden" class="effort" value="">', o['dflt'])
+        self.assertIn('min="0" max="5" step="1" value="0" data-levels="low medium high xhigh max"', o['dflt'])
+        self.assertIn('<span class="effort-name">Default (medium)</span>', o['dflt'])
+        # a pick: the value keeps the Quote box's data-k (a redraw restores it), the slider stands on it
+        self.assertIn('<input type="hidden" class="effort" data-k="fu-R1-effort" value="high">', o['high'])
+        self.assertIn('max="5" step="1" value="3"', o['high'])
+        self.assertIn('<span class="effort-name">high</span>', o['high'])
+        # a level the model lacks: Default
+        self.assertIn('class="effort" value=""', o['lacks'])
+        self.assertIn('max="2" step="1" value="0" data-levels="low high"', o['lacks'])
+        self.assertEqual(o['none'], 0)
+        # moving the slider sets the value and the name beside it
+        self.assertEqual(o['slid4'], ['xhigh', 'xhigh', 'xhigh'])
+        self.assertEqual(o['slid0'], ['', 'Default (medium)'])
+        # the same levels only move the slider; other levels redraw it, keeping data-k; none hide it
+        self.assertEqual(o['same'], ['1', 'low', ''])
+        self.assertIn('class="effort" data-k="fu-R2-effort" value=""', o['other'][0])
+        self.assertFalse(o['other'][1])
+        self.assertTrue(o['hide'])
+
+
 TITLED = r"""
 const fs = require('fs');
 const src = fs.readFileSync(process.argv[1], 'utf8');
