@@ -20,6 +20,11 @@ One per adapter folder, e.g. `adapters/<vendor>/adapter.json`:
 | `credentials` | no       | what secrets / env vars / files the adapter needs, for the operator (string or list). |
 | `install`     | no       | install steps, for the operator (string or list of commands). |
 | `description` | no       | one line about the adapter. |
+| `models`      | no       | model names the console settings offer in the Model dropdown. |
+| `accounts`    | no       | `true`: workers start under the account selected in the console settings (`brickyard/accounts.py`), and the settings show the account picker. |
+| `account_help`| no       | one line on how to get a token for another account, shown in that picker. |
+| `api_key`     | no       | `{"env": [names], "file": path, "label": text, "url": link}`: where the adapter reads its API key. When the VS Code extension's backend picker finds the key neither in an `env` variable nor in `file`, it asks for it and writes it to `file`. |
+| `login`       | no       | `{"check": [args], "command": [args]}`: the agent CLI's own sign-in. `check` exits 0 when signed in; otherwise the VS Code extension's backend picker offers to run `command` in a terminal. Only the Codex manifest has `login`, and the extension runs both commands with the Codex CLI. |
 
 A malformed manifest is **not** skipped silently: `ab adapter list` shows it with a clear error.
 

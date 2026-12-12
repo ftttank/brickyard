@@ -8,6 +8,7 @@ Options: those of ClaudeCode (mode, permissions, tools, model, ...) plus `api_ke
 ~/.config/brickyard/deepseek_api_key) and `base_url` (default DeepSeek's Anthropic endpoint). Credentials:
 $DEEPSEEK_API_KEY, else the key file. No Claude login or account token is ever passed to it (runtime_claude.api_env).
 """
+import functools
 import os
 import sys
 
@@ -42,6 +43,16 @@ OLD_OPTIONS = ('thinking', 'reasoning_effort', 'temperature', 'prices', 'timeout
                'tool_timeout', 'max_tool_output', 'ledger', 'max_output', 'window', 'location', 'project', 'auth')
 
 
+def _tagged(fn):
+    """The handle names its agent, as the Codex and ACP adapters' handles do. The instance id is a UUID like a
+    Claude one, so a reader of instances.json (the VS Code extension) would otherwise take it for a Claude
+    conversation and resume it with the user's own Claude login."""
+    @functools.wraps(fn)
+    def run(*args, **kw):
+        return dict(fn(*args, **kw), agent='deepseek')
+    return run
+
+
 def DeepSeek(mode='resident', base_url=BASE_URL, api_key_file=None, **options):
     """Entry point of adapters/deepseek/adapter.json: ClaudeCode on DeepSeek's endpoint."""
     for k in OLD_OPTIONS:
@@ -54,4 +65,5 @@ def DeepSeek(mode='resident', base_url=BASE_URL, api_key_file=None, **options):
     rt = ClaudeCode(mode=mode, **options)
     rt.name = 'deepseek'
     rt.label = 'DeepSeek'
+    rt.start, rt.send = _tagged(rt.start), _tagged(rt.send)
     return rt

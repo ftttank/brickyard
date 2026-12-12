@@ -7,5 +7,11 @@
   "install": "Nothing beyond the claude_code adapter: the same `claude` CLI.",
   "models": ["deepseek-flash[1m]", "deepseek-v4-pro[1m]"],
   "efforts": ["low", "medium", "high", "max"],
-  "default_effort": "high"
+  "default_effort": "high",
+  "api_key": {
+    "env": ["DEEPSEEK_API_KEY"],
+    "file": "~/.config/brickyard/deepseek_api_key",
+    "label": "DeepSeek API key",
+    "url": "https://platform.deepseek.com/api_keys"
+  }
 }

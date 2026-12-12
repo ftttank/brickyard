@@ -16,7 +16,7 @@ REPO = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(REPO, 'src'))
 sys.path.insert(0, os.path.join(REPO, 'adapters', 'deepseek'))
 
-from brickyard import adapters  # noqa: E402
+from brickyard import adapters, confdir  # noqa: E402
 from brickyard.runtime import RuntimeError_, load_runtime  # noqa: E402
 import runtime_deepseek as rds  # noqa: E402
 import runtime_claude as rc  # noqa: E402
@@ -73,6 +73,19 @@ class DiscoveryTests(NoKeys):
         self.assertEqual(rt.api['base_url'], rds.BASE_URL)     # the old OpenAI-format default moves over
         self.assertEqual(rt.api['key_file'], self.keyfile)
 
+    def test_key_and_login_manifests(self):   # read by the VS Code extension's backend picker
+        found = {a['folder']: a for a in adapters.discover()}
+        for name in ('claude_code', 'codex', 'deepseek', 'acp'):
+            self.assertIsNone(found[name]['error'], name)
+        key = found['deepseek']['manifest']['api_key']
+        self.assertEqual(key['env'], [rds.KEY_ENV])
+        # the file the extension writes is the one the runtime reads
+        self.assertEqual(os.path.normpath(os.path.expanduser(key['file'])),
+                         os.path.normpath(confdir.config_path('deepseek_api_key')))
+        self.assertTrue(key['label'] and key['url'].startswith('https://'))
+        self.assertEqual(found['codex']['manifest']['login'], {'check': ['login', 'status'], 'command': ['login']})
+        self.assertNotIn('api_key', found['acp']['manifest'])    # the agent CLI's own login (R12788)
+
 
 class EnvTests(NoKeys):
     def rt(self, **kw):
@@ -124,6 +137,18 @@ class EnvTests(NoKeys):
         self.assertEqual(rt.name, 'deepseek')
         self.assertEqual(rt.protocol_options['api']['base_url'], rds.BASE_URL)
         self.assertEqual(rt.protocol.child_env({})['ANTHROPIC_AUTH_TOKEN'], 'sk-ds')
+
+    def test_the_handle_names_the_agent(self):   # the VS Code extension offers no Open Conversation for it
+        os.environ['DEEPSEEK_API_KEY'] = 'sk-ds'
+        for mode in ('per_turn', 'resident'):
+            rt = rds.DeepSeek(mode=mode, dry_run=True)
+            with mock.patch('builtins.print'):
+                h = rt.start(rt.new_instance_id(), 'w', 'brief', self.root, {'AB_RUNTIME_DIR': self.root})
+            self.assertEqual((h['agent'], h['turn']), ('deepseek', 1), mode)
+        rt = rds.DeepSeek(mode='per_turn', dry_run=True)
+        with mock.patch('builtins.print'):
+            h = rt.send(h, 'go on', self.root, {'AB_RUNTIME_DIR': self.root})
+        self.assertEqual((h['agent'], h['turn']), ('deepseek', 2))
 
     def test_bad_api_option(self):
         with self.assertRaisesRegex(RuntimeError_, 'base_url'):

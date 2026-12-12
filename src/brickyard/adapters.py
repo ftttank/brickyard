@@ -17,6 +17,13 @@ implements `brickyard.runtime.Runtime`, wired through policy.json `runtime = {ad
     accounts     (optional)  true: the adapter starts workers under the account selected in brickyard.accounts
                              (R478); the settings drawer then shows the account picker.
     account_help (optional)  one line on how to get a token for another account (shown in that picker).
+    models       (optional)  model names the settings drawer offers in its Model dropdown (R687).
+    api_key      (optional)  {env: [names], file: path, label, url}: where the adapter reads its API key. The VS Code
+                             extension's backend picker asks for a key it finds in neither place and writes it to
+                             `file`.
+    login        (optional)  {check: [args], command: [args]}: the agent CLI's own sign-in. `check` exits 0 when
+                             signed in; otherwise the VS Code extension's backend picker offers to run `command` in
+                             a terminal.
 - **auto-discovery** — `discover(repo_root)` scans `adapters/*/adapter.json`, parses + validates each, and
   resolves `runtime` into the "adapters/<vendor>/file.py:Class" (repo-relative) string `load_runtime` wants.
   A broken manifest is returned with a clear `error` string instead of being skipped silently.
