@@ -10,6 +10,24 @@ commits behind a section.
 
 <!-- ab publish adds the newest section below this line -->
 
+### 2026-12-12 (GitHub `394b0c8` → `31475bd`; 16 commits, 69 files, +1594 / −980 lines)
+- account switch in the console wakes every family's daemon (turn-end token) (`86f4b4a`)
+- README: selling points from the k8s-style design (one round = one card), fix stale claims (audit 11,12,13,23,24) (`d2423ac`)
+- commit skill trigger matches a git commit anywhere in a command chain, cd <dir> as its dir (`a0633af`)
+- docs match the code (audit 8, 15-20) and say one card, one instance (`e7b04e9`)
+- expired-wait release re-checks the card is still in that wait; append starts a new line after a torn tail (R13868-3, R13868-4) (`275cbea`)
+- knowledge staleness: a failing git log is unknown (not cached, mark kept), repo names match case-insensitively, a date as_of counts from the start of the day (`68e8bf6`)
+- precheck/merge queue list test files in subdirectories of tests/ too (R13868-6) (`644e660`)
+- reconcile unblock/stale no longer point an arbitrary idle instance at a card (one card per instance) (`91ff6d6`)
+- remove the cold wake and the wake fallback to any idle instance; one card per instance wording (`88c9ca3`)
+- restart-wait verdicts keyed by the wait's target, not only the card id (`dbf42a2`)
+- check knowledge on use: tag stale entries in the start brief and file hook, ask workers who read the anchored code to stamp or rewrite them (`466ac40`)
+- plan lint reads the repo mapping from plan_dir, not the knowledge dir's parent (`6febe1b`)
+- knowledge anchor file#Class.method watches that class's method (symbol index keyed by dotted path) (`23346ae`)
+- question cards whose every answer changes code carry --needs-changes; the console's answer box asks for the Allow changes tick (`40cb604`)
+- ab wait --on user refused when the card posted no card to the user in this claim (R14066-1) (`a90e133`)
+- console ? help button: the three controls that matter, Chinese and English (static/help.html) (`31475bd`)
+
 ### 2026-12-11 (GitHub `bf75802` → `a201b0f`; 19 commits, 50 files, +2541 / −1614 lines)
 - trim start rules (principle): drop citation-only card ids, fix stale brief/stale_if lines; headless-must marker for the sort step (`69a00e9`)
 - trim start rules: drop duplicate 'do it' in start-sort-change, history note in start-sort-discuss brief (`f645ec5`)
