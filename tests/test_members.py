@@ -514,6 +514,19 @@ class JoinTwoConsolesTest(ServerBase):
         p.start()
         self.addCleanup(p.stop)
 
+    def tearDown(self):
+        """R14322: a request still pending on the host leaves the applicant's join watcher holding a claim call
+        there, which re-reads the host's cooperate.json every JOIN_HOLD_LOOK_S; deleting the host's temp dir under
+        it fails on Windows (WinError 32). Decide every pending request so the held call answers and the watcher
+        ends, then wait for it (no deadline, R11189) before the host is torn down."""
+        for req in self.c.get('/api/cooperate')[1].get('pending') or []:
+            self.c.post('/api/cooperate', {'op': 'reject', 'id': req['id']})
+        if (members._joining(self.jdir) or {}).get('url') == self.host:
+            while members._watching(self.jdir):
+                with members._WATCH:
+                    members._WATCH.wait(0.1)
+        super().tearDown()
+
     def joining(self, **body):
         c, res, _ = self.j.post('/api/joining', body)
         return c, res
