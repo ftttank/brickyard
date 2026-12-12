@@ -17,7 +17,10 @@ import time
 from . import mergequeue, worktrees
 from ..lock import LockTimeout, base_lock
 
-PULL_EVERY = 300        # s between fetches (the watchdog's and the fallback tick's pace: R10603)
+# s between fetches (R10603). R14208 (R14145-1): kept a timer, not made event-driven: the cloud (GitHub) cannot hold
+# a request until its branch moves (git fetch/ls-remote answer at once; the REST events API asks to be polled);
+# a webhook would need an address on this machine the internet can reach, which a home machine does not have.
+PULL_EVERY = 300
 BASE_POLL = 30          # s: a pass at least this often notices a direct commit on base
 BACKOFF_FIRST = 60      # s after the first failed push; doubled each failure
 BACKOFF_MAX = 1800      # s: never longer than this between tries (R10603)
