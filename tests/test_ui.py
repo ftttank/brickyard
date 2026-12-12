@@ -858,6 +858,22 @@ class ServerTest(ServerBase):
         self.assertIs(items[res['id']]['modify'], False)
         self.assertNotIn('granted', items[res['id']])
 
+    def test_question_that_needs_changes_is_marked(self):   # R14079
+        def asked(modify, plain=False):
+            mode = 'discuss' if modify == 'discuss' else modify
+            _, res, _ = self.c.post('/api/submit', {'text': '@scripts add a retry', 'modify': mode})
+            inst = f's-{res["id"]}'
+            self.board.claim(res['id'], res['to'], inst)
+            q = self.board.post('request', 'user', res['to'], 'change run.py or the wrapper?', refs=[res['id']],
+                                instance=inst, needs_changes=not plain,
+                                options=[{'key': 'A', 'label': 'run.py', 'desc': ''}])
+            box = next(x for c in self.c.get('/api/tasks')[1]['tasks'] for x in c['questions'] if x['id'] == q['id'])
+            return self.items()[q['id']].get('needs_changes'), box['needs_changes']
+        self.assertEqual(asked(False), (True, True))                 # unauthorized asker: the box asks for the tick
+        self.assertEqual(asked(False, plain=True), (None, False))    # not stated: an ordinary question
+        self.assertEqual(asked(True), (None, False))                 # already authorized: nothing to tick
+        self.assertEqual(asked('discuss'), (None, False))            # a Plan card's answer authorizes nothing
+
     def test_itemview_shows_modify_discuss(self):   # R7652
         from brickyard.itemview import item_lines
         _, res, _ = self.c.post('/api/submit', {'text': '@scripts talk it over', 'modify': 'discuss'})

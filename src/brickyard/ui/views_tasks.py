@@ -979,7 +979,8 @@ def _question(snap, x):
             'answered_t': x.get('closed_t') if x['state'] == 'done' else None,
             'refs': sorted(snap.mentions(x)), 'type': x.get('type'),
             'options': opts, 'recommend': rec,
-            'discuss': bool(x.get('discuss'))}   # R7652: asked for a Discuss only card: no Allow changes switch
+            'discuss': bool(x.get('discuss')),   # R7652: asked for a Discuss only card: no Allow changes switch
+            'needs_changes': bool(x.get('needs_changes')) and not x.get('discuss')}   # R14079: mark Allow changes
 
 
 

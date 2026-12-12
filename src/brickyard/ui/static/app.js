@@ -1131,6 +1131,8 @@ function questionBox(q, scope) {
       `<textarea rows="2" data-k="ans-${esc(k)}" data-enter="1" placeholder="${q.options && q.options.length ? 'Or none of these: write your own answer, doubt or question' : 'Your answer'}… (Enter sends, Shift+Enter new line)"></textarea>` +
       // R7096 A: Allow changes (off by default) goes with the pick or the typed answer and is the only authorization.
       // R7652: none on a question asked for a Plan card (R8385: was "Discuss only"; the user set it so that it changes nothing)
+      // R14079: the asker said every answer means changing code (`ab post --needs-changes`): say so where you answer
+      (q.needs_changes && !q.discuss ? `<div class="qline needs-mod" title="The worker that asked will change code whichever answer you give. Without Allow changes ticked, your answer authorizes nothing and it can only propose.">Needs Allow changes: every answer here changes code. Tick it below, or the answer authorizes nothing.</div>` : '') +
       `<div class="row">` + (q.discuss ? `<span class="small muted" title="The task that asked is a Plan: an answer authorizes nothing. To have the plan made, Quote the finished task with Allow changes.">Plan</span>` : `<label class="small modify" title="Ticked: this answer (an option or your words) also allows the task that asked to change what the family maintains (code, scripts, runbooks). Off: it only answers."><input type="checkbox" class="modify" data-amod="${esc(q.id)}"${answerModify[q.id] ? ' checked' : ''}> Allow changes</label>`) +
       `<span class="grow"></span><button class="primary small" data-answer="${esc(q.id)}" data-src="ans-${esc(k)}" data-enter-btn="1">Answer</button></div>`
       : qAnswer(q) + qReplies(q, k)) + `</div>`;

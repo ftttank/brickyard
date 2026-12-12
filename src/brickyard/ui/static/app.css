@@ -383,6 +383,8 @@ details.audit.err > summary { color: var(--err); font-weight: 600; }
 /* R465: a not-yet-claimed item: gray while merely queued, red when something is abnormal */
 .qline { color: var(--muted); font-size: 12.5px; margin-top: 3px; }
 .qline.stuck { color: var(--err); font-weight: 600; }
+/* R14079: a question whose every answer changes code asks for the Allow changes tick */
+.qline.needs-mod { color: var(--warn, #b7791f); font-weight: 600; }
 /* R652: a claimed item's expected / elapsed time */
 .eta { color: var(--muted); font-size: 12.5px; }
 .eta.over, .eta.slow { color: var(--warn, #b7791f); }

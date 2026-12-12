@@ -158,6 +158,9 @@ def _parser():
     s.add_argument('--option', action='append', default=[], metavar='KEY|label|description',
                    help='an answer choice for a question to the user (repeat; the console shows buttons)')
     s.add_argument('--recommend', metavar='KEY', help='the recommended option key')
+    s.add_argument('--needs-changes', action='store_true',
+                   help='R14079: a question to the user whose every answer means changing code: the console marks '
+                        'its answer box "tick Allow changes" (an answer without the tick authorizes nothing)')
     s.add_argument('--parent', metavar='ID', help='the item this one is handed on or split from: the parent stays '
                    'in Active until this is done and shows its result')
     s.add_argument('--origin', metavar='ID', help='posting on another family\'s board: the card on your own '
@@ -329,6 +332,7 @@ def ask_dep_hint(items, new_id, to, wl, title, body, after):
     dependency ("unlike R199 ..."), so the poster decides; hence a hint and not an automatic link.
     R2187: the words are the skill `ask` (actionrules/ask/RULE.md); this only works out which of its lines fits."""
     from . import actionrules
+    from .board_base import _inherit_modify
     it = items.get(new_id) or {}
     if to in HUMAN:   # R574: what the start brief used to say about questions is printed here, when one is asked
         unblock = it.get('type') == 'unblock'
@@ -336,9 +340,12 @@ def ask_dep_hint(items, new_id, to, wl, title, body, after):
         # R12670-3 (R12704): a Plan card asks in its result, not with a question card: that one gets only the
         # `discuss` line (cancel it), none of the lines on waiting for or authorizing with the answer
         question = asked and not it.get('discuss')
+        # R14079: an unauthorized asker's question that may mean code changes: say when to mark it --needs-changes
+        unmarked = (question and not it.get('needs_changes')
+                    and _inherit_modify(items, it.get('poster'), it.get('parent')) is False)
         return actionrules.posted('ask', {'unblock': unblock, 'question': question,
                                           'no-option': question and not it.get('options'),
-                                          'grant': question,
+                                          'grant': question, 'grant-unmarked': unmarked,
                                           'discuss': asked and bool(it.get('discuss'))}, {'new-id': new_id})
     asks = [r for r in dict.fromkeys(_RID.findall(f'{title}\n{body or ""}'))
             if r not in after and r != new_id and (items.get(r) or {}).get('to') in HUMAN
@@ -518,7 +525,7 @@ def main(argv=None):
             ev = b.post(a.kind, a.to, wl, a.title, body, after, refs, inst, False, a.type,
                         a.wait, options, a.recommend, a.parent, origin=origin,
                         cross_family=bool(wl and wl not in HUMAN and here and here != wl),   # R4168: modify:yes
-                        touches=parse_touches(a.touches))
+                        touches=parse_touches(a.touches), needs_changes=a.needs_changes)
             items = b.fold()
             fam = actionrules.family_dir_of(board_root=b.root)   # R2047/R3438: the family's folder decides
             for hint in (overlap_hint(ev), foreign and f'{ev["id"]}: {foreign}',

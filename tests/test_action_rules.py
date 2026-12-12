@@ -754,6 +754,7 @@ class RulesCommandAndBrief(unittest.TestCase):
             # R7652: a plain card's question carries `{if grant}` (Allow changes), not `{if discuss}`
             import re
             line = re.sub(r'\{if discuss\}.*?\{end\}', '', self.line_of('ask', 'question'))
+            line = re.sub(r'\{if grant-unmarked\}.*?\{end\}', '', line)   # R14079: i1 holds no unauthorized card
             line = re.sub(r'\{if grant\}(.*?)\{end\}', lambda m: m.group(1), line)
             self.assertIn('ticking Allow changes', line)
             self.assertEqual(err.strip(), 'ab: ' + line[:line.index('{if no-option}')].replace('{new-id}', qid))

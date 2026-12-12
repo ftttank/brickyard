@@ -263,6 +263,8 @@ class Board:
                 }
                 if e.get('discuss'):                # R7652: Discuss only (board_base.is_discuss)
                     items[e['id']]['discuss'] = True
+                if e.get('needs_changes'):          # R14079: the answer box asks for Allow changes
+                    items[e['id']]['needs_changes'] = True
                 if e.get('hands_over') in items:    # R3056: a forward item takes the answer to that question
                     _mark_delivered(items, owned, snap, e['hands_over'], e['id'], 'post', e['t'])
                 if 'touches' in e:                  # R13205: where it will change (board_overlap)
@@ -462,8 +464,11 @@ class Board:
     def post(self, kind, to, frm, title, body='', after=(), refs=(), instance=None, urgent=False, type=None, wait=False,
              options=(), recommend=None, parent=None, route=None, model=None, trigger=None,
              hands_over=None, origin=None, modify=None, cross_family=False, effort=None, discuss=False,
-             assignee=None, touches=None):
-        """`touches` (R13205): the repo paths this card will change (`ab post --touches`); [] = no code; None =
+             assignee=None, touches=None, needs_changes=False):
+        """`needs_changes` (R14079, `ab post --needs-changes`): a worker's question to the user whose every
+        answer means changing code; the console marks its answer box "tick Allow changes" (an answer without it
+        authorizes nothing). Kept only on a request to a person from a non-person, dropped on a Plan card's question.
+        `touches` (R13205): the repo paths this card will change (`ab post --touches`); [] = no code; None =
         not given, read from the code paths its title and body name. See board_overlap and place() below.
         `modify` (R3556, board_base.may_modify): True / False = the user's own choice for this item, kept only
         when a person posts it (`frm` in HUMAN: the console); None = not stated. Whatever a non-person passes is
@@ -528,6 +533,8 @@ class Board:
             if recommend not in {o['key'] for o in ev.get('options', [])}:
                 raise BoardError(f'--recommend {recommend!r} is not one of the option keys')
             ev['recommend'] = recommend
+        if needs_changes and kind == 'request' and to in HUMAN and frm not in HUMAN:
+            ev['needs_changes'] = True    # R14079: dropped again below when it is asked for a Plan card
         if origin and origin.get('family') and origin.get('id'):
             ev['origin'] = {'family': str(origin['family']), 'id': str(origin['id'])}
         # R13205: where it will change (explicit, else the code paths its words name); compared in place()
@@ -573,9 +580,12 @@ class Board:
                 # R7652 (the user, R7648): a card a Discuss only card sets off is Discuss only too, a question to
                 # the user included (the console shows no Allow changes on it, actions.answer grants nothing)
                 ev['discuss'] = True
+                ev.pop('needs_changes', None)   # R14079: a Plan card's answer authorizes nothing
                 if to not in HUMAN:
                     ev['modify'] = False
                 return
+            if ev.get('needs_changes') and _inherit_modify(items, instance, parent) is True:
+                ev.pop('needs_changes')   # R14079: the asker may already change code: no tick to ask for
             if frm not in HUMAN and to not in HUMAN:      # a question to the user carries none
                 if frm in SYSTEM_POSTERS and not instance and modify is not None:
                     ev['modify'] = bool(modify)

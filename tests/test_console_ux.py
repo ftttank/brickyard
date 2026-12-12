@@ -98,7 +98,8 @@ class OptionsTest(unittest.TestCase):
 
     def test_cli_option_flags(self):
         args = ['--board', self.b.root, '--as', 'w', '--instance', 'i1', 'post', '--to', 'user',
-                '--title', 'which?', '--option', 'A|one|first', '--option', 'B|two', '--recommend', 'A']
+                '--title', 'which?', '--option', 'A|one|first', '--option', 'B|two', '--recommend', 'A',
+                '--needs-changes']
         out = io.StringIO()
         with redirect_stdout(out), redirect_stderr(io.StringIO()):
             rc = cli.main(args)
@@ -106,6 +107,7 @@ class OptionsTest(unittest.TestCase):
         rid = out.getvalue().strip()
         it = self.b.fold()[rid]
         self.assertEqual((it['options'][0]['desc'], it['recommend']), ('first', 'A'))
+        self.assertIs(it.get('needs_changes'), True)   # R14079
         out = io.StringIO()
         with redirect_stdout(out):
             cli.main(['--board', self.b.root, 'show', rid])

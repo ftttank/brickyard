@@ -31,6 +31,17 @@ def test_question_card_of_a_plan_card_is_told_to_cancel_and_ask_in_the_result():
     assert 'ab cancel' not in plain and 'Allow changes' in plain
 
 
+def test_unauthorized_asker_is_told_when_to_mark_needs_changes():   # R14079
+    def hint(modify, marked=False):
+        items = dict(ITEMS, R150={'to': 'cse', 'from': 'user', 'state': 'claimed', 'instance': 'c1', 'modify': modify},
+                     R202={'to': 'user', 'from': 'cse', 'state': 'open', 'kind': 'request', 'poster': 'c1',
+                           'needs_changes': marked or None})
+        return ask_dep_hint(items, 'R202', 'user', 'cse', 'which?', '', [])
+    assert '--needs-changes' in hint(False)
+    assert '--needs-changes' not in hint(False, marked=True)   # already marked
+    assert '--needs-changes' not in hint(True)                 # the asker may change code already
+
+
 def test_task_naming_open_question_without_after_is_flagged():
     h = ask_dep_hint(ITEMS, 'R198', 'cse', 'cse', 'run Jev + LLM', 'needs the answer to R199', [])
     assert 'R199' in h and '--after R199' in h
