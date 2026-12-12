@@ -21,6 +21,25 @@ from .. import members
 
 SHARED_PREFIX = 'shared:'
 TIMEOUT = 30.0   # the host's member /api/state is served from its cache (2-26 ms); a submit may carry images
+SUMMARY_MAX_BYTES = 4096  # a legacy host or proxy may answer even /api/summary with a page or a whole state
+
+
+class _SummaryOnly(urllib.request.HTTPRedirectHandler):
+    """Do not follow a redirect to a full board or let urllib drain a large redirect body."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def unsupported_summary():
+    return 502, b'{"reason":"summary_unsupported","error":"Invalid or oversized shared board summary"}', None
+
+
+def _read_reply(response, path):
+    """Read only a small prefix plus an overflow byte for summary requests, including error bodies."""
+    if path != '/api/summary':
+        return response.read()
+    raw = response.read(SUMMARY_MAX_BYTES + 1)
+    return raw if len(raw) <= SUMMARY_MAX_BYTES else None
 
 
 def shared_key(local_family):
@@ -74,12 +93,20 @@ def forward(fdir, method, path, query, body=None, etag=None, opener=None):
         headers['If-None-Match'] = etag
     req = urllib.request.Request(url + path + ('?' + qs if qs else ''), data=data, method=method, headers=headers)
     try:
+        if path == '/api/summary' and opener is None:
+            opener = urllib.request.build_opener(_SummaryOnly).open
         with (opener or urllib.request.urlopen)(req, timeout=TIMEOUT) as r:
-            return r.status, r.read(), r.headers.get('ETag')
+            raw = _read_reply(r, path)
+            return unsupported_summary() if raw is None else (r.status, raw, r.headers.get('ETag'))
     except urllib.error.HTTPError as e:
-        if e.code == 304:
-            return 304, b'', e.headers.get('ETag') if e.headers else etag
-        raw = e.read()
+        with e:
+            if path == '/api/summary' and 300 <= e.code < 400:
+                return unsupported_summary()
+            if e.code == 304:
+                return 304, b'', e.headers.get('ETag') if e.headers else etag
+            raw = _read_reply(e, path)
+        if raw is None:
+            return unsupported_summary()
         if e.code in (502, 503, 504) and not _json_error(raw):
             # not the host console's own answer (it always sends {"error": ...}): Funnel took the call and
             # found nothing listening behind it

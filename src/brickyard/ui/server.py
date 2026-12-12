@@ -4,6 +4,7 @@ GET  /                          the page (static/index.html, app.js, app.css)
 GET  /api/state                 everything below in one poll: tasks, waiting, sessions, attach targets;
                                 sends an ETag, answers If-None-Match with 304 (R1220, STATE_MAX_AGE below);
                                 `console` = {boot, ui, stale}: the page's live update (R1816, BOOT below)
+GET  /api/summary               just this reader's picker count and power state, on explicit request
 GET  /api/tasks | /api/waiting | /api/sessions | /api/workloads
 GET  /api/route?text=…          what the router would do with this text (no write)
 GET  /api/attach?instance=ID    the conversation with one daemon instance (its turn history; stopped ones too)
@@ -135,7 +136,7 @@ LOOPBACK = ('127.0.0.1', 'localhost', '::1', '[::1]')
 PROXY_HEADERS = ('X-Forwarded-For', 'X-Forwarded-Host', 'Forwarded', 'X-Real-IP', 'Tailscale-Funnel-Request',
                  'Tailscale-User-Login', 'CF-Connecting-IP',
                  'X-AB-Member')   # R9179: a member's runner names itself remote (it then needs its token)
-MEMBER_GET = {'/api/state', '/api/tasks', '/api/waiting', '/api/card', '/api/titles', '/api/route',
+MEMBER_GET = {'/api/state', '/api/summary', '/api/tasks', '/api/waiting', '/api/card', '/api/titles', '/api/route',
               '/api/workloads'}
 MEMBER_POST = {'/api/submit', '/api/quote', '/api/answer', '/api/read'}
 # R9163 (R9045-1): a member's runner works its cards here (brickyard.memberwork): member token only; the owner
@@ -396,7 +397,7 @@ class Families:
         self.counts = {}        # normcase(dir) -> (board files signature, count or None)
         self.counting = set()
         self.sync = False       # tests: count in the request thread
-        self.shared_counts = {}   # R10564-3: shared key -> (monotonic time, count or None, power or None)
+        self.shared_counts = {}   # shared key -> (public join metadata, last known count, power)
 
     @staticmethod
     def _sig(d):
@@ -458,10 +459,16 @@ class Families:
             threading.Thread(target=self._count, args=(d, key, sig), daemon=True).start()
         return have[1:] if have else (None, None, None)
 
-    # R10564-3: a shared board's count and dot come from the host (its member /api/state), so no local file
-    # signature says when they change: the pair is kept SHARED_TTL seconds, and refreshed from every /api/state
-    # the page forwards while it shows that board.
-    SHARED_TTL = 30.0
+    def board_summary(self, app, member):
+        """Same count as this reader's picker, without building the console state or full task cards."""
+        snap = app.snap()
+        reader, joined = app.reader(member)
+        tasks = views.tasks(snap, reader=reader, joined=joined, counts_only=True)
+        waiting = views.waiting(snap)
+        if member:
+            waiting = memberview.waiting(waiting)
+        n, _ = self.picker_count(tasks, waiting)
+        return {'needs_you': n, 'power': views.power_state(snap).get('state')}
 
     @staticmethod
     def shared_pair(st):
@@ -473,38 +480,33 @@ class Families:
             ny = ((st.get('tasks') or {}).get('counts') or {}).get('needs_you')
         return ny, f.get('power') or (st.get('power') or {}).get('state')
 
-    def _count_shared(self, key, fdir):
-        n = pw = None
-        try:
-            status, data, _ = sharedproxy.forward(fdir, 'GET', '/api/state', '')
-            if status == 200:
-                n, pw = self.shared_pair(json.loads(data))
-        except Exception as e:   # not joined any more, a bad reply: no count, the console goes on
-            print(f'ui: shared board count for {key}: {e!r}', file=sys.stderr)
-        with self.lock:
-            self.shared_counts[key] = (time.monotonic(), n, pw)
-            self.counting.discard(key)
-
-    def shared_summary(self, key, fdir, known=None):
-        """R10564-3: (needs-you count, power) of shared board `key` (joined by local family `fdir`), like summary:
-        `known` is stored as is; else the cached pair while younger than SHARED_TTL, else a background ask to
-        the host (sync: in this thread). (None, None) while never asked or when the host cannot be reached."""
+    def shared_summary(self, key, board, known=None):
+        """Local picker reads never contact a joined host. Only an explicit shared /state or /summary
+        supplies a new pair. A different host, family or member starts with no cached result."""
         with self.lock:
             if known is not None:
-                self.shared_counts[key] = (time.monotonic(),) + tuple(known)
-                return tuple(known)
+                self.shared_counts[key] = (board,) + tuple(known)
             have = self.shared_counts.get(key)
-            if have and time.monotonic() - have[0] < self.SHARED_TTL:
-                return have[1:]
-            start = key not in self.counting
-            if start:
-                self.counting.add(key)
-        if start:
-            if self.sync:
-                self._count_shared(key, fdir)
-                return self.shared_counts[key][1:]
-            threading.Thread(target=self._count_shared, args=(key, fdir), daemon=True).start()
-        return have[1:] if have else (None, None)
+            return have[1:] if have and have[0] == board else (None, None)
+
+    def fetch_shared_summary(self, key, fdir):
+        """One explicit request. An older host's 403/404 must never trigger a full /api/state request."""
+        board = members.shared_board(fdir)
+        status, data, tag = sharedproxy.forward(fdir, 'GET', '/api/summary', '')
+        if status != 200:
+            return status, data, tag
+        try:
+            reply = json.loads(data)
+        except (ValueError, RecursionError):
+            reply = None
+        n = reply.get('needs_you') if isinstance(reply, dict) else None
+        if type(n) is not int or n < 0:
+            return sharedproxy.unsupported_summary()
+        power = reply.get('power')
+        if power not in ('running', 'paused', 'terminated', 'never_ticked'):
+            power = None
+        self.shared_summary(key, board, (n, power))
+        return 200, {'needs_you': n, 'power': power}, None
 
     @staticmethod
     def _list_tag(fl):
@@ -524,7 +526,8 @@ class Families:
         if status == 304:
             with self.lock:
                 have = self.shared_counts.get(key)
-            if have and ltag and self._list_tag(self.info(None, shared=(key, have[1:]))) == ltag:
+            if (have and ltag and have[0] == members.shared_board(fdir)
+                    and self._list_tag(self.info(None, shared=(key, have[1:]))) == ltag):
                 return 304, b'', etag
             status, data, tag = sharedproxy.forward(fdir, 'GET', '/api/state', query)
         if status != 200:
@@ -628,7 +631,7 @@ class Families:
             sb = members.shared_board(f['dir'])
             if sb:
                 key = members.shared_key(f['name'])
-                ny, pw = self.shared_summary(key, f['dir'], sknown if key == skey else None)
+                ny, pw = self.shared_summary(key, sb, sknown if key == skey else None)
                 res.append({'name': key, 'label': f"{sb['family'] or f['name']} · shared",
                             'shared': sb, 'dir': None, 'home': False, 'current': key == skey,
                             'needs_you': ny, 'power': pw})
@@ -853,6 +856,7 @@ def make_handler(fams):
                 return self._guard(lambda: self._send(200, runner.console_status()))
             routes = {
                 '/api/families': lambda app: {'families': fams.info(app)},
+                '/api/summary': lambda app: fams.board_summary(app, member),
                 '/api/tasks': lambda app: self._tasks(app, q, member),
                 '/api/waiting': lambda app: self._waiting(app, member),
                 '/api/sessions': lambda app: views.sessions(app.snap(), app.runtime),
@@ -887,6 +891,8 @@ def make_handler(fams):
                 fdir = fams.get(sharedproxy.local_of(key)).fdir
                 if method == 'GET' and u.path == '/api/state':   # R10564-3: this console's picker list in it
                     status, data, etag = fams.shared_state(key, fdir, u.query, self.headers.get('If-None-Match'))
+                elif method == 'GET' and u.path == '/api/summary':
+                    status, data, etag = fams.fetch_shared_summary(key, fdir)
                 else:
                     status, data, etag = sharedproxy.forward(fdir, method, u.path, u.query, body,
                                                              self.headers.get('If-None-Match'))
