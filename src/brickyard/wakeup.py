@@ -20,6 +20,10 @@ import socket
 import threading
 
 PORT_FILE = 'wake.port'
+# R14211 (R14137-1): the console listens too, under its own file in the same dirs (and in the member runner's
+# home), so one ring reaches both and the open pages learn of a change without asking on a timer
+CONSOLE_PORT_FILE = 'console.wake.port'
+EVERYONE = (PORT_FILE, CONSOLE_PORT_FILE)
 HOST = '127.0.0.1'
 MSG = b'brickyard-wake'
 
@@ -27,14 +31,14 @@ _LOCK = threading.Lock()
 _LISTENERS = []      # this process's open listeners (notify() rings each)
 
 
-def port_path(d):
-    return os.path.join(os.path.abspath(d), PORT_FILE)
+def port_path(d, name=PORT_FILE):
+    return os.path.join(os.path.abspath(d), name)
 
 
-def read_port(d):
-    """-> the port written in `d`/wake.port, None when none / unreadable."""
+def read_port(d, name=PORT_FILE):
+    """-> the port written in `d`/`name` (wake.port), None when none / unreadable."""
     try:
-        with open(port_path(d), encoding='utf-8') as fh:
+        with open(port_path(d, name), encoding='utf-8') as fh:
             port = int((fh.read().split() or ['0'])[0])
     except (OSError, ValueError):
         return None
@@ -53,13 +57,21 @@ def _send(port):
         return False
 
 
-def ring(d):
-    """Wake the listener whose port is in `d`/wake.port (a board root or a family runtime dir). -> True when a
-    datagram was sent (not that anyone got it)."""
+def ring(d, names=EVERYONE):
+    """Wake the listeners whose ports are in `d` (a board root or a family runtime dir): the daemon (wake.port)
+    and the console (console.wake.port, R14211). -> True when a datagram was sent (not that anyone got it)."""
     if not d:
         return False
-    port = read_port(d)
-    return _send(port) if port else False
+    sent = False
+    for name in names:
+        port = read_port(d, name)
+        sent = (_send(port) if port else False) or sent
+    return sent
+
+
+def ring_console(d):
+    """R14211: wake only the console listening in `d` (the daemon after a tick: ringing itself would loop)."""
+    return ring(d, (CONSOLE_PORT_FILE,))
 
 
 def notify():
@@ -70,29 +82,42 @@ def notify():
 
 
 class Listener:
-    """The daemon's end: bound at construction, its port written into each of `dirs`. `wait(timeout)` -> True
-    when rung (every queued datagram is drained), False when the timeout ran out. `close()` removes the port
-    files that still hold its port."""
+    """The daemon's end (the console's with name=CONSOLE_PORT_FILE, R14211): bound at construction, its port
+    written into each of `dirs` (more with `add`). `wait(timeout)` -> True when rung (every queued datagram is
+    drained), False when the timeout ran out (None: no timeout). `close()` removes the port files that still hold
+    its port."""
 
-    def __init__(self, dirs):
+    def __init__(self, dirs, name=PORT_FILE):
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.name = name
+        self.dirs = []
         try:
             self.sock.bind((HOST, 0))
             self.sock.setblocking(False)
             self.port = self.sock.getsockname()[1]
-            self.dirs = [os.path.abspath(d) for d in dirs if d]
-            for d in self.dirs:
-                os.makedirs(d, exist_ok=True)
-                _write(port_path(d), f'{self.port} {os.getpid()}\n')
+            self.add(dirs)
         except Exception:
             self.sock.close()
             raise
         with _LOCK:
             _LISTENERS.append(self)
 
+    def add(self, dirs):
+        """Write this listener's port into each of `dirs` it has not written yet (or that lost it)."""
+        for d in dirs:
+            if not d:
+                continue
+            d = os.path.abspath(d)
+            if d in self.dirs and read_port(d, self.name) == self.port:
+                continue
+            os.makedirs(d, exist_ok=True)
+            _write(port_path(d, self.name), f'{self.port} {os.getpid()}\n')
+            if d not in self.dirs:
+                self.dirs.append(d)
+
     def wait(self, timeout):
         try:
-            r, _, _ = select.select([self.sock], [], [], max(0.0, timeout))
+            r, _, _ = select.select([self.sock], [], [], None if timeout is None else max(0.0, timeout))
         except (OSError, ValueError):
             return False
         if not r:
@@ -116,9 +141,9 @@ class Listener:
             if self in _LISTENERS:
                 _LISTENERS.remove(self)
         for d in self.dirs:
-            if read_port(d) == self.port:
+            if read_port(d, self.name) == self.port:
                 try:
-                    os.remove(port_path(d))
+                    os.remove(port_path(d, self.name))
                 except OSError:
                     pass
         try:

@@ -117,6 +117,48 @@ def forward(fdir, method, path, query, body=None, etag=None, opener=None):
         return _unreachable(url, cause(why), str(why))
 
 
+def open_stream(fdir, path, query, connect=None):
+    """R14211: hold the host's event stream (GET `path`, /api/events) open with the member token and yield each
+    `data:` line as a dict until the host ends it. The connect has TIMEOUT; reading then waits without one (the
+    stream is quiet while the board is). `connect(url, headers)` -> a response with readline() (tests)."""
+    import http.client
+    from urllib.parse import urlsplit
+    url, token, host_family = target(fdir)
+    qs = host_query(query, host_family)
+    headers = {'Authorization': 'Bearer ' + token, 'X-AB-Member': '1', 'Accept': 'text/event-stream'}
+    full = url + path + ('?' + qs if qs else '')
+    if connect is None:
+        def connect(full, headers):
+            u = urlsplit(full)
+            cls = http.client.HTTPSConnection if u.scheme == 'https' else http.client.HTTPConnection
+            conn = cls(u.netloc, timeout=TIMEOUT)
+            conn.request('GET', u.path + ('?' + u.query if u.query else ''), headers=headers)
+            r = conn.getresponse()
+            if r.status != 200:
+                conn.close()
+                raise OSError(f'HTTP {r.status} from the host')
+            conn.sock.settimeout(None)
+            return r
+    r = connect(full, headers)
+    try:
+        while True:
+            line = r.readline()
+            if not line:
+                return
+            if line.startswith(b'data:'):
+                try:
+                    msg = json.loads(line[5:].strip() or b'{}')
+                except ValueError:
+                    continue
+                if isinstance(msg, dict):
+                    yield msg
+    finally:
+        try:
+            r.close()
+        except Exception:
+            pass
+
+
 # R10564-4: what the member's page shows (header status / toast) when the host cannot be reached: one plain
 # sentence naming the likely cause and who fixes it; the raw error stays in `detail`.
 MESSAGES = {

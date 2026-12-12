@@ -651,6 +651,8 @@ class Runner:
         with open(tmp, 'w', encoding='utf-8') as fh:
             json.dump(st, fh, ensure_ascii=False, indent=1)
         os.replace(tmp, os.path.join(self.home, 'status.json'))
+        from . import wakeup
+        wakeup.ring_console(self.home)   # R14211: the member's console tells its open page (it no longer asks)
 
     # ---- spend (this machine's own quota)
     def _spend_path(self):

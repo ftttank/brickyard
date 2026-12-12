@@ -811,6 +811,27 @@ class ConsoleTickTest(unittest.TestCase):
         self.assertFalse(console.code_newer(dict(rec, ctime=None), d))
         self.assertFalse(console.is_running(dict(rec, ctime=(proc_ctime(os.getpid()) or 0) - 1000)))   # reused pid
 
+    def test_restart_request_and_modules_read_when_asked(self):
+        # R14211: no thread looks every second / 30 seconds: the console reads console.restart when rung and
+        # adds lazily imported modules when sys.modules grew (after a request, when rung)
+        import types
+        from unittest import mock
+        from brickyard.control.common import atomic_write
+        rec = console.write_record(self.fdir, ['--port', '0'], '127.0.0.1', 1, None)
+        self.assertFalse(console.restart_asked(self.fdir, rec))
+        atomic_write(console.request_path(self.fdir), json.dumps({'pid': rec['pid'] + 1}))
+        self.assertFalse(console.restart_asked(self.fdir, rec))                # another console's request
+        atomic_write(console.request_path(self.fdir), json.dumps({'pid': rec['pid']}))
+        self.assertTrue(console.restart_asked(self.fdir, rec))
+        self.assertFalse(os.path.exists(console.request_path(self.fdir)))      # taken once
+        keep = console.modules_keeper(self.fdir, rec)
+        with mock.patch('brickyard.daemon.loaded.refresh_modules') as refresh:
+            keep()
+            refresh.assert_not_called()                                        # nothing imported since
+            with mock.patch.dict(sys.modules, {'brickyard_r14211_lazy': types.ModuleType('x')}):
+                keep()
+            refresh.assert_called_once()
+
 
 class ConsoleRestartLiveTest(unittest.TestCase):
     """The real thing: a real console process is stopped and started again from its record."""

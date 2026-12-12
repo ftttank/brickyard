@@ -1,9 +1,11 @@
 """The console's HTTP server: stdlib ThreadingHTTPServer, 127.0.0.1 by default, JSON in and out.
 
 GET  /                          the page (static/index.html, app.js, app.css)
-GET  /api/state                 everything below in one poll: tasks, waiting, sessions, attach targets;
+GET  /api/state                 everything below in one reply: tasks, waiting, sessions, attach targets;
                                 sends an ETag, answers If-None-Match with 304 (R1220, STATE_MAX_AGE below);
                                 `console` = {boot, ui, stale}: the page's live update (R1816, BOOT below)
+GET  /api/events                R14211: one long text/event-stream reply telling the page when to read
+                                /api/state again (ui/push.py); members too, with their token
 GET  /api/summary               just this reader's picker count and power state, on explicit request
 GET  /api/tasks | /api/waiting | /api/sessions | /api/workloads
 GET  /api/route?text=…          what the router would do with this text (no write)
@@ -125,21 +127,19 @@ STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'static')
 STATIC_FILES = {'/': 'index.html', '/index.html': 'index.html', '/app.js': 'app.js', '/app.css': 'app.css',
                 '/idiomorph.js': 'idiomorph.js',   # R1220: vendored DOM morph (idiomorph 0.7.4, 0BSD), no CDN
                 '/help.html': 'help.html'}   # R14157: the ? help dialog's text, Chinese and English
-# R1220: the page's poll is conditional (If-None-Match). Such a poll may be answered from the last built state
-# while the family's files are unchanged, for at most STATE_MAX_AGE (what no file shows: the process table,
-# runtime telemetry, other families' counts, a flag that turns with the clock such as `late`), and a busy board
-# is rebuilt at most once per STATE_COST_X build times (capped at STATE_FLOOR_MAX). A request without
-# If-None-Match always rebuilds.
+# R1220: the page's read is conditional (If-None-Match). It may be answered from the last built state while the
+# family's files are unchanged, for at most STATE_MAX_AGE (what no file shows: the process table, runtime
+# telemetry, other families' counts, a flag that turns with the clock such as `late`). A request without
+# If-None-Match always rebuilds. R14211: no rebuild floor for a busy board any more: the page reads only when
+# told (ui/push.py) that the files changed, and a floor would hand it the state from before that change.
 STATE_MAX_AGE = 5.0
-STATE_COST_X = 8
-STATE_FLOOR_MAX = 3.0
 LOOPBACK = ('127.0.0.1', 'localhost', '::1', '[::1]')
 # R8369: a tunnel (Tailscale Funnel/serve, cloudflared) or reverse proxy adds one of these; any of them = remote
 PROXY_HEADERS = ('X-Forwarded-For', 'X-Forwarded-Host', 'Forwarded', 'X-Real-IP', 'Tailscale-Funnel-Request',
                  'Tailscale-User-Login', 'CF-Connecting-IP',
                  'X-AB-Member')   # R9179: a member's runner names itself remote (it then needs its token)
 MEMBER_GET = {'/api/state', '/api/summary', '/api/tasks', '/api/waiting', '/api/card', '/api/titles', '/api/route',
-              '/api/workloads'}
+              '/api/workloads', '/api/events'}
 MEMBER_POST = {'/api/submit', '/api/quote', '/api/answer', '/api/read'}
 # R9163 (R9045-1): a member's runner works its cards here (brickyard.memberwork): member token only; the owner
 # at loopback gets 403 (it has no member name). The owner assigns a card with POST /api/assign {id, member}.
@@ -400,6 +400,8 @@ class Families:
         self.counting = set()
         self.sync = False       # tests: count in the request thread
         self.shared_counts = {}   # shared key -> (public join metadata, last known count, power)
+        self.counted = 0          # R14211: background counts finished so far (in picker_sig)
+        self.on_counted = None    # R14211: called when one finished (ui/push.py: the open pages read again)
 
     @staticmethod
     def _sig(d):
@@ -428,6 +430,13 @@ class Families:
         with self.lock:
             self.counts[key] = (sig, n, pw, al)
             self.counting.discard(key)
+            self.counted += 1
+        if self.on_counted and not self.sync:
+            self.on_counted()
+
+    def picker_sig(self):
+        """R14211: what the picker shows of every family may have changed: each one's _sig and the counts done."""
+        return tuple(self._sig(d) for _, d in self.listing()) + (self.counted,)
 
     @staticmethod
     def picker_count(tasks, waiting):
@@ -709,10 +718,8 @@ class Families:
             return build(app.state_sig())
         with app.state_lock:
             sig, c = app.state_sig(), app.state_cache
-            if c:
-                age = time.monotonic() - c[1]
-                if age < min(STATE_COST_X * c[2], STATE_FLOOR_MAX) or (sig == c[0] and age < STATE_MAX_AGE):
-                    return c[3], c[4], c[5] + (time.monotonic() - c[6])
+            if c and sig == c[0] and time.monotonic() - c[1] < STATE_MAX_AGE:
+                return c[3], c[4], c[5] + (time.monotonic() - c[6])
             return build(sig)
 
 
@@ -843,6 +850,8 @@ def make_handler(fams):
                 return self._err(403, 'bad Host header')
             if u.path in STATIC_FILES:
                 return self._static(STATIC_FILES[u.path])
+            if u.path == '/api/events':   # R14211: before the shared forward: a shared board's stream is relayed
+                return self._events(q.get('family'), u.query)
             if not member and sharedproxy.local_of(q.get('family')):   # R10564-2: the joined host's board
                 return self._shared('GET', u, q.get('family'), MEMBER_GET)
             if u.path == '/api/state':   # R1220: ETag / 304, cached for conditional polls
@@ -882,6 +891,47 @@ def make_handler(fams):
             self._guard(lambda: self._send(200, fn(fams.get(q.get('family')))))
 
         do_HEAD = do_GET
+
+        def handle_one_request(self):
+            super().handle_one_request()
+            hook = getattr(self.server, 'after_request', None)   # R14211: console.json's module list (lazy imports)
+            if hook:
+                hook()
+
+        def _events(self, key, query):
+            """R14211: GET /api/events, the page's change stream (ui/push.py), chunked until either side ends it.
+            A shared key is relayed from the host (Push.stream starts the relay)."""
+            push = getattr(self.server, 'push', None)
+            try:
+                fdir = fams.get(sharedproxy.local_of(key) or key).fdir
+                if sharedproxy.local_of(key):
+                    sharedproxy.target(fdir)   # 409 here when that family has not joined a board
+            except (BoardError, members.MemberError, actions.ControlError) as e:
+                code = e.http if isinstance(e, members.MemberError) else CODE_HTTP.get(getattr(e, 'code', 4), 404)
+                return self._err(code, str(e))
+            if push is None:
+                return self._err(503, 'this console has no change stream')
+            self.close_connection = True
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/event-stream; charset=utf-8')
+            self.send_header('Cache-Control', 'no-store')
+            self.send_header('X-Accel-Buffering', 'no')
+            self.send_header('X-Content-Type-Options', 'nosniff')
+            self.send_header('Transfer-Encoding', 'chunked')
+            self.end_headers()
+            if self.command == 'HEAD':
+                return
+
+            def write(msg):
+                data = b'data: ' + json.dumps(msg).encode('utf-8') + b'\n\n'
+                self.wfile.write(b'%x\r\n%s\r\n' % (len(data), data))
+                self.wfile.flush()
+            push.stream(key, write, fdir, query)
+            try:
+                self.wfile.write(b'0\r\n\r\n')
+                self.wfile.flush()
+            except OSError:
+                pass
 
         def _shared(self, method, u, key, allowed, body=None):
             """R10564-2: the owner of this console looks at the board it joined (key = sharedproxy shared key):
@@ -1214,8 +1264,11 @@ class ConsoleServer(ThreadingHTTPServer):
 
 
 def make_server(family_dir, host='127.0.0.1', port=8765, runtime=None, runtime_error=None, now=None,
-                family_factory=None):
-    """family_factory(dir) -> App for a sibling board family (R1537); default: no attach runtime there."""
+                family_factory=None, runner_home=None):
+    """family_factory(dir) -> App for a sibling board family (R1537); default: no attach runtime there.
+    R14211: srv.push tells open pages of changes; it listens once srv.push.start() is called (the console's main;
+    runner_home = the member runner's home it also listens in)."""
+    from .push import Push
     app = App(family_dir, runtime, runtime_error, now)
     fams = Families(app, family_factory)
     srv = ConsoleServer((host, port), make_handler(fams))
@@ -1223,4 +1276,6 @@ def make_server(family_dir, host='127.0.0.1', port=8765, runtime=None, runtime_e
     srv.git_slots = gitserve.slots()      # R13206: this server's git transfers, not the process's
     srv.app = app
     srv.families = fams
+    srv.push = Push(fams, runner_home)
+    srv.after_request = None              # R14211: the console's main sets daemon.console.modules_keeper here
     return srv

@@ -3073,6 +3073,27 @@ class PokeTests(unittest.TestCase):
         self.assertIsNone(wakeup.read_port(rt))
         self.assertFalse(wakeup.ring(rt))                   # nobody listening: nothing sent, nothing raised
 
+    def test_ring_reaches_the_console_too_and_idle_rings_only_it(self):
+        # R14211: one ring wakes the daemon and the console (console.wake.port beside wake.port); the daemon going
+        # idle after a tick rings only the console (ringing itself would tick again at once)
+        from brickyard import wakeup
+        from brickyard.daemon import cli
+        from brickyard.daemon.registry import runtime_dir
+        fdir = os.path.join(self.tmp.name, 'fam')
+        rt = runtime_dir(fdir)
+        os.makedirs(rt)
+        daemon, con = wakeup.Listener([rt]), wakeup.Listener([rt], wakeup.CONSOLE_PORT_FILE)
+        try:
+            self.assertEqual(wakeup.read_port(rt, wakeup.CONSOLE_PORT_FILE), con.port)
+            self.assertTrue(wakeup.ring(rt))
+            self.assertTrue(daemon.wait(None) and con.wait(None))
+            cli._idle(fdir, 60)
+            self.assertTrue(con.wait(None))
+            self.assertEqual(daemon.drain(), 0)
+        finally:
+            daemon.close()
+            con.close()
+
     def test_claim_ending_ops_advance_poke_token(self):
         # R2856: done/release free a slot a queued item waits for -> they poke too; note does not
         from brickyard.board import read_poke

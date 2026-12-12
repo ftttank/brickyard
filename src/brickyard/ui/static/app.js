@@ -2,8 +2,7 @@
    every button is one POST that writes through the existing modules. No framework, no CDN. */
 'use strict';
 
-const POLL_MS = 300_000;   // Optional per-tab refresh. Never persist consent across page loads.
-const $ = (sel, el = document) => el.querySelector(sel);
+const $ =(sel, el = document) => el.querySelector(sel);
 const S = { state: null, now: Date.now() / 1000, sig: {}, attachInst: null, attachSig: '', flash: null, busy: false,
   steps: {}, openSteps: new Set(), openAudit: new Set(), openMsgs: new Set(), openCards: new Set(), more: { done: [] } };
 
@@ -423,8 +422,9 @@ document.addEventListener('compositionstart', () => { composing = true; });
 document.addEventListener('compositionend', () => { composing = false; });
 function composingIn(el) { return !!(composing && el && el.contains(document.activeElement)); }
 
-// ------------------------------------------------------------------ polling
-// R1220: the poll is conditional. The server answers If-None-Match with 304 while the state is the same
+// ------------------------------------------------------------------ reading the state
+// R14211: read when the console says something changed (pushConnect below), never on a timer.
+// R1220: the read is conditional. The server answers If-None-Match with 304 while the state is the same
 // (ui/server.py state_reply); then nothing is redrawn (the clock numbers move by tick(), R1236). A forced
 // refresh (after the user's own action) sends no etag, so the server rebuilds.
 async function fetchState(force, signal) {
@@ -456,9 +456,7 @@ async function refresh(force, signal) {
     if (signal?.aborted) return;
     const gone = e instanceof TypeError;
     S.lost = gone;
-    $('#hstat').innerHTML = !gone ? `${badge('error', 'error')} ${esc(e.message)}`
-      : S.stale ? `${badge('restarting', 'running')} the console is restarting on new code. Click Refresh to retry.`
-      : `${badge('offline', 'error')} cannot reach the console. Click Refresh to retry.`;
+    $('#hstat').innerHTML = !gone ? `${badge('error', 'error')} ${esc(e.message)}` : lostLine();
   } finally { S.busy = false; }
 }
 
@@ -492,6 +490,7 @@ function maybeReload() {
   if (!S.newUi) return;
   const why = reloadHold();
   if (!why) return reloadNow();
+  clearTimeout(S.reloadT); S.reloadT = setTimeout(maybeReload, IDLE_MS);   // R14211: no poll comes back to look
   $('#hstat').innerHTML = `${badge('new version', 'waiting')} reloads when idle (${esc(why)}) <button id="btn-reload" class="small">Reload now</button>`;
 }
 function reloadNow() { saveDrafts(); location.reload(); }
@@ -706,7 +705,7 @@ function render(force) {
   renderPower(st);
   attachOptions(st);
   manualBar(st);
-  if (!$('#card').hidden && Date.now() - (S.cardAt || 0) > 5000) loadCard();   // R4160: an open card follows the board (≤ every 5 s)
+  if (!force && !$('#card').hidden) loadCard();   // R4160: an open card follows the board (R14211: on each change; act() reloads it itself)
   if (S.flash) { const c = document.getElementById('task-' + S.flash); if (c) { c.classList.add('flash'); c.scrollIntoView({ block: 'nearest' }); } S.flash = null; }
 }
 
@@ -2761,110 +2760,89 @@ const THEMES = ['system', 'light', 'dark'];
 function applyTheme(t) { if (t === 'system') document.documentElement.removeAttribute('data-theme'); else document.documentElement.dataset.theme = t; $('#btn-theme').title = 'Theme: ' + t; }
 $('#btn-theme').addEventListener('click', () => { const t = THEMES[(THEMES.indexOf(store('theme') || 'system') + 1) % 3]; store('theme', t); applyTheme(t); });
 
-// Only manual open/refresh/actions download a shared board. A visible tab can opt
-// into summary checks. Older hosts must never trigger a fallback to /api/state.
-function installRefreshControls() {
-  const toggle = $('#btn-auto-refresh'), manual = $('#btn-refresh');
-  const member = () => !!(TOKEN || FAMILY.startsWith('shared:') || S.state?.member);
-  let enabled = false, visible = true, timer, pending;
-  function active() { return !document.hidden && visible; }
-  function schedule() {
-    clearTimeout(timer);
-    if (!enabled || !active()) {
-      pending?.abort();
-      return;
-    }
-    if (!pending) timer = setTimeout(check, POLL_MS);
-  }
-  function enable(value) {
-    enabled = value;
-    toggle.setAttribute('aria-pressed', String(enabled));
-    toggle.textContent = !enabled ? 'Auto off' : member() ? 'Summary · 5 min' : 'Auto · 5 min';
-    toggle.title = member() ? 'Check shared counts only while visible' : 'Refresh only while visible';
-    schedule();
-  }
-  async function check() {
-    if (!enabled || !active() || pending) return;
-    if (S.busy || S.inflight) return schedule();
-    const request = pending = new AbortController();
-    let timedOut = false;
-    const timeout = setTimeout(() => { timedOut = true; request.abort(); }, 15000);
-    try {
-      if (!member()) {
-        await refresh(false, request.signal);
-        if (active() && enabled && S.state && !request.signal.aborted) {
-          await joinPoll(S.state);
-          if (active() && enabled && S.attachInst && !$('#attach').hidden) await loadAttach();
-        }
-        return;
-      }
-      const r = await fetch(famPath('/api/summary'), { headers: authed(), signal: request.signal, cache: 'no-store' });
-      if (!r.ok) throw new Error('summary unavailable');
-      const info = await r.json();
-      if (request.signal.aborted || !active() || !enabled) return;
-      if (!Number.isSafeInteger(info?.needs_you) || info.needs_you < 0 ||
-          ![null, 'running', 'paused', 'terminated', 'never_ticked'].includes(info.power)) {
-        throw new Error('invalid summary');
-      }
-      const f = S.state?.families?.find(row => row.current);
-      if (f) {
-        f.needs_you = info.needs_you;
-        f.power = info.power;
-        renderFamilies(S.state);
-      }
-      $('#hstat').textContent = `Needs you · ${info.needs_you} · ${info.power || '—'}`;
-    } catch (e) {
-      if (enabled && active() && member() && (!request.signal.aborted || timedOut)) {
-        enable(false);
-        $('#hstat').textContent = 'Summary unavailable. Use Refresh.';
-      }
-    } finally {
-      clearTimeout(timeout);
-      pending = undefined;
-      schedule();
-    }
-  }
-  toggle.addEventListener('click', () => enable(!enabled));
-  manual.addEventListener('click', async () => {
-    if (S.busy || !active()) return;
-    pending?.abort();
-    manual.disabled = true;
-    try {
-      await refresh(true);
-      if (!active() || !S.state || S.lost) return;
-      if (S.state.member) await runnerPoll();
-      else await joinPoll(S.state);
-      if (active() && S.attachInst && !$('#attach').hidden) await loadAttach();
-    } finally {
-      manual.disabled = false;
-      schedule();
-    }
-  });
-  document.addEventListener('visibilitychange', schedule);
-  window.addEventListener('pagehide', () => enable(false));
-  if (PARENT) window.addEventListener('message', e => {
-    if (e.source !== window.parent || e.origin !== PARENT || e.data?.type !== 'brickyard.visibility') return;
-    visible = e.data.visible === true;
-    schedule();
-  });
-  enable(false);
+// ------------------------------------------------------------------ change stream (R14211, R14137-1)
+// No timer asks the console anything. The page holds one GET /api/events open (ui/push.py); the console writes a
+// line when what this page shows changed (a board write, a daemon tick, an action, this machine's runner), and
+// the page then reads /api/state (conditional) and what it has open. A stream that ends is opened again a few
+// times only when the console said it restarts (or one quick retry: a proxy may close a quiet stream); otherwise
+// the page says so and connects again when the user comes back to it (visible, focus, online) or clicks Reconnect.
+const PUSH = { up: false, conn: null, tries: 0, timer: null, restarting: false };
+const PUSH_RETRY_MS = [500, 1000, 2000, 4000, 8000, 15000];   // only after a `restart` line (the new console starts)
+function lostLine() {
+  const btn = ' <button id="btn-reconnect" class="small">Reconnect</button>';
+  return (S.stale || PUSH.restarting ? `${badge('restarting', 'running')} the console is restarting on new code.`
+    : `${badge('offline', 'error')} cannot reach the console; it connects again when you come back to this page.`) + btn;
 }
+async function followUp() {   // what is open besides the columns
+  if (!S.state || S.lost) return;
+  if (!$('#attach').hidden && S.attachInst) loadAttach();
+  if (S.state.joining && S.state.joining.state === 'pending') joinPoll(S.state);
+}
+async function onPush(msg) {
+  if (msg.hello) {
+    const fresh = PUSH.restarting || (S.boot && msg.hello !== S.boot);
+    PUSH.up = true; PUSH.tries = 0; PUSH.restarting = false;
+    await refresh(fresh);            // catch up on what changed while not connected
+    if (S.state && S.state.member) runnerPoll();
+    return followUp();
+  }
+  if (msg.restart) { PUSH.restarting = true; S.stale = true; return; }
+  if (msg.runner) runnerPoll();
+  if (msg.changed) pullState();
+}
+// a change told while a read is on its way is read once more after it (that read may predate the change)
+async function pullState() {
+  if (S.busy) { PUSH.again = true; return; }
+  do { PUSH.again = false; await refresh(false); } while (PUSH.again);
+  followUp();
+}
+async function pushConnect() {
+  clearTimeout(PUSH.timer); PUSH.timer = null;
+  if (PUSH.up || PUSH.conn) return;
+  const ctl = PUSH.conn = new AbortController();
+  let gotAny = false;
+  try {
+    const r = await fetch(famPath('/api/events'), { headers: authed(), signal: ctl.signal, cache: 'no-store' });
+    if (!r.ok || !r.body) throw new Error('HTTP ' + r.status);
+    const rd = r.body.getReader(), dec = new TextDecoder();
+    let buf = '';
+    for (;;) {
+      const { value, done } = await rd.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let i;
+      while ((i = buf.indexOf('\n\n')) >= 0) {
+        const block = buf.slice(0, i); buf = buf.slice(i + 2);
+        const line = block.split('\n').find(l => l.startsWith('data:'));
+        if (!line) continue;
+        let msg = null; try { msg = JSON.parse(line.slice(5)); } catch (e) { }
+        if (msg) { gotAny = true; S.lost = false; onPush(msg); }
+      }
+    }
+  } catch (e) { /* refused, offline, aborted: below */ }
+  PUSH.up = false; PUSH.conn = null;
+  if (ctl.signal.aborted) return;
+  const quick = gotAny && !PUSH.restarting && PUSH.tries === 0;   // one retry for a stream a proxy closed
+  if (PUSH.restarting ? PUSH.tries < PUSH_RETRY_MS.length : quick) {
+    PUSH.timer = setTimeout(pushConnect, PUSH_RETRY_MS[PUSH.tries++] || 500);
+    return;
+  }
+  S.lost = true; PUSH.restarting = false;
+  $('#hstat').innerHTML = lostLine();
+}
+function pushComeBack() { if (!PUSH.up && !PUSH.conn && !document.hidden) { PUSH.tries = 0; pushConnect(); } }
+document.addEventListener('visibilitychange', pushComeBack);
+window.addEventListener('focus', pushComeBack);
+window.addEventListener('online', pushComeBack);
+document.addEventListener('click', e => { if (e.target && e.target.id === 'btn-reconnect') { PUSH.tries = 0; pushConnect(); } });
 
 // ------------------------------------------------------------------ boot
 applyTheme(store('theme') || 'system');
-installRefreshControls();
 // an old stored 'live' / 'all' / 'open' (before R611) falls back to Needs you
 loadFilter();
 (async () => {
-  if (document.hidden) await new Promise(resolve => {
-    function show() {
-      if (document.hidden) return;
-      document.removeEventListener('visibilitychange', show);
-      resolve();
-    }
-    document.addEventListener('visibilitychange', show);
-  });
   await refresh(true);
+  pushConnect();
   composers().forEach(addComposer);
   if (S.state) restoreDrafts();   // R1816: what was typed before the page reloaded itself on new code
   const hc = /^#((?:[\w-]+:)?[RDCPNI]\d+)$/i.exec(location.hash); if (hc) openCard(hc[1]);   // R4160: a link to one card

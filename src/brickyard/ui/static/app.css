@@ -78,11 +78,6 @@ h3 { font-size: 13px; margin: 10px 0 4px; color: var(--muted); font-weight: 600;
 .hstat { flex: 1; color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hstat b { color: var(--text); font-weight: 600; }
 .hbtns { display: flex; gap: 6px; align-items: center; }
-#btn-auto-refresh[aria-pressed="true"] { background: var(--text); color: var(--panel); }
-@media (max-width: 760px) {
-  .top { flex-wrap: wrap; gap: 6px; }
-  .hbtns { flex-wrap: wrap; }
-}
 .power { display: inline-flex; gap: 2px; justify-content: flex-end; }   /* R2267/R2345: family pause / terminate / start, as compact right-aligned icons */
 /* R2359: in the Daemon card's title row, push the power buttons to the right end */
 .card .head .power { margin-left: auto; align-self: center; }

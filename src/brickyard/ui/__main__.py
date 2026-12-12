@@ -7,6 +7,7 @@ import argparse
 import json
 import os
 import sys
+import threading
 import time
 import webbrowser
 
@@ -194,8 +195,10 @@ def main(argv=None):
     def sibling(d):   # R1537/R2584: another board family (sibling or a registered family_root), its runtime from families.<name>
         srt, swhy = (None, 'attach disabled (--no-attach)') if a.no_attach else load_runtime_for(d)
         return App(d, srt, swhy)
+    from .. import runner
     try:
-        srv = make_server(fdir, a.host, a.port, rt, why, family_factory=sibling)
+        srv = make_server(fdir, a.host, a.port, rt, why, family_factory=sibling,
+                          runner_home=runner.console_status().get('home'))
     except OSError as e:   # R7782: the port is taken (most often by the console already running): do not run twice
         print(f'ui: cannot bind {a.host}:{a.port} ({e}); another console (or program) holds it. '
               f'Not starting a second one.', file=sys.stderr, flush=True)
@@ -208,14 +211,24 @@ def main(argv=None):
 
     def on_restart():                    # the daemon asked (daemon/console.py): stop serving, exit RESTART
         restart['yes'] = True
-        srv.shutdown()
+        srv.push.close()                 # R14211: open pages hear `restart` and connect again to the new one
+        threading.Thread(target=srv.shutdown, daemon=True).start()
     try:   # lets the daemon restart this console when the user approves it (daemon/console.py)
-        from ..daemon.console import keep_modules_fresh, write_record
+        from ..daemon.console import modules_keeper, restart_asked, write_record
         args = [x for x in argv if not _is_flag(x, '--detach', *_OPEN_FLAGS)]   # a restart opens no page
-        keep_modules_fresh(fdir, write_record(fdir, args, host, port, url, launcher=under or None),
-                           on_restart=on_restart if under else None)
+        rec = write_record(fdir, args, host, port, url, launcher=under or None)
+        # R14211: nothing here runs on a timer: the module list is kept after requests and when rung, and a
+        # restart request is read when the daemon rings (daemon/console.restart)
+        srv.after_request = modules_keeper(fdir, rec)
+        srv.push.hooks.append(srv.after_request)
+        if under:
+            srv.push.hooks.append(lambda: restart_asked(fdir, rec) and not restart and on_restart())
     except OSError as e:
         print(f'ui: could not write _runtime/console.json ({e}); the daemon cannot restart this console', file=sys.stderr)
+    try:
+        print(f'  pages told of changes on 127.0.0.1:{srv.push.start()} (no timer)', flush=True)
+    except OSError as e:
+        print(f'ui: no wake socket ({e!r}); open pages update after their own actions only', file=sys.stderr)
     from ..daemon.cli import mark_live      # items waiting on a console restart are live now (board R300)
     mark_live(fdir, 'console')
     if a.host not in ('127.0.0.1', 'localhost', '::1'):
@@ -228,6 +241,8 @@ def main(argv=None):
         pass
     finally:
         srv.server_close()
+        if srv.push.listener is not None:
+            srv.push.listener.close()
     if restart:
         print('console: restarting on the new code', flush=True)
         return launcher.RESTART

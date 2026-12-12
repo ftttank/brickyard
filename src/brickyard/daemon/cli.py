@@ -258,7 +258,7 @@ def cmd_run(a, fdir):
             base = (trains, clocks.wake_base(fdir)) if not a.dry_run else trains
             chained = _between_ticks(interval, board_root, poke_poll, turn_poke, pre, chained,
                                      token=wake, token_base=base, due=lambda: _due_in(fdir, since),
-                                     idle=lambda s: progress.mark(fdir, 'idle', until=_now() + s),
+                                     idle=lambda s: _idle(fdir, s),
                                      listener=listener)
     except KeyboardInterrupt:
         return 0
@@ -271,6 +271,13 @@ def cmd_run(a, fdir):
 
 
 SLOW_TICK = 5.0   # R3138: seconds; a tick longer than this is logged with its duration
+
+
+def _idle(fdir, secs):
+    """The run loop goes to sleep after a tick: record it (progress) and (R14211) ring the console, whose open
+    pages no longer ask every second: what the tick wrote (instances, status, the Daemon card) shows now."""
+    progress.mark(fdir, 'idle', until=_now() + secs)
+    wakeup.ring_console(runtime_dir(fdir))
 
 
 def _between_ticks(interval, board_root, poke_poll, turn_poke, pre, chained, token=None, token_base=None,

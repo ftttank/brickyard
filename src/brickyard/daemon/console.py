@@ -12,8 +12,9 @@ and starts it again with the same arguments, and reports back on the board.
   _runtime/console.restart  R10306-4: {pid}, the daemon asking that console to restart
 
 R10306-4: `python -m brickyard.ui` (serving) is a launcher (brickyard/launcher.py) and the console proper its child.
-A restart is then the same as the daemon's: the daemon writes console.restart, the child (it looks every second)
-stops serving and exits with launcher.RESTART, and the launcher starts the new code on the same port. A console
+A restart is then the same as the daemon's: the daemon writes console.restart and rings the console (R14211:
+wakeup.ring_console; it no longer looks every second), the child stops serving and exits with launcher.RESTART,
+and the launcher starts the new code on the same port. A console
 without a launcher (started before R10306-4) is stopped and started again as before; it comes back with one.
 
 Only a process whose creation time matches the record is stopped (a reused pid is left alone).
@@ -96,34 +97,43 @@ def save_record(family_dir, rec):
     atomic_write(record_path(family_dir), json.dumps(rec, ensure_ascii=False, indent=1) + '\n')
 
 
-def keep_modules_fresh(family_dir, rec, every=30.0, on_restart=None, poll=1.0):
-    """In the console process: a daemon thread that adds lazily imported modules to console.json (R397), and,
-    with `on_restart` (a console under a launcher, R10306-4), calls it once when console.restart names this pid."""
-    import threading
-    from .loaded import refresh_modules
+def restart_asked(family_dir, rec):
+    """R14211: in the console process, when it is rung (wakeup.ring_console from `restart` below): -> True once
+    console.restart names this console (the request file is removed). Before R14211 a thread looked every second."""
+    try:
+        if (read_json(request_path(family_dir), None) or {}).get('pid') != rec['pid']:
+            return False
+    except Exception:
+        return False
+    try:
+        os.remove(request_path(family_dir))
+    except OSError:
+        pass
+    return True
 
-    def loop():
-        due = time.monotonic() + every
-        while True:
-            time.sleep(poll if on_restart else every)
+
+def modules_keeper(family_dir, rec):
+    """R14211: in the console process -> a function that adds lazily imported modules to console.json (R397) when
+    sys.modules grew since its last call. The console calls it after each request it served and when it is rung
+    (what imports a module lazily is a request); before R14211 a thread rewrote the list every 30 seconds."""
+    import threading
+    seen = [len(sys.modules)]
+    lock = threading.Lock()
+
+    def keep():
+        n = len(sys.modules)
+        if n == seen[0]:
+            return
+        with lock:
+            seen[0] = n
             try:
-                if on_restart and (read_json(request_path(family_dir), None) or {}).get('pid') == rec['pid']:
-                    try:
-                        os.remove(request_path(family_dir))
-                    except OSError:
-                        pass
-                    on_restart()
-                    return
-                if time.monotonic() < due and on_restart:
-                    continue
-                due = time.monotonic() + every
+                from .loaded import refresh_modules
                 cur = read_record(family_dir)
-                if not cur or cur.get('pid') != rec['pid']:
-                    return                  # a newer console owns the record now
-                refresh_modules(cur, lambda r: save_record(family_dir, r))
+                if cur and cur.get('pid') == rec['pid']:   # else a newer console owns the record now
+                    refresh_modules(cur, lambda r: save_record(family_dir, r))
             except Exception:
                 pass
-    threading.Thread(target=loop, name='console-modules', daemon=True).start()
+    return keep
 
 
 def read_record(family_dir):
@@ -282,6 +292,8 @@ def restart(family_dir, wait_s=10.0, stop=_stop, spawn=_spawn):
     from .. import launcher
     if is_running(rec) and launcher.running(rec):     # R10306-4: the console exits, its launcher starts the new code
         atomic_write(request_path(family_dir), json.dumps({'pid': old}) + '\n')
+        from .. import wakeup
+        wakeup.ring_console(runtime_dir(family_dir))   # R14211: it looks when rung (one from before looks every 1 s)
         end = time.time() + wait_s + 5
         while time.time() < end:
             cur = read_record(family_dir)

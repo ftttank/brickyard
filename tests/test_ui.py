@@ -236,6 +236,92 @@ class LiveUpdateTest(ServerBase):
             self.assertIn(s, js)
 
 
+class ChangeStreamTest(ServerBase):
+    """R14211 (R14137-1): GET /api/events tells an open page when to read again; the console learns of a change
+    when it is rung (wakeup.py), not by looking on a timer."""
+
+    def open_stream(self, query=''):
+        import http.client
+        conn = http.client.HTTPConnection('127.0.0.1', self.srv.server_address[1])
+        conn.request('GET', '/api/events' + query)
+        r = conn.getresponse()
+        self.addCleanup(conn.close)
+        self.assertEqual((r.status, r.getheader('Content-Type')), (200, 'text/event-stream; charset=utf-8'))
+        return r
+
+    @staticmethod
+    def next_msg(r):
+        while True:
+            line = r.readline()
+            if not line:
+                return None
+            if line.startswith(b'data:'):
+                return json.loads(line[5:])
+
+    def test_a_board_write_rings_and_the_page_is_told(self):
+        from brickyard import wakeup
+        from brickyard.ui import server
+        port = self.srv.push.start()
+        self.addCleanup(self.srv.push.listener.close)
+        self.assertEqual(wakeup.read_port(os.path.join(self.fdir, '_board'), wakeup.CONSOLE_PORT_FILE), port)
+        r = self.open_stream()
+        self.assertEqual(self.next_msg(r), {'hello': server.BOOT})
+        self.board.post('request', 'scripts', 'user', 'a new task')    # board.py rings both port files
+        self.assertEqual(self.next_msg(r), {'changed': True})
+
+    def test_a_ring_without_a_change_tells_nobody(self):
+        r = self.open_stream()
+        self.next_msg(r)
+        push = self.srv.push
+        self.assertFalse(push.look())                                  # rung, files as before: no line
+        self.assertEqual(push.ver.get(None, 0), 0)
+        self.board.post('request', 'scripts', 'user', 'a new task')
+        self.assertTrue(push.look())
+        self.assertEqual(self.next_msg(r), {'changed': True})
+
+    def test_a_restart_tells_the_page_before_the_stream_ends(self):
+        r = self.open_stream()
+        self.next_msg(r)
+        self.srv.push.close()
+        self.assertEqual(self.next_msg(r), {'restart': True})
+        self.assertIsNone(self.next_msg(r))
+
+    def test_unknown_family_and_shared_key_without_a_join_are_refused(self):
+        self.assertEqual(self.c.get('/api/events?family=nope')[0], 404)
+        self.assertEqual(self.c.get('/api/events?family=shared:' + os.path.basename(self.fdir))[0], 409)
+
+    def test_page_reads_nothing_on_a_timer(self):
+        from brickyard.ui import server
+        with open(os.path.join(server.STATIC, 'app.js'), encoding='utf-8') as fh:
+            js = fh.read()
+        with open(os.path.join(server.STATIC, 'index.html'), encoding='utf-8') as fh:
+            html = fh.read()
+        self.assertNotRegex(js, r'setInterval\([^\n]*(refresh\(|loadAttach\(|runnerPoll\(|joinPoll\(|fetch\()')
+        self.assertNotIn('POLL_MS', js)
+        self.assertNotIn('btn-refresh', html)
+        self.assertNotIn('btn-auto-refresh', html)
+        self.assertIn("famPath('/api/events')", js)
+
+    def test_shared_relay_reads_data_lines(self):
+        from brickyard.ui import sharedproxy
+
+        class Reply:
+            lines = [b'data: {"hello": "x"}\n', b'\n', b': note\n', b'data: {"changed": true}\n', b'\n']
+
+            def readline(self):
+                return self.lines.pop(0) if self.lines else b''
+
+            def close(self):
+                pass
+        seen = []
+        with mock.patch.object(sharedproxy, 'target', return_value=('http://host', 'tok', 'fam')):
+            msgs = list(sharedproxy.open_stream(self.fdir, '/api/events', 'family=shared:x',
+                                                connect=lambda url, h: (seen.append((url, h)), Reply())[1]))
+        self.assertEqual(msgs, [{'hello': 'x'}, {'changed': True}])
+        self.assertEqual(seen[0][0], 'http://host/api/events?family=fam')
+        self.assertEqual(seen[0][1]['Authorization'], 'Bearer tok')
+
+
 class FamiliesTest(ServerBase):
     """R1537: one console shows every board family in the same .planning folder."""
 
@@ -622,10 +708,10 @@ class ServerTest(ServerBase):
         self.assertEqual(self._state()[0], 200)                        # no etag (forced refresh, curl): rebuilt
         self.assertEqual(builds, [1])
         self.assertEqual(self._state('"stale"')[:2], (200, tag))       # another etag: the full state
-        old = (server.STATE_COST_X, server.STATE_MAX_AGE)
-        self.addCleanup(lambda: setattr(server, 'STATE_COST_X', old[0]) or setattr(server, 'STATE_MAX_AGE', old[1]))
-        server.STATE_COST_X = 0                                        # no busy-board floor: a change shows at once
-        new = self.c.post('/api/submit', {'text': '@scripts a new task'})[1]['id']
+        old = server.STATE_MAX_AGE
+        self.addCleanup(lambda: setattr(server, 'STATE_MAX_AGE', old))
+        new = self.c.post('/api/submit', {'text': '@scripts a new task'})[1]['id']   # R14211: no busy-board floor:
+        # the page reads only when told the files changed, and gets that change at once
         code, tag2, st = self._state(tag)
         self.assertEqual(code, 200)
         self.assertNotEqual(tag2, tag)
