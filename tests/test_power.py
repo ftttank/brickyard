@@ -5,6 +5,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(os.path.dirname(HERE), 'src')
@@ -140,6 +141,50 @@ class StartTests(Base):
         self.assertFalse(power.is_shutdown(self.fdir))
         self.assertEqual(self.desired(), {'scripts': 'running', 'mirror': 'running'})
         self.assertEqual(spawned, ['started'])
+        self.assertTrue(res['running'])
+        self.assertTrue(res['resumed'])
+
+    def test_resume_with_the_daemon_already_up(self):
+        # Start on a paused family whose daemon still runs: nothing is spawned, the workloads resume
+        power.pause(self.fdir, ref='R2267')
+
+        def up(fdir, first_argv=None, console_argv=None, with_console=True):
+            return [{'proc': 'daemon', 'action': 'ok', 'ok': True, 'message': 'daemon pid 7 alive'}]
+        res = power.start(self.fdir, ref='R2267', ensure=up)
+        self.assertFalse(res['started'])
+        self.assertTrue(res['running'])
+        self.assertTrue(res['resumed'])
+        self.assertFalse(res['cleared_shutdown'])
+        self.assertEqual(self.desired(), {'scripts': 'running', 'mirror': 'running'})
+
+    def test_resume_false_only_brings_the_daemon_up(self):
+        power.pause(self.fdir, ref='R2267')
+        res = power.start(self.fdir, ref='R2267', ensure=self.fake_ensure, resume=False)
+        self.assertTrue(res['started'])
+        self.assertFalse(res['resumed'])
+        self.assertEqual(self.desired(), {'scripts': 'paused', 'mirror': 'paused'})
+
+    def test_start_after_terminate_under_a_live_daemon(self):
+        # the marker is set but the daemon still runs (its kill failed, or `run` was started by hand)
+        power.write_shutdown(self.fdir)
+
+        def up(fdir, first_argv=None, console_argv=None, with_console=True):
+            return [{'proc': 'daemon', 'action': 'ok', 'ok': True, 'message': 'daemon pid 7 alive'}]
+        res = power.start(self.fdir, ensure=up)
+        self.assertEqual((res['started'], res['running'], res['resumed'], res['cleared_shutdown']),
+                         (False, True, False, True))
+        self.assertFalse(power.is_shutdown(self.fdir))
+
+    def test_a_marker_that_stays_means_not_running(self):
+        # the marker could not be removed (held open, read-only): ensure answers ok without starting anything
+        power.write_shutdown(self.fdir)
+
+        def refuses(fdir, first_argv=None, console_argv=None, with_console=True):
+            return [{'proc': 'daemon', 'action': 'ok', 'ok': True, 'message': 'daemon stopped by the user; not starting it'}]
+        with mock.patch.object(power, 'clear_shutdown', return_value=False):
+            res = power.start(self.fdir, ensure=refuses)
+        self.assertEqual((res['started'], res['running'], res['cleared_shutdown']), (False, False, False))
+        self.assertIn('could not remove the shutdown marker', res['message'])
 
     def test_never_ticked_family_starts_from_first_argv(self):
         # no daemon.json at all; first_argv lets the real ensure start from zero

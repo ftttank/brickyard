@@ -7,6 +7,7 @@ import argparse
 import json
 import os
 import sys
+import time
 import webbrowser
 
 from ..control.common import family_from_plan
@@ -35,6 +36,10 @@ def _parser():
                    help='adapter option (JSON value), overrides policy runtime.options')
     p.add_argument('--no-attach', action='store_true', help='never load a runtime (attach pane disabled)')
     p.add_argument('--open', action='store_true', help='open the page in the default browser')
+    p.add_argument('--detach', action='store_true',
+                   help='start the console as its own process outside the caller (R464, detach.py), print '
+                        '{"pid", "how", "log"} as JSON and exit; the console writes _runtime/console.json (port, '
+                        'url) once it listens. With --open or --window, waits for that and then opens the page')
     p.add_argument('--window', action='store_true',
                    help='open the page in a window of its own (Edge/Chromium app mode: no tabs, no address bar; '
                         'else the default browser). With --open or --window, a console that already runs for this '
@@ -59,6 +64,54 @@ def _show(url, window):
     return 'default browser'
 
 
+DETACHED_ENV = 'AB_UI_DETACHED'   # set for the console --detach starts: it never detaches again
+OPEN_WAIT_S = 20.0                # --detach --open/--window: how long to wait for the console's _runtime/console.json
+
+
+def _is_flag(token, *names):
+    """`token` is one of `names` or an abbreviation argparse accepts for it (`--det` = --detach)."""
+    opt = token.split('=', 1)[0]
+    return opt.startswith('--') and len(opt) > 2 and any(n.startswith(opt) for n in names)
+
+
+def detach_console(fdir, argv, spawn=None):
+    """`--detach`: the same command without --detach / --open / --window, started outside the caller's process tree, so an
+    editor or app that started it can reload or exit while the console keeps serving. -> (pid, how, log)."""
+    from .. import detach
+    from ..daemon.console import SRC_DIR, log_path
+    rest, skip = [], False
+    for x in argv:
+        if skip:
+            skip = False
+        elif x == '--family-dir':
+            skip = True
+        elif _is_flag(x, '--detach', *_OPEN_FLAGS) or x.startswith('--family-dir='):
+            continue
+        else:
+            rest.append(x)
+    cmd = [sys.executable, '-m', 'brickyard.ui'] + rest + ['--family-dir', fdir]
+    env = dict(os.environ)
+    env['PYTHONPATH'] = SRC_DIR + (os.pathsep + env['PYTHONPATH'] if env.get('PYTHONPATH') else '')
+    env[DETACHED_ENV] = '1'
+    log = log_path(fdir)
+    pid, how = (spawn or detach.spawn)(cmd, log, cwd=fdir, env=env)
+    return pid, how, log
+
+
+def wait_for_console(fdir, pid, since, timeout=None, step=0.25):
+    """The url in _runtime/console.json once the console started by `--detach` wrote it: the record of `pid`, or
+    one written after `since` (a venv's python.exe is a launcher, so the interpreter's pid differs). -> url or None."""
+    from ..daemon.console import read_record
+    end = time.time() + (OPEN_WAIT_S if timeout is None else timeout)
+    while True:
+        rec = read_record(fdir)
+        if rec and rec.get('url') and (rec.get('pid') == pid or (rec.get('started_t') or 0) >= since):
+            return rec['url']
+        if time.time() >= end:
+            return None
+        time.sleep(step)
+
+
 def load_runtime_for(fdir, spec=None, opts=None):
     """-> (runtime or None, why-not or None). Same resolution as the daemon (`--runtime`, else policy.json)."""
     from ..daemon.cli import make_runtime
@@ -78,6 +131,7 @@ def load_runtime_for(fdir, spec=None, opts=None):
 def main(argv=None):
     from ..detach import adopt_log
     adopt_log()   # started detached (R464): stdout/stderr go to the log it was given
+    detached = os.environ.pop(DETACHED_ENV, None)   # popped, so what this console starts can still detach
     try:
         sys.stdout.reconfigure(encoding='utf-8')
     except Exception:
@@ -107,11 +161,27 @@ def main(argv=None):
             print(f'brickyard console already runs (pid {rec["pid"]}): {rec["url"]}; opened in '
                   f'{_show(rec["url"], a.window)}', flush=True)
             return 0
+    if a.detach and not detached:
+        since = time.time()
+        try:
+            pid, how, log = detach_console(fdir, argv)
+        except OSError as e:
+            print(f'ui: could not start the console: {e}', file=sys.stderr)
+            return 1
+        print(json.dumps({'pid': pid, 'how': how, 'log': log}), flush=True)
+        if a.open or a.window:
+            url = wait_for_console(fdir, pid, since)
+            if url:
+                _show(url, a.window)   # stdout stays the one JSON line
+            else:
+                print(f'ui: the console did not write _runtime/console.json within {OPEN_WAIT_S:.0f}s, so no page '
+                      f'was opened; see {log}', file=sys.stderr)
+        return 0
     from .. import launcher
     under = launcher.child_of()          # R10306-4: serving runs as a launcher's child, restarted by its exit code
     if under is None:
         from ..daemon.console import launcher_lock
-        kept = [x for x in argv if x not in _OPEN_FLAGS]   # a restart pops no window
+        kept = [x for x in argv if not _is_flag(x, '--detach', *_OPEN_FLAGS)]   # a restart pops no window
 
         def command(n):
             return launcher.module_command('brickyard.ui', argv if n == 0 else kept)
@@ -141,8 +211,8 @@ def main(argv=None):
         srv.shutdown()
     try:   # lets the daemon restart this console when the user approves it (daemon/console.py)
         from ..daemon.console import keep_modules_fresh, write_record
-        keep_modules_fresh(fdir, write_record(fdir, [x for x in argv if x not in _OPEN_FLAGS], host, port, url,
-                                              launcher=under or None),
+        args = [x for x in argv if not _is_flag(x, '--detach', *_OPEN_FLAGS)]   # a restart opens no page
+        keep_modules_fresh(fdir, write_record(fdir, args, host, port, url, launcher=under or None),
                            on_restart=on_restart if under else None)
     except OSError as e:
         print(f'ui: could not write _runtime/console.json ({e}); the daemon cannot restart this console', file=sys.stderr)

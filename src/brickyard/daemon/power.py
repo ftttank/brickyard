@@ -15,8 +15,9 @@ Three user-driven controls over a whole plan family, by a marker file — never 
 
   start(fdir, ref)   remove the shutdown marker if present, then start the daemon (watchdog.ensure; a family that
                      never ticked and never ran a console board starts too, when the caller passes `first_argv`,
-                     see R2286). If any workload is paused, set its `Desired` back to `running` and commit.
-                     -> {ok, message, started}.
+                     see R2286). If any workload is paused, set its `Desired` back to `running` and commit
+                     (`resume=False` leaves them paused). -> {ok, message, started, running, resumed,
+                     cleared_shutdown, watchdog_task}.
 
 The shutdown marker is the core of plan A: watchdog.ensure/run see it and refuse to start the daemon and post
 no restart notice/toast, so a reboot or the 5-minute watchdog never revives a terminated family until Start
@@ -268,19 +269,28 @@ def terminate(fdir, reason='user terminated the family', kill=watchdog._kill, wa
     return {'ok': ok, 'message': msg, 'watchdog_task': task_ok}
 
 
-def start(fdir, ref=None, first_argv=None, console_argv=None, ensure=None, watchdog_task=False, ensure_task=None):
+def start(fdir, ref=None, first_argv=None, console_argv=None, ensure=None, watchdog_task=False, ensure_task=None,
+          resume=True):
     """Remove the shutdown marker, un-pause the workloads, and start the daemon. `first_argv` lets a family that
     never recorded a daemon.json start from zero (R2286; the console passes it so Start always spawns, R2701).
     `watchdog_task` True (the console's Start, board R10): also register the family's watchdog scheduled task
     when it is missing, so Start alone keeps the daemon up across reboots and crashes.
+    `resume` False: only bring the daemon up; paused workloads stay paused (a client that needs a daemon to act on
+    a stop, not a resumed family).
     `ensure` / `ensure_task` are resolved at call time (default `watchdog.ensure` / `watchdog.ensure_task`) so a
-    test can inject non-spawning, non-installing stubs."""
+    test can inject non-spawning, non-installing stubs.
+    Reply: `started` = a daemon was spawned; `running` = a daemon runs afterwards (spawned or already up);
+    `resumed` = paused workloads were set to running; `cleared_shutdown` = the shutdown marker was removed."""
     fdir = os.path.abspath(fdir)
     ensure = ensure or watchdog.ensure
     notes = []
-    if clear_shutdown(fdir):
+    cleared = clear_shutdown(fdir)
+    if cleared:
         notes.append('removed the shutdown marker')
-    res = _edit_desired(fdir, 'running', only_paused=True, ref=ref, verb='resume')
+    elif is_shutdown(fdir):
+        notes.append('could not remove the shutdown marker')
+    res = (_edit_desired(fdir, 'running', only_paused=True, ref=ref, verb='resume') if resume
+           else {'ok': True, 'changed': 0, 'message': ''})
     if res['changed']:
         notes.append(res['message'])
     note = retire_manual_note(fdir, ref=ref)          # R3319: the family is the daemon's now
@@ -289,6 +299,8 @@ def start(fdir, ref=None, first_argv=None, console_argv=None, ensure=None, watch
     out = ensure(fdir, first_argv=first_argv, console_argv=console_argv, with_console=False)
     drec = [r for r in out if r['proc'] == 'daemon']
     started = bool(drec and drec[0].get('action') == 'start' and drec[0].get('ok'))
+    # with the marker still there, ensure answers ok without starting anything ("stopped by the user")
+    running = bool(drec and drec[0].get('ok')) and not is_shutdown(fdir)
     ok = all(r['ok'] for r in out)
     notes.append('; '.join(f'{r["proc"]}: {r["message"]}' for r in out))
     task_ok = None
@@ -298,4 +310,5 @@ def start(fdir, ref=None, first_argv=None, console_argv=None, ensure=None, watch
         except Exception as e:          # a failed install must not undo a started daemon
             task_ok, tmsg = False, f'watchdog task check failed: {e!r}'
         notes.append(tmsg if task_ok else f'watchdog task NOT installed: {tmsg}')
-    return {'ok': ok, 'message': '; '.join(n for n in notes if n), 'started': started, 'watchdog_task': task_ok}
+    return {'ok': ok, 'message': '; '.join(n for n in notes if n), 'started': started, 'running': running,
+            'resumed': bool(res['changed']), 'cleared_shutdown': cleared, 'watchdog_task': task_ok}

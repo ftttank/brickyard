@@ -61,11 +61,12 @@ h3 { font-size: 13px; margin: 10px 0 4px; color: var(--muted); font-weight: 600;
 .fam-ops { display: inline-flex; align-items: center; gap: 2px; margin-left: 2px; }
 .fam-op { width: 20px; height: 20px; }
 /* R563: the New family dialog */
-#fam-dlg, #join-dlg { color: var(--text); background: var(--panel); border: 1px solid var(--line, #8884); border-radius: 10px; padding: 16px; width: min(440px, 92vw); }
-#fam-dlg::backdrop, #join-dlg::backdrop { background: #0006; }
+#fam-dlg, #join-dlg, #ask-dlg { color: var(--text); background: var(--panel); border: 1px solid var(--line, #8884); border-radius: 10px; padding: 16px; width: min(440px, 92vw); }
+#fam-dlg::backdrop, #join-dlg::backdrop, #ask-dlg::backdrop { background: #0006; }
 /* R8635-3: the join request's state next to the family buttons (a badge you can click) */
 .join-chip { border: 0; cursor: pointer; margin-left: 6px; }
 .famform p { margin: 0; }
+.askmsg { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .famform { display: flex; flex-direction: column; gap: 10px; }
 .famform h2 { margin: 0; font-size: 15px; }
 .famform label { display: flex; flex-direction: column; gap: 4px; }

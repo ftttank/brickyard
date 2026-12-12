@@ -150,6 +150,19 @@
   </form>
 </dialog>
 
+<!-- confirm / prompt / alert drawn in the page, for an embedded console (?embed=…) where the browser's are blocked -->
+<dialog id="ask-dlg" aria-labelledby="ask-msg">
+  <div class="famform">
+    <p id="ask-msg" class="askmsg"></p>
+    <input type="text" id="ask-input" autocomplete="off" hidden>
+    <div class="row">
+      <span class="grow"></span>
+      <button type="button" class="ghost" id="ask-cancel">Cancel</button>
+      <button type="button" class="primary" id="ask-ok">OK</button>
+    </div>
+  </div>
+</dialog>
+
 <div id="toast" role="status" aria-live="polite"></div>
 <script src="/idiomorph.js"></script>
 <script src="/app.js"></script>

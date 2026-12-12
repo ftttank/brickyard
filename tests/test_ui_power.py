@@ -112,6 +112,21 @@ class PowerTest(ServerBase):
         self.assertIn(os.path.abspath(self.fdir), argv)
         self.assertEqual(argv[-1], 'run')
 
+    def test_start_with_resume_false_leaves_paused_workloads(self):   # a client that needs only the daemon up
+        self.start_scripts()                          # ticked once: all paused then reads as paused (R4687)
+        self.c.post('/api/pause', {})
+        before = self.power()['state']
+        fake = [{'proc': 'daemon', 'action': 'start', 'ok': True, 'message': 'daemon started: pid 7 (fake)'}]
+        with mock.patch.object(watchdog, 'ensure', lambda fdir, **kw: fake), \
+                mock.patch.object(watchdog, 'ensure_task', lambda fdir: (True, 'ok')):
+            code, res, _ = self.c.post('/api/start', {'resume': False})
+            self.assertEqual(code, 200)
+            self.assertEqual((res['started'], res['resumed']), (True, False))
+            self.assertEqual(self.power()['state'], before)            # still paused
+            code, res, _ = self.c.post('/api/start', {})
+            self.assertTrue(res['resumed'])
+        self.assertEqual(before, 'paused')
+
     def test_power_post_needs_ui_header(self):
         for path in ('/api/pause', '/api/terminate', '/api/start'):
             self.assertEqual(self.c.post(path, {}, headers={'X-AB-UI': None})[0], 403, path)
