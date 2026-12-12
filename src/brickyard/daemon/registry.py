@@ -85,6 +85,23 @@ def sibling_registries(family_dir):
     return out
 
 
+def daemon_ticking(family_dir, data, now, stale_s):
+    """-> True when the family's daemon ticked within `stale_s` (registry data `last_tick`), or its run loop is idle
+    now (progress record 'idle', its process alive) and meant to wake no more than `stale_s` ago. R14207: an idle
+    daemon sleeps until it is woken or the hourly safety net, so a quiet hour without a tick is not a dead one."""
+    last = data.get('last_tick') if isinstance(data, dict) else None
+    if isinstance(last, (int, float)) and not isinstance(last, bool) and now - last <= stale_s:
+        return True
+    if not family_dir:
+        return False
+    from . import progress
+    from ..procs import pid_alive
+    cur = progress.read(family_dir) or {}
+    until = cur.get('until')
+    return (cur.get('step') == 'idle' and isinstance(until, (int, float)) and now - until <= stale_s
+            and bool(pid_alive(cur.get('pid'))))
+
+
 def others_spent_on(others, day):
     """Spend on `day` (YYYY-MM-DD) of the families in `others` (sibling_registries)."""
     return round(sum(float(s.get('usd') or 0) for _, d in others for s in (d.get('spend') or [])
@@ -95,8 +112,8 @@ def others_running(others, now, stale_s=FAMILY_STALE_S):
     """Turns running now in the families in `others`; a family whose daemon last ticked over `stale_s` ago
     is left out (its records can no longer be trusted to end, so they would hold slots forever)."""
     n = 0
-    for _, d in others:
-        if not isinstance(d.get('last_tick'), (int, float)) or now - d['last_tick'] > stale_s:
+    for fd, d in others:
+        if not daemon_ticking(fd, d, now, stale_s):
             continue
         n += sum(1 for r in (d.get('instances') or {}).values() if isinstance(r, dict)
                  and r.get('state') not in TERMINAL and (r.get('turn') or {}).get('running'))

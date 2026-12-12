@@ -48,6 +48,34 @@ def _same(a, b):
     return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
 
 
+def fingerprint(root):
+    """R14207 (R14145-2): a digest of what a snapshot would version (<root>/*/memory/**: each file's path, size and
+    mtime), read with stat only; the daemon skips the snapshot (and its git runs) while it is unchanged. '' when
+    root is missing."""
+    import hashlib
+    if not os.path.isdir(root):
+        return ''
+    h = hashlib.sha1()
+    try:
+        projects = sorted(os.scandir(root), key=lambda e: e.name)
+    except OSError:
+        return ''
+    for p in projects:
+        if p.name.startswith('.') or not p.is_dir():
+            continue
+        mem = os.path.join(p.path, 'memory')
+        for d, dirs, files in os.walk(mem):
+            dirs.sort()
+            for f in sorted(files):
+                fp = os.path.join(d, f)
+                try:
+                    st = os.stat(fp)
+                except OSError:
+                    continue
+                h.update(f'{os.path.relpath(fp, root)}\0{st.st_size}\0{st.st_mtime_ns}\n'.encode('utf-8', 'replace'))
+    return h.hexdigest()
+
+
 def snapshot(root, now=None):
     """One snapshot of `root`. Returns {'status': 'missing'|'unchanged'|'committed'|'refused', ...}; raises
     SnapshotError when git fails. 'refused' = something other than memory files got staged: index reset."""

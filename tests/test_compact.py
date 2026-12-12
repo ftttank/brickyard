@@ -233,6 +233,27 @@ class CompactTests(unittest.TestCase):
         self.assertEqual(load_policy(self.tmp.name, {'board_compact_after': None})['board_compact_after'], 0.0)
         self.assertEqual(load_policy(self.tmp.name, {'board_compact_keep': None})['board_compact_keep'], 0)
 
+    def test_tick_step_skips_an_unchanged_board(self):
+        # R14207 (R14145-2): board_compact_every is only how often at most; no board write since the last
+        # compaction -> nothing to fold, Board.compact is not called
+        import types
+        from brickyard.daemon.core import Tick
+        calls = []
+        t = Tick.__new__(Tick)
+        t.reg = types.SimpleNamespace(data={})
+        t.dry, t.now, t.pol, t.events = False, 100000.0, {'board_compact_after': KEEP}, []
+        seq = {'n': 5}
+        t.board = types.SimpleNamespace(last_seq=lambda evs: seq['n'],
+                                        compact=lambda *a, **k: calls.append(a) or {'events': 0})
+        t.compact_board()
+        self.assertEqual((len(calls), t.reg.data['board_compact_seq']), (1, 5))
+        t.now += 7 * 3600
+        t.compact_board()                       # period over, board unchanged: skipped
+        self.assertEqual(len(calls), 1)
+        seq['n'] = 6
+        t.compact_board()
+        self.assertEqual(len(calls), 2)
+
 
 if __name__ == '__main__':
     unittest.main()

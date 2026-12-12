@@ -16,6 +16,7 @@ from ..control.reconcile import decide
 from ..lock import FileLock, LockTimeout
 from ..resident import TURN_POKE_FILE, read_turn_poke
 from ..runtime import RuntimeError_, load_runtime
+from .. import wakeup
 from . import clocks, progress, selfrestart
 from .core import LAST_PHASES, Busy, slowest, summary, tick
 from .policy import load_policy, read_policy_raw, write_template
@@ -183,7 +184,19 @@ def cmd_run(a, fdir):
         return 3
     rec = None if a.dry_run else selfrestart.write_record(fdir, getattr(a, 'raw_argv', None) or sys.argv[1:],
                                                           launcher=under or None)
+    # R14207 (R14137-3): between ticks the loop sleeps on a local socket that board writes, turn ends, console
+    # actions, instance exits and its own threads ring (wakeup.py), instead of re-reading the token files every
+    # poke_poll; with it the plain wait is the safety net, at least clocks.SWEEP_S (an hour)
+    listener = None
+    if poke_poll > 0 and not a.dry_run:
+        try:
+            listener = wakeup.Listener([board_root, runtime_dir(fdir)])
+        except OSError as e:
+            print(f'daemon: no wake socket ({e!r}); reading the tokens every {poke_poll}s instead', flush=True)
+    if listener is not None:
+        interval = max(interval, clocks.SWEEP_S)
     print(f'daemon: {fdir} every {interval:.0f}s with runtime {getattr(rt, "name", "?")}'
+          + (f' (woken on 127.0.0.1:{listener.port})' if listener is not None else '')
           + (' (dry run)' if a.dry_run else '') + (f' (took over from pid {took_over})' if took_over else '')
           + (f' (launcher pid {under})' if under else ''), flush=True)
     if not a.dry_run:
@@ -245,10 +258,13 @@ def cmd_run(a, fdir):
             base = (trains, clocks.wake_base(fdir)) if not a.dry_run else trains
             chained = _between_ticks(interval, board_root, poke_poll, turn_poke, pre, chained,
                                      token=wake, token_base=base, due=lambda: _due_in(fdir, since),
-                                     idle=lambda s: progress.mark(fdir, 'idle', until=_now() + s))
+                                     idle=lambda s: progress.mark(fdir, 'idle', until=_now() + s),
+                                     listener=listener)
     except KeyboardInterrupt:
         return 0
     finally:
+        if listener is not None:
+            listener.close()
         progress.disable(fdir)
         if 'lock' in held:
             release()
@@ -258,7 +274,7 @@ SLOW_TICK = 5.0   # R3138: seconds; a tick longer than this is logged with its d
 
 
 def _between_ticks(interval, board_root, poke_poll, turn_poke, pre, chained, token=None, token_base=None,
-                   due=None, idle=None):
+                   due=None, idle=None, listener=None):
     """R2955/R3138: wait between two ticks. `idle(seconds)` (R10370-1) is told how long it means to wait before it
     waits (0 = the next tick follows at once). `pre` = the (poke, turn_poke) tokens read before the tick
     that just ran; `chained` = that tick was itself an immediate follow-up. -> `chained` for the next tick.
@@ -271,7 +287,7 @@ def _between_ticks(interval, board_root, poke_poll, turn_poke, pre, chained, tok
       keep changing something (stopping instances, posting cards), which runs out.
     R3127, the merge queue's wake-ups, for the first case only: `token` / `token_base` (see _wait_next_tick:
     a merge train finished) and `due()` -> seconds until the next moment the tick waits for (_due_in), which
-    caps the wait below `interval`."""
+    caps the wait below `interval`. `listener` (R14207): see _wait_next_tick."""
     idle = idle or (lambda s: None)
     if poke_poll <= 0:
         idle(interval)
@@ -286,7 +302,7 @@ def _between_ticks(interval, board_root, poke_poll, turn_poke, pre, chained, tok
     wait = interval if d is None else min(interval, d)
     idle(wait)
     _wait_next_tick(wait, board_root, poke_poll, turn_poke=turn_poke,
-                    base=pre, token=token, token_base=token_base)
+                    base=pre, token=token, token_base=token_base, listener=listener)
     return False
 
 
@@ -332,7 +348,8 @@ def _due_in(fdir, since, now=None):
     return max(0.0, min(ts) - now) + DUE_MARGIN if ts else None
 
 
-def _wait_next_tick(interval, board_root, poke_poll, turn_poke=None, base=None, token=None, token_base=None):
+def _wait_next_tick(interval, board_root, poke_poll, turn_poke=None, base=None, token=None, token_base=None,
+                    listener=None):
     """Sleep up to `interval` between ticks, but return early when the board's poke token advances
     past its value now -- a new item was posted, or a claim ended / an item re-queued (R2424, R2856:
     board.POKE_OPS) -- or when the resident turn-end token `turn_poke` (a file in the runtime dir the
@@ -344,7 +361,10 @@ def _wait_next_tick(interval, board_root, poke_poll, turn_poke=None, base=None, 
     inside the next serial tick.
     R3127: `token` = a callable whose value changing also ends the wait (the merge trains finished in this
     process); `token_base` = its value before the last tick (a train that ended during the tick returns at
-    once), default its value now."""
+    once), default its value now.
+    R14207: with `listener` (a wakeup.Listener) the tokens are read only when it is rung (a board write, a turn
+    end, a console action, an instance exit, a thread of this process) and the loop otherwise sleeps until
+    `interval` ends; without one it reads them every poke_poll as before."""
     if poke_poll <= 0:
         time.sleep(interval)
         return
@@ -362,7 +382,11 @@ def _wait_next_tick(interval, board_root, poke_poll, turn_poke=None, base=None, 
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return
-        time.sleep(min(poke_poll, remaining))
+        if listener is not None:
+            if not listener.wait(remaining):
+                return
+        else:
+            time.sleep(min(poke_poll, remaining))
         if read_poke(board_root) > baseline:
             return
         if turn_poke and read_turn_poke(turn_poke) != turn_base:

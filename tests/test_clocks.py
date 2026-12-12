@@ -50,7 +50,8 @@ class GatedTickTests(Base):
     def test_sweep_runs_every_step(self):
         self.gtick()
         self.gtick()
-        ran = self.gtick(advance=301.0)            # policy interval 5m: the safety net
+        self.assertFalse(set(GIT_HEAVY) & self.gtick(advance=301.0))   # R14207: 5 minutes no longer sweeps
+        ran = self.gtick(advance=3600.0)           # the hourly safety net (clocks.SWEEP_S)
         self.assertTrue(set(GIT_HEAVY) - {'stale_merges', 'deadline_waits'} <= ran, ran)
 
     def test_turn_end_runs_the_turn_steps(self):

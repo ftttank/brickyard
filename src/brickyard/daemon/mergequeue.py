@@ -59,6 +59,7 @@ import sys
 import threading
 import time
 
+from .. import wakeup
 from ..lock import LockTimeout, base_lock
 from ..turnaudit import pytest_run
 from . import worktrees
@@ -1722,6 +1723,7 @@ class Runner:
                 job['end'] = time.time()
                 with self.lock:
                     self.ended += 1
+                wakeup.notify()     # R14207: the run loop sleeps until rung
 
         # not a daemon thread: a `tick --once` process waits for its merge instead of dying mid-rebase
         job['thread'] = threading.Thread(target=work, name=f'merge-{insts[0][:8]}')

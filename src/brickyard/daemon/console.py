@@ -86,6 +86,8 @@ def write_record(family_dir, args, host, port, url=None, pid=None, now=None, lau
         from .loaded import loaded_files
         rec['modules'] = loaded_files()
     save_record(fdir, rec)
+    from .. import wakeup
+    wakeup.ring(runtime_dir(fdir))     # R14207: a console (re)start meets `restart:console` waits; wake the daemon
     return rec
 
 

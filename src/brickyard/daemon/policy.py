@@ -72,11 +72,13 @@ DEFAULT_POLICY = {
     # R7214 (user answer R7181): stop_handoff is gone. A paused / stopped instance gets no hand-off turn: the cards
     # it holds go back to the queue; a key left in a policy file is ignored.
     'turn_usd_cap': 'remaining',     # per-turn spend cap passed to the runtime: "remaining" (of today's budget; none without one), a number, or null
-    'interval': '5m',                # `run`: the safety-net tick where every step runs (R10651; R2424). Between
-                                     # them a tick runs only on an event or a due moment, and only its steps
-    'poke_poll': '0.5s',             # R2424: between ticks the run loop also watches the board's poke token and
-                                     # ticks early when a new item is posted (dispatch latency ~this, not ~interval);
-                                     # this is how often it checks the token. 0/null = off (plain sleep(interval))
+    'interval': '1h',                # `run`: the safety-net tick where every step runs (R10651; R2424; R14207: at
+                                     # least 1h). Between them a tick runs only on an event or a due moment, and
+                                     # only its steps
+    'poke_poll': '0.5s',             # R2424/R14207: on = the run loop is woken between ticks (a local socket the
+                                     # board, turn ends, the console and instance exits ring) and ticks at once for
+                                     # a new item; this period is used only if that socket can not be opened (then
+                                     # it re-reads the tokens this often). 0/null = off (plain sleep(interval))
     'auto_restart': True,            # the daemon restarts the console / itself when code they loaded changed, without
                                      # asking (a notice says which process and which commits); false: it asks (R397)
     'merge_cadence': '3m',           # R837: one merge-queue round (train: full suite -> merge) at most this often; the
@@ -173,11 +175,12 @@ POLICY_PANEL = {
                                                      'reminder (`AB_ROTATE_TOKENS`).'),
     'rotate_attempts': _p('Rotation', 'int', 'Rotation turns without a hand-off before the successor starts from '
                           'the plan alone.', min=1),
-    'interval': _p('Timing', 'duration', 'Safety-net tick of the daemon: every step runs this often; between them '
-                   'a tick runs only when something happened (a board change, a turn end, a commit, a due moment).',
-                   applies='restart'),
-    'poke_poll': _p('Timing', 'duration', 'How often the daemon checks for a newly posted item between ticks; '
-                    '0 or empty = off.', nullable=True, applies='restart'),
+    'interval': _p('Timing', 'duration', 'Safety-net tick of the daemon (at least 1h): every step runs this often; '
+                   'between them a tick runs only when something happened (a board change, a turn end, an instance '
+                   'process ending, a commit, a due moment).', applies='restart'),
+    'poke_poll': _p('Timing', 'duration', 'On: the daemon is woken between ticks the moment something happens (a '
+                    'local socket); this period is used only if that socket can not be opened. 0 or empty = off '
+                    '(it then just ticks every interval).', nullable=True, applies='restart'),
     'watchdog_stale': _p('Timing', 'duration', 'The watchdog restarts a daemon stuck in one step for this long.',
                          doc='At least 3 intervals. A daemon whose process is gone is restarted at once; a long step '
                              'under this only shows in the console (R10370-1).'),

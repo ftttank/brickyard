@@ -32,6 +32,11 @@ class WaitSteps:
         today = day_of(self.now)
         if self.dry or not keep_s or self.reg.data.get('archive_day') == today:
             return
+        # R14207 (R14145-2): nothing happened since the last run (no board write, no instance added) -> skip; the day
+        # is only how often at most. Records that age meanwhile go with the next run after a change
+        mark = [self.board_seq(), len(self.reg.instances)]
+        if self.reg.data.get('archive_mark') == mark:
+            return
         keep = {i['instance'] for i in self.items.values() if i['state'] == 'claimed' and i.get('instance')}
         try:
             moved = self.reg.archive_instances(self.now, keep_s, keep)
@@ -40,6 +45,7 @@ class WaitSteps:
             self.reg.log(action(self.now, 'archive_error', error=repr(e)[:300]))
             return
         self.reg.data['archive_day'] = today
+        self.reg.data['archive_mark'] = [self.board_seq(), len(self.reg.instances)]
         if moved or rolled:
             self.reg.log(action(self.now, 'archive', instances=len(moved), action_lines=rolled, keep_s=keep_s))
 
@@ -103,6 +109,11 @@ class WaitSteps:
         last = self.reg.data.get('board_compact_t') or 0
         if self.dry or not keep or self.now - last < (self.pol.get('board_compact_every') or 21600.0):
             return
+        # R14207 (R14145-2): the board did not change since the last compaction -> nothing new to fold; skip (the
+        # period is only how often at most)
+        seq = self.board_seq()
+        if self.reg.data.get('board_compact_seq') == seq:
+            return
         self.reg.data['board_compact_t'] = self.now
         try:
             res = self.board.compact(keep, self.now, keep_n=self.pol.get('board_compact_keep') or 0)
@@ -112,6 +123,7 @@ class WaitSteps:
         if res['events']:
             self.log('board_compact', **res)
             self.refresh_board()
+        self.reg.data['board_compact_seq'] = self.board_seq()
 
     def memory_snapshot_root(self):
         """R1172: policy memory_snapshot_root, else the runtime adapter's default. $AB_MEMORY_SNAPSHOT=0 turns the
@@ -136,11 +148,20 @@ class WaitSteps:
         if not root:
             return
         self.reg.data['memory_snapshot_t'] = self.now
+        # R14207 (R14145-2): no memory file changed since the last snapshot (stat only) -> no git runs at all
+        try:
+            fp = memsnap.fingerprint(root)
+        except Exception:
+            fp = None
+        if fp is not None and fp == self.reg.data.get('memory_snapshot_fp'):
+            return
         try:
             res = memsnap.snapshot(root, self.now)
         except Exception as e:   # retried next period
             self.reg.log(action(self.now, 'memory_snapshot_error', root=root, error=repr(e)[:300]))
             return
+        if fp is not None and res['status'] in ('committed', 'unchanged', 'missing'):
+            self.reg.data['memory_snapshot_fp'] = fp
         if res['status'] in ('committed', 'refused'):
             self.reg.log(action(self.now, 'memory_snapshot', **res))
 

@@ -18,6 +18,7 @@ it (clocks.wake_token vs wake_base: `taken` is the seq the last tick applied).""
 import os
 import threading
 
+from .. import wakeup
 from ..board import Conflict, merge_tracked
 from . import mergequeue
 
@@ -79,6 +80,7 @@ def _work(fdir, job):
             job, st['next'] = st['next'], None
             if job is None:
                 st['thread'] = None
+        wakeup.notify()     # R14207: a plan is ready for the next tick; the run loop sleeps until rung
 
 
 def take(fdir):

@@ -113,9 +113,10 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-from .. import gitserve, identity, members, memberwork, runner
+from .. import gitserve, identity, members, memberwork, runner, wakeup
 from ..board import ITEM_ID_RE, Board, BoardError, reader_of, split_family_id
 from ..control.common import paths
+from ..daemon.registry import runtime_dir
 from ..control.status import mark_keepers, retire_marks
 from . import actions, famadmin, memberview, router, sharedproxy, views
 
@@ -1189,6 +1190,9 @@ def make_handler(fams):
             def run():
                 with app.lock:
                     res = fn()
+                # R14207: the daemon no longer polls the files an action writes (decisions, instances.json, the
+                # policy, rewinds, cooperate): wake it to look; a board write already rang it
+                wakeup.ring(runtime_dir(f))
                 self._send(200, dict(res, ok=True))
             self._guard(run)
 

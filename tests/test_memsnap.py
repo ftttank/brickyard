@@ -122,6 +122,25 @@ class TestTickSnapshot(Base):
         self.tick(reg, pol, now=NOW + 7200).memory_snapshot()         # unchanged: not logged
         self.assertEqual(len([a for a in reg.actions() if a['action'] == 'memory_snapshot']), 2)
 
+    def test_unchanged_memory_runs_no_git(self):
+        # R14207 (R14145-2): the period is only how often at most; with no memory file changed (stat fingerprint)
+        # the snapshot is not even attempted
+        fdir = os.path.join(self.tmp, 'fam')
+        os.makedirs(fdir)
+        reg = Registry(fdir)
+        pol = {'memory_snapshot_root': self.root, 'memory_snapshot_every': 3600.0}
+        self.tick(reg, pol).memory_snapshot()
+        self.assertTrue(reg.data['memory_snapshot_fp'])
+        orig = memsnap.snapshot
+        memsnap.snapshot = lambda root, now=None: self.fail('git ran for unchanged memory')
+        try:
+            self.tick(reg, pol, now=NOW + 3600).memory_snapshot()
+        finally:
+            memsnap.snapshot = orig
+        write(os.path.join(self.root, 'D--game', 'memory', 'new.md'))
+        self.tick(reg, pol, now=NOW + 7200).memory_snapshot()
+        self.assertEqual(git(self.root, 'rev-list', '--count', 'HEAD').strip(), '2')
+
     def test_root_resolution(self):
         fdir = os.path.join(self.tmp, 'fam')
         os.makedirs(fdir)

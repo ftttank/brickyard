@@ -116,11 +116,24 @@ class TestRollActions(Base):
 
 
 class TestTickArchive(Base):
-    def tick(self, reg, items=None, keep_s=7 * DAY_S):
+    def tick(self, reg, items=None, keep_s=7 * DAY_S, now=NOW, seq=1):
         t = Tick.__new__(Tick)
-        t.reg, t.now, t.dry, t.items = reg, NOW, False, items or {}
+        t.reg, t.now, t.dry, t.items = reg, now, False, items or {}
         t.pol = {'board_compact_after': keep_s}
+        t.board, t.events = types.SimpleNamespace(last_seq=lambda evs: seq), []
         return t
+
+    def test_next_day_skipped_while_nothing_changed(self):
+        # R14207 (R14145-2): the day is only how often at most; no board write and no new instance -> no run
+        reg = self.reg(rec('old'))
+        self.tick(reg).archive()
+        self.assertEqual(reg.data['archive_mark'], [1, 0])
+        reg.instances['old2'] = rec('old2')
+        reg.data['archive_mark'] = [1, len(reg.instances)]
+        self.tick(reg, now=NOW + DAY_S).archive()           # unchanged since the last run: not moved
+        self.assertIn('old2', reg.instances)
+        self.tick(reg, now=NOW + DAY_S, seq=2).archive()    # the board moved: it runs
+        self.assertNotIn('old2', reg.instances)
 
     def test_once_a_day_keeps_claim_holders(self):
         reg = self.reg(rec('old'), rec('holder'))

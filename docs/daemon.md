@@ -665,8 +665,8 @@ here is this machine's run setting.
 | `auto_restart` | true | Approval | The daemon restarts the console / itself when their code changed; off: it asks. A notice says which process and which commits (R397). |
 | `rotate_at_tokens` | 150000 | Rotation | Context tokens at which an instance is rotated, whatever its window. Rotation happens between turns; also the in-turn hand-off reminder (`AB_ROTATE_TOKENS`). |
 | `rotate_attempts` | 2 | Rotation | Rotation turns without a hand-off before the successor starts from the plan alone. |
-| `interval` | `5m` | Timing | Safety-net tick of the daemon: every step runs this often; between them a tick runs only when something happened (a board change, a turn end, a commit, a due moment). Read when `daemon run` starts. |
-| `poke_poll` | `0.5s` | Timing | How often the daemon checks for a newly posted item between ticks; 0 or empty = off. Read when `daemon run` starts. |
+| `interval` | `1h` | Timing | Safety-net tick of the daemon (at least 1h): every step runs this often; between them a tick runs only when something happened (a board change, a turn end, an instance process ending, a commit, a due moment). Read when `daemon run` starts. |
+| `poke_poll` | `0.5s` | Timing | On: the daemon is woken between ticks the moment something happens (a local socket); this period is used only if that socket can not be opened. 0 or empty = off (it then just ticks every interval). Read when `daemon run` starts. |
 | `watchdog_stale` | `30m` | Timing | The watchdog restarts a daemon stuck in one step for this long. At least 3 intervals. A daemon whose process is gone is restarted at once; a long step under this only shows in the console (R10370-1). |
 | `wait_deadline_default` | empty | Timing | Default deadline of a `merges:` wait; empty = none. |
 | `eta_default` | `10m` | Timing | Expected time of an item claimed without an estimate. |
@@ -735,7 +735,8 @@ upkeep, one-off analyses), 1 script workload (a bot), on one subscription plan.
   absolute size, so it holds on a 1M window too, and early enough that the hand-off turn itself fits.
 - `rotate_attempts` 2: one retry absorbs a flaky turn; a second failure is a pattern
   the user should see rather than pay for again.
-- `interval` 60s: wakes reach an idle instance within a minute; a tick costs a few file reads.
+- `interval` 1h: only the safety net (R14207). Board writes, turn ends, console actions, instance process
+  exits and the merge queue wake the daemon at once over a local socket, so nothing waits for this.
 
 ## Agent Runtime Interface (`src/brickyard/runtime.py`)
 `new_instance_id()`, `start(instance_id, workload, brief, workdir, env, name, limits) -> handle`,

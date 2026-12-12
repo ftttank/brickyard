@@ -31,6 +31,7 @@ import json
 import os
 from datetime import datetime
 
+from . import wakeup
 from .lock import FileLock
 # R3063: board.py was split by concern; every name the modules below define stays importable as
 # brickyard.board.<name> (callers, tests and monkeypatches use this module).
@@ -459,6 +460,7 @@ class Board:
                     atomic_write(self.pokefile, str(seq))
                 except Exception:
                     pass
+                wakeup.ring(self.root)   # R14207: the daemon sleeps until rung, it no longer polls the file
         return ev
 
     def post(self, kind, to, frm, title, body='', after=(), refs=(), instance=None, urgent=False, type=None, wait=False,

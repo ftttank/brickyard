@@ -53,8 +53,8 @@ from ..control.common import iso, now as _now, paths, read_json
 from ..control.reconcile import load_policy as load_control_policy, read_decisions, reconcile
 from ..lock import FileLock, LockTimeout
 from ..procs import pid_alive  # noqa: F401  (re-exported)
-from . import clocks, console, headclock, mergequeue, plnclean, progress, worktrees
-from ..resident import TURN_POKE_FILE, read_turn_poke
+from . import clocks, console, headclock, mergequeue, plnclean, procwatch, progress, worktrees
+from ..resident import TURN_POKE_FILE, read_turn_poke, write_turn_poke
 from .policy import load_policy, read_policy_raw
 from .registry import (Registry, action, day_of, others_running, others_spent_on, plan_limit_current, plan_usage_of,
                        runtime_dir, sibling_registries)
@@ -438,6 +438,12 @@ class Tick(WaitSteps, LifecycleSteps, StartSteps, HandoverSteps, WakeSteps, Cons
                                                           background=True))
         if self.gated and not self.dry:
             clocks.record(self.family_dir, self.now, seq0, turn0, self.items, self.fired, clocks.due_moments(self))
+            # R14207: an instance process that ends (crash included) advances the turn token at once, so the
+            # next tick checks it instead of the hourly sweep finding it
+            if getattr(self.rt, 'watch_processes', False):
+                tp = os.path.join(runtime_dir(self.family_dir), TURN_POKE_FILE)
+                self.timed('procwatch', lambda: procwatch.watch(procwatch.instance_pids(self.reg.active()),
+                                                                lambda: write_turn_poke(tp)))
         return self.actions
 
 

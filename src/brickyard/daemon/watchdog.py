@@ -54,8 +54,10 @@ def lock_held(fdir):
 
 
 def stuck_after(pol):
-    """R10370-1: one step of the run loop running longer than this = stuck (policy watchdog_stale, 30m)."""
-    return max(float(pol.get('watchdog_stale') or STUCK_DEFAULT), 3 * float(pol.get('interval') or 60))
+    """R10370-1: one step of the run loop running longer than this = stuck (policy watchdog_stale, 30m). R14207: no
+    longer at least 3 x policy `interval`: that is the hourly safety net now, not how long a step may take (an idle
+    wait counts from its wake time instead, daemon_state)."""
+    return float(pol.get('watchdog_stale') or STUCK_DEFAULT)
 
 
 STUCK_DEFAULT = 1800.0
@@ -90,7 +92,10 @@ def daemon_state(fdir, now=None, pol=None, held=None):
     cur = current_step(fdir, now, rec, last)
     st.update(step=cur['step'], step_since=cur['since'], step_age=cur['age'], step_until=cur['until'])
     name = cur['step'] or 'its tick'
-    if cur['age'] is None or cur['age'] <= st['stuck_s']:
+    age = cur['age']
+    if cur['step'] == 'idle' and isinstance(cur['until'], (int, float)) and age is not None:
+        age = max(0.0, now - cur['until'])   # R14207: sleeping until a wake time (up to the hourly net) is not stuck
+    if age is None or age <= st['stuck_s']:
         st.update(ok=True, why='running' + (f' ({name} for {_fmt(cur["age"])})' if cur['age'] is not None else ''))
     else:
         st.update(ok=False, alive=True, why=f'stuck: {name} has run for {_fmt(cur["age"])} '

@@ -15,6 +15,7 @@ import threading
 import time
 
 from . import mergequeue, worktrees
+from .. import wakeup
 from ..lock import LockTimeout, base_lock
 
 # s between fetches (R10603). R14208 (R14145-1): kept a timer, not made event-driven: the cloud (GitHub) cannot hold
@@ -112,6 +113,7 @@ class Pusher:
                 f['events'] += [dict(e, repo=repo, **({'knowledge': True} if repo in merge else {})) for e in ev]
                 if any(e.get('status') in ('diverged', 'pulled') for e in ev):
                     self.changes += 1
+                    wakeup.notify()     # R14207: the run loop sleeps until rung
             due += [st['next_pull'] - now] + ([st['next_push'] - now] if st.get('status') == 'ahead' else [])
         return max(0.0, min(due + [BASE_POLL]))
 

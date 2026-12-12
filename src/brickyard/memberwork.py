@@ -110,13 +110,13 @@ def merge_state(fdir, items, now=None):
     """R9179: -> {'state': running|stopped|blocked, 'why'} of the owner's merge queue, for a member's runner."""
     import time
     from .daemon import power
-    from .daemon.registry import Registry
+    from .daemon.registry import Registry, daemon_ticking
     now = time.time() if now is None else now
     if power.is_shutdown(fdir):
         return {'state': 'stopped', 'why': 'the owner terminated the family: nothing merges until they start it'}
     data = Registry(fdir).data
     last = data.get('last_tick')
-    if not last or now - last > DAEMON_STALE_S:
+    if not daemon_ticking(fdir, data, now, DAEMON_STALE_S):   # R14207: idle until woken is not down
         return {'state': 'stopped', 'why': "the owner's daemon is not running (no tick for "
                 + (f'{int((now - last) // 60)} min' if last else 'ever') + '): branches wait to be merged'}
     broken = [e.get('item') for e in (data.get('base_broken') or {}).values()

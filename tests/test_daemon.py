@@ -3019,6 +3019,46 @@ class PokeTests(unittest.TestCase):
         th.join()
         self.assertTrue(done.get('woke'))
 
+    def test_wait_next_tick_with_a_listener_wakes_only_when_rung(self):
+        # R14207: with a wake socket the loop reads no token file on a timer (poke_poll 1h here): a board post, a turn
+        # end and a thread's notify() each ring it; a ring with nothing changed does not end the wait, its deadline does
+        import threading
+        from brickyard import wakeup
+        from brickyard.board import read_poke
+        from brickyard.daemon.cli import _wait_next_tick
+        from brickyard.resident import read_turn_poke, write_turn_poke
+        b = Board(self.dir)
+        b.ensure()
+        rt = os.path.join(self.tmp.name, 'rt')
+        os.makedirs(rt)
+        tp = os.path.join(rt, 'turn_poke')
+        lst = wakeup.Listener([self.dir, rt])
+        trains = {'n': 0}
+        try:
+            self.assertEqual(wakeup.read_port(self.dir), lst.port)
+            self.assertEqual(wakeup.read_port(rt), lst.port)
+
+            def bump():
+                trains['n'] += 1
+                wakeup.notify()
+            for wake in (lambda: b.post('request', 'scripts', 'user', 'new'), lambda: write_turn_poke(tp), bump):
+                base = (read_poke(self.dir), read_turn_poke(tp))
+                tok = dict(trains)
+                th = threading.Thread(target=lambda: _wait_next_tick(
+                    3600.0, self.dir, 3600.0, turn_poke=tp, base=base, token=lambda: trains['n'],
+                    token_base=tok['n'], listener=lst))
+                th.start()
+                wake()
+                th.join()        # R11189: no time bound -- only the ring can end it
+            self.assertTrue(wakeup.ring(self.dir))
+            _wait_next_tick(0.05, self.dir, 3600.0, turn_poke=tp, base=(read_poke(self.dir), read_turn_poke(tp)),
+                            listener=lst)
+        finally:
+            lst.close()
+        self.assertIsNone(wakeup.read_port(self.dir))      # its port files go with it
+        self.assertIsNone(wakeup.read_port(rt))
+        self.assertFalse(wakeup.ring(rt))                   # nobody listening: nothing sent, nothing raised
+
     def test_claim_ending_ops_advance_poke_token(self):
         # R2856: done/release free a slot a queued item waits for -> they poke too; note does not
         from brickyard.board import read_poke

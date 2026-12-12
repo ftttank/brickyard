@@ -12,17 +12,20 @@ only when one of its triggers fired since the last tick of this process:
   head     a family code repo's HEAD moved (a merge landed, a direct commit), a merge train ended, the console
            restarted, or the set of waits on commits changed
   due      the step's own next due moment (due_moments below) has come
-  sweep    the 5-minute safety net (policy `interval`): every step runs, so nothing is missed for longer
+  sweep    the hourly safety net (policy `interval`, at least SWEEP_S; R14207: was 5 minutes): every step runs,
+           so nothing is missed for longer. Instance exits wake the loop themselves (procwatch.py)
   startup  the first tick of this daemon process: every step runs (restart waits are met after a restart)
 
 Steps marked ALWAYS run every tick: reading the board, observing running turns, reconcile and the dispatch
 (proposals) are what a tick exists for; the periodic upkeep steps (compact, archive, retire marks, memory snapshot)
-check their own period first and return at once. `tick()` outside the run loop (`daemon tick`, the tests, the
+check their own period first and return at once (R14207: compact, archive and the memory snapshot then also skip
+when nothing they work on changed since their last run; the period is only how often at most). `tick()` outside the run loop (`daemon tick`, the tests, the
 console) is not gated: every step runs, as before.
 
 Each tick reads the markers below once; their values after the tick (its own writes included) are kept in this
 process (STATE), so the next tick compares against them and a daemon restart starts with a full tick.
-`wake_token(fdir)` is what the run loop polls between ticks besides the board and turn pokes."""
+`wake_token(fdir)` is what the run loop reads between ticks besides the board and turn pokes, each time it is woken
+(R14207: wakeup.py; it no longer reads them on a timer)."""
 import hashlib
 import os
 
@@ -32,8 +35,9 @@ from .registry import runtime_dir
 BOARD, TURN, CONTROL, HEAD, DUE, SWEEP, STARTUP = 'board', 'turn', 'control', 'head', 'due', 'sweep', 'startup'
 ALWAYS = frozenset({'always'})
 FULL = frozenset({SWEEP, STARTUP})        # every step runs on these
-SWEEP_S = 300.0     # the safety net's period at least (R10596): a policy `interval` under it (e.g. a 60s one kept in
-                    # an older global policy file) only wakes the loop for a gated tick more often, not a full one
+SWEEP_S = 3600.0    # the safety net's period at least (R10596; R14145 Q7a: an hour, was 5 min): a policy `interval`
+                    # under it (e.g. a 60s one kept in an older global policy file) neither runs a full tick nor wakes
+                    # the run loop more often while its wake socket is open (cli.cmd_run)
 
 # (step, triggers) in the order Tick.run runs them (R10596: the order inside a group is kept)
 STEPS = (

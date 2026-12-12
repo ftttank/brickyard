@@ -120,6 +120,8 @@ def write_turn_poke(path):
         os.replace(tmp, path)
     except OSError:
         pass
+    from . import wakeup
+    wakeup.ring(os.path.dirname(path))   # R14207: the daemon sleeps until rung, it no longer polls the file
 
 
 def read_turn_poke(path):
@@ -795,6 +797,7 @@ class ResidentRuntime(Runtime):
     """
     name = 'resident'
     turns_survive_restart = True   # R281: the supervisor runs detached and owns the turn; the daemon only polls it
+    watch_processes = True         # R14207: supervisor / agent pids are real: the daemon waits on their exit
 
     def __init__(self, protocol=None, protocol_spec=None, protocol_options=None, ports=DEFAULT_PORTS, log_dir=None,
                  supervisor_python=None, start_timeout=30.0, stop_grace=20.0, stop_wait=5.0, http_timeout=5.0,

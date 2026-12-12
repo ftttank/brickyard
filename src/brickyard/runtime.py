@@ -79,6 +79,9 @@ class Runtime:
     # its process tree) and the daemon finds it again after a restart; then an automatic restart need not wait for
     # running turns (daemon/autorestart.py). Off by default: a runtime has to know this about itself.
     turns_survive_restart = False
+    # R14207: True when the pids in its handles are real processes of this machine the daemon may wait on for their
+    # exit (daemon/procwatch.py). Off by default: a fake runtime's made-up pids could be anyone's.
+    watch_processes = False
 
     def new_instance_id(self):
         import uuid
