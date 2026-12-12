@@ -202,7 +202,8 @@ class MergeBranchTest(unittest.TestCase):
         self.assertIn('R6「a 要说 branch」（还没有结果）', body)
         self.assertNotIn('R7:', body)
         self.assertIn('先判断是哪一种冲突', body)
-        self.assertIn('ab wait --on user', body)
+        self.assertIn('ab wait <本卡> --on after:<问题卡>', body)      # R14066-1: wait on the card, not bare user
+        self.assertNotIn('--on user', body)
 
     def test_rerere_replays_a_resolution_seen_before(self):
         """R769: a conflict resolved once (rerere on in the repo) no longer stops the queue's rebase."""

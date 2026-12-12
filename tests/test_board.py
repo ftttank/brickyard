@@ -478,6 +478,7 @@ class BoardTests(unittest.TestCase):
             self.assertIn(why, out)
             self.assertIn('This field: - `"basis"', out)
         B1 = [{'fact': '出图约 1.5~7 小时', 'from': 'R163'}]
+        Board(self.dir).post('request', 'user', 'scripts', 'A or B?', refs=[cid])    # R14066-1: a card to wait on
         rc, out = ab(self.dir, 'scripts', 's2', 'wait', cid, '--on', 'user', *fields(self.dir, '第一轮要点', '第一轮结论', B1))
         self.assertEqual(rc, 0, out)
         it = Board(self.dir).fold()[cid]
@@ -669,6 +670,7 @@ class BoardTests(unittest.TestCase):
         _, rid = ab(fam, 'user', 'console', 'post', '--to', 'brickyard', '--title', 'x',
                     '--body', 'principles 过时了，删掉')
         ab(fam, 'brickyard', 's1', 'claim', rid)
+        Board(fam).post('request', 'user', 'brickyard', 'A or B?', refs=[rid])    # R14066-1: a card to wait on
         rc, out = ab(fam, 'brickyard', 's1', 'wait', rid, '--on', 'user', *res)
         self.assertEqual(rc, 0, out)                     # a wait on the user delivers nothing: not held
         ab(fam, 'brickyard', 's1', 'claim', rid)

@@ -15,7 +15,7 @@ import sys
 from . import gittrack, identity
 from .board_overlap import overlap_hint, parse_touches
 from .board import (DEFAULT_LEASE_S, HUMAN, KINDS, OLD_KINDS, Board, BoardError, answer_left_in_note, delete_words, knowledge_missing, late_user_notes,
-                    bundled_options, full_answer, parse_option,
+                    bundled_options, claim_questions, full_answer, parse_option,
                     conclusion_problem, family_board, records_in_answer, split_family_id,
                     fields_text,
                     is_discuss, waiting_on)
@@ -646,6 +646,8 @@ def main(argv=None):
             # restart:) is settled to done by the board, which has no commits of its own, so Rewind found none
             it0 = items[a.id]
             mine = it0['state'] == 'claimed' and it0['instance'] == inst
+            if 'user' in on and mine and not claim_questions(items, it0):
+                raise BoardError(_USER_WAIT_NO_CARD.format(id=a.id))
             extra = gittrack.at_done(it0, autocommit_left=not getattr(a, 'no_autocommit', False),
                                      shared=gittrack.shared_repos(items, it0)) if mine else {}
             merge = gittrack.merge_record(extra.get('commits'))      # R8198: shown once the card closes
@@ -842,6 +844,14 @@ def _proc(a, who):
     return 0
 
 
+_USER_WAIT_NO_CARD = (
+    'not waiting: {id} posted no card to the user in this claim, so a `user` wait has nothing the user can see, '
+    'answer or end (R14066-1: such a card sat claimed for good, cse R1853). Post the card first, then wait on it: a '
+    'question (`ab post --to user --kind request --ref {id} --title "<one question>" --option …`, then `ab wait {id} '
+    '--on after:<its id>`), or a step only the user can run (`ab post --to user --type unblock --parent {id} …`, '
+    'then `ab wait {id} --on children`); then end your turn.')
+
+
 def dependency_waits(on):
     """The `children` / `child:` / `after:` conditions of a wait. R601: such a wait always resumes -- once met
     the item goes back to open for a fresh instance, never straight to done. It is used both for "blocked on a
@@ -956,7 +966,7 @@ def _repeat_question_gate(b, a, inst, refs, after):
                 'daemon hands it to an instance with a worktree)')
     else:
         state = 'it is still open'
-        todo = f'wait for that answer (`ab wait <your card> --on after:{q["id"]}` or --on user)'
+        todo = f'wait for that answer (`ab wait <your card> --on after:{q["id"]}`)'
     return (f'not posted: {q["id"]} ("{q["title"]}") asks nearly the same for the same card and {state} (R6513: '
             f'the user was asked the same thing twice). Do not ask again: {todo}. If yours is a different question, '
             'send the same command again.')

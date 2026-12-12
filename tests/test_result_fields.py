@@ -75,6 +75,7 @@ class ResultFieldsTests(unittest.TestCase):
 
     def test_wait_stores_fields_and_carries_them_to_given(self):
         rid = self.card()
+        Board(self.dir).post('request', 'user', 'scripts', 'A or B?', refs=[rid])    # R14066-1: a card to wait on
         rc, out = ab(self.dir, 'scripts', 's1', 'wait', rid, '--on', 'user', *args(self.dir))
         self.assertEqual(rc, 0, out)
         ev = self.events(rid, 'wait')[-1]

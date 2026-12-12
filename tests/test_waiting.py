@@ -877,8 +877,24 @@ class WaitingTests(unittest.TestCase):
         self.assertIn('--commit', out)
         self.assertIsNone(self.b.fold()[rid]['waiting'])
 
+    def test_user_wait_without_a_card_is_refused(self):
+        """R14066-1 (cse R1853): `ab wait --on user` on a card that posted no question / refused-step card to the
+        user in this claim was taken; nothing shows it in Needs you, nothing answers or releases it, so the card
+        sat claimed for good. It is refused and the caller told to post the card and wait on that card."""
+        rid = self.user_item()
+        rc, out = ab(self.dir, 'w', 'i1', 'wait', rid, '--on', 'user', *fields(self.dir, explain='x'))
+        self.assertEqual(rc, 4, out)
+        self.assertIn('--on after:<', out)
+        self.assertIn('--type unblock', out)
+        self.assertIsNone(self.b.fold()[rid]['waiting'])
+        self.b.post('request', 'user', 'w', 'about something else: A or B?')     # not asked for rid
+        rc, out = ab(self.dir, 'w', 'i1', 'wait', rid, '--on', 'user', *fields(self.dir, explain='x'))
+        self.assertEqual(rc, 4, out)
+        self.assertIsNone(self.b.fold()[rid]['waiting'])
+
     def test_other_waits_keep_their_default(self):
         rid = self.user_item()
+        self.b.post('request', 'user', 'w', 'A or B?', refs=[rid], instance='i1')   # R14066-1: a card to wait on
         rc, out = ab(self.dir, 'w', 'i1', 'wait', rid, '--on', 'user', *fields(self.dir, explain='x'))
         self.assertEqual(rc, 0, out)                             # restart: / user keep their default
         self.assertFalse(self.b.fold()[rid]['waiting']['resume'])

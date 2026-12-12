@@ -148,8 +148,10 @@ per rule; the reasons and history live here (R3180).
 - Follow-ups carry `--parent` (R1987): the user deals with the task card only (one progress line, Rewind undoes
   the sub-items too), so the task is done once all it set off is done.
 - What needs the user (R1446): the user does not want technical questions; only goal/scope, permissions/hooks/home
-  config, irreversible steps and spending go to them. A decision question waits `--on user` on the item itself,
-  not as a child (R886), because a child's answer does not settle the parent.
+  config, irreversible steps and spending go to them. A decision question is a card to the user, and the item itself
+  waits on it (`--on after:<q>`), not as a child (R886), because a child's answer does not settle the parent.
+  `ab wait --on user` on an item that posted no card to the user in this claim is refused (R14066-1): nothing
+  would show, answer or end that wait.
 - Knowledge first for current state (R2721): the thread context `ab show` injects is a snapshot at that moment and
   never updated; knowledge/ is maintained. Questions about "why did we decide X" are answered from the cards.
 - Done means live (R300) and auto restart (R397): the user judges by what they can see; the merge queue and the

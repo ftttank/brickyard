@@ -222,7 +222,8 @@ class PlaybooksTest(ServerBase):
         it = self.items()[res['id']]
         self.assertEqual((it['type'], it['to'], it['from'], it['state']), ('manual:reflect', 'scripts', 'user', 'open'))
         self.assertIs(it['modify'], True)       # R3556: the click authorizes it (`ab plan reflect` states none)
-        self.assertIn('--on user', it['body'])
+        self.assertIn('--on after:<q1>', it['body'])
+        self.assertNotIn('--on user', it['body'])       # R14066-1: wait on the question cards, not bare user
         # R2472: no principles (no [user] principles, no `## Principles`): every candidate is a Just-in-time skill
         for s in ('`[user]` principles', 'principles = [...]', 'START+GLOBAL', 'START+FAMILY', '## Principles'):
             self.assertNotIn(s, it['body'])

@@ -67,7 +67,7 @@ Paused means nobody starts instances: you, in an ordinary session, are the insta
 | add work | `ab post --to <workload> --title … --body …` | one item per thing to do; `--after <id>` for order |
 | take one | `ab claim <id>` | exit 3 = someone else has it |
 | finish | `ab done <id> --fields-file <json>` | knowledge first: `knowledge/<slug>.md`, `ab plan lint <dir>`, `git add` + `git commit -- knowledge/<slug>.md` |
-| ask the user | `ab post --to user --kind request …`, then `ab wait <id> --on user` | the answer arrives in `ab inbox` |
+| ask the user | `ab post --to user --kind request …`, then `ab wait <id> --on after:<question id>` (a bare `--on user` with no card is refused, R14066-1) | the answer arrives in `ab inbox` |
 | keep files lean | `ab plan lint <dir>`, `ab plan archive <dir>` | what reconcile would run under a daemon |
 
 Without a daemon nothing writes dashboard.md; the board itself is the record (the progress.md board log is

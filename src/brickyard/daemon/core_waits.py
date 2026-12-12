@@ -3,12 +3,11 @@
 helpers and constants from core_lib, never from core."""
 import os
 
-from ..board import AUTO, CLAIMABLE, HUMAN, Conflict, answer_taken, delivered_to, merges_after, own_merge_start, \
-    question_owner
+from ..board import AUTO, Conflict, answer_taken, claim_questions, delivered_to, merges_after, own_merge_start
 from ..control.status import MARK_KEEP_S, mark_keepers, retire_marks
 from .. import famcount, memsnap
 from . import headclock
-from .core_lib import _mentions, _user_pending
+from .core_lib import _user_pending
 from .registry import action, day_of
 
 
@@ -292,10 +291,7 @@ class WaitSteps:
                 # questions posted during this claim that were asked for it (R5644: question_owner -- an id only in
                 # the text counts only when the question names no card on purpose; R305 (parent R294) mentioning
                 # R237 must not hold R237's release on R305's answer)
-                qs = [q for q in self.items.values()
-                      if q.get('to') in HUMAN and q['kind'] in CLAIMABLE
-                      and (q.get('t') or 0) >= (it.get('claim_t') or 0) and it['id'] in _mentions(q)
-                      and it['id'] in question_owner(self.items, q, mentions=True, scan=False)]
+                qs = claim_questions(self.items, it)     # R14066-1: the same list `ab wait --on user` requires
                 if not qs or not all(q['state'] in ('done', 'cancelled') and answer_taken(self.items, q, wl)
                                      for q in qs):
                     continue   # no question answered-and-read for its workload -> orphan_replies still owns it

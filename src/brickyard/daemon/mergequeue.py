@@ -1805,7 +1805,8 @@ def base_item_text(info, res, branch):
             + ('\n'.join(f'- {n}' for n in names) or '（没解析出测试名，整套测试在它上面就失败，看下面的输出）')
             + _output_text(res, True) +
             f'怎么处理：在你自己的 worktree 里查原因。代码问题：修好、提交、ab done，修复分支合入后其余分支自动重排；'
-            f'环境问题（如解释器缺包，实例里 pip install 会被拒）：发请求给用户说明要装什么，再 ab wait --on user；'
+            f'环境问题（如解释器缺包，实例里 pip install 会被拒）：用 ab post --to user --type unblock --parent <本卡> 把要装什么交给用户，'
+            f'再 ab wait <本卡> --on children（R14066-1：不发卡的 --on user 会被拒）；'
             f'环境修好后 ab done 这张卡，队列就重试。仓库：{info["repo"]}，基线：{base}。')
     return title[:200], body
 
@@ -1830,7 +1831,7 @@ def item_text(rec, info, res, items=None):
                  '1) 两边目的不矛盾，只是改到同一段代码：先落地的为准。保留对方的效果，在它之上重做本方的意图，'
                  '不要只取自己一边；解完用 `git range-diff` 对照两边，确认对方的改动还在。\n'
                  '2) 两边目的本身矛盾（一个要 X，另一个要非 X），不存在同时满足两边的代码：不许自己选。'
-                 '用 ab post --to user --kind request 把两边的条目和目的并排列出、给出选项，然后 ab wait --on user。\n'
+                 '用 ab post --to user --kind request 把两边的条目和目的并排列出、给出选项，然后 ab wait <本卡> --on after:<问题卡>。\n'
                  '若判定本方提交和对方已落地的是同一件事、用 rebase --skip 丢掉本方提交（R1963）：本方条目若在 '
                  'ab wait --on restart:* --commit <被丢的提交> 上等，它永远等不到，要么把它的等待改指向对方提交'
                  '（以本方条目的身份重新 ab wait … --commit <对方提交>），要么直接 ab done 本方条目并写明由对方哪个提交落地。')

@@ -493,6 +493,24 @@ def pending_waits(items, it):
     return [p for on in w['on'] for p in wait_gate(items, it, on, w)['pending']]
 
 
+def claim_questions(items, it):
+    """The cards to the user (questions, refused steps handed over with --type unblock) posted during `it`'s current
+    claim and asked for it (board_text.question_owner, an id only in the text counted like the daemon does, R5644)
+    -- what a `user` wait waits on: core.user_waits releases the card once all are answered and read. R14066-1: none
+    -> nothing would show, answer or release that wait, so `ab wait --on user` refuses it."""
+    from .board_base import CLAIMABLE
+    from .board_text import question_owner
+    t0, iid = it.get('claim_t') or 0, it['id']
+
+    def names(q):
+        ids = set(q.get('refs') or []) | set(q.get('after') or []) | {q.get('parent')}
+        return iid in ids or iid in ITEM_ID_RE.findall(f'{q.get("title") or ""}\n{q.get("body") or ""}')
+    return [q for q in items.values()
+            if q.get('to') in HUMAN and q.get('kind') in CLAIMABLE and q['id'] != iid
+            and (q.get('t') or 0) >= t0 and names(q)
+            and iid in question_owner(items, q, mentions=True, scan=False)]
+
+
 def woken_by_answers(items, w):
     """R2988: the questions to the user, answered, named by the after:/child: gates of the met wait `w` —
     the answers a resumed instance is shown and acts on."""

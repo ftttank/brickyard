@@ -112,6 +112,7 @@ class FieldsFileTests(unittest.TestCase):
 
     def test_wait_with_a_fields_file(self):
         rid = self.card()
+        Board(self.dir).post('request', 'user', 'scripts', 'A or B?', refs=[rid])    # R14066-1: a card to wait on
         rc, out = ab(self.dir, 'scripts', 's1', 'wait', rid, '--on', 'user', '--fields-file', self.file(good()))
         self.assertEqual(rc, 0, out)
         self.assertEqual(Board(self.dir).fold()[rid]['waiting']['fields']['conclusion'], '计划如此')

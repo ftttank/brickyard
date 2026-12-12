@@ -747,7 +747,7 @@ class RulesCommandAndBrief(unittest.TestCase):
             qid = out.strip()
             self.assertTrue(qid)
             self.assertEqual(rc, 0)
-            for want in (f'--after {qid}', f'--on after:{qid}`','--on user', 'end your turn'):
+            for want in (f'--after {qid}', f'--on after:{qid}`', '`--on user` with no card is refused', 'end your turn'):   # R14066-1
                 self.assertIn(want, err)
             self.assertNotIn('has no --option', err)
             # R2187: what is printed is a line of ask/RULE.md (the page shows the same file), nothing of cli.py's

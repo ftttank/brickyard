@@ -55,7 +55,7 @@ from .board_text import (  # noqa: F401
     is_question, is_user_task, knowledge_missing, late_user_notes, links, note_refs, question_owner, walk_links, round_questions, round_unanswered, subtree)
 from .board_waits import (  # noqa: F401
     WaitFacts, _Already, _children_only, awaiting_merge, merge_tracked, _holds_card, _mark_delivered, _still_waiting, answers_not_acted_on,
-    card_waits, check_undelivered, child_blocks, children_all_read, count_pattern_error, count_record_text,
+    card_waits, check_undelivered, child_blocks, claim_questions, children_all_read, count_pattern_error, count_record_text,
     count_since, delivered_to, dep_met, dep_word, deps_done, merge_holds, merges_after, own_merge_start, pending_waits, unmet_deps, waiting_on,
     settled_result, shown_items, unread_answer, user_has_read, wait_deadline_at, wait_deadline_s, wait_gate,
     waits_for, woken_by_answers)
