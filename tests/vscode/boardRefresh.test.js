@@ -28,7 +28,7 @@ test('old upstream cannot supply background timers, hidden pages cannot issue re
     res.end(JSON.stringify({ needs_you: 2, power:'running', extra: 'must not pass' }));
   });
   await new Promise(resolve=>host.listen(0,'127.0.0.1',resolve));
-  const proxy = new SharedBoardServer('http://127.0.0.1:'+host.address().port,async()=>({ok:false}),{consoleDir});
+  const proxy = new SharedBoardServer('http://127.0.0.1:'+host.address().port,{consoleDir});
   t.after(()=>{proxy.close();host.closeAllConnections();host.close();});
   const port = await proxy.start();
   const get = p=>fetch('http://127.0.0.1:'+port+p);

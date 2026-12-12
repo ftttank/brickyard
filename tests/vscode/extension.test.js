@@ -502,7 +502,7 @@ const CLI_LIST = [
   { value: 'claude-opus-4-6', resolvedModel: 'claude-opus-4-6', displayName: 'Opus 4.6', description: 'Best for everyday, complex tasks', overflow: true, supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high', 'max'] },
 ];
 
-test('shared board server: the host\'s page gets the shim, other requests pass on, dialogs are asked here', async () => {
+test('shared board server: the page opens with embed=vscode and no dialog shim, other requests pass on', async () => {
   const seen = [];
   const host = http.createServer((req, res) => {
     let body = '';
@@ -519,30 +519,22 @@ test('shared board server: the host\'s page gets the shim, other requests pass o
     });
   });
   const hostAddr = `127.0.0.1:${await listen(host)}`;
-  const asked = [];
-  const s = new shared.SharedBoardServer(`http://${hostAddr}`, async (d) => {
-    asked.push(d);
-    return d.kind === 'prompt' ? { ok: true, value: 'v!' } : { ok: true };
-  }, { timeoutMs: 5000 });
-  const down = new shared.SharedBoardServer('http://127.0.0.1:1', async () => ({ ok: false }), { timeoutMs: 5000 });
+  const s = new shared.SharedBoardServer(`http://${hostAddr}`, { timeoutMs: 5000 });
+  const down = new shared.SharedBoardServer('http://127.0.0.1:1', { timeoutMs: 5000 });
   try {
     const port = await s.start();
-    assert.strictEqual(s.pageUrl({ url: 'x', token: 'abm_1', family: 'fam' }), `http://127.0.0.1:${port}/?family=fam#token=abm_1`);
-    const pg = await httpReq(port, 'GET', '/?family=fam', { 'Accept-Encoding': 'gzip' });
+    // embed=vscode: the page draws its own dialogs (#ask-dlg) and posts links and copies to the tab, as the local console
+    assert.strictEqual(s.pageUrl({ url: 'x', token: 'abm_1', family: 'fam' }), `http://127.0.0.1:${port}/?family=fam&embed=vscode#token=abm_1`);
+    assert.strictEqual(s.pageUrl({ url: 'x', token: 'abm_1' }), `http://127.0.0.1:${port}/?embed=vscode#token=abm_1`);
+    const pg = await httpReq(port, 'GET', '/?family=fam&embed=vscode', { 'Accept-Encoding': 'gzip' });
     assert.strictEqual(pg.status, 200);
-    // no model names given: the shim only, no picker
-    assert.strictEqual(pg.body, '<!doctype html><html><head><script src="/__brickyard/shim.js"></script><title>x</title></head><body>ü</body></html>');
+    // no model names, no language: nothing added
+    assert.strictEqual(pg.body, '<!doctype html><html><head><title>x</title></head><body>ü</body></html>');
     assert.deepStrictEqual([pg.headers.etag, pg.headers['cache-control']], [undefined, 'no-store']);
     assert.strictEqual(seen[0].enc, 'identity');   // a page edited here is asked for uncompressed
-    const shim = await httpReq(port, 'GET', '/__brickyard/shim.js');
     const picker = await httpReq(port, 'GET', '/__brickyard/picker.js');
-    assert.match(shim.body, /window\.confirm = /);
-    // the shim acts in a VS Code webview only, and posts to it alone
-    assert.match(shim.body, /const PARENT = a && a\.length && \/\^vscode-webview:\\\/\\\/\/\.test\(a\[0\]\) \? a\[0\] : '';\s*if \(!PARENT\) return;/);
-    assert.ok(!/postMessage\([^)]*'\*'\)/.test(shim.body));
     assert.match(picker.body, /\/__brickyard\/models/);
-    new Function(shim.body);   // both parse
-    new Function(picker.body);
+    new Function(picker.body);   // it parses
     assert.strictEqual((await httpReq(port, 'GET', '/__brickyard/models')).status, 404);   // no model names here
     const r = await httpReq(port, 'POST', '/api/read?family=fam', {
       Authorization: 'Bearer abm_1', 'X-AB-UI': '1', 'Content-Type': 'application/json', Origin: `http://127.0.0.1:${port}`,
@@ -550,16 +542,6 @@ test('shared board server: the host\'s page gets the shim, other requests pass o
     assert.deepStrictEqual([r.status, r.body, r.headers.etag], [201, '{"ok":true}', '"e1"']);
     assert.deepStrictEqual(seen[1], { method: 'POST', url: '/api/read?family=fam', host: hostAddr, auth: 'Bearer abm_1',
       ui: '1', origin: undefined, enc: undefined, body: '{"id":"R1"}' });
-    // the page's confirm / prompt / alert: answered by the handler (VS Code's own dialogs)
-    const ask = async (b) => JSON.parse((await httpReq(port, 'POST', '/__brickyard/dialog', { 'Content-Type': 'application/json' },
-      JSON.stringify(b))).body);
-    assert.deepStrictEqual(await ask({ kind: 'prompt', message: 'Name?', value: 'a' }), { ok: true, value: 'v!' });
-    assert.deepStrictEqual(await ask({ kind: 'confirm', message: 'Sure?\nreally' }), { ok: true });
-    assert.deepStrictEqual(await ask({ kind: 'open', message: 'x' }), { ok: false });
-    // only a JSON body counts: another origin's page cannot send one without a CORS preflight
-    const plain = await httpReq(port, 'POST', '/__brickyard/dialog', { 'Content-Type': 'text/plain' }, '{"kind":"alert","message":"x"}');
-    assert.strictEqual(plain.status, 415);
-    assert.deepStrictEqual(asked, [{ kind: 'prompt', message: 'Name?', value: 'a' }, { kind: 'confirm', message: 'Sure?\nreally', value: undefined }]);
     // DNS-rebinding guard: a request addressed to another name is refused
     assert.strictEqual((await httpReq(port, 'GET', '/api/state', { Host: `evil.example:${port}` })).status, 403);
     const dport = await down.start();
@@ -598,11 +580,11 @@ test('shared board server: the picker comes with the model names; state and post
   });
   const port0 = await listen(host);
   let menu;
-  const s = new shared.SharedBoardServer(`http://127.0.0.1:${port0}`, async () => ({ ok: false }), { timeoutMs: 5000, menu: () => menu });
+  const s = new shared.SharedBoardServer(`http://127.0.0.1:${port0}`, { timeoutMs: 5000, menu: () => menu });
   try {
     const port = await s.start();
     const pg = await httpReq(port, 'GET', '/?family=fam');
-    assert.strictEqual(pg.body, '<html><head><script src="/__brickyard/shim.js"></script><script src="/__brickyard/picker.js" defer></script></head><body></body></html>');
+    assert.strictEqual(pg.body, '<html><head><script src="/__brickyard/picker.js" defer></script></head><body></body></html>');
     // the names: none until this machine's list is known (the menu shows the model ids then)
     assert.strictEqual((await httpReq(port, 'GET', '/__brickyard/models')).status, 404);
     menu = models.menu(CLI_LIST);
@@ -624,19 +606,19 @@ test('shared board server: the picker comes with the model names; state and post
 test('shared board server: the next start asks for the same port and gets it when it is free', async () => {
   const host = http.createServer((req, res) => res.end('x'));
   const target = `http://127.0.0.1:${await listen(host)}`;
-  const s = new shared.SharedBoardServer(target, async () => ({ ok: false }), { port: 0 });
+  const s = new shared.SharedBoardServer(target, { port: 0 });
   const busy = http.createServer();
   let again;
   try {
     const port = await s.start();
     s.close();
     await new Promise((r) => setTimeout(r, 50));
-    again = new shared.SharedBoardServer(target, async () => ({ ok: false }), { port });
+    again = new shared.SharedBoardServer(target, { port });
     assert.strictEqual(await again.start(), port);
     again.close();
     await new Promise((r) => setTimeout(r, 50));
     await listen(busy, port);
-    again = new shared.SharedBoardServer(target, async () => ({ ok: false }), { port });
+    again = new shared.SharedBoardServer(target, { port });
     const other = await again.start();
     assert.ok(other > 0 && other !== port);
   } finally {

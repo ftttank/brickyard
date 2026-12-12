@@ -2,10 +2,9 @@
 // under node). The tab shows the console page bundled with the extension (out/console, copied from
 // src/brickyard/ui/static at compile time), so a host on an older version cannot bring its own refresh timers;
 // the host is asked for data only. While the tab is hidden, this server refuses /api/ reads and drops the open
-// ones. A webview frame blocks confirm(), prompt(), alert() and popups, so a server on 127.0.0.1 passes every
-// other request on to the host and adds two scripts to the page:
-// - the shim: those dialogs ask this server (a synchronous request, answered once the user has answered the same
-//   question in VS Code), and links and copies go to the extension like the local console's (page.ts);
+// ones. The page is opened with ?embed=vscode, as the local console's: it draws its own confirm / prompt / alert
+// dialogs (#ask-dlg) and posts links and copies to the tab (page.ts). A server on 127.0.0.1 passes every other
+// request on to the host and adds to the page:
 // - the picker: one menu over the page's own Model and Effort selects of a new task (the owner's models, R10228),
 //   with the names and descriptions this machine's Claude Code CLI gives them (models.ts) and effort on a slider.
 //   The pick goes with the card as the selects' would, so it applies when the owner's daemon runs the card; a
@@ -52,46 +51,8 @@ export function hostLink(board: Joined): string {
 }
 
 // ------------------------------------------------------------------ the scripts added to the page
-export type DialogKind = 'confirm' | 'prompt' | 'alert';
-export interface DialogAsk { kind: DialogKind; message: string; value?: string }
-export interface DialogAnswer { ok: boolean; value?: string }
-export type DialogHandler = (d: DialogAsk) => Promise<DialogAnswer>;
-
-const SHIM_PATH = '/__brickyard/shim.js';
 const PICKER_PATH = '/__brickyard/picker.js';
 const MODELS_PATH = '/__brickyard/models';
-const DIALOG_PATH = '/__brickyard/dialog';
-
-/** The first script (before the page's own). It acts only inside a VS Code webview and posts to that webview
- * alone, as the console's own embed mode does (app.js PARENT). */
-export const SHIM = `(() => {
-  const a = location.ancestorOrigins;
-  const PARENT = a && a.length && /^vscode-webview:\\/\\//.test(a[0]) ? a[0] : '';
-  if (!PARENT) return;
-  const post = (m) => parent.postMessage(m, PARENT);
-  const ask = (body) => {
-    try {
-      const x = new XMLHttpRequest();
-      x.open('POST', '${DIALOG_PATH}', false);
-      x.setRequestHeader('Content-Type', 'application/json');
-      x.send(JSON.stringify(body));
-      return JSON.parse(x.responseText || '{}');
-    } catch (e) { return {}; }
-  };
-  const str = (v) => (v === undefined || v === null ? '' : String(v));
-  window.confirm = (m) => ask({ kind: 'confirm', message: str(m) }).ok === true;
-  window.prompt = (m, v) => { const r = ask({ kind: 'prompt', message: str(m), value: str(v) }); return r.ok ? str(r.value) : null; };
-  window.alert = (m) => { ask({ kind: 'alert', message: str(m) }); };
-  window.open = (u) => { if (u) post({ type: 'brickyard.open', url: new URL(String(u), location.href).href }); return null; };
-  try {
-    if (navigator.clipboard) navigator.clipboard.writeText = (s) => { post({ type: 'brickyard.copy', text: str(s) }); return Promise.resolve(); };
-  } catch (e) {}
-  document.addEventListener('click', (e) => {
-    const a = e.target && e.target.closest && e.target.closest('a[target="_blank"]');
-    if (a && a.href) { e.preventDefault(); post({ type: 'brickyard.open', url: a.href }); }
-  }, true);
-})();
-`;
 
 /** Texts of the picker. */
 export interface PickerStrings {
@@ -297,9 +258,9 @@ export function pickerScript(): string {
 `;
 }
 
-/** The page with the scripts first in <head>: the shim, then the picker (deferred) when there is a model menu. */
+/** The page with the picker script (deferred) first in <head> when there is a model menu. */
 export function withScripts(html: string, picker: boolean): string {
-  const tag = `<script src="${SHIM_PATH}"></script>` + (picker ? `<script src="${PICKER_PATH}" defer></script>` : '');
+  const tag = picker ? `<script src="${PICKER_PATH}" defer></script>` : '';
   const m = /<head[^>]*>/i.exec(html);
   return m ? html.slice(0, m.index + m[0].length) + tag + html.slice(m.index + m[0].length) : tag + html;
 }
@@ -313,14 +274,6 @@ export function passHeaders(h: http.IncomingHttpHeaders): http.OutgoingHttpHeade
   for (const [k, v] of Object.entries(h)) if (v !== undefined && !DROP.has(k.toLowerCase())) out[k] = v;
   return out;
 }
-
-/** A JSON body. A page of another origin cannot send one without a CORS preflight, and neither this server nor
- * the console grants one. */
-function isJson(req: http.IncomingMessage): boolean {
-  return /^application\/json\s*(;|$)/i.test(String(req.headers['content-type'] ?? ''));
-}
-
-const DIALOG_KINDS: DialogKind[] = ['confirm', 'prompt', 'alert'];
 
 export interface BoardOptions {
   /** Bundled static assets. Requests to the host are for data only. */
@@ -341,8 +294,8 @@ export class SharedBoardServer {
   private reads = new Set<http.ClientRequest>();
   port = 0;
 
-  /** `target`: the host's address; `onDialog`: asks the user a question of the page's (confirm / prompt / alert). */
-  constructor(readonly target: string, readonly onDialog: DialogHandler, readonly opts: BoardOptions = {}) {}
+  /** `target`: the host's address. */
+  constructor(readonly target: string, readonly opts: BoardOptions = {}) {}
 
   async start(): Promise<number> {
     if (this.server) return this.port;
@@ -363,9 +316,10 @@ export class SharedBoardServer {
     });
   }
 
-  /** The page's address here: the board's family, and the token in the #fragment (never sent). */
+  /** The page's address here: the board's family, embed=vscode (the page draws its own dialogs, app.js EMBED), and
+   * the token in the #fragment (never sent). */
   pageUrl(board: Joined): string {
-    const q = board.family ? `?family=${encodeURIComponent(board.family)}` : '';
+    const q = (board.family ? `?family=${encodeURIComponent(board.family)}&` : '?') + 'embed=vscode';
     return `http://127.0.0.1:${this.port}/${q}#token=${encodeURIComponent(board.token)}`;
   }
 
@@ -398,13 +352,11 @@ export class SharedBoardServer {
       return this.bundledPage(p, res);
     }
     if (get && !this.visible && p.startsWith('/api/')) return this.reply(res, 409, 'board hidden');
-    if (p === SHIM_PATH && get) return this.reply(res, 200, SHIM, 'text/javascript; charset=utf-8');
     if (p === PICKER_PATH && get) return this.reply(res, 200, pickerScript(), 'text/javascript; charset=utf-8');
     if (p === MODELS_PATH && get) {
       const m = this.opts.menu?.();
       return m ? this.reply(res, 200, JSON.stringify(m), 'application/json; charset=utf-8') : this.reply(res, 404, 'no model list');
     }
-    if (p === DIALOG_PATH && req.method === 'POST') return isJson(req) ? this.dialog(req, res) : this.reply(res, 415, 'JSON only');
     if ((p === '/' || p === '/index.html') && get) return void this.page(req, res);
     if (p === '/api/summary' && get) return void this.summary(req, res);
     return this.forward(req, res);
@@ -433,28 +385,6 @@ export class SharedBoardServer {
   private fail(res: http.ServerResponse, msg: string) {
     if (res.headersSent) return void res.destroy();
     this.reply(res, 502, JSON.stringify({ error: `cannot reach ${new URL(this.target).origin}: ${msg}` }), 'application/json; charset=utf-8');
-  }
-
-  private dialog(req: http.IncomingMessage, res: http.ServerResponse) {
-    let raw = '';
-    req.setEncoding('utf-8');
-    req.on('data', (d: string) => {
-      raw += d;
-      if (raw.length > 65536) req.destroy();
-    });
-    req.on('end', async () => {
-      let ans: DialogAnswer = { ok: false };
-      try {
-        const d = JSON.parse(raw);
-        if (DIALOG_KINDS.includes(d?.kind)) {
-          ans = await this.onDialog({ kind: d.kind, message: String(d.message ?? ''),
-            value: d.kind === 'prompt' ? String(d.value ?? '') : undefined });
-        }
-      } catch {
-        ans = { ok: false };
-      }
-      this.reply(res, 200, JSON.stringify(ans), 'application/json; charset=utf-8');
-    });
   }
 
   private headersFor(req: http.IncomingMessage, identity: boolean): http.OutgoingHttpHeaders {

@@ -83,9 +83,10 @@ After this family joins someone else's board (Cooperate, then Join a shared boar
 Open Shared Board" opens that board in a tab. The console's family list also offers "<family> · shared", which
 this machine's console serves with its own version of the page. The tab shows the console page bundled with the
 extension (copied from `src/brickyard/ui/static` when the extension is compiled), so a host on an older version
-cannot start its own refresh timers in it. A local server on 127.0.0.1 serves that page, passes the data requests
-on to the host and adds two scripts to the page. The first shows the page's confirm, prompt and alert dialogs as
-VS Code dialogs and hands links and copies to the extension. The second draws the model menu described below. The
+cannot start its own refresh timers in it. A local server on 127.0.0.1 serves that page with `?embed=vscode`, so,
+as in the console tab, the page draws its own confirm, prompt and alert dialogs and hands links and copies to the
+extension. The server passes the data requests on to the host and adds a script that draws the model menu
+described below. The
 member token stays in the fragment of the page's address; the page sends it to the host itself. While the tab is
 hidden or VS Code is in the background, the local server refuses `/api/` reads and drops the open ones.
 

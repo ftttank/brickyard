@@ -176,22 +176,6 @@ export function activate(ctx: vscode.ExtensionContext) {
     void vscode.window.showWarningMessage(t('This family has not joined a shared board. Use Join in the console first.'));
   }
 
-  /** The shared board page's confirm / prompt / alert, asked here (shared.ts). */
-  const onDialog: shared.DialogHandler = async (d) => {
-    const [first, ...rest] = d.message.split('\n');
-    const detail = rest.join('\n').trim() || undefined;
-    if (d.kind === 'prompt') {
-      const v = await vscode.window.showInputBox({ prompt: d.message, value: d.value ?? '', ignoreFocusOut: true });
-      return v === undefined ? { ok: false } : { ok: true, value: v };
-    }
-    if (d.kind === 'confirm') {
-      const yes = t('OK');
-      return { ok: (await vscode.window.showWarningMessage(first, { modal: true, detail }, yes)) === yes };
-    }
-    await vscode.window.showInformationMessage(first, { modal: true, detail });
-    return { ok: true };
-  };
-
   const consoleDir = path.join(ctx.extensionPath, 'out', 'console');
   // Webviews with retained context may keep their iframe alive while hidden.
   // Block upstream reads here as well as suspending timers in the page.
@@ -211,7 +195,7 @@ export function activate(ctx: vscode.ExtensionContext) {
       const board = joined();
       if (!board) return notJoined();
       if (sharedServer && sharedServer.target !== board.url) closeShared();
-      sharedServer ??= new shared.SharedBoardServer(board.url, onDialog,
+      sharedServer ??= new shared.SharedBoardServer(board.url,
         { consoleDir, menu: modelMenu, port: portFor(board.url) });
       await sharedServer.start();
       keepPort(board.url, sharedServer.port);
