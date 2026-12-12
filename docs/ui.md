@@ -149,7 +149,11 @@ A family that joined someone else's shared board has one more row right under it
     Conflict (now, or when the queue rebases), red tests, or nothing recorded: nothing changes; a warning in
     the Alerts block (top of Sessions & processes) lists the conflicting lines (file, line range, the later commit that changed them, by
     `git blame`) until you mark it read. The card shows the rewind's state. Effects outside git are not undone.
-- The page polls `GET /api/state` every 1 s (paused while the tab is hidden) with `If-None-Match`; the
+- The page reads `GET /api/state` when it opens and when you click Refresh in the header. Auto off turns on a
+  five-minute refresh for that tab only; it pauses while the page is hidden (in VS Code also while its tab is
+  hidden, told by a `brickyard.visibility` message from the embedding webview) and is off again after a reload.
+  No other timer asks the server: the join check, the member's runner card and the attached conversation update
+  with a refresh, and the clock numbers tick every second without requests. Reads send `If-None-Match`; the
   server answers 304 while the state is the same, from a cache while the family's files are unchanged
   (`server.state_reply`, R1220). A redraw patches the nodes that differ (`static/idiomorph.js`), so typing,
   a text selection and open boxes survive it.
@@ -467,8 +471,13 @@ console, the token never reaches the page, and no copy of the board is kept. Onl
 other route with a shared key is refused here with 403 before anything goes out, and 409 means this family has not
 joined (or has left). When the host cannot be reached the reply is 502 with one plain sentence naming the likely
 cause (sharing / Funnel turned off, the host's console not running, no answer in time, other network trouble),
-shown in the header status and a toast. The shared row's Needs-you number and power dot are the host's, cached for
-30 s; on the shared page the picker still lists this console's own families, so you can switch back. There is no
+shown in the header status and a toast. The shared row's Needs-you number and power dot are the host's, as last
+seen in the shared board's state or in a `GET /api/summary` (`{needs_you, power}`, a member route that builds no
+state); this console never asks the host for them on its own. On the shared page, Auto off checks only the
+summary every five minutes. An error status turns the check off, and so does a redirect or a reply over 4 KiB
+or not a summary, which this console answers with 502 `summary_unsupported`; there is no fallback to
+`/api/state`. On the shared page the picker still lists this
+console's own families, so you can switch back. There is no
 "Open shared board" button and no link carrying the token any more (R10564-6).
 
 There is no address box and no "add member by hand" button: the command line keeps those.

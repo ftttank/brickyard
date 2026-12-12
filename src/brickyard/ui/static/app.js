@@ -2,8 +2,7 @@
    every button is one POST that writes through the existing modules. No framework, no CDN. */
 'use strict';
 
-const POLL_MS = 1000;   // R1220: cheap since the poll is a 304 while nothing changed
-const ATTACH_POLL_MS = 2000;
+const POLL_MS = 300_000;   // Optional per-tab refresh. Never persist consent across page loads.
 const $ = (sel, el = document) => el.querySelector(sel);
 const S = { state: null, now: Date.now() / 1000, sig: {}, attachInst: null, attachSig: '', flash: null, busy: false,
   steps: {}, openSteps: new Set(), openAudit: new Set(), openMsgs: new Set(), openCards: new Set(), more: { done: [] } };
@@ -428,8 +427,8 @@ function composingIn(el) { return !!(composing && el && el.contains(document.act
 // R1220: the poll is conditional. The server answers If-None-Match with 304 while the state is the same
 // (ui/server.py state_reply); then nothing is redrawn (the clock numbers move by tick(), R1236). A forced
 // refresh (after the user's own action) sends no etag, so the server rebuilds.
-async function fetchState(force) {
-  const r = await fetch(famPath('/api/state'), { headers: authed(!force && S.etag ? { 'If-None-Match': S.etag } : {}) });
+async function fetchState(force, signal) {
+  const r = await fetch(famPath('/api/state'), { signal, headers: authed(!force && S.etag ? { 'If-None-Match': S.etag } : {}) });
   if (r.status === 304) return null;
   let data = null;
   try { data = await r.json(); } catch (e) { data = { error: 'bad response (' + r.status + ')' }; }
@@ -437,11 +436,12 @@ async function fetchState(force) {
   S.etag = r.headers.get('ETag');
   return data;
 }
-async function refresh(force) {
+async function refresh(force, signal) {
   if (S.busy && !force) return;
   S.busy = true;
   try {
-    const st = await fetchState(force);
+    const st = await fetchState(force, signal);
+    if (signal?.aborted) return;
     if (!st) $('#hstat').innerHTML = '';   // 304: the same state
     else {
       S.state = st; S.now = st.now; S.nowAt = Date.now();
@@ -453,13 +453,12 @@ async function refresh(force) {
     S.lost = false;
     maybeReload();
   } catch (e) {
-    // R1816: no answer at all (fetch rejects with a TypeError) while this console had stale code = the daemon is
-    // restarting it; the 1s poll keeps trying, so it reconnects by itself
+    if (signal?.aborted) return;
     const gone = e instanceof TypeError;
     S.lost = gone;
     $('#hstat').innerHTML = !gone ? `${badge('error', 'error')} ${esc(e.message)}`
-      : S.stale ? `${badge('restarting', 'running')} the console is restarting on new code; reconnecting…`
-      : `${badge('offline', 'error')} cannot reach the console; reconnecting…`;
+      : S.stale ? `${badge('restarting', 'running')} the console is restarting on new code. Click Refresh to retry.`
+      : `${badge('offline', 'error')} cannot reach the console. Click Refresh to retry.`;
   } finally { S.busy = false; }
 }
 
@@ -536,9 +535,8 @@ const FAM_ICONS = {
   join: '<svg class="pi" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8.5 2H13a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H8.5v-1.5h4v-9h-4z"/><path d="M6.2 4.2 10 8l-3.8 3.8-1.1-1.1 1.9-1.9H1.5V7.2h5.5L5.1 5.3z"/></svg>',
 };
 // R8635-3: the applicant's side of Cooperate. st.joining (members.joining_status) = this family's request to join a
-// board hosted elsewhere: none | pending (the page asks the host every JOIN_POLL_MS) | joined (no chip: the family
+// board hosted elsewhere: none | pending (check on manual or enabled refresh) | joined (no chip: the family
 // picker lists "<host family> · shared", R10564-1/-6) | rejected | unknown | lost (a chip with the reason).
-const JOIN_POLL_MS = 15000;
 const JOIN_CHIP = { pending: ['Join: waiting for approval', 'waiting'], rejected: ['Join refused', 'error'],
   unknown: ['Join request gone', 'error'], lost: ['Join token lost', 'error'] };
 function joinChip(j) {
@@ -552,8 +550,8 @@ async function joinPost(body) {
 }
 async function joinPoll(st) {
   const j = st.joining;
-  if (!j || j.state !== 'pending' || S.joinBusy || Date.now() - (S.joinAt || 0) < JOIN_POLL_MS) return;
-  S.joinBusy = true; S.joinAt = Date.now();
+  if (!j || j.state !== 'pending' || S.joinBusy) return;
+  S.joinBusy = true;
   try {
     const r = await api('/api/joining', { op: 'check' });
     const s = r && r.joining && r.joining.state;
@@ -692,7 +690,6 @@ function render(force) {
   const st = S.state;
   document.title = `${st.family} · brickyard`;
   renderFamilies(st);
-  if (!st.member) joinPoll(st);   // R8635-3: a waiting join request is asked about every JOIN_POLL_MS
   header(st);
   const parts = {
     tasks:() => renderTasks(st), waiting: () => renderWaiting(st), sessions: () => renderSessions(st),
@@ -1416,9 +1413,9 @@ const HOW = {
 // owner's plan folder and _runtime); the column says so instead.
 // R10582 (R10564-5): above that, the member's own runner on this machine: GET /api/runner, answered by the console
 // the page came from, never forwarded (no ?family=); the host's console answers a member 403, so a page opened on
-// the host shows no runner card. Asked every RUNNER_POLL_MS while a member view is shown.
-const RUNNER_POLL_MS = 10000;
+// the host shows no runner card. Only the local console can answer this.
 async function runnerPoll() {
+  if (TOKEN) return;
   let r = null;
   try { const res = await fetch('/api/runner'); r = res.ok ? await res.json() : null; } catch (e) { r = null; }
   const sig = JSON.stringify(r);
@@ -2663,7 +2660,7 @@ $('#join-form').addEventListener('submit', async e => {
   if (!code) { $('#join-code').focus(); return; }
   if (!name) { $('#join-name').focus(); return; }
   const r = await joinPost({ op: 'apply', code, name });
-  if (r) { $('#join-dlg').close(); S.joinAt = Date.now(); toast('Request sent: the board owner approves it in ⚙ Cooperate'); refresh(true); }
+  if (r) { $('#join-dlg').close(); toast('Request sent: the board owner approves it in ⚙ Cooperate'); refresh(true); }
 });
 $('#join-cancel').addEventListener('click', () => $('#join-dlg').close());
 $('#manual-menu .msel-menu').addEventListener('click', e => {
@@ -2737,17 +2734,113 @@ const THEMES = ['system', 'light', 'dark'];
 function applyTheme(t) { if (t === 'system') document.documentElement.removeAttribute('data-theme'); else document.documentElement.dataset.theme = t; $('#btn-theme').title = 'Theme: ' + t; }
 $('#btn-theme').addEventListener('click', () => { const t = THEMES[(THEMES.indexOf(store('theme') || 'system') + 1) % 3]; store('theme', t); applyTheme(t); });
 
+// Only manual open/refresh/actions download a shared board. A visible tab can opt
+// into summary checks. Older hosts must never trigger a fallback to /api/state.
+function installRefreshControls() {
+  const toggle = $('#btn-auto-refresh'), manual = $('#btn-refresh');
+  const member = () => !!(TOKEN || FAMILY.startsWith('shared:') || S.state?.member);
+  let enabled = false, visible = true, timer, pending;
+  function active() { return !document.hidden && visible; }
+  function schedule() {
+    clearTimeout(timer);
+    if (!enabled || !active()) {
+      pending?.abort();
+      return;
+    }
+    if (!pending) timer = setTimeout(check, POLL_MS);
+  }
+  function enable(value) {
+    enabled = value;
+    toggle.setAttribute('aria-pressed', String(enabled));
+    toggle.textContent = !enabled ? 'Auto off' : member() ? 'Summary · 5 min' : 'Auto · 5 min';
+    toggle.title = member() ? 'Check shared counts only while visible' : 'Refresh only while visible';
+    schedule();
+  }
+  async function check() {
+    if (!enabled || !active() || pending) return;
+    if (S.busy || S.inflight) return schedule();
+    const request = pending = new AbortController();
+    let timedOut = false;
+    const timeout = setTimeout(() => { timedOut = true; request.abort(); }, 15000);
+    try {
+      if (!member()) {
+        await refresh(false, request.signal);
+        if (active() && enabled && S.state && !request.signal.aborted) {
+          await joinPoll(S.state);
+          if (active() && enabled && S.attachInst && !$('#attach').hidden) await loadAttach();
+        }
+        return;
+      }
+      const r = await fetch(famPath('/api/summary'), { headers: authed(), signal: request.signal, cache: 'no-store' });
+      if (!r.ok) throw new Error('summary unavailable');
+      const info = await r.json();
+      if (request.signal.aborted || !active() || !enabled) return;
+      if (!Number.isSafeInteger(info?.needs_you) || info.needs_you < 0 ||
+          ![null, 'running', 'paused', 'terminated', 'never_ticked'].includes(info.power)) {
+        throw new Error('invalid summary');
+      }
+      const f = S.state?.families?.find(row => row.current);
+      if (f) {
+        f.needs_you = info.needs_you;
+        f.power = info.power;
+        renderFamilies(S.state);
+      }
+      $('#hstat').textContent = `Needs you · ${info.needs_you} · ${info.power || '—'}`;
+    } catch (e) {
+      if (enabled && active() && member() && (!request.signal.aborted || timedOut)) {
+        enable(false);
+        $('#hstat').textContent = 'Summary unavailable. Use Refresh.';
+      }
+    } finally {
+      clearTimeout(timeout);
+      pending = undefined;
+      schedule();
+    }
+  }
+  toggle.addEventListener('click', () => enable(!enabled));
+  manual.addEventListener('click', async () => {
+    if (S.busy || !active()) return;
+    pending?.abort();
+    manual.disabled = true;
+    try {
+      await refresh(true);
+      if (!active() || !S.state || S.lost) return;
+      if (S.state.member) await runnerPoll();
+      else await joinPoll(S.state);
+      if (active() && S.attachInst && !$('#attach').hidden) await loadAttach();
+    } finally {
+      manual.disabled = false;
+      schedule();
+    }
+  });
+  document.addEventListener('visibilitychange', schedule);
+  window.addEventListener('pagehide', () => enable(false));
+  if (PARENT) window.addEventListener('message', e => {
+    if (e.source !== window.parent || e.origin !== PARENT || e.data?.type !== 'brickyard.visibility') return;
+    visible = e.data.visible === true;
+    schedule();
+  });
+  enable(false);
+}
+
 // ------------------------------------------------------------------ boot
 applyTheme(store('theme') || 'system');
+installRefreshControls();
 // an old stored 'live' / 'all' / 'open' (before R611) falls back to Needs you
 loadFilter();
 (async () => {
+  if (document.hidden) await new Promise(resolve => {
+    function show() {
+      if (document.hidden) return;
+      document.removeEventListener('visibilitychange', show);
+      resolve();
+    }
+    document.addEventListener('visibilitychange', show);
+  });
   await refresh(true);
   composers().forEach(addComposer);
   if (S.state) restoreDrafts();   // R1816: what was typed before the page reloaded itself on new code
   const hc = /^#((?:[\w-]+:)?[RDCPNI]\d+)$/i.exec(location.hash); if (hc) openCard(hc[1]);   // R4160: a link to one card
-  setInterval(() => { if (!document.hidden) refresh(false); }, POLL_MS);
-  setInterval(() => { if (!document.hidden) tick(); }, 1000);   // R1236: the clock numbers, apart from the poll
-  setInterval(() => { if (!document.hidden && S.state && S.state.member) runnerPoll(); }, RUNNER_POLL_MS);   // R10582
-  setInterval(() => { if (!document.hidden && S.attachInst && !$('#attach').hidden) loadAttach(); }, ATTACH_POLL_MS);
+  // Clock labels only. No network activity.
+  setInterval(() => { if (!document.hidden) tick(); }, 1000);
 })();

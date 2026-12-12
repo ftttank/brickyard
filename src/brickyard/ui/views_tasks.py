@@ -183,18 +183,17 @@ def people_counts(light):
     return out
 
 
-def tasks(snap, page=None, offset=0, limit=DONE_PAGE, reader=USER, joined=None):
+def tasks(snap, page=None, offset=0, limit=DONE_PAGE, reader=USER, joined=None, *, counts_only=False):
     """The Tasks column. Every task is bucketed (task_bucket) from a light card first; full cards (timeline,
     thread, route, ...) are built only for what is sent (R1036: the board keeps growing, Done never shrinks).
     page=None: all live cards + the newest `limit` cards of each finished bucket (Done), with
     `more` = how many of each are left. page='done' (old 'cancelled' = 'done'): only that bucket's cards
     [offset:offset+limit] (GET /api/tasks?page=done&offset=30), for the console's 'more' button.
     R10192: unread / Done are `reader`'s own (the owner 'user', a member 'member:<name>' who joined at
-    `joined`: board_base.has_read)."""
+    `joined`: board_base.has_read). counts_only stops after bucketing, before rendering any full cards."""
     items = snap.items
     user_tasks = [i for i in items.values() if i['kind'] == 'request' and i.get('from') == USER]
     task_ids = {i['id'] for i in user_tasks}
-    qlines = queue_lines(snap)
     # a routed copy of an unrouted task refers back to it; the old one folds into the new card
     successor_of = {}
     for i in user_tasks:
@@ -212,7 +211,6 @@ def tasks(snap, page=None, offset=0, limit=DONE_PAGE, reader=USER, joined=None):
         for tid in sorted(snap.hosts(it)):
             if tid in task_ids:
                 linked.setdefault(tid, []).append(it)
-    status_by = {s['instance']: s for s in snap.statuses}
     from .. import rewind
     rewinds = rewind.status(snap.fdir)     # R2051: queued / merging / merged / conflict … of a console Rewind
     authorized = authorized_quotes(items)   # R10271: shown in the Quote box before a second authorized Quote
@@ -224,6 +222,10 @@ def tasks(snap, page=None, offset=0, limit=DONE_PAGE, reader=USER, joined=None):
         mine = linked.get(it['id'], []) + linked.get(chosen_from, [])
         light.append((it, chosen_from, mine) + _light_card(snap, it, mine, rewinds, authorized, reader, joined))
     counts = {b: sum(1 for x in light if x[4]['bucket'] == b) for b in BUCKETS}
+    if counts_only:
+        return {'counts': counts}
+    qlines = queue_lines(snap)
+    status_by = {s['instance']: s for s in snap.statuses}
     finished = {b: [x for x in light if x[4]['bucket'] == b] for b in FINISHED_READ}
     offset, limit = max(0, int(offset or 0)), max(1, int(limit or DONE_PAGE))
 
