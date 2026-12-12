@@ -712,6 +712,20 @@ class ServerTest(ServerBase):
             r = subprocess.run([node, '--check', path], capture_output=True, text=True)   # R11189: no deadline
             self.assertEqual(r.returncode, 0, r.stderr)
 
+    def test_app_js_has_no_duplicate_top_level_name(self):
+        # R14364: R14211 added a 2nd top-level `async function followUp()`; app.js is one classic-script scope,
+        # so it silently replaced the Quote-box builder `followUp(t, drawer)` and every finished card showed
+        # `[object Promise]`. A top-level function/const/let/class name is declared once.
+        path = os.path.join(SRC, 'brickyard', 'ui', 'static', 'app.js')
+        with open(path, encoding='utf-8') as f:
+            js = f.read()
+        names = re.findall(r'(?m)^(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)'
+                           r'|^(?:const|let|var|class)\s+([A-Za-z_$][\w$]*)', js)
+        names = [a or b for a, b in names]
+        self.assertIn('followUp', names)
+        dup = sorted({n for n in names if names.count(n) > 1})
+        self.assertEqual(dup, [])
+
     def _state(self, etag=None):
         """-> (status, ETag, parsed body or None) of one GET /api/state, conditional when `etag` is given."""
         req = urllib.request.Request(self.c.base + '/api/state', headers={'If-None-Match': etag} if etag else {})

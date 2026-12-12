@@ -2803,7 +2803,7 @@ function lostLine() {
   return (S.stale || PUSH.restarting ? `${badge('restarting', 'running')} the console is restarting on new code.`
     : `${badge('offline', 'error')} cannot reach the console; it connects again when you come back to this page.`) + btn;
 }
-async function followUp() {   // what is open besides the columns
+async function refreshOpen() {   // what is open besides the columns (R14364: not `followUp`, the Quote-box builder)
   if (!S.state || S.lost) return;
   if (!$('#attach').hidden && S.attachInst) loadAttach();
   if (S.state.joining && S.state.joining.state === 'pending') joinPoll(S.state);
@@ -2814,7 +2814,7 @@ async function onPush(msg) {
     PUSH.up = true; PUSH.tries = 0; PUSH.restarting = false;
     await refresh(fresh);            // catch up on what changed while not connected
     if (S.state && S.state.member) runnerPoll();
-    return followUp();
+    return refreshOpen();
   }
   if (msg.restart) { PUSH.restarting = true; S.stale = true; return; }
   if (msg.runner) runnerPoll();
@@ -2824,7 +2824,7 @@ async function onPush(msg) {
 async function pullState() {
   if (S.busy) { PUSH.again = true; return; }
   do { PUSH.again = false; await refresh(false); } while (PUSH.again);
-  followUp();
+  refreshOpen();
 }
 async function pushConnect() {
   clearTimeout(PUSH.timer); PUSH.timer = null;
