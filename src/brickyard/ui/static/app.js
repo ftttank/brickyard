@@ -273,6 +273,40 @@ function isSubmitKey(e) {
 }
 function store(k, v) { try { if (v === undefined) return JSON.parse(localStorage.getItem('ab.' + k)); localStorage.setItem('ab.' + k, JSON.stringify(v)); } catch (e) { return null; } }
 
+// The console inside VS Code (?embed=vscode) runs in a sandboxed webview frame, where confirm(), prompt() and
+// alert() return at once and new windows are blocked. There it draws those dialogs in the page, and hands links
+// and copies to the frame around it (the extension opens http(s) links in the browser). Only a VS Code webview
+// parent turns this on, and messages go to that origin alone: a web page that frames the console keeps the
+// browser's own dialogs and receives nothing.
+const PARENT = (() => {
+  const a = location.ancestorOrigins;   // empty for a top-level page; [0] is the direct parent
+  return a && a.length && /^vscode-webview:\/\//.test(a[0]) ? a[0] : '';
+})();
+const EMBED = PARENT && new URLSearchParams(location.search).get('embed') || '';
+let askDone = null;   // settles the open page dialog
+function pageDialog(msg, input, alertOnly) {   // -> Promise: the field's text ('' without one) on OK, null on Cancel / Esc
+  if (askDone) closeAsk(false);
+  const dlg = $('#ask-dlg'), inp = $('#ask-input');
+  $('#ask-msg').textContent = msg;
+  inp.hidden = input == null; inp.value = input == null ? '' : input;
+  $('#ask-cancel').hidden = !!alertOnly;
+  return new Promise(resolve => {
+    askDone = resolve;
+    dlg.showModal();
+    (input == null ? $('#ask-ok') : inp).focus();
+  });
+}
+function closeAsk(ok) {
+  const done = askDone, dlg = $('#ask-dlg');
+  askDone = null;
+  if (dlg.open) dlg.close();
+  if (done) done(ok ? $('#ask-input').value : null);
+}
+function ask(msg) { return EMBED ? pageDialog(msg).then(v => v !== null) : Promise.resolve(confirm(msg)); }
+function askText(msg, value) { return EMBED ? pageDialog(msg, value) : Promise.resolve(prompt(msg, value)); }
+function tell(msg) { return EMBED ? pageDialog(msg, null, true) : Promise.resolve(alert(msg)); }
+function toFrame(msg) { if (PARENT) window.parent.postMessage(msg, PARENT); }
+
 // R1537: which board family this tab shows (?family=<name> in the page URL; none = the console's own).
 const FAMILY = new URLSearchParams(location.search).get('family') || '';
 function famPath(path) {
@@ -533,11 +567,11 @@ async function joinPoll(st) {
 async function joinClick(st) {
   const j = st.joining || { state: 'none' };
   if (j.state === 'pending') {
-    if (confirm(`Cancel the request to join ${j.url} as ${j.name}?`)) { await joinPost({ op: 'forget' }); refresh(true); }
+    if (await ask(`Cancel the request to join ${j.url} as ${j.name}?`)) { await joinPost({ op: 'forget' }); refresh(true); }
     return;
   }
   if (j.state === 'joined') {
-    if (confirm(`This family is a member of ${j.url} as ${j.name}.\nLeave it here? (The host keeps you listed until its owner revokes you.)`)) { await joinPost({ op: 'forget' }); refresh(true); }
+    if (await ask(`This family is a member of ${j.url} as ${j.name}.\nLeave it here? (The host keeps you listed until its owner revokes you.)`)) { await joinPost({ op: 'forget' }); refresh(true); }
     return;
   }
   $('#join-code').value = ''; $('#join-name').value = j.name || ''; $('#join-dlg').showModal(); $('#join-code').focus();
@@ -597,7 +631,7 @@ function renderFamilies(st) {
   const jc = $('#join-chip'); if (jc) jc.addEventListener('click', async () => {
     const j = S.state.joining || {};
     if (j.state === 'pending') return joinClick(S.state);
-    if (confirm(`${j.error || 'Join: ' + j.state}\nDismiss it?`)) { await joinPost({ op: 'forget' }); refresh(true); }
+    if (await ask(`${j.error || 'Join: ' + j.state}\nDismiss it?`)) { await joinPost({ op: 'forget' }); refresh(true); }
   });
 }
 document.addEventListener('click', e => { if (!e.target.closest || !e.target.closest('#family')) famMenusClose(); });
@@ -614,16 +648,16 @@ async function familyPost(body) {
 async function familyAction(op, cur) {
   if (op === 'add') { $('#fam-name').value = ''; $('#fam-goal').value = ''; $('#fam-dlg').showModal(); $('#fam-name').focus(); return; }
   if (op === 'rename') {
-    const nw = (prompt(`Rename the plan family "${cur.name}" to:\n(its folder and its workload are renamed; it must be terminated and have no open tasks)`, cur.name) || '').trim();
+    const nw = ((await askText(`Rename the plan family "${cur.name}" to:\n(its folder and its workload are renamed; it must be terminated and have no open tasks)`, cur.name)) || '').trim();
     if (!nw || nw === cur.name) return;
     const r = await familyPost({ op, name: cur.name, new: nw });
     if (r) gotoFamily(r.name);
     return;
   }
   if (op === 'remove') {
-    if (!confirm(`Delete the plan family "${cur.name}"?\nIts folder is moved to _trash next to it (move it back to restore). Its policy.json section is removed too (a copy is kept in that _trash folder), and so are its clean, merged worktrees and its watchdog task. It must be terminated first.`)) return;
+    if (!(await ask(`Delete the plan family "${cur.name}"?\nIts folder is moved to _trash next to it (move it back to restore). Its policy.json section is removed too (a copy is kept in that _trash folder), and so are its clean, merged worktrees and its watchdog task. It must be terminated first.`))) return;
     const r = await familyPost({ op, name: cur.name });
-    if (r) { alert(r.message); gotoFamily(''); }
+    if (r) { await tell(r.message); gotoFamily(''); }
   }
 }
 // R2267/R2286 (plan A): the family power buttons — pause / terminate / start-or-resume.
@@ -1981,7 +2015,7 @@ async function memoryButton(btn) {
     if (isnew && many && !n) { say('Give the new entry a name', true); return; }
     if (op === 'delete') {
       if (!reason.value.trim()) { say('Say why it is deleted', true); reason.focus(); return; }
-      if (!confirm(`Delete ${n || kind}?`)) return;
+      if (!(await ask(`Delete ${n || kind}?`))) return;
     }
     const r = await api('/api/memory', { op: op === 'delete' ? 'delete' : 'save', kind, name: n, text: text.value, base: ed.dataset.base || '', reason: reason.value });
     if (!r.changed) { say('Nothing to save: unchanged'); return; }
@@ -1998,7 +2032,10 @@ async function revealPath(path) {
 }
 async function copyPath(path) {
   try { await navigator.clipboard.writeText(path); toast('Path copied'); }
-  catch (e) { toast('Copy failed: ' + e.message, true); }
+  catch (e) {
+    if (EMBED) { toFrame({ type: 'brickyard.copy', text: path }); toast('Path copied'); return; }   // the editor copies it
+    toast('Copy failed: ' + e.message, true);
+  }
 }
 // R2861: the agent-connection picker — choose which worker (Runtime adapter) the daemon uses.
 function adapterPickerHtml(adapters, current) {
@@ -2043,7 +2080,7 @@ async function accountOp(op) {
   if (op === 'add') { body.name = $('#account-name').value.trim(); body.token = $('#account-token').value.trim(); }
   if (op === 'remove') {
     if (!sel.value) { toast('The CLI login cannot be removed', true); return; }
-    if (!confirm(`Delete the stored account "${sel.value}"?`)) return;
+    if (!(await ask(`Delete the stored account "${sel.value}"?`))) return;
   }
   try {
     const r = await api('/api/account', body);
@@ -2115,9 +2152,9 @@ async function coopOp(op, el) {
   const body = { op };
   if (el && el.dataset.id) body.id = el.dataset.id;
   if (el && el.dataset.name) body.name = el.dataset.name;
-  if (op === 'revoke' && !confirm(`Revoke ${body.name}? Their token stops working at once; to come back they ask again with the code.`)) return;
-  if (op === 'regen' && !confirm('Issue a new code? The old one stops working at once.')) return;
-  if (op === 'disable' && !confirm('Stop sharing? The daemon lands the delivered cards, pulls and pushes once more, then turns it off. The code stops working; members already in keep their access until you revoke them.')) return;
+  if (op === 'revoke' && !(await ask(`Revoke ${body.name}? Their token stops working at once; to come back they ask again with the code.`))) return;
+  if (op === 'regen' && !(await ask('Issue a new code? The old one stops working at once.'))) return;
+  if (op === 'disable' && !(await ask('Stop sharing? The daemon lands the delivered cards, pulls and pushes once more, then turns it off. The code stops working; members already in keep their access until you revoke them.'))) return;
   try {
     const c = await api('/api/cooperate', body);
     toast({ enable: 'Asked: the daemon turns it on once the code is pushed', disable: 'Asked: the daemon turns it off once the code is in sync', regen: 'New code issued', approve: 'Approved: they get their token when they next ask', reject: 'Rejected', revoke: 'Revoked' }[op] || 'Done');
@@ -2330,9 +2367,10 @@ function resetPolicyKey(key) {
   delete keep[key];
   policySend({ [key]: { reset: true } }, keep);
 }
-function policyScopeChange(sel) {
-  if (Object.keys(policyEdits()).length && !confirm('Discard the values you changed but did not save?')) { sel.value = S.policyScope || 'family'; return; }
-  S.policyScope = sel.value;
+async function policyScopeChange(sel) {   // ask(): a native dialog returns at once in the VS Code tab
+  const next = sel.value;
+  if (Object.keys(policyEdits()).length && !(await ask('Discard the values you changed but did not save?'))) { sel.value = S.policyScope || 'family'; return; }
+  S.policyScope = next;
   drawPolicy();
 }
 async function saveCodeRepos() {
@@ -2518,7 +2556,7 @@ document.addEventListener('click', async e => {
   if (d.read) { b.disabled = true; S.openCards.delete(d.read); await act('/api/read', { id: d.read }, `${d.read} marked read`); return; }
   if (d.rwread) { b.disabled = true; await act('/api/rewind_read', { id: d.rwread }, null); return; }
   if (d.rewind) {   // R2051: the program reverts; a conflict shows as a warning under Alerts (R9064)
-    if (!confirm(`Rewind ${d.rewind}? Its own commits (and its sub-items') are reverted through the merge queue. No agent, no redo; on a conflict nothing changes and you get a warning.`)) return;
+    if (!(await ask(`Rewind ${d.rewind}? Its own commits (and its sub-items') are reverted through the merge queue. No agent, no redo; on a conflict nothing changes and you get a warning.`))) return;
     b.disabled = true;
     await act('/api/rewind', { id: d.rewind }, x => x.state === 'queued' ? `${x.id}: ${x.message}`
       : `${x.id} not reverted (${x.state}); the lines are listed under Alerts (Sessions & processes)`);
@@ -2549,24 +2587,24 @@ document.addEventListener('click', async e => {
     const ta = document.querySelector(`[data-k="${CSS.escape(d.src)}"]`);
     b.disabled = true; await act('/api/decide', { id: d.decide, decision: d.d, note: ta && ta.value.trim() || null }, r => `${r.decision}d ${r.id}`); return;
   }
-  if (d.cancel) { if (!confirm(`Cancel ${d.cancel}?`)) return; await act('/api/cancel', { id: d.cancel }, `Cancelled ${d.cancel}`); return; }
+  if (d.cancel) { if (!(await ask(`Cancel ${d.cancel}?`))) return; await act('/api/cancel', { id: d.cancel }, `Cancelled ${d.cancel}`); return; }
   if (d.reconcile) { await act('/api/reconcile', {}, r => `Reconciled: ${r.open} open proposal(s)`); return; }
   if (d.attach) { openAttach(d.attach); return; }
   if (d.stop) {
-    if (!confirm(`Stop ${d.name}? The cards it holds go back to the queue and start over; it ends (recorded as stopped).`)) return;
+    if (!(await ask(`Stop ${d.name}? The cards it holds go back to the queue and start over; it ends (recorded as stopped).`))) return;
     b.disabled = true; await act('/api/stop', { instance: d.stop }, r => r.message); return;
   }
   if (d.clear) { b.disabled = true; await act('/api/clear', { instance: d.clear }, r => r.message); return; }
   if (d.wtclean) {   // R10291
-    if (!confirm(`Delete worktree ${d.name} and branch ${d.branch}?\n${d.unm} unmerged commit(s) and any uncommitted changes in it are lost.`)) return;
+    if (!(await ask(`Delete worktree ${d.name} and branch ${d.branch}?\n${d.unm} unmerged commit(s) and any uncommitted changes in it are lost.`))) return;
     b.disabled = true; await act('/api/cleanup_worktree', { instance: d.wtclean }, r => r.message); return;
   }
   if (d.pause) {
-    if (!confirm('Pause this family? Every workload is set to paused and running instances are stopped.')) return;
+    if (!(await ask('Pause this family? Every workload is set to paused and running instances are stopped.'))) return;
     b.disabled = true; await act('/api/pause', {}, r => r.message); return;
   }
   if (d.terminate) {   // confirm first: this kills the daemon process
-    if (!confirm('Terminate this family? The daemon stops and its watchdog task is removed; it stays down until you press Start.')) return;
+    if (!(await ask('Terminate this family? The daemon stops and its watchdog task is removed; it stays down until you press Start.'))) return;
     b.disabled = true; await act('/api/terminate', {}, r => r.message); return;
   }
   if (d.start) { b.disabled = true; await act('/api/start', {}, r => r.message); return; }
@@ -2580,6 +2618,7 @@ document.addEventListener('keydown', e => {
       btn.click();
     }
   }
+  if (e.key === 'Escape' && $('#ask-dlg').open) return;   // Esc closes the dialog only
   if (e.key === 'Escape' && !$('#attach').hidden) closeAttach();
   if (e.key === 'Escape' && !$('#skill').hidden) closeSkill();
   if (e.key === 'Escape' && !$('#settings').hidden) closeSettings();
@@ -2608,6 +2647,15 @@ $('#fam-form').addEventListener('submit', async e => {
   if (r) { $('#fam-dlg').close(); gotoFamily(r.name); }
 });
 $('#fam-cancel').addEventListener('click', () => $('#fam-dlg').close());
+$('#ask-ok').addEventListener('click', () => closeAsk(true));
+$('#ask-cancel').addEventListener('click', () => closeAsk(false));
+$('#ask-input').addEventListener('keydown', e => { if (isSubmitKey(e)) { e.preventDefault(); closeAsk(true); } });
+$('#ask-dlg').addEventListener('cancel', e => { e.preventDefault(); closeAsk(false); });   // Esc
+$('#ask-dlg').addEventListener('close', () => { if (!$('#ask-dlg').open) closeAsk(false); });   // closed some other way
+document.addEventListener('click', e => {   // embedded: a new-window link goes to the frame around the console
+  const a = EMBED && e.target.closest && e.target.closest('a[target="_blank"]'); if (!a) return;
+  e.preventDefault(); toFrame({ type: 'brickyard.open', url: a.href });
+});
 // R8635-3: the Join dialog: code + name go to this console, which forwards them to the host's public address
 $('#join-form').addEventListener('submit', async e => {
   e.preventDefault();
@@ -2663,7 +2711,10 @@ $('#settings-body').addEventListener('click', e => {
   const mb = e.target.closest('.mem-kind button[data-mem]'); if (mb) return memoryButton(mb);   // R13384
   const pr =e.target.closest('button[data-pol-reset]'); if (pr) return resetPolicyKey(pr.dataset.polReset);
   const cc = e.target.closest('#coop-copy');   // R8635-2
-  if (cc) return navigator.clipboard.writeText(cc.dataset.code).then(() => toast('Code copied'), err => toast('Copy failed: ' + err.message, true));
+  if (cc) return navigator.clipboard.writeText(cc.dataset.code).then(() => toast('Code copied'), err => {
+    if (EMBED) { toFrame({ type: 'brickyard.copy', text: cc.dataset.code }); toast('Code copied'); return; }
+    toast('Copy failed: ' + err.message, true);
+  });
   if (e.target.closest('#coop-regen')) return coopOp('regen');
   const co = e.target.closest('button.coop-op'); if (co) return coopOp(co.dataset.op, co);
   if (e.target.closest('a.to-code-sec')) { e.preventDefault(); const cs = $('#code-sec'); if (cs) cs.scrollIntoView({ behavior: 'smooth', block: 'start' }); }   // R9095-1

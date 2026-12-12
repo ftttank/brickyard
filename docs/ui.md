@@ -8,7 +8,7 @@ existing module (board, control, daemon, runtime). Viewing costs zero tokens. St
 ```
 python -m brickyard.ui --family-dir <project>/.planning/<family> [--port 8765] [--host 127.0.0.1]
                         [--runtime fake|module:Class|path/to/adapter.py:Class] [--runtime-opt k=v]... [--no-attach]
-                        [--open|--window]
+                        [--open|--window] [--detach]
 ```
 - `--window` (R1085) opens the page in a window of its own: a Chromium browser's app mode (Edge first; `--app=<url>`, no tabs,
   no address bar, its own taskbar entry; `brickyard/ui/window.py`), else the default browser. `--open` uses the
@@ -17,7 +17,20 @@ python -m brickyard.ui --family-dir <project>/.planning/<family> [--port 8765] [
   console's page and exits. Neither flag is kept in `console.json`, so a restart by the daemon opens no window.
 - `--ensure` (R12785) does what `--launch` does (start the daemon and the console detached when they are down) but
   opens no window; its last output line is `url: <url>`. The desktop shell calls it.
+- `--detach` starts the console as a process of its own, outside the caller's process tree (`brickyard/detach.py`),
+  prints `{"pid", "how", "log"}` as one JSON line and exits. The console writes `_runtime/console.json` once it
+  listens. With `--open` or `--window`, the command waits up to 20 s for that record and then opens the page. The
+  VS Code extension starts its console this way, so a window reload does not stop it.
 - `--family-dir` defaults to the family of `$AB_PLAN_DIR`, else the current folder.
+
+### Inside a VS Code tab (`vscode/`)
+
+The VS Code extension shows this page in a webview, with `?embed=vscode` in its address.
+The webview sandbox blocks `confirm()`, `prompt()`, `alert()` and new windows. When the page's parent frame is a
+`vscode-webview://` origin and the address has `?embed=`, the page draws those dialogs itself (`#ask-dlg`) and
+posts two kinds of message to that origin only: `brickyard.open {url}` for a link with `target="_blank"`, and
+`brickyard.copy {text}` when the clipboard refuses a copy. In a browser or any other frame the page keeps the
+browser's dialogs and posts nothing.
 
 ### Desktop app (`desktop/`, R12785)
 

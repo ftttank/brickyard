@@ -1,6 +1,9 @@
 """VS Code support (R1540, ported from PR #1): editor variables kept away from headless agents and from what
-detach.spawn starts, and the CLI bundled with the Claude Code extension for VS Code."""
+detach.spawn starts, the CLI bundled with the Claude Code extension for VS Code, `python -m brickyard.ui --detach`,
+and the console page inside a VS Code webview."""
+import io
 import os
+import re
 import sys
 import tempfile
 import time
@@ -116,6 +119,114 @@ class FindExeTests(unittest.TestCase):
             os.remove(os.path.join(nb, 'win32-x64', 'claude.exe'))
             self.assertEqual(rc.extension_binary(d, 'win32', 'x64'), os.path.join(res, 'native-binary', 'claude.exe'))
             self.assertIsNone(rc.extension_binary(d, 'darwin', 'arm64'))
+
+
+class DetachConsoleTests(unittest.TestCase):
+    def test_detach_starts_the_same_console_without_the_flag(self):
+        from brickyard.ui.__main__ import detach_console
+        calls = []
+
+        def spawn(argv, log, cwd=None, env=None):
+            calls.append((argv, log, cwd, env))
+            return 4242, 'test'
+        with tempfile.TemporaryDirectory() as tmp:
+            fdir = os.path.join(tmp, 'fam')
+            pid, how, log = detach_console(fdir, ['--port', '0', '--detach', '--open', '--family-dir', fdir],
+                                           spawn=spawn)
+        self.assertEqual((pid, how), (4242, 'test'))
+        argv, log2, cwd, env = calls[0]
+        self.assertEqual(argv[1:], ['-m', 'brickyard.ui', '--port', '0', '--family-dir', fdir])
+        self.assertEqual(log, log2)
+        self.assertTrue(log.endswith(os.path.join('_runtime', 'console.log')), log)
+        self.assertIn(os.path.join(REPO, 'src'), env['PYTHONPATH'].split(os.pathsep))
+        self.assertEqual(env['AB_UI_DETACHED'], '1')
+
+    def test_abbreviated_flags_do_not_reach_the_child(self):
+        from brickyard.ui.__main__ import _parser, detach_console
+        calls = []
+        with tempfile.TemporaryDirectory() as tmp:
+            argv = ['--det', '--port', '0', '--o', '--no-attach']
+            self.assertTrue(_parser().parse_args(argv).detach)   # argparse takes the abbreviation
+            detach_console(tmp, argv, spawn=lambda a, log, cwd=None, env=None: calls.append(a) or (1, 'test'))
+        child = calls[0][3:]
+        self.assertEqual(child, ['--port', '0', '--no-attach', '--family-dir', tmp])
+        a = _parser().parse_args(child)
+        self.assertFalse(a.detach or a.open)
+
+    def test_a_detached_console_does_not_detach_again(self):
+        from brickyard.ui import __main__ as ui
+
+        class Served(Exception):
+            pass
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.dict(os.environ, {'AB_UI_DETACHED': '1'}), \
+                mock.patch.object(ui, 'detach_console') as dc, \
+                mock.patch('brickyard.launcher.supervise', side_effect=Served) as sv, \
+                mock.patch('sys.stderr', new_callable=io.StringIO):
+            with self.assertRaises(Served):   # went on to run as the console's launcher (R10306-4)
+                ui.main(['--family-dir', tmp, '--det', '--no-attach'])
+            self.assertNotIn('AB_UI_DETACHED', os.environ)   # not passed on to what the console starts
+            command = sv.call_args[0][0]
+            self.assertNotIn('--det', command(1)[0])   # a restarted console drops --detach too
+        dc.assert_not_called()
+        sv.assert_called_once()
+
+    def _detach_open(self, rec, wait=5.0):
+        from brickyard.daemon.console import save_record
+        from brickyard.ui import __main__ as ui
+        with tempfile.TemporaryDirectory() as tmp:
+            def fake(fdir, argv):
+                if rec:
+                    save_record(fdir, dict(rec, started_t=rec.get('started_t', time.time())))
+                return 4242, 'test', os.path.join(fdir, '_runtime', 'console.log')
+            with mock.patch.object(ui, 'detach_console', side_effect=fake), \
+                    mock.patch.object(ui, 'OPEN_WAIT_S', wait), \
+                    mock.patch.object(ui.webbrowser, 'open') as wb, \
+                    mock.patch('sys.stderr', new_callable=io.StringIO) as err:
+                os.environ.pop('AB_UI_DETACHED', None)
+                self.assertEqual(ui.main(['--family-dir', tmp, '--detach', '--open']), 0)
+        return [c.args[0] for c in wb.call_args_list], err.getvalue()
+
+    def test_detach_open_opens_the_page_once_the_console_listens(self):
+        opened, err = self._detach_open({'pid': 4242, 'url': 'http://127.0.0.1:5555/', 'started_t': 1.0})
+        self.assertEqual(opened, ['http://127.0.0.1:5555/'])
+        # a venv's launcher pid differs from the interpreter's: a record written after the start counts too
+        opened, err = self._detach_open({'pid': 777, 'url': 'http://127.0.0.1:5556/'})
+        self.assertEqual(opened, ['http://127.0.0.1:5556/'])
+
+    def test_detach_open_says_so_when_no_console_answers(self):
+        opened, err = self._detach_open({'pid': 777, 'url': 'http://127.0.0.1:9/', 'started_t': 1.0}, wait=0.3)
+        self.assertEqual(opened, [])
+        self.assertIn('no page was opened', err)
+
+
+class EmbeddedConsoleTests(unittest.TestCase):
+    """The console in a VS Code webview (?embed=vscode): the webview sandbox blocks confirm / prompt / alert and new
+    windows, so the page draws its own dialogs and posts links and copies to the webview around it."""
+    @classmethod
+    def setUpClass(cls):
+        static = os.path.join(REPO, 'src', 'brickyard', 'ui', 'static')
+        with open(os.path.join(static, 'app.js'), encoding='utf-8') as fh:
+            cls.js = fh.read()
+        with open(os.path.join(static, 'index.html'), encoding='utf-8') as fh:
+            cls.html = fh.read()
+
+    def test_no_browser_dialog_outside_the_wrappers(self):
+        bare = [line for line in self.js.splitlines() if re.search(r'\b(confirm|prompt|alert)\(', line)
+                and not line.lstrip().startswith('//') and not re.match(r'function (ask|askText|tell)\(', line)]
+        self.assertEqual(bare, [])
+        self.assertRegex(self.html, r'<dialog id="ask-dlg"[\s\S]*id="ask-input"[\s\S]*id="ask-ok"')
+        # OK / Cancel settle the dialog themselves; a late close event must not cancel the next one
+        self.assertIn("$('#ask-ok').addEventListener('click', () => closeAsk(true));", self.js)
+        self.assertIn("addEventListener('close', () => { if (!$('#ask-dlg').open) closeAsk(false); });", self.js)
+
+    def test_only_a_vscode_webview_parent_gets_messages(self):
+        self.assertIn(r"/^vscode-webview:\/\//.test(a[0])", self.js)
+        self.assertIn("const EMBED = PARENT && new URLSearchParams(location.search).get('embed')", self.js)
+        self.assertIn('function toFrame(msg) { if (PARENT) window.parent.postMessage(msg, PARENT); }', self.js)
+        self.assertNotRegex(self.js, r"postMessage\([^)]*'\*'\)")
+        self.assertIn("toFrame({ type: 'brickyard.open', url: a.href })", self.js)
+        self.assertIn("toFrame({ type: 'brickyard.copy', text: path })", self.js)
 
 
 if __name__ == '__main__':

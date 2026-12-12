@@ -161,6 +161,17 @@
     <div class="row">
       <span class="grow"></span>
       <button type="button" class="primary" id="help-close">Close</button>
+=======
+<!-- confirm / prompt / alert drawn in the page, for an embedded console (?embed=…) where the browser's are blocked -->
+<dialog id="ask-dlg" aria-labelledby="ask-msg">
+  <div class="famform">
+    <p id="ask-msg" class="askmsg"></p>
+    <input type="text" id="ask-input" autocomplete="off" hidden>
+    <div class="row">
+      <span class="grow"></span>
+      <button type="button" class="ghost" id="ask-cancel">Cancel</button>
+      <button type="button" class="primary" id="ask-ok">OK</button>
+>>>>>>> 77d1b64 (Console: --detach, Start without resume, in-page dialogs for VS Code)
     </div>
   </div>
 </dialog>

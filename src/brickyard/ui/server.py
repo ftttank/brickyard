@@ -55,7 +55,8 @@ POST /api/memory   {op: save|delete, kind, name?, text?, base, reason?} -> add /
                                                      from the user, a commit); 409 when it changed since `base`
 POST /api/pause    {}                           -> family power (R2267): pause (every workload Desired=paused)
 POST /api/terminate {}                            -> family power: terminate (stop the daemon, marker set)
-POST /api/start    {}                             -> family power: start / resume (remove marker, un-pause, start)
+POST /api/start    {resume?}                      -> family power: start / resume (remove marker, un-pause unless
+                                                     resume is false, start)
 POST /api/family   {op: add|rename|remove, name, goal?, new?} -> the picker's add / rename / delete of a
                                                      plan family (R563, ui/famadmin.py; delete = move to _trash/)
 
@@ -1171,7 +1172,7 @@ def make_handler(fams):
                 '/api/account': lambda: actions.set_account(f, g('op', ''), g('name'), g('token'), app.now),
                 '/api/pause': lambda: actions.pause_family(f, app.now),
                 '/api/terminate': lambda: actions.terminate_family(f, app.now),
-                '/api/start': lambda: actions.start_family(f, app.now),
+                '/api/start': lambda: actions.start_family(f, app.now, g('resume') is not False),
                 '/api/cooperate': lambda: members.cooperate_op(f, g('op', ''), g('id'), g('name'), app.now),
                 '/api/assign': lambda: memberwork.assign(f, g('id', ''), g('member'), app.now),   # R9163
             }

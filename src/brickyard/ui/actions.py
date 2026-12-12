@@ -843,14 +843,15 @@ def daemon_run_argv(fdir):
     return [sys.executable, '-m', 'brickyard.daemon', '--family-dir', os.path.abspath(fdir), 'run']
 
 
-def start_family(fdir, now=None):
+def start_family(fdir, now=None, resume=True):
     """R2267: remove the shutdown marker, set any paused workload's Desired back to running (citing R2267), and
     start the daemon (watchdog.ensure). A never-ticked family (no daemon.json) is started from zero with the
     canonical run argv (R2701); its runtime comes from the policy file for that family. Board R10: Start also
     registers the family's watchdog scheduled task when missing, so the daemon comes back after a reboot/crash
-    without a separate install step."""
+    without a separate install step. `resume` False leaves paused workloads paused (power.start)."""
     from ..daemon import power
-    return power.start(fdir, ref=POWER_REF, first_argv=daemon_run_argv(fdir), watchdog_task=True)
+    return power.start(fdir, ref=POWER_REF, first_argv=daemon_run_argv(fdir), watchdog_task=True,
+                       resume=resume)
 
 
 def stop_instance(fdir, inst, now=None):
