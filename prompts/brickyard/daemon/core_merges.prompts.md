@@ -6,37 +6,37 @@ written: prompttext.py.
 class: interface
 watch: [#MergeSteps.release_follow_done]
 
-运行版里有未提交的改动
+运行版里有未提交的改动；在运行版目录里清掉这些改动（git status）后，下一趟合并会自动快进
 
 @@ release.why.diverged
 class: interface
 watch: [#MergeSteps.release_follow_done]
 
-运行版有开发 master 里没有的提交（分叉了）
+运行版有开发 master 里没有的提交（分叉了）；在运行版目录里去掉多出的提交（git log）后，下一趟合并会自动快进
 
 @@ release.why.detached
 class: interface
 watch: [#MergeSteps.release_follow_done]
 
-运行版不在跟踪的分支上
+运行版不在跟踪的分支上；在运行版目录里切回跟踪的分支（git status）后，下一趟合并会自动快进
 
 @@ release.why.fetch-failed
 class: interface
 watch: [#MergeSteps.release_follow_done]
 
-从本机开发仓库取 master 失败
+从本机开发仓库取 master 失败（原因见下面的输出）；下一趟合并会再试
 
 @@ release.why.prompts
 class: interface
 watch: [#MergeSteps.release_follow_done]
 
-新的提示词包没通过检查，程序和提示词都停在原来的版本
+新的提示词包没通过检查（原因见下面的输出），新合并的提示词没有生效；要修的是 prompts/ 里的文件：合入修好的提交后，下一趟合并会自动取包
 
 @@ release.why.error
 class: interface
 watch: [#MergeSteps.release_follow_done]
 
-快进时出错
+快进时出错（原因见下面的输出）；下一趟合并会再试
 
 @@ release.pip.title
 class: interface
@@ -64,7 +64,7 @@ watch: [#MergeSteps.release_follow_done]
 class: interface
 watch: [#MergeSteps.release_follow_done]
 
-合并列车落地了 {branch}，但运行版 {path} 没有前移：{why}。运行版停在 {old}，开发 master 在 {new}。在运行版目录里清掉改动或多出的提交（git status / git log）后，下一趟合并会自动快进；这期间新合并的 brickyard 代码都不会生效。
+合并列车落地了 {branch}，但 {path} 没有前移或没有用上新的提示词：{why}。运行版停在 {old}，开发 master 在 {new}；修好之前新合并的改动都不会生效。
 
 {output}
 

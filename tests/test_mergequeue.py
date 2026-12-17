@@ -1459,6 +1459,38 @@ class TestQueueTest(unittest.TestCase):
             self.assertEqual((rc, '[test queue]' in out), (0, False), out)
 
 
+class ReleaseNoticeTest(unittest.TestCase):
+    """R18313: the user notice release_follow_done posts when the run copy did not take a train. Each status says
+    its own fix: a pack that failed its check is fixed in prompts/, not by cleaning the run copy."""
+
+    def notice(self, f):
+        from types import SimpleNamespace
+        from brickyard.daemon.core_merges import MergeSteps
+        posted = []
+        me = SimpleNamespace(log=lambda *a, **k: None, reg=SimpleNamespace(data={}), now=0, changed=False,
+                             board=SimpleNamespace(post=lambda *a: posted.append(a) or {'id': 'R1'}))
+        MergeSteps.release_follow_done(me, f)
+        self.assertEqual(len(posted), 1, posted)
+        return posted[0][4]
+
+    def test_prompts_failed_notice_does_not_say_clean_the_run_copy(self):
+        for f in ({'status': 'prompts_failed', 'path': '/run', 'branch': 'master', 'old': 'a' * 40, 'new': 'b' * 40,
+                   'output': 'bad section x'},
+                  {'status': 'prompts_failed', 'path': '/repo', 'branch': 'master', 'output': 'bad section x'}):
+            body = self.notice(f)
+            self.assertNotIn('git status', body)
+            self.assertNotIn('git log', body)
+            self.assertNotIn('程序和提示词都停在', body)
+            self.assertIn('prompts/', body)
+            self.assertIn('bad section x', body)
+
+    def test_dirty_notice_still_says_clean_the_run_copy(self):
+        body = self.notice({'status': 'dirty', 'path': '/run', 'branch': 'master', 'old': 'a' * 40,
+                            'new': 'b' * 40, 'output': ' M b.txt'})
+        self.assertIn('git status', body)
+        self.assertIn('自动快进', body)
+
+
 class DaemonMergeQueueTest(Base):
     policy = dict(Base.policy, merge_queue=True)
 
