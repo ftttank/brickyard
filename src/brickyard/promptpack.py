@@ -508,3 +508,24 @@ def look_upstream(say=None, wait=False):
     if wait:
         t.join()
     return t
+
+
+def main(argv=None):
+    """`python -m brickyard.promptpack [take [<commit>]]`: which prompts this copy reads; `take` makes its pack now."""
+    argv = list(sys.argv[1:] if argv is None else argv)
+    try:
+        if argv[:1] == ['take']:
+            take(ROOT, *argv[1:2])
+        got = current()
+    except PackError as e:
+        print(e, file=sys.stderr)
+        return 1
+    if isinstance(got, Folder):
+        print(f'no pack taken: reads the folder {got.path}')
+    else:
+        print(f'pack {got.number} of commit {got.data["commit"][:9]}; this program is number {got.n}')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
