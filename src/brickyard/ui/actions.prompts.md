@@ -10,19 +10,19 @@ Attached images (view each with the Read tool at its absolute path below):
 
 @@ grant
 class: wish
-watch: [#GRANT_TEXT, #quote]
+watch: [#quote]
 
 Authorized: make the change proposed in the quoted result.
 
 @@ images-only
 class: interface
-watch: [#IMAGE_TEXT, #quote, #submit]
+watch: [#quote, #submit]
 
 See the attached image(s).
 
 @@ plan
 class: wish
-watch: [#PLAN_TEXT, #quote]
+watch: [#quote]
 
 Go with your recommendation: settle each open question in the quoted result as it recommends (if it asked nothing and only advised, take the next step it suggests) and plan on from there.
 
@@ -40,7 +40,7 @@ a card by member {by}
 
 @@ quote
 class: interface
-watch: [#quote, brickyard:src/brickyard/thread_context.py#thread_lines, brickyard:src/brickyard/thread_context.py#LINK_NOTE, brickyard:src/brickyard/thread_context.py#own_text]
+watch: [#quote, brickyard:src/brickyard/thread_context.py#thread_lines, brickyard:src/brickyard/thread_context.py#link_note, brickyard:src/brickyard/thread_context.py#own_text]
 
 {text}
 

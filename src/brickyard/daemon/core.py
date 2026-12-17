@@ -65,10 +65,10 @@ from .core_console import ConsoleSteps
 from .core_executor import ExecutorSteps
 from .core_handover import HandoverSteps
 from .core_hostrun import HostRunSteps
-from .core_lib import (ACTUATED_KINDS, DEFAULT_ACCOUNT, DENIALS_V, ENDED_WITH_HOST, MAX_FAILS,  # noqa: F401
+from .core_lib import (ACTUATED_KINDS, DEFAULT_ACCOUNT, DENIALS_V, MAX_FAILS,  # noqa: F401
                        MAX_HEALTH_MISSES, MODEL_BLOCK_S, PLAN_LIMIT_FALLBACK, RELEASE_RETRIES, RELEASE_RETRY_SECS,
                        RESIDENT_KEYS, WAIT_MISSING_AFTER, Busy, _looks_like_question, _mentions, _posix, _reply_hint,
-                       _span, _unpicked, _user_pending, hit_plan_limit, plan_dir_for, project_root)
+                       _span, _unpicked, _user_pending, ended_with_host, hit_plan_limit, plan_dir_for, project_root)
 from .core_lifecycle import LifecycleSteps
 from .core_merges import MergeSteps
 from .core_plans import PlanSteps

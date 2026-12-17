@@ -12,7 +12,7 @@ render_block) and no longer in task_plan.md, which is the git-tracked spec: a ge
 dirtied the knowledge repo's worktree every tick (R1125 needs it clean before a spec commit).
 
 `strip_plan` is the one-time migration for plans written before: it replaces an existing block in
-task_plan.md with the one-line POINTER. A plan with no block is never written (reconcile does not
+task_plan.md with the one-line pointer. A plan with no block is never written (reconcile does not
 touch the spec any more). Malformed markers (a start with no end) leave the file alone. The write is
 atomic (temp file + replace) and compare-and-swap: the file is re-read just before the replace, and
 if someone edited it in between, the strip is redone on their text, so a concurrent edit is kept.
@@ -24,9 +24,7 @@ from ..board import CLAIMABLE, atomic_write, dep_word, deps_done as _deps_done, 
 from ..prompttext import texts
 
 TEXT = texts(__file__)
-START = TEXT('start')
 END = '<!-- /board-state -->'
-POINTER = TEXT('pointer')
 HUMAN = ('user', 'human')
 LIST_MAX = 15
 
@@ -79,7 +77,7 @@ def render_block(items, human=HUMAN):
             deps = ', '.join(f'{d} ({dep_word(items.get(d), i, items)})'
                              for d in unmet_deps(i, items, human))
             blocked.append(TEXT('block.blocked', id=i["id"], deps=deps, title=_title(i["title"])))
-    lines = [START, TEXT('block.head')]
+    lines = [TEXT('start'), TEXT('block.head')]
     lines += _section(TEXT('label.doing'), doing)
     lines += _section(TEXT('label.waiting'), waiting)
     lines += _section(TEXT('label.ready'), ready)
@@ -90,14 +88,14 @@ def render_block(items, human=HUMAN):
 
 
 def strip(text):
-    """-> text with the block replaced by POINTER, the text itself when it has no block, or None
+    """-> text with the block replaced by the pointer, the text itself when it has no block, or None
     if the markers are malformed."""
-    s = text.find(START)
+    s = text.find(TEXT('start'))
     if s >= 0:
         e = text.find(END, s)
         if e < 0:
             return None
-        return text[:s] + POINTER + text[e + len(END):]
+        return text[:s] + TEXT('pointer') + text[e + len(END):]
     return None if END in text else text
 
 

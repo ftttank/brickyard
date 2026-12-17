@@ -1175,9 +1175,6 @@ def unused_extra(cands, stale, st, now, days=UNUSED_DAYS, limit=None):
     return rows[:limit or REVIEW_PART]
 
 
-WRITTEN_WHY = TEXT('written')
-
-
 def review_rows(stale, written=(), cands=None, extra=()):
     """R13311-1 -> [(name, front matter, why it is called up)] of one review: the stale entries (the code it is
     about changed, expires passed, until done, a renamed name), the written / changed ones, the unused ones
@@ -1190,7 +1187,7 @@ def review_rows(stale, written=(), cands=None, extra=()):
     rows = [(n, fm, '; '.join(x for x in (TEXT('stale.since', why=_str(fm, "stale"),
                                                since=_str(fm, "stale_since") or "?"), use(n))
                               if x)) for n, fm in stale]
-    rows += [(n, fm, '; '.join(x for x in (WRITTEN_WHY, use(n)) if x)) for n, fm in written]
+    rows += [(n, fm, '; '.join(x for x in (TEXT('written'), use(n)) if x)) for n, fm in written]
     have = {r[0] for r in rows}
     rows += [(n, fm, use(n, k)) for n, fm, k in extra if n not in have]
     return rows

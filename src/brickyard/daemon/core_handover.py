@@ -34,11 +34,12 @@ class HandoverSteps:
         wl = rec['workload']
         it = self.regranted(rec)
         if it:      # R3556: it has no worktree and its item may modify now: a successor with one goes on
-            return self.hand_on(rec, [self.GRANTED_LINE.format(id=it['id'])] + list(lines),
+            return self.hand_on(rec, [self.granted_line(it)] + list(lines),
                                 TEXT('granted.why', id=it["id"]), TEXT('granted.not-woken'))
         return self.send(rec, 'wake', briefs.wake_text(self.cmds, self.board_root, wl, lines, self.held(rec)))
 
-    GRANTED_LINE = TEXT('granted.line')
+    def granted_line(self, it):
+        return TEXT('granted.line').format(id=it['id'])
 
     def authorizations(self):
         """R3556: the user authorized (Board.grant: an answer to its question sent with Allow changes, R7096) an item whose instance was
@@ -55,7 +56,7 @@ class HandoverSteps:
                 continue
             if not rec['turn'].get('running') and self.slots() <= 0:
                 continue        # next tick
-            self.hand_on(rec, [self.GRANTED_LINE.format(id=it['id'])],
+            self.hand_on(rec, [self.granted_line(it)],
                          TEXT('granted.why', id=it["id"]), TEXT('granted.note'))
 
     def hand_on(self, rec, lines, why, note):

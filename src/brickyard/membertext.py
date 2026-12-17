@@ -21,7 +21,6 @@ from .prompttext import texts
 
 TEXT = texts(__file__)
 PREFIX = '┃ '
-HEAD = TEXT('head')
 
 
 def foreign(member, viewer=None):
@@ -31,11 +30,11 @@ def foreign(member, viewer=None):
 
 
 def mark(text, member, viewer=None):
-    """`text` as a block from `member`: HEAD, then each line behind PREFIX. Unchanged when it is nobody's."""
+    """`text` as a block from `member`: the head line, then each line behind PREFIX. Unchanged when it is nobody's."""
     m = foreign(member, viewer)
     if not m or not (text or '').strip():
         return text
-    return '\n'.join([HEAD.format(m=m)] + [PREFIX + ln for ln in text.strip().splitlines()])
+    return '\n'.join([TEXT('head').format(m=m)] + [PREFIX + ln for ln in text.strip().splitlines()])
 
 
 def inline(text, member, viewer=None):

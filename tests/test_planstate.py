@@ -9,10 +9,11 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), 'src'))
 sys.path.insert(0, HERE)
 
 from brickyard.control import planstate  # noqa: E402
-from brickyard.control.planstate import END, POINTER, START, render_block, strip, strip_plan  # noqa: E402
+from brickyard.control.planstate import END, TEXT, render_block, strip, strip_plan  # noqa: E402
 from brickyard.control.spec import load_spec  # noqa: E402
 from test_control import SPEC, T0, Family  # noqa: E402
 
+START, POINTER = TEXT('start'), TEXT('pointer')
 PLAN = """# Plan
 
 ## Goal

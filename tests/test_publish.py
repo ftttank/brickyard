@@ -110,7 +110,7 @@ class PublishTest(unittest.TestCase):
 
     def test_changelog_section_goes_up_with_the_upload(self):
         """R3598: a repo with CHANGELOG.md (and the mark) gets this upload's section in the same push."""
-        commit(self.repo, 'CHANGELOG.md', f'# Changelog\nintro\n\n{pub.CHANGELOG_MARK}\n\n### old\n- x\n', 'c0')
+        commit(self.repo, 'CHANGELOG.md', f'# Changelog\nintro\n\n{pub.changelog_mark()}\n\n### old\n- x\n', 'c0')
         g(self.repo, 'remote', 'add', 'origin', self.bare)
         g(self.repo, 'push', '-q', 'origin', 'master:main')
         rtip = g(self.repo, 'rev-parse', 'HEAD')
@@ -139,7 +139,7 @@ class PublishTest(unittest.TestCase):
         self.assertNotIn('- changelog:', text)
 
     def test_changelog_replaces_a_section_for_the_same_start(self):
-        old = f'# C\n{pub.CHANGELOG_MARK}\n\n### d (GitHub `abcdef1` → `1111111`; 1 commits)\n- a\n\n### older\n- o\n'
+        old = f'# C\n{pub.changelog_mark()}\n\n### d (GitHub `abcdef1` → `1111111`; 1 commits)\n- a\n\n### older\n- o\n'
         new = pub.changelog_text(old, '### e (GitHub `abcdef1` → `2222222`; 2 commits)\n- a\n- b\n', 'abcdef1999')
         self.assertNotIn('1111111', new)
         self.assertEqual(new.count('### '), 2)
@@ -148,7 +148,7 @@ class PublishTest(unittest.TestCase):
     def test_daily_changelog_covers_since_the_last_section_once_a_day(self):
         """R13301: Cooperate on, the train writes a section for what landed since CHANGELOG.md last changed."""
         self.assertEqual(pub.daily_changelog(self.repo, commit(self.repo, 'a.txt', '0\n', 'c0')), '')  # no file
-        start = commit(self.repo, 'CHANGELOG.md', f'# C\n{pub.CHANGELOG_MARK}\n\n### 2026-12-05 (old)\n- x\n', 'log')
+        start = commit(self.repo, 'CHANGELOG.md', f'# C\n{pub.changelog_mark()}\n\n### 2026-12-05 (old)\n- x\n', 'log')
         self.assertEqual(pub.daily_changelog(self.repo, start, today='2026-12-10'), '')      # nothing since
         commit(self.repo, 'a.txt', '1\n', 'R12: a says one')
         tip = commit(self.repo, 'b.txt', '2\n', 'R13: b says two')

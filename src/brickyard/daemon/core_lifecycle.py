@@ -8,7 +8,8 @@ from ..control.status import write_status
 from ..prompttext import texts
 from . import clocks, plnclean
 from .registry import TERMINAL, instance_status, merge_plan_windows, plan_limit_current, plan_usage_of
-from .core_lib import (DEFAULT_ACCOUNT, ENDED_WITH_HOST, MAX_FAILS, MAX_HEALTH_MISSES, PLAN_LIMIT_FALLBACK, _posix,
+from .core_lib import (DEFAULT_ACCOUNT, MAX_FAILS, MAX_HEALTH_MISSES, PLAN_LIMIT_FALLBACK, _posix,
+                       ended_with_host,
                        hit_plan_limit, plan_dir_for)
 
 TEXT = texts(__file__)
@@ -63,7 +64,7 @@ class LifecycleSteps:
         if self.dry:
             return True
         rec['turn'].update(running=False, ended_t=self.now)
-        self.finish(rec, 'stopped', f'{ENDED_WITH_HOST}; turn {rec["turn"].get("n")} had no result'
+        self.finish(rec, 'stopped', f'{ended_with_host()}; turn {rec["turn"].get("n")} had no result'
                     + (f' ({tele["error"]})' if tele.get('error') else ''))
         return True
 
@@ -95,7 +96,7 @@ class LifecycleSteps:
             self.stop_paused(rec, rec.get('stop_reason') or why)
             return
         if self.startup and h.get('ok') is False:   # gone while no daemon ran (R464): not a crash of its own
-            self.finish(rec, 'stopped', f'{ENDED_WITH_HOST}; {why}')
+            self.finish(rec, 'stopped', f'{ended_with_host()}; {why}')
             return
         # R343: say what the user needs to tell a crash from a process stopped from outside: when it last
         # answered and whether it held anything. An idle one holding nothing lost no work.

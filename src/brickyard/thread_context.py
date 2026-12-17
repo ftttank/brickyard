@@ -23,8 +23,12 @@ TEXT = texts(__file__)
 BUDGET_TOKENS = 40000    # R4282: the user's pick
 MAX_CARDS = 60           # walk bound; beyond it older rounds are not even named
 QUOTE_MARK = '\n\nQuoting R'   # where a Quote's block starts under the user's own words (ui/actions.py quote)
-HEADER = TEXT('header')
-LINK_NOTE = TEXT('link-note')   # in a Quote's body since R4233 (ui/actions.py quote)
+
+
+def link_note():
+    """In a Quote's body since R4233 (ui/actions.py quote)."""
+    return TEXT('link-note')
+
 
 _CJK = re.compile(r'[⺀-鿿가-힯豈-﫿＀-￯]')
 
@@ -48,7 +52,6 @@ def own_text(it):
 
 
 PLAYBOOK_PREFIX = 'manual:'    # = plan.MANUAL_TYPE: a Playbook's card (Clarify, Reflect)
-TYPED_MARK = TEXT('typed-mark')     # plan.post_manual: the user's words on such a card
 
 
 def asked_text(o):
@@ -60,14 +63,14 @@ def asked_text(o):
     if not typ.startswith(PLAYBOOK_PREFIX):
         return t
     last = t.rsplit('\n\n', 1)[-1]
-    return TEXT('asked.playbook', topic=typ[len(PLAYBOOK_PREFIX):], i=o["id"], typed=TYPED_MARK in last, last=last)
+    return TEXT('asked.playbook', topic=typ[len(PLAYBOOK_PREFIX):], i=o["id"], typed=TEXT('typed-mark') in last, last=last)
 
 
 def old_quote(it, rid):
     """Does `it`'s body copy `rid`'s result, as a console Quote did before R4233? (A Quote now writes only the
-    link, with LINK_NOTE in it.)"""
+    link, with link_note() in it.)"""
     body = it.get('body') or ''
-    return f'Quoting {rid} (' in body and LINK_NOTE not in body
+    return f'Quoting {rid} (' in body and link_note() not in body
 
 
 # R9109-3 (the user, R9197 / R9209, authorized R9214): what a later card is shown of a round, read from its fields
@@ -316,41 +319,31 @@ def thread_lines(it, items, budget=BUDGET_TOKENS, viewer=None):
     blocks = [block(p) for p in parts]
     blocks.reverse()             # read oldest first, like a conversation
     has_parent = rs[-1][1] == 'parent'
-    note = TEXT('thread.note', header=HEADER, n=len(rs), parent=has_parent)
+    note = TEXT('thread.note', header=TEXT('header'), n=len(rs), parent=has_parent)
     tail = []
     if makes_plan(it, rs):
+        # R8385 (the user, R8347): plan over a few Quoted rounds (Plan or Default), then Quote the last one with Allow
+        # changes to have it made. That round's worker gets this, so the numbered items run as parallel cards instead
+        # of one worker doing them in a row (start-split's bar, "over ~1h or another code area", let it do all alone).
         rid, part = rs[0][0]['id'], split_part(it, rs)
-        tail = [PART_NOTE.format(rid=rid)] if part else []
-        tail.append((SPLIT_NOTE_LIST.format(rid=rid, src=src['id']) if checklist else SPLIT_NOTE.format(rid=rid))
-                    + ('' if part else SEVERAL_NOTE.format(rid=rid)) + ' ===')
+        # what the worker of one of several plan cards (below) gets before the same note
+        tail = [TEXT('split.part').format(rid=rid)] if part else []
+        # R8587 (R8573-3): `split.list` is the same note, reading the checklist above (R8584's field) instead of the
+        # end of the result
+        note_text = TEXT('split.list').format(rid=rid, src=src['id']) if checklist else TEXT('split').format(rid=rid)
+        # R16673 (plan item R16623-2, the user's R16623: "why authorize them separately?"): cards under one authorized
+        # card are one plan and go live together (plans.plan_of), so a list whose limits want several releases is split
+        # into several plan cards by the authorized round: no parent, quoting the same round. The user authorizes once.
+        tail.append(note_text + ('' if part else TEXT('split.several').format(rid=rid)) + ' ===')
         out = [] if part else split_into(it, items)
-        if out:
-            tail.append(SPLIT_ALREADY.format(cards=', '.join(f'{o["id"]} ({o["state"]})' for o in out)))
+        if out:     # back from that wait it has no children, so the note alone would have it post them again
+            tail.append(TEXT('split.already').format(cards=', '.join(f'{o["id"]} ({o["state"]})' for o in out)))
         if plan_frame(it, items):
+            # R16517 (plan item R16500-1, the user's R16491 / R16500): the last round of the same card, every to-do done
             from .result_schema import schema
-            tail.append(ACCEPT_NOTE + (PART_ACCEPT if part else '') + ACCEPT_FIELD
+            tail.append(TEXT('accept') + (TEXT('accept.part') if part else '') + TEXT('accept.field')
                         + schema()['properties']['acceptance']['x-brief'] + ' ===')
     return [note] + blocks + clist + tail, {o['id'] for o, _ in rs}
-
-
-# R8385 (the user, R8347): plan over a few Quoted rounds (Plan or Default), then Quote the last one with Allow
-# changes to have it made. That round's worker gets this, so the numbered items run as parallel cards instead of
-# one worker doing them in a row (start-split's bar, "over ~1h or another code area", let it do all alone).
-SPLIT_NOTE = TEXT('split')
-# R8587 (R8573-3): the same, reading the checklist above (R8584's field) instead of the end of the result
-SPLIT_NOTE_LIST = TEXT('split.list')
-# R16673 (plan item R16623-2, the user's R16623: "why authorize them separately?"): cards under one authorized card
-# are one plan and go live together (plans.plan_of), so a list whose limits want several releases is split into
-# several plan cards by the authorized round: no parent, quoting the same round. The user authorizes once.
-SEVERAL_NOTE = TEXT('split.several')
-# ... back from that wait it has no children, so the note alone would have it post them again
-SPLIT_ALREADY = TEXT('split.already')
-# ... and what the worker of such a plan card gets before the same note
-PART_NOTE = TEXT('split.part')
-# R16517 (plan item R16500-1, the user's R16491 / R16500): the last round of the same card, when every to-do is done
-ACCEPT_NOTE = TEXT('accept')
-PART_ACCEPT = TEXT('accept.part')
-ACCEPT_FIELD = TEXT('accept.field')
 
 
 def nearest_checklist(it, items):

@@ -1618,8 +1618,8 @@ async function sendBox(box, btn, e) {
   const images = (boxImages[key] || []).map(im => ({ name: im.name, data: im.data }));
   const modify = modifyValue($('select.modify', box).value);   // R3576/R7652: true / false / 'discuss'
   const eff = $('input.effort', box), model = $('select.model', box).value || null, effort = eff && eff.value || null;   // R883 / R4221
-  // R7440: images alone are enough (actions.IMAGE_TEXT); R3663: so is an empty Quote with Allow changes (actions.quote GRANT_TEXT)
-  // R16196-1: and an empty Quote with Plan (actions.quote PLAN_TEXT: go with the recommendation); Default still refuses it
+  // R7440: images alone are enough (section `images-only` of actions.prompts.md); R3663: so is an empty Quote with Allow changes (actions.quote, `grant`)
+  // R16196-1: and an empty Quote with Plan (actions.quote, `plan`: go with the recommendation); Default still refuses it
   if (!text.trim() && !images.length && !(quote && (modify === true || modify === 'discuss'))) {
     toast(quote ? 'Write what to do with this result first (or attach an image; empty + Plan = go with its recommendation, empty + Allow changes = make what it proposed)' : 'Empty task', true); return;
   }

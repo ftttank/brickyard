@@ -21,7 +21,7 @@ privacy scan ({guard} words, home path, email) found {n} hit(s), nothing pushed:
 
 @@ changelog.mark
 class: interface
-watch: [#CHANGELOG_MARK, #changelog_text, #publish]
+watch: [#changelog_mark, #changelog_text, #publish]
 
 <!-- ab publish adds the newest section below this line -->
 

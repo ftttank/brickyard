@@ -2,7 +2,7 @@
 test_briefs_flush.py (FlushWordingTests) and test_brief_baseline.py (Baseline).
 
 R3180: the daemon brief is the single source of the rules a headless instance follows. Every rule marked
-headless-must (briefs.HEADLESS_MUST) has to appear in the text both start_brief and peer_brief produce, so a rule
+headless-must (briefs.headless_must) has to appear in the text both start_brief and peer_brief produce, so a rule
 can no longer live only in a rules file, which headless instances do not read (R111)."""
 import hashlib
 import itertools
@@ -17,7 +17,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), 'src'))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), 'adapters', 'claude_code'))
 
-from brickyard import handoff, knowhints  # noqa: E402
+from brickyard import actionrules, handoff, knowhints  # noqa: E402
 from brickyard.daemon import briefs, worktrees  # noqa: E402
 import handoff_hook  # noqa: E402
 
@@ -45,7 +45,7 @@ class HeadlessMustTests(unittest.TestCase):
         texts = {'peer_brief': briefs.peer_brief(POL, CMDS, [], 'fam', 'fam', '/b', self.plan),
                  'start_brief': briefs.start_brief(POL, CMDS, [], 'fam', 'fam', '/b', self.plan, False)}
         for name, text in texts.items():
-            for marker in briefs.HEADLESS_MUST:
+            for marker in briefs.headless_must():
                 self.assertIn(marker, text, f'{name} lacks headless-must rule: {marker[:60]}')
 
     def test_generic_coding_habits_are_left_to_the_runtime_prompt(self):
@@ -77,7 +77,7 @@ class HeadlessMustTests(unittest.TestCase):
         # a successor brief has no claim/sort steps of its own, but the split/commit/answer/unblock rules reach it
         t = briefs.start_brief(POL, CMDS, [], 'fam', 'fam', '/b', self.plan, True)
         # (R574: commit / unblock / proc / ask-dep reach it through the action pointer)
-        for marker in (briefs.ANSWER_RULE, briefs.ACTION_POINTER):
+        for marker in (briefs.answer_rule(), actionrules.pointer()):
             self.assertIn(marker, t)
 
     def test_no_triage_rule_any_more(self):
@@ -288,7 +288,7 @@ class HeadlessMustTests(unittest.TestCase):
                      self.NEEDS, self.HOW_WAIT, 'Everything else: do it.', self.LIVE,
                      self.WAIT_ON, 'R913', 'code map'):
             self.assertIn(want, b)
-        for gone in (self.SELF_SORT, self.UNAUTH, 'intent', briefs.ANSWER_RULE):
+        for gone in (self.SELF_SORT, self.UNAUTH, 'intent', briefs.answer_rule()):
             self.assertNotIn(gone, b)
 
     UNAUTH = "Your item's `modify:` line is `no`"
@@ -318,22 +318,22 @@ class HeadlessMustTests(unittest.TestCase):
         self.assertNotIn('technical choices included', b)
         self.assertNotIn('restart:daemon', b)    # R6275 (#5): the skill of that moment names the condition
         for gone in (self.SELF_SORT, self.UNAUTH, 'intent', 'answer it in `explain`', '(a) a question',
-                     briefs.ANSWER_RULE):
+                     briefs.answer_rule()):
             self.assertNotIn(gone, b)
 
     def test_unknown_item_gets_everything(self):
         # no preclaim, the bare item of a failed view (`full`)
         for b in (briefs.start_brief(self.FULL_POL, CMDS, [], 'fam', 'fam', '/b', self.plan, False),
                   self.item_brief('title: x', '---', 'body', full=True)):
-            for want in ("Your item's `modify:` line is `yes`", self.NEEDS, self.LIVE, briefs.ANSWER_RULE):
+            for want in ("Your item's `modify:` line is `yes`", self.NEEDS, self.LIVE, briefs.answer_rule()):
                 self.assertIn(want, b)
             for gone in ('intent', self.SELF_SORT):
                 self.assertNotIn(gone, b)
 
     def test_answer_rule_only_when_the_item_leans_on_a_users_answer(self):
-        self.assertIn(briefs.ANSWER_RULE, self.item_brief('id: R1', answers=True))
-        self.assertNotIn(briefs.ANSWER_RULE, self.item_brief('id: R1', answers=False))
-        self.assertIn(briefs.ANSWER_RULE, self.item_brief('id: R1'))            # not told: it goes in
+        self.assertIn(briefs.answer_rule(), self.item_brief('id: R1', answers=True))
+        self.assertNotIn(briefs.answer_rule(), self.item_brief('id: R1', answers=False))
+        self.assertIn(briefs.answer_rule(), self.item_brief('id: R1'))            # not told: it goes in
         from brickyard.itemview import cites_user_answer
         items = {'R1': {'id': 'R1', 'to': 'fam', 'from': 'user'}, 'R2': {'id': 'R2', 'to': 'user', 'from': 'fam'},
                  'R3': {'id': 'R3', 'to': 'fam', 'from': 'fam'}}
@@ -371,7 +371,6 @@ class HeadlessMustTests(unittest.TestCase):
         self.assertEqual(briefs.needs_user_text({}), userprefs.ask_user_text())
 
     def test_split_step_is_one_sentence_and_ab_post_says_the_rest(self):
-        from brickyard import actionrules
         from brickyard.cli import split_hint
         for b in (briefs.peer_brief({}, CMDS, [], 'fam', 'fam', '/b', self.plan), self.item_brief('id: R1')):
             for want in ('More than one turn of work', 'ab post --to fam --parent <id>',
@@ -463,7 +462,6 @@ class FlushWordingTests(unittest.TestCase):
     def test_peer_rule_names_user_decision_and_generated_progress(self):
         # R574: the plan rule is no longer in the brief; the brief names the `plan` topic and the text comes with
         # the edit (action_rules_hook.py) or `ab rules plan`
-        from brickyard import actionrules
         b = briefs.peer_brief({}, FLUSH_CMDS, [], 'fam', 'fam', '/b', '/plan')
         self.assertIn('`plan` (before editing task_plan.md or progress.md)', b)
         self.assertNotIn('heading in progress.md', b)

@@ -33,10 +33,8 @@ from .winproc import quiet_kw
 TEXT = texts(__file__)
 WORKLOADS_HEAD = ('| Workload | Kind | Executor | Desired | Max | Owns | Notes |\n'
                   '|---|---|---|---|---|---|---|\n')
-MANUAL_NOTE = TEXT('manual-note')
 GITIGNORE = ('_board/', '_runtime/', '_status/', '_scratch/', '_drafts/', 'dashboard.md',
              '.brickyard/')     # R11095-1: the knowledge repository, a git repo of its own (knowledge.knowledge_repo)
-FINDINGS_POINTER = TEXT('findings-pointer')
 _STOP = re.compile(r'^##\s+(phases|archived phases)\s*#*\s*$', re.I)
 
 
@@ -77,8 +75,12 @@ def _insert_at(lines):
     return len(lines)
 
 
+def manual_note():
+    return TEXT('manual-note')
+
+
 def workloads_row(workload):
-    return f'| {workload} | long | ai | paused | 6 |  | {MANUAL_NOTE} |\n'
+    return f'| {workload} | long | ai | paused | 6 |  | {manual_note()} |\n'
 
 
 def add_sections(text, workload, goal=None):
@@ -205,7 +207,7 @@ def setup(plan_dir, verb, workload=None, goal=None, git=True, say=print):
     os.makedirs(kdir, exist_ok=True)
     fp = os.path.join(d, 'findings.md')
     if not os.path.exists(fp):
-        _write(fp, FINDINGS_POINTER)
+        _write(fp, TEXT('findings-pointer'))
         say('findings.md: created (pointer to knowledge/)')
     else:
         say('findings.md: kept as it is (move entries into knowledge/ by hand if you want them there)')

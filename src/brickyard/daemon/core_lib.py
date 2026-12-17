@@ -180,4 +180,6 @@ def _posix(p):
     return p.replace('\\', '/') if p else p
 
 
-ENDED_WITH_HOST = TEXT('ended-with-host')   # R464: the user's wording; shown as the stop reason
+def ended_with_host():
+    """R464: the user's wording; shown as the stop reason."""
+    return TEXT('ended-with-host')

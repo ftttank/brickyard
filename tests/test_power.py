@@ -269,10 +269,10 @@ class ManualNoteTests(Base):
     """R3319: the `ab plan adopt` manual-mode note goes once the workload is the daemon's (Desired running)."""
     def setUp(self):
         super().setUp()
-        from brickyard.planinit import MANUAL_NOTE
-        self.note = MANUAL_NOTE
-        text = self.plan_text().replace('| a |', f'| {MANUAL_NOTE} |').replace(
-            '| mirror | script | script | running | 1 | | b |', f'| mirror | script | script | paused | 1 | | {MANUAL_NOTE} |')
+        from brickyard.planinit import manual_note
+        self.note = note = manual_note()
+        text = self.plan_text().replace('| a |', f'| {note} |').replace(
+            '| mirror | script | script | running | 1 | | b |', f'| mirror | script | script | paused | 1 | | {note} |')
         with open(os.path.join(self.fdir, 'task_plan.md'), 'w', encoding='utf-8') as fh:
             fh.write(text)
         _git(self.fdir, 'commit', '-q', '-am', 'adopt')

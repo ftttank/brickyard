@@ -2,25 +2,25 @@ The words userprefs.py gives an instance. How this file is written: prompttext.p
 
 @@ ask.scope
 class: wish
-watch: [#ASK_TEXT, #ask_user_text]
+watch: [#ask_texts, #ask_user_text]
 
 it changes the goal or scope
 
 @@ ask.permissions
 class: wish
-watch: [#ASK_TEXT, #ask_user_text]
+watch: [#ask_texts, #ask_user_text]
 
 widens permissions or touches hooks / home config
 
 @@ ask.irreversible
 class: wish
-watch: [#ASK_TEXT, #ask_user_text]
+watch: [#ask_texts, #ask_user_text]
 
 is irreversible (deleting data or history, publishing, sending)
 
 @@ ask.money
 class: wish
-watch: [#ASK_TEXT, #ask_user_text]
+watch: [#ask_texts, #ask_user_text]
 
 spends money
 

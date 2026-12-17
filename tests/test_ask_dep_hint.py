@@ -101,9 +101,9 @@ def test_post_to_another_family_is_refused_and_unknown_workload_warned(tmp_path,
 def test_rule_reaches_every_instance():
     # R574: the rule is printed by `ab post --to user` and `ab rules ask`; R1853: so the brief no longer names it
     from brickyard import actionrules
-    assert briefs.ACTION_POINTER in briefs.HEADLESS_MUST
-    assert briefs.ACTION_POINTER in briefs.peer_brief({}, {'ab': 'ab', 'handoff': 'hb'}, [], 'fam', 'w', '/b', None)
-    assert '`ask` (' not in briefs.ACTION_POINTER
+    assert actionrules.pointer() in briefs.headless_must()
+    assert actionrules.pointer() in briefs.peer_brief({}, {'ab': 'ab', 'handoff': 'hb'}, [], 'fam', 'w', '/b', None)
+    assert '`ask` (' not in actionrules.pointer()
     assert 'post every task that needs this answer with `--after {new-id}`' in actionrules.text('ask')
     # R2187: the reminder for a task that names an open question is a line of the same file
     h = ask_dep_hint(ITEMS, 'R198', 'cse', 'cse', 'run', 'needs R199 and R199, R201', [])

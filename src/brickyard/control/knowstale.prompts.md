@@ -46,7 +46,7 @@ For each pair read both: they agree or are about different things -> nothing to 
 
 @@ written
 class: interface
-watch: [#WRITTEN_WHY, #review_rows, brickyard:src/brickyard/control/knowstale.py#written_entries]
+watch: [#review_rows, brickyard:src/brickyard/control/knowstale.py#written_entries]
 
 written or changed since the last pass
 

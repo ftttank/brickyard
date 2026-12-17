@@ -32,7 +32,6 @@ from .thread_context import (acceptance_problem, checked_frame, checklist_missin
                              plan_frame)
 
 TEXT = texts(__file__)
-REWRITE_HELP = TEXT('help.rewrite')
 
 
 def _nearest_note(plan_dir, it, result):
@@ -187,14 +186,14 @@ def _parser():
     s.add_argument('--qa', action='store_true', help=argparse.SUPPRESS)
     s.add_argument('--force', action='store_true')
     s.add_argument('--no-autocommit', action='store_true', help=TEXT('help.done.no-autocommit'))
-    s.add_argument('--rewrite', action='store_true', help=REWRITE_HELP)
+    s.add_argument('--rewrite', action='store_true', help=TEXT('help.rewrite'))
     s.add_argument('--after-merge', default='', metavar='STEP', help=TEXT('help.done.after-merge'))
     s = sub.add_parser('wait', help=TEXT('help.wait'))
     s.add_argument('id')
     s.add_argument('--on', action='append', required=True, metavar='WHAT', help=TEXT('help.wait.on'))
     s.add_argument('--count-pattern', metavar='REGEX', help=TEXT('help.wait.count-pattern'))
     _field_args(s)
-    s.add_argument('--rewrite', action='store_true', help=REWRITE_HELP)
+    s.add_argument('--rewrite', action='store_true', help=TEXT('help.rewrite'))
     s.add_argument('--commit', help=TEXT('help.wait.commit'))
     s.add_argument('--deadline', help=TEXT('help.wait.deadline'))
     s.add_argument('--resume', action='store_true', help=TEXT('help.wait.resume'))
@@ -375,7 +374,6 @@ def split_hint(items, new_id, to, wl, parent, inst=None):
     n = len([i for i, it in items.items() if it.get('parent') == parent])
     return actionrules.posted('split', {'first-part': n <= 1, 'later-part': n > 1},
                               {'new-id': new_id, 'parent-id': parent, 'part-n': n})
-
 
 
 def main(argv=None):
@@ -598,7 +596,7 @@ def main(argv=None):
             it0 = items[a.id]
             mine = it0['state'] == 'claimed' and it0['instance'] == inst
             if 'user' in on and mine and not claim_questions(items, it0):
-                raise BoardError(_USER_WAIT_NO_CARD.format(id=a.id))
+                raise BoardError(TEXT('wait.user-no-card').format(id=a.id))
             extra = gittrack.at_done(it0, autocommit_left=not getattr(a, 'no_autocommit', False),
                                      shared=gittrack.shared_repos(items, it0)) if mine else {}
             # R16438: a repair card waiting on a question or a sub-card has not handed its branch in yet
@@ -790,9 +788,6 @@ def _proc(a, who):
               f'{e.get("label") or ""}'
               + (f'  [{e["cmd"]}]' if e.get('cmd') else ''))
     return 0
-
-
-_USER_WAIT_NO_CARD = TEXT('wait.user-no-card')
 
 
 def dependency_waits(on):

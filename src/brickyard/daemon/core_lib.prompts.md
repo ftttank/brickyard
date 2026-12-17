@@ -26,6 +26,6 @@ this reply reads like a question/pushback, not a decision: answer it (continue t
 
 @@ ended-with-host
 class: interface
-watch: [#ENDED_WITH_HOST, brickyard:src/brickyard/daemon/core_lifecycle.py#LifecycleSteps.ended_while_down]
+watch: [#ended_with_host, brickyard:src/brickyard/daemon/core_lifecycle.py#LifecycleSteps.ended_while_down]
 
 随宿主进程结束（守护进程不在时）

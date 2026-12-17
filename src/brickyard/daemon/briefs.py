@@ -23,7 +23,7 @@ from .. import knowledge as kn
 from .. import userprefs
 from ..prompttext import texts
 from . import worktrees
-from .policy import AGENT_CLASSES, agent_rules
+from .policy import AGENT_CLASSES, agent_rules, class_texts
 
 TEXT = texts(__file__)
 
@@ -45,25 +45,27 @@ def headless_rules(pol, cmds, board_root, workload, plan_dir, list_asks=True, ab
                               {'ab': ab or _ab(cmds, board_root, workload), 'asks': '; '.join(asks)})[0].split('\n')
 
 
-# The brief is the only source of the rules a headless instance follows (R111): headless instances read no rules
-# file. tests/test_briefs.py checks that every HEADLESS_MUST marker appears in start_brief and peer_brief.
-ANSWER_RULE = actionrules.RULES['start-answer']['body']
+def answer_rule():
+    return actionrules.RULES['start-answer']['body']
 
-# R574: plan edits, background processes, refused steps, commit/tests and waiting for an answer are Just-in-time
-# skills of their moment; the brief names them in this one line (the start skill `start-skills`).
-ACTION_POINTER = actionrules.pointer()
 
-# R6228: no parallel-calls / no-re-Read line (R1422) for every runtime any more; R6750: the parallel half is back,
-# for runtimes with `parallel_calls` only (measured fewer calls per message without it, R6694).
-HEADLESS_MUST = ('code map',                   # R2802 code-first step
-                 'R913',                        # split a big item (R585: R1987 --parent on follow-ups and R2642
-                 #                                parallel siblings are printed by `ab post`: test_split_hint_*)
-                 "Your item's `modify:` line",  # sort before acting (R843)
-                 'R1446',                       # what needs the user
-                 #                                R1025 knowledge line: `ab done`/`wait` refuse without it (R2425)
-                 '`done` means live',           # R300
-                 ANSWER_RULE, ACTION_POINTER)   # R574: R532 tests / R2222 precheck / commit / unblock / proc /
-#                                                 ask-dep moved behind ACTION_POINTER (tests: test_action_rules)
+def headless_must():
+    """The brief is the only source of the rules a headless instance follows (R111): headless instances read no rules
+    file. tests/test_briefs.py checks that every one of these markers appears in start_brief and peer_brief.
+    R574: plan edits, background processes, refused steps, commit/tests and waiting for an answer are Just-in-time
+    skills of their moment; the brief names them in one line, actionrules.pointer() (the start skill `start-skills`).
+    R6228: no parallel-calls / no-re-Read line (R1422) for every runtime any more; R6750: the parallel half is back,
+    for runtimes with `parallel_calls` only (measured fewer calls per message without it, R6694)."""
+    return ('code map',                   # R2802 code-first step
+            'R913',                       # split a big item (R585: R1987 --parent on follow-ups and R2642
+            #                               parallel siblings are printed by `ab post`: test_split_hint_*)
+            "Your item's `modify:` line",  # sort before acting (R843)
+            'R1446',                      # what needs the user
+            #                               R1025 knowledge line: `ab done`/`wait` refuse without it (R2425)
+            '`done` means live',          # R300
+            # R574: R532 tests / R2222 precheck / commit / unblock / proc / ask-dep moved behind the pointer
+            # (tests: test_action_rules)
+            answer_rule(), actionrules.pointer())
 
 
 def _modify_of(preclaim):
@@ -81,12 +83,13 @@ def _modify_of(preclaim):
 
 # R585: the user's list of what goes to them ([user] ask_user_for) and the family policy's (require_approval) name
 # the same four things. Where both name one, the brief says it once, with the detail of both.
-_BOTH = {
-    'scope': ('direction', TEXT('both.scope')),
-    'permissions': ('install', TEXT('both.permissions')),
-    'irreversible': ('irreversible', TEXT('both.irreversible')),        # R6228: the runtime's prompt lists the rest
-    'money': ('spend_over_budget', TEXT('both.money')),
-}
+def _both():
+    return {
+        'scope': ('direction', TEXT('both.scope')),
+        'permissions': ('install', TEXT('both.permissions')),
+        'irreversible': ('irreversible', TEXT('both.irreversible')),        # R6228: the runtime's prompt lists the rest
+        'money': ('spend_over_budget', TEXT('both.money')),
+    }
 
 
 # R6192/R6228: the irreversible item keeps only what is brickyard's own in its bracket, for every runtime (vendor
@@ -97,8 +100,9 @@ def needs_user_text(pol):
     thing; policy classes the user's list does not name follow in a bracket."""
     classes = [c for c in pol.get('require_approval') or [] if c in AGENT_CLASSES]
     keys = userprefs.load()['ask_user_for']
-    merged = {k: t for k, (c, t) in _BOTH.items() if k in keys and c in classes}
-    rest = [AGENT_CLASSES[c] for c in classes if c not in {_BOTH[k][0] for k in merged}]
+    both, words = _both(), class_texts()
+    merged = {k: t for k, (c, t) in both.items() if k in keys and c in classes}
+    rest = [words[c] for c in classes if c not in {both[k][0] for k in merged}]
     return userprefs.ask_user_text(texts=merged) + (TEXT('needs-user.policy', rest='; '.join(rest)) if rest else '')
 
 

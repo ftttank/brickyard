@@ -144,3 +144,59 @@ def calls(source, name='TEXT'):
             sec = a.value if isinstance(a, ast.Constant) and isinstance(a.value, str) else None
             out.append((sec, {k.arg for k in n.keywords}, n.lineno))
     return out
+
+
+_RULE_TEXT = ('RULES', 'TOPICS', 'HEADS')          # actionrules: the rules' words, read again when the package changes
+
+
+def _run_on_import(node):
+    """The nodes under `node` that run when the module is imported: not a function's or lambda's body (its defaults and
+    decorators do), nor what is under `if __name__ == '__main__'`."""
+    if isinstance(node, ast.If) and '__name__' in ast.dump(node.test):
+        return
+    yield node
+    if isinstance(node, _DEFS + (ast.Lambda,)):
+        below = [*node.args.defaults, *(d for d in node.args.kw_defaults if d), *getattr(node, 'decorator_list', ())]
+    else:
+        below = ast.iter_child_nodes(node)
+    for c in below:
+        yield from _run_on_import(c)
+
+
+def _called(node):
+    """-> (module or None, function) of a call of `f(...)` or `module.f(...)`, else None."""
+    f = node.func if isinstance(node, ast.Call) else None
+    if isinstance(f, ast.Name):
+        return None, f.id
+    return (f.value.id, f.attr) if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) else None
+
+
+def _givers(tree):
+    """The module's functions that call TEXT or read the rules, themselves or through another one of the module."""
+    uses = {st.name: {n.id for n in ast.walk(st) if isinstance(n, ast.Name)}
+            for st in tree.body if isinstance(st, _DEFS)}
+    out = {'TEXT', *_RULE_TEXT}
+    while True:
+        new = {f for f, names in uses.items() if names & out} - out
+        if not new:
+            return out
+        out |= new
+
+
+def fixed_at_import(sources, loaders=()):
+    """-> [`<file>:<line> <code>`] of the words for an instance that the files ({path: source}) take while they are
+    imported: a TEXT(...) call, a call of a function that makes one, a rule's words out of actionrules. A process that
+    stays up keeps such a copy when the words change (R18254). `loaders`: files read for their functions, not checked."""
+    trees = {rel: ast.parse(src) for rel, src in sources.items()}
+    givers = {rel: _givers(t) for rel, t in trees.items()}
+    by_module = {}
+    for rel, names in givers.items():
+        by_module.setdefault(os.path.splitext(os.path.basename(rel))[0], set()).update(names)
+    out = []
+    for rel, tree in ((r, t) for r, t in trees.items() if r not in loaders):
+        for n in _run_on_import(tree):
+            c = _called(n)
+            if c and c[1] in (by_module.get(c[0], ()) if c[0] else givers[rel]) \
+                    or isinstance(n, ast.Attribute) and n.attr in _RULE_TEXT:
+                out.append(f'{rel}:{n.lineno} {ast.unparse(n)[:60]}')
+    return out

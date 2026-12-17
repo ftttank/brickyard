@@ -935,8 +935,8 @@ def item_text(c):
     if cause.get('not_a_fix'):          # R12148-3: no list marker, so parse_checklist does not read it back
         lines.append('  不是修错：' + cause['not_a_fix'])
     elif cause:
-        from .causegate import FIX_KEYS
-        lines.append('  原因：' + '；'.join(f'{label}：{cause.get(k, "")}' for k, label in FIX_KEYS))
+        from .causegate import fix_keys
+        lines.append('  原因：' + '；'.join(f'{label}：{cause.get(k, "")}' for k, label in fix_keys()))
     return lines
 
 
@@ -1077,4 +1077,3 @@ def _merge_commits(old, new):
         have = {c[0] for c in out.get(r, [])}
         out.setdefault(r, []).extend(c for c in cs if c[0] not in have)
     return out
-

@@ -69,7 +69,7 @@ watch: [#show, #in_scope]
 
 @@ delivery.no-code
 class: interface
-watch: [#delivery_of, #NO_CODE]
+watch: [#delivery_of, #no_code]
 
 {id}: {no_code} Hand the card in without a branch.
 
@@ -93,7 +93,7 @@ commit: the full 40-character sha at the tip of that branch
 
 @@ no-code
 class: interface
-watch: [#NO_CODE, #delivery_of, "brickyard:src/brickyard/gitserve.py"]
+watch: [#no_code, #delivery_of, "brickyard:src/brickyard/gitserve.py"]
 
 the owner of this board has not turned on "may contribute code" for you: questions, opinions and knowledge are welcome, code is not taken.
 

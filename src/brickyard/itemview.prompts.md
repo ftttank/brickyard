@@ -128,7 +128,7 @@ waiting result: {result}
 class:
   - wish: your explain writes only what is new or changed since
   - interface: the rest
-watch: [#item_lines, brickyard:src/brickyard/cli.py#REWRITE_HELP]
+watch: [#item_lines, brickyard:src/brickyard/cli.py#_parser]
 
 given ({n} earlier result(s) of this card the user has already read, oldest first; your `ab done` / `ab wait` explain writes only what is new or changed since: the board puts this in front of it, everywhere the result is read. The conclusion itself changed: pass --rewrite and write the whole result):
 
@@ -178,30 +178,30 @@ watch: [#item_lines]
 
 @@ timing.claim
 class: interface
-watch: [#TIMING_LABELS, #timing_text]
+watch: [#timing_labels, #timing_text]
 
 waited to be claimed
 
 @@ timing.pull
 class: interface
-watch: [#TIMING_LABELS, #timing_text]
+watch: [#timing_labels, #timing_text]
 
 pull + worktree
 
 @@ timing.agent
 class: interface
-watch: [#TIMING_LABELS, #timing_text]
+watch: [#timing_labels, #timing_text]
 
 agent until its ab done
 
 @@ timing.checks
 class: interface
-watch: [#TIMING_LABELS, #timing_text]
+watch: [#timing_labels, #timing_text]
 
 done checks
 
 @@ timing.push
 class: interface
-watch: [#TIMING_LABELS, #timing_text]
+watch: [#timing_labels, #timing_text]
 
 push

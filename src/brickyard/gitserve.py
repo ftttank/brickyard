@@ -16,7 +16,7 @@ they have an open or claimed card of (refresh_plans: what that card starts from)
 protocol v0 used here (GIT_PROTOCOL is not passed on), accepts only wants reachable from them: the host's other
 branches, instance branches, the old development history (refs/dev/*) and other members' branches stay out of reach.
 
-What a member may push: `refs/heads/ab/<id>` of a card their runner holds now (the pre-receive hook HOOK, given the
+What a member may push: `refs/heads/ab/<id>` of a card their runner holds now (the pre-receive hook, hook_text(), given the
 list in AB_GIT_ALLOW), no deletion; it lands in their namespace, never in the host's own branches. Their base copy
 cannot be pushed. The merge train takes a delivered card branch from there (core / mergequeue); knowledge a member
 pushes is merged by the host, never written to the knowledge repository's branch by the member.
@@ -43,7 +43,10 @@ MAX_PROCS = 4
 TIMEOUT_S = 3600            # one transfer at most this long; the child is killed after it
 CHUNK = 1 << 16
 ZERO = '0' * 40
-HOOK = f"""#!/bin/sh
+
+
+def hook_text():
+    return f"""#!/bin/sh
 # brickyard gitserve (R11547-1): a member pushes only refs/heads/ab/<id> of a card their runner holds now
 while read old new ref; do
   short=${{ref#refs/namespaces/*/refs/}}
@@ -199,17 +202,17 @@ def held_refs(items, member):
 def hooks_dir(fdir):
     """-> the folder of the pre-receive hook the receive-pack child runs (core.hooksPath for that child only)."""
     d = os.path.join(fdir, '_runtime', 'gitserve-hooks')
-    path = os.path.join(d, 'pre-receive')
+    path, hook = os.path.join(d, 'pre-receive'), hook_text()
     try:
         with open(path, encoding='utf-8') as fh:
-            same = fh.read() == HOOK
+            same = fh.read() == hook
     except OSError:
         same = False
     if not same:
         os.makedirs(d, exist_ok=True)
         tmp = path + '.tmp'
         with open(tmp, 'w', encoding='utf-8', newline='\n') as fh:
-            fh.write(HOOK)
+            fh.write(hook)
         os.chmod(tmp, 0o755)
         os.replace(tmp, path)
     return d.replace('\\', '/')
@@ -298,7 +301,7 @@ def serve(h, fdir, family, which, tail, query, member, items_of, cooperate_on, s
     if svc == 'git-receive-pack':
         from . import members, memberwork
         if which == 'code' and not members.settings(fdir, member)['can_code']:     # R16744; knowledge is always taken
-            raise GitServeError(memberwork.NO_CODE, 403)
+            raise GitServeError(memberwork.no_code(), 403)
         allow = held_refs(items_of(), member)
         if not allow:
             raise GitServeError(TEXT('push.no-card', machine=getattr(member, 'machine', None)), 403)

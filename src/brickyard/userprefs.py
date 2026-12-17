@@ -31,8 +31,13 @@ except ImportError:  # pragma: no cover
 TEXT = texts(__file__)
 LANG_NAMES = {'zh': 'Chinese', 'en': 'English', 'ja': 'Japanese', 'ko': 'Korean', 'de': 'German', 'fr': 'French',
               'es': 'Spanish'}
-ASK_TEXT = {'scope': TEXT('ask.scope'), 'permissions': TEXT('ask.permissions'),
+
+
+def ask_texts():
+    return {'scope': TEXT('ask.scope'), 'permissions': TEXT('ask.permissions'),
             'irreversible': TEXT('ask.irreversible'), 'money': TEXT('ask.money')}
+
+
 DEFAULTS = {
     'language': 'item',
     'explain_in': 'result',
@@ -103,7 +108,7 @@ def ask_user_text(prefs=None, texts=None):
     `texts` (R585): {key: text} replacing the text of some keys (the brief merges in what the family policy says
     about the same thing, so it is not said twice)."""
     prefs = prefs or load()
-    parts = [(texts or {}).get(k) or ASK_TEXT.get(k, k) for k in prefs['ask_user_for']]
+    parts = [(texts or {}).get(k) or ask_texts().get(k, k) for k in prefs['ask_user_for']]
     if not parts:
         return TEXT('ask.nothing')
     return ', '.join(parts[:-1]) + (' or ' if len(parts) > 1 else '') + parts[-1]
@@ -199,7 +204,7 @@ def form(p=None):
     _, base = text_and_base(p)
     cur = load(p)
     return {'values': {k: cur[k] for k in EDITABLE}, 'ask_user_for': cur['ask_user_for'],
-            'ask_choices': list(ASK_TEXT), 'languages': dict(LANG_NAMES), 'base': base, 'path': p,
+            'ask_choices': list(ask_texts()), 'languages': dict(LANG_NAMES), 'base': base, 'path': p,
             'default_style': DEFAULTS['style']}
 
 

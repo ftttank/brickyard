@@ -26,8 +26,14 @@ import os
 from .prompttext import texts
 
 TEXT = texts(__file__)
-FIX_KEYS = (('wrong', TEXT('key.wrong')), ('first', TEXT('key.first')), ('lost', TEXT('key.lost')),
+
+
+def fix_keys():
+    """-> ((key, its label), ...) of a cause."""
+    return (('wrong', TEXT('key.wrong')), ('first', TEXT('key.first')), ('lost', TEXT('key.lost')),
             ('delete', TEXT('key.delete')), ('repro', TEXT('key.repro')))
+
+
 NOT_FIX = 'not_a_fix'
 TOOLS = ('Write', 'Edit', 'MultiEdit', 'NotebookEdit')
 
@@ -38,16 +44,16 @@ def clean(cause, names=True):
     c = {k: ' '.join(str(v or '').split()) for k, v in (cause or {}).items()}
     o = (lambda k: '--' + k.replace('_', '-')) if names else (lambda k: k)     # noqa: E731
     nf = c.get(NOT_FIX, '')
-    given = [k for k, _ in FIX_KEYS if c.get(k)]
+    given = [k for k, _ in fix_keys() if c.get(k)]
     if nf and given:
         raise ValueError(TEXT('clean.alone', not_fix=o(NOT_FIX), given=", ".join(o(k) for k in given)))
     if nf:
         return {NOT_FIX: nf}
-    missing = [k for k, _ in FIX_KEYS if not c.get(k)]
+    missing = [k for k, _ in fix_keys() if not c.get(k)]
     if missing:
-        raise ValueError(TEXT('clean.missing', keys=" ".join(o(k) for k, _ in FIX_KEYS),
+        raise ValueError(TEXT('clean.missing', keys=" ".join(o(k) for k, _ in fix_keys()),
                               missing=", ".join(o(k) for k in missing), not_fix=o(NOT_FIX)))
-    return {k: c[k] for k, _ in FIX_KEYS}
+    return {k: c[k] for k, _ in fix_keys()}
 
 
 # R12148-3 (authorized R12153): a Plan card's checklist item carries the cause of the change it asks for
@@ -186,7 +192,7 @@ def cause_text(cause):
     """The note the card shows, in the words recorded."""
     if cause.get(NOT_FIX):
         return TEXT('cause.not-a-fix', why=cause[NOT_FIX])
-    rows = '\n'.join(f'- {label}：{cause[k]}' for k, label in FIX_KEYS)
+    rows = '\n'.join(f'- {label}：{cause[k]}' for k, label in fix_keys())
     if cause.get('confirm'):
         return TEXT('cause.confirmed', plan=cause.get("plan"), rows=rows, output=cause["confirm"])
     if cause.get('not_reproduced'):

@@ -224,7 +224,6 @@ _BLOG_HEAD = re.compile(r'^## Session (\d{4}-\d{2}-\d{2}) \(board log\)[ \t]*$')
 _DATE = re.compile(r'\b(\d{4}-\d{2})-\d{2}\b')
 _MONTH_LINE = re.compile(r'^- (\d{4}-\d{2}): (\d{4}-\d{2}-\d{2}) … (\d{4}-\d{2}-\d{2})\s*$')
 INDEX_HEAD = '## Archived Sessions'
-INDEX_NOTE = TEXT('index-note')
 TRIM_TARGET = 0.75      # R1499: trim the board log to 75% of the budget, so it isn't redone every tick
 
 
@@ -253,7 +252,7 @@ def compact_index(body, extra_dates=()):
                 add(d)
     for d in extra_dates:
         add(d)
-    return [INDEX_NOTE] + [f'- {k}: {lo} … {hi}' for k, (lo, hi) in sorted(months.items())]
+    return [TEXT('index-note')] + [f'- {k}: {lo} … {hi}' for k, (lo, hi) in sorted(months.items())]
 
 
 def plan_trim_progress(text, limit):

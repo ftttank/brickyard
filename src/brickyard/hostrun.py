@@ -185,12 +185,12 @@ def call(b, cred, method, args=(), kw=None):
     items = b.fold()
     scope = in_scope(items, member)
 
-    def need(item_id, what=TEXT('not-theirs.see')):
+    def need(item_id, what=None):
         iid = str(item_id or '').strip().upper()
         if iid not in items:
             raise BoardError(TEXT('no-item', id=item_id))
         if iid not in scope:
-            raise HostRunError(TEXT('not-theirs', id=iid, member=member, what=what))
+            raise HostRunError(TEXT('not-theirs', id=iid, member=member, what=what or TEXT('not-theirs.see')))
         return items[iid]
 
     if method == 'fold':
@@ -282,10 +282,6 @@ def _post(b, cred, a, items, need):
     return b.post(frm=wl, instance=inst, parent=parent, trigger={'member': member}, **post)
 
 
-BRIEF = TEXT('brief')
-CODE_ON = TEXT('brief.code-on')
-CODE_OFF = TEXT('brief.code-off')
-
-
 def brief(member, can_code):
-    return BRIEF.format(m=member, code=(CODE_ON if can_code else CODE_OFF).format(m=member))
+    code = TEXT('brief.code-on') if can_code else TEXT('brief.code-off')
+    return TEXT('brief').format(m=member, code=code.format(m=member))

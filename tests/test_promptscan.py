@@ -125,5 +125,35 @@ class NotInTheProgram(unittest.TestCase):
             self.assertEqual(pt.gone(found, no), ['src/brickyard/x.py#away'])
 
 
+class ReadWhenUsed(unittest.TestCase):
+    maxDiff = None
+    # they load the words themselves and read them again when the package changes
+    LOADERS = ('src/brickyard/actionrules/__init__.py', 'src/brickyard/result_schema.py')
+
+    def test_no_text_is_taken_at_import(self):
+        src = {}
+        for rel in ps.files(ROOT, '.py'):
+            if rel.startswith(('src/brickyard/', 'adapters/')):
+                with open(os.path.join(ROOT, *rel.split('/')), encoding='utf-8') as fh:
+                    src[rel] = fh.read()
+        self.assertIn('src/brickyard/daemon/briefs.py', src)
+        self.assertEqual(pt.fixed_at_import(src, self.LOADERS), [], '\nThe daemon and the console would keep these words after they '
+                         'change: call TEXT(...) where they are used, or make the constant a function.')
+
+    def test_a_new_one_is_found(self):
+        a = ('TEXT = texts(__file__)\n'
+             'A = TEXT("a")\n'
+             'B = {"k": ("x", TEXT("b"))}\n'
+             'class C:\n    D = TEXT("d")\n    def m(self, x=TEXT("m")):\n        return TEXT("in")\n'
+             'def fine():\n    return TEXT("f")\n'
+             'def through():\n    return fine()\n'
+             'E = through()\n'
+             'F = lambda: TEXT("later")\n'
+             'if __name__ == "__main__":\n    fine()\n')
+        b = 'from . import a, actionrules\nG = a.fine()\nH = actionrules.RULES["x"]["body"]\nI = a.fine\n'
+        self.assertEqual([x.partition(' ')[0] for x in pt.fixed_at_import({'p/a.py': a, 'p/b.py': b})],
+                         ['p/a.py:2', 'p/a.py:3', 'p/a.py:5', 'p/a.py:6', 'p/a.py:12', 'p/b.py:2', 'p/b.py:3'])
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -4,6 +4,6 @@ text.
 
 @@ pre-push.refused
 class: interface
-watch: [#PRE_PUSH, #Repo.ensure]
+watch: [#pre_push, #Repo.ensure]
 
 brickyard: refusing to push $remote_ref (only refs/heads/ab/<card id>)

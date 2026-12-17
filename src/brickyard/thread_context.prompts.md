@@ -3,19 +3,19 @@ The words thread_context.py gives an instance. How this file is written: promptt
 
 @@ header
 class: interface
-watch: [#HEADER, #thread_lines]
+watch: [#thread_lines]
 
 === Thread so far
 
 @@ link-note
 class: interface
-watch: [#LINK_NOTE, #old_quote, brickyard:src/brickyard/ui/actions.py#quote]
+watch: [#link_note, #old_quote, brickyard:src/brickyard/ui/actions.py#quote]
 
 are under "Thread so far" in the brief
 
 @@ typed-mark
 class: interface
-watch: [#TYPED_MARK, #asked_text, brickyard:src/brickyard/plan.py#post_manual]
+watch: [#asked_text, brickyard:src/brickyard/plan.py#post_manual]
 
 (typed by the user when starting it):{_}
 
@@ -97,7 +97,7 @@ class:
   - wish: first apply what this card's own words add, drop or change; each item left is a card of its own
   - habit: do at most one yourself
   - interface: the rest
-watch: [#SPLIT_NOTE, #thread_lines, #makes_plan]
+watch: [#thread_lines, #makes_plan]
 
 === Making the plan (R8385): this card is authorized and Quotes {{rid}}, which was not. If {{rid}}'s result ends in numbered items to do and this card has no children for them yet, first apply what this card's own words add, drop or change, then post each item left as a card of its own (`ab post --to <workload> --parent <id> --title … --body … --touches <files it changes>`, the body the item as written; one that needs another first: `--after <that card>`); do at most one yourself, then `ab wait <id> --on children` and sum them up. No numbered items: do it as the brief says.
 
@@ -106,7 +106,7 @@ class:
   - wish: first apply what this card's own words add, drop or change; a question still open there: ask the user first; each to-do left is a card of its own
   - habit: never an acceptance or limit; `--after` only if it cannot start without that card's output, else post it now; not the `dropped:` ones; do at most one yourself
   - interface: the rest
-watch: [#SPLIT_NOTE_LIST, #thread_lines, #makes_plan, brickyard:src/brickyard/causegate.py#planned_files]
+watch: [#thread_lines, #makes_plan, brickyard:src/brickyard/causegate.py#planned_files]
 
 === Making the plan (R8385): this card is authorized and Quotes {{rid}}, which was not. If this card has no children for them yet, first apply what this card's own words add, drop or change to the checklist above ({{src}}'s); a question still open there (还没定) that they do not answer: ask the user first. Then post each to-do left (待办; in an old flat list every item) as a card of its own, never an acceptance or limit (`ab post --to <workload> --parent <id> --title … --body …`, the body the item as written with its id; the board adds its acceptance, the limits and its `files`; `--touches <files it changes>` only when the list names none for it; one with `after <id>`: `--after <that item's card>` only if it cannot start without that card's output, else post it now (R8929)); not the `dropped:` ones; do at most one yourself, then `ab wait <id> --on children` and sum them up.
 
@@ -114,19 +114,19 @@ watch: [#SPLIT_NOTE_LIST, #thread_lines, #makes_plan, brickyard:src/brickyard/ca
 class:
   - wish: one plan card per part when the user wants parts to go live separately or one after another; this one authorization covers them all, never ask the user for another; to-dos the user left for later get no card, name them in your result
   - interface: the rest
-watch: [#SEVERAL_NOTE, #thread_lines, #split_part]
+watch: [#thread_lines, #split_part]
 
 {_}Except when the limits (or the user's words) want parts of it to go live separately or one after another (R16623): all cards under one card go live together, so post one plan card per part instead, all of them now, and no to-do under this card. This one authorization covers them all: never ask the user for another. Each: `ab post --to <workload> --ref {{rid}} --title … --body …`, {{rid}} the first `--ref`, no `--parent`, no `--touches`; `--after <the plan card before it>` when an order is set or it needs that part's changes (the board starts it once that plan is live). Its body: the ids only of the to-dos it does, and whatever this card's own words add, drop or change (its worker does not see this card); its brief tells it the rest. To-dos the user left for later get no card: name them in your result. Then `ab wait <id> --on after:<plan card>,after:<plan card>` with all of them: you are back when every part is live, and sum them up.
 
 @@ split.already
 class: interface
-watch: [#SPLIT_ALREADY, #thread_lines, #split_into]
+watch: [#thread_lines, #split_into]
 
 === Plan cards this plan is already split into (R16623): {{cards}}. They hold the to-dos their bodies name: do not post those again, under this card or as another plan card. ===
 
 @@ split.part
 class: interface
-watch: [#PART_NOTE, #thread_lines, #split_part]
+watch: [#thread_lines, #split_part]
 
 === One of several plans (R16623): the round the user authorized to make {{rid}}'s plan split it into plans that go live separately, and this card is one of them; it has no parent on purpose. "Each to-do left" below means only the to-dos this card's body names; the others have plan cards of their own: post none of them. ===
 
@@ -134,19 +134,19 @@ watch: [#PART_NOTE, #thread_lines, #split_part]
 class:
   - wish: before this card closes, check the plan against the user's acceptance and limits
   - interface: the rest
-watch: [#ACCEPT_NOTE, #thread_lines, #acceptance_problem]
+watch: [#thread_lines, #acceptance_problem]
 
 === When all its to-dos are done (R16517): before this card closes, check the plan against the user's acceptance and limits. If this card's own words changed an acceptance or a limit, hand the changed list in as `checklist` + `dropped` with your first `ab wait`: that list is then checked. What shows only once the plan is live: `ab wait <id> --on restart:<proc> --resume --commit <sha>`, and check it then.{_}
 
 @@ accept.part
 class: interface
-watch: [#PART_ACCEPT, #thread_lines, #split_part]
+watch: [#thread_lines, #split_part]
 
 This card is one of several plans: check what its own to-dos serve and every limit its changes touch; one that needs the to-dos of another part is `unverified`, its evidence naming them; the authorized card checks the whole once every part is live.{_}
 
 @@ accept.field
 class: interface
-watch: [#ACCEPT_FIELD, #thread_lines, #acceptance_problem]
+watch: [#thread_lines, #acceptance_problem]
 
 The result gets one more key, `"acceptance"`, after `explain` (do not retell it there):{_}
 

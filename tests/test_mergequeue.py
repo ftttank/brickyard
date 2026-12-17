@@ -1043,7 +1043,7 @@ class SyncTest(unittest.TestCase):
     def test_train_adds_the_days_changelog_section(self):
         """R13301: Cooperate on, the train lands one `changelog:` commit a day on top of the stack; without sync none."""
         from brickyard import publish as pub
-        commit(self.repo, 'CHANGELOG.md', f'# C\n{pub.CHANGELOG_MARK}\n\n### 2000-01-01 (old)\n- x\n')
+        commit(self.repo, 'CHANGELOG.md', f'# C\n{pub.changelog_mark()}\n\n### 2000-01-01 (old)\n- x\n')
         tip = commit(self.wt, 'b.txt', 'b\n', msg='R5: b says b')
         res = self.train()
         self.assertEqual(res['status'], 'merged', res)

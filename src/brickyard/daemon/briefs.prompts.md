@@ -3,31 +3,31 @@ file is written: prompttext.py.
 
 @@ both.scope
 class: wish
-watch: [#_BOTH, #needs_user_text, brickyard:src/brickyard/daemon/policy.py#AGENT_CLASSES]
+watch: [#_both, #needs_user_text, brickyard:src/brickyard/daemon/policy.py#class_texts]
 
 it changes the goal, scope or direction (the spec, cancelling a branch of work)
 
 @@ both.permissions
 class: wish
-watch: [#_BOTH, #needs_user_text, brickyard:src/brickyard/daemon/policy.py#AGENT_CLASSES]
+watch: [#_both, #needs_user_text, brickyard:src/brickyard/daemon/policy.py#class_texts]
 
 widens permissions, or installs or reconfigures tools, hooks or anything under the user's home config
 
 @@ both.irreversible
 class: wish
-watch: [#_BOTH, #needs_user_text, brickyard:src/brickyard/daemon/policy.py#AGENT_CLASSES]
+watch: [#_both, #needs_user_text, brickyard:src/brickyard/daemon/policy.py#class_texts]
 
 is irreversible (merging to a shared main branch, and what your system prompt calls hard to reverse)
 
 @@ both.money
 class: wish
-watch: [#_BOTH, #needs_user_text, brickyard:src/brickyard/daemon/policy.py#AGENT_CLASSES]
+watch: [#_both, #needs_user_text, brickyard:src/brickyard/daemon/policy.py#class_texts]
 
 spends money beyond what the task states (paid runs or purchases: API/GPU/cloud spend)
 
 @@ needs-user.policy
 class: wish
-watch: [#needs_user_text, brickyard:src/brickyard/daemon/policy.py#AGENT_CLASSES]
+watch: [#needs_user_text, brickyard:src/brickyard/daemon/policy.py#class_texts]
 
  (family policy: {rest})
 

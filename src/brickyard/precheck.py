@@ -419,7 +419,7 @@ def check(repo, base, list_only=False, env=None):
     out.append(TEXT('check.privacy', result=note or 'FAILED'))
     if hits:
         failed = True
-        out += [TEXT('privacy.hit', h=h) for h in hits] + [PRIVACY_FIX]
+        out += [TEXT('privacy.hit', h=h) for h in hits] + [TEXT('privacy.fix')]
     if targets and covered_already(repo, targets):
         # R9588: the instance just ran these tests on this exact HEAD + uncommitted state and they passed
         # (tests/conftest.py recorded it); running them again only made `ab done` take minutes.
@@ -434,9 +434,6 @@ def check(repo, base, list_only=False, env=None):
     if not failed:
         _record_ok(repo)
     return (1 if failed else 0), out
-
-
-PRIVACY_FIX = TEXT('privacy.fix')
 
 
 def privacy_scan(repo, base, env=None):
@@ -481,7 +478,7 @@ def gate(env=None):
         if not hits:
             return None
         return TEXT('gate.privacy', repo=repo, hits='\n'.join(TEXT('privacy.hit', h=h) for h in hits[:40]),
-                    fix=PRIVACY_FIX)
+                    fix=TEXT('privacy.fix'))
     rc, lines = check(repo, base, env=env)
     if rc != 1:
         return None   # 2: the base cannot be read; the merge queue will say more than a refusal here could

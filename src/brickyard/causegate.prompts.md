@@ -2,31 +2,31 @@ The words causegate.py gives an instance. How this file is written: prompttext.p
 
 @@ key.wrong
 class: interface
-watch: [#FIX_KEYS, #clean]
+watch: [#fix_keys, #clean]
 
 错的是哪个判断
 
 @@ key.first
 class: interface
-watch: [#FIX_KEYS, #clean]
+watch: [#fix_keys, #clean]
 
 正确答案最早在谁手里
 
 @@ key.lost
 class: interface
-watch: [#FIX_KEYS, #clean]
+watch: [#fix_keys, #clean]
 
 为什么没传到判断那里
 
 @@ key.delete
 class: interface
-watch: [#FIX_KEYS, #clean]
+watch: [#fix_keys, #clean]
 
 改完要删掉什么
 
 @@ key.repro
 class: interface
-watch: [#FIX_KEYS, #clean]
+watch: [#fix_keys, #clean]
 
 现在会失败的复现
 

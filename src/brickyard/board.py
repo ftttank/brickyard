@@ -40,8 +40,8 @@ from .lock import FileLock
 # brickyard.board.<name> (callers, tests and monkeypatches use this module).
 from .board_base import (  # noqa: F401
     AUTO, BROADCAST, CLAIMABLE, COUNT_BOARD_FIELDS, COUNT_PATTERN_MAX, COUNT_TEXT_MAX, DEFAULT_LEASE_S, HUMAN,
-    ITEM_ID_RE, KINDS, LIVE, OLD_DIR, OLD_KINDS, POKE_OPS, RENAMED, RECHECK_LINE_RE, RECHECK_NONE_RE, VERIFY_RE, WAIT_RE,
-    _ARCHIVE_CACHE, _SNAP_CACHE, BoardError, Conflict, _archive_index, _clock, _dur_text, _get, _positive,
+    ITEM_ID_RE, KINDS, LIVE, OLD_DIR, OLD_KINDS, POKE_OPS, RECHECK_LINE_RE, RECHECK_NONE_RE, VERIFY_RE, WAIT_RE,
+    _ARCHIVE_CACHE, _SNAP_CACHE, BoardError, Conflict, _archive_index, _clock, _dur_text, _get, _positive, renamed,
     _inherit_discuss, _inherit_modify, _read_jsonl, _safe, addressed_to, atomic_write, has_read, is_discuss,
     PROMPTS, carried_modify, join_modify, is_person_reader, may_modify, poke_path, read_poke, reader_of, MEMBER_PREFIX,
     member_of_instance, member_wait, host_member, runner_of)
@@ -717,7 +717,7 @@ class Board:
         done, and shows this one's result). `options`: answer choices for a question, each {key, label, desc} (see parse_option); the console
         shows them as buttons. `recommend`: the key of the recommended one."""
         if kind in OLD_KINDS:
-            raise BoardError(RENAMED)
+            raise BoardError(renamed())
         if kind not in KINDS:
             raise BoardError(TEXT('post.kind', kind=f'{kind!r}', kinds=", ".join(KINDS)))
         if not to or not title:

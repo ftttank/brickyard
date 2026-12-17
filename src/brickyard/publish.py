@@ -13,7 +13,7 @@ fixed opening instead, and it checks everything itself:
   - privacy scan (R11624): the push thread's own scan (daemon/mergequeue.py push_guard + guard_check) over the
     commits the remote lacks: push_guard.json's forbidden words plus the home folder and git user.email; a hit
     stops the push.
-  - R3598: a repo whose CHANGELOG.md has CHANGELOG_MARK gets one more commit on base first
+  - R3598: a repo whose CHANGELOG.md has changelog_mark() gets one more commit on base first
     (`changelog: GitHub <a>..<b> (R…)`, fast-forwarded into the checkout) with this upload's section: one line per
     commit subject, the board's `R<id>: ` dropped. It goes up in the same push (and is scanned with it).
     `--no-changelog` skips it. R13301: while Cooperate is on, the push thread sends every merge and publish has
@@ -111,9 +111,12 @@ def remote_branch(repo, remote, run=git):
 
 
 CHANGELOG = 'CHANGELOG.md'
-CHANGELOG_MARK = TEXT('changelog.mark')
 CHANGELOG_SUBJECT = 'changelog: '      # its own commits; never listed in a section
 TASK_PREFIX = re.compile(r'^R\d+:\s*')  # the board's item id: private, means nothing on GitHub
+
+
+def changelog_mark():
+    return TEXT('changelog.mark')
 
 
 def changelog_section(repo, rtip, ltip, run=git, today=None):
@@ -139,16 +142,16 @@ def changelog_section(repo, rtip, ltip, run=git, today=None):
 
 
 def changelog_text(old, section, rtip):
-    """-> CHANGELOG.md with section on top (under CHANGELOG_MARK); a section already there for the same GitHub
+    """-> CHANGELOG.md with section on top (under changelog_mark()); a section already there for the same GitHub
     start (a publish whose push failed after the commit) is replaced, not doubled. None: no mark, no change."""
-    if CHANGELOG_MARK not in old:
+    if changelog_mark() not in old:
         return None
-    head, _, rest = old.partition(CHANGELOG_MARK)
+    head, _, rest = old.partition(changelog_mark())
     body = rest.lstrip('\n')
     if body.startswith('### ') and f'(GitHub `{rtip[:7]}` →' in body.split('\n', 1)[0]:
         m = re.search(r'^### ', body[4:], re.M)
         body = body[4 + m.start():] if m else ''
-    return head + CHANGELOG_MARK + '\n\n' + section + ('\n' + body if body else '')
+    return head + changelog_mark() + '\n\n' + section + ('\n' + body if body else '')
 
 
 def changelog_commit(repo, base, rtip, ltip, item_id, run=git, today=None):
@@ -188,10 +191,10 @@ def daily_changelog(repo, tip, run=git, today=None):
     first train of the day writes what landed since the last one."""
     import datetime
     rc, old, _ = run(repo, 'show', f'{tip}:{CHANGELOG}')
-    if rc != 0 or CHANGELOG_MARK not in old:
+    if rc != 0 or changelog_mark() not in old:
         return ''
     day = today or datetime.date.today().isoformat()
-    if old.partition(CHANGELOG_MARK)[2].lstrip('\n').startswith(f'### {day} '):
+    if old.partition(changelog_mark())[2].lstrip('\n').startswith(f'### {day} '):
         return ''
     rc, start, _ = run(repo, 'log', '-1', '--format=%H', tip, '--', CHANGELOG)
     start = start.strip()

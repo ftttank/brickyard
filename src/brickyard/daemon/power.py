@@ -128,11 +128,12 @@ def _rewrite_desired(text, target, only_paused):
 
 
 def _drop_manual_note(text):
-    """R3319: remove planinit.MANUAL_NOTE from the Notes of each Workloads row whose Desired is not paused —
+    """R3319: remove planinit.manual_note() from the Notes of each Workloads row whose Desired is not paused —
     such a row is the daemon's now, so "manual mode … no daemon" is false. Paused rows keep it.
     -> (new_text, changed)."""
-    from ..planinit import MANUAL_NOTE
-    if MANUAL_NOTE not in text:
+    from ..planinit import manual_note
+    note = manual_note()
+    if note not in text:
         return text, 0
     lines = text.splitlines(keepends=True)
     fence, start = False, None
@@ -161,7 +162,7 @@ def _drop_manual_note(text):
         return text, 0
     changed = 0
     for i in tbl[1:]:
-        if MANUAL_NOTE not in lines[i] or _SEP.match(lines[i].strip()):
+        if note not in lines[i] or _SEP.match(lines[i].strip()):
             continue
         cells = _cells(lines[i])
         if col >= len(cells):
@@ -169,8 +170,8 @@ def _drop_manual_note(text):
         cur = _name(cells[col]).lower()
         if cur in _PAUSED or cur == '0':
             continue
-        cells = [re.sub(r'\s*;?\s*$', '', re.sub(r'^\s*;?\s*', '', c.replace(MANUAL_NOTE, '')))
-                 if MANUAL_NOTE in c else c for c in cells]
+        cells = [re.sub(r'\s*;?\s*$', '', re.sub(r'^\s*;?\s*', '', c.replace(note, '')))
+                 if note in c else c for c in cells]
         nl = '\n' if lines[i].endswith('\n') else ''
         lines[i] = '| ' + ' | '.join(c.replace('|', '\\|') for c in cells) + ' |' + nl
         changed += 1

@@ -3,13 +3,13 @@ The words gitserve.py refuses a member's push or fetch with (hook.*: its pre-rec
 
 @@ hook.not-held
 class: interface
-watch: [#HOOK, #hooks_dir, #held_refs]
+watch: [#hook_text, #hooks_dir, #held_refs]
 
 brickyard: you may push only refs/heads/ab/<id> of a card your runner holds now, not $ref
 
 @@ hook.delete
 class: interface
-watch: [#HOOK, #hooks_dir]
+watch: [#hook_text, #hooks_dir]
 
 brickyard: deleting $ref is not allowed
 

@@ -4,7 +4,7 @@ The words file_knowledge.py gives an instance. How this file is written: src/bri
 class:
   - habit: compare the entry with the code sentence by sentence; code not read, leave it, rely on it with care
   - interface: the rest (what the mark means, stamp and commit)
-watch: [#STALE_NOTE, #_knowledge]
+watch: [#_knowledge]
 
 (stale): a commit touched its anchor since it was stamped. If you read that code this turn, compare the entry with it sentence by sentence: still right, stamp it (that commits the check; nothing else to commit); wrong, rewrite it (then commit and stamp it as the knowledge rules say). Did not read that code: leave it, rely on it with care.
 

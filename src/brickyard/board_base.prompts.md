@@ -2,7 +2,7 @@ The words board_base.py gives an instance. How this file is written: prompttext.
 
 @@ kind.renamed
 class: interface
-watch: [#RENAMED, brickyard:src/brickyard/board.py#Board.post]
+watch: [#renamed, brickyard:src/brickyard/board.py#Board.post]
 
 `change` was renamed (R3954): work for someone = `--kind request`; an FYI that you already changed something = `--kind changed`
 

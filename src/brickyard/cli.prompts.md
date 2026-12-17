@@ -3,7 +3,7 @@ written: prompttext.py. `help.<command>.<option>` is the help of one option.
 
 @@ help.rewrite
 class: interface
-watch: [#REWRITE_HELP, #_parser, brickyard:src/brickyard/board.py#Board._owner_op]
+watch: [#_parser, brickyard:src/brickyard/board.py#Board._owner_op]
 
 R6617: a card that waited and came back shows its earlier results as `given` (the user has read them); the fields file then holds only what is new and the board puts the given text in front. Pass --rewrite when the conclusion itself changed: the file is then the whole result and replaces the given text
 
@@ -258,31 +258,31 @@ R12158: before your card's first code edit, record why the code is wrong (the fi
 
 @@ help.cause.wrong
 class: interface
-watch: [#_parser, brickyard:src/brickyard/causegate.py#FIX_KEYS]
+watch: [#_parser, brickyard:src/brickyard/causegate.py#fix_keys]
 
 which judgment gives the wrong answer, for what input
 
 @@ help.cause.first
 class: interface
-watch: [#_parser, brickyard:src/brickyard/causegate.py#FIX_KEYS]
+watch: [#_parser, brickyard:src/brickyard/causegate.py#fix_keys]
 
 who first knows the right answer for sure, at which moment
 
 @@ help.cause.lost
 class: interface
-watch: [#_parser, brickyard:src/brickyard/causegate.py#FIX_KEYS]
+watch: [#_parser, brickyard:src/brickyard/causegate.py#fix_keys]
 
 why that answer does not reach the judgment (never kept, deleted, guessed instead)
 
 @@ help.cause.delete
 class: interface
-watch: [#_parser, brickyard:src/brickyard/causegate.py#FIX_KEYS]
+watch: [#_parser, brickyard:src/brickyard/causegate.py#fix_keys]
 
 what the change removes (the guess, special case or fallback it makes unneeded)
 
 @@ help.cause.repro
 class: interface
-watch: [#_parser, brickyard:src/brickyard/causegate.py#FIX_KEYS]
+watch: [#_parser, brickyard:src/brickyard/causegate.py#fix_keys]
 
 a test or command that fails now, and its failing output
 
@@ -858,7 +858,7 @@ watch: [#_proc]
 class:
   - habit: a `user` wait without a card; post the card first, then wait on it
   - interface: the rest
-watch: [#_USER_WAIT_NO_CARD, #main]
+watch: [#main]
 
 not waiting: {{id}} posted no card to the user in this claim, so a `user` wait has nothing the user can see, answer or end (R14066-1). Post the card first, then wait on it: a question (`ab post --to user --kind request --ref {{id}} --title "<one question>" --option …`, then `ab wait {{id}} --on after:<its id>`), or a step only the user can run (`ab post --to user --type unblock --parent {{id}} …`, then `ab wait {{id}} --on children`); then end your turn.
 

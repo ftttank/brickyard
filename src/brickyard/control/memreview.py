@@ -401,9 +401,6 @@ def fingerprint(family, repo_map):
     return h.hexdigest()[:16]
 
 
-WHY = TEXT('why')
-
-
 def rows(names, lines, family, repo_map, written, moved, deps, models=None):
     """-> [(listed name, row text)] of the review's memory part, one row per file (the goal/direction lines of
     task_plan.md go under one row, each quoted). written: those whose text changed; moved {unit: why}, deps:
@@ -412,7 +409,7 @@ def rows(names, lines, family, repo_map, written, moved, deps, models=None):
 
     def why(n):
         d = deps.get(n)
-        out = '; '.join(([WHY] if n in written else [])
+        out = '; '.join(([TEXT('why')] if n in written else [])
                         + ([TEXT('why.code', moved=moved[n])
                             if n not in written else TEXT('why.code-too', moved=moved[n])] if n in moved else [])
                         + ([TEXT('why.model', models=models[n])] if n in models else []))
@@ -429,7 +426,7 @@ def rows(names, lines, family, repo_map, written, moved, deps, models=None):
     plan = [lines[n] for n in names if n.startswith('task_plan.md#') and n in lines]
     if plan:
         quoted = '\n'.join(f'    > {ln}' for ln in plan)
-        out.append(('task_plan.md', TEXT('row.plan-lines', n=len(plan), many=len(plan) > 1, why=WHY,
+        out.append(('task_plan.md', TEXT('row.plan-lines', n=len(plan), many=len(plan) > 1, why=TEXT('why'),
                                          path=fs["task_plan.md"], quoted=quoted)))
     for n in names:
         if n.startswith('task_plan.md#'):
@@ -442,9 +439,9 @@ def rows(names, lines, family, repo_map, written, moved, deps, models=None):
         elif is_program(n):
             what = TEXT('row.program', why=why(n))
         elif n == PREFS:
-            what = TEXT('row.prefs', path=p, why=WHY)
+            what = TEXT('row.prefs', path=p, why=TEXT('why'))
         else:
-            what = TEXT('row.config', why=WHY, path=p)
+            what = TEXT('row.config', why=TEXT('why'), path=p)
         out.append((n, what))
     return out
 

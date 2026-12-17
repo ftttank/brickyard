@@ -27,9 +27,6 @@ CHAIN_KEY = 'Bash: chained command'
 # a chaining operator before any quote (so `--result "a; b"` is not one), or a VAR=… prefix
 CHAIN_PATTERN = r'^[^"\'\n]*?(?:&&|\|\||;)|^\s*[A-Za-z_]\w*=\S'
 CHAIN_RE = re.compile(CHAIN_PATTERN)
-CHAIN_TEXT = TEXT('chain')
-
-HEAD = TEXT('head')
 CLASS_RE = re.compile(r'^class:.*\n(?:[ \t]+- .*\n)*', re.M)     # the `class:` line and its list
 
 
@@ -80,19 +77,20 @@ def granted_forms(key, rules):
 
 
 # kinds refused on purpose whose way instead is known (the user answered rewrite on them before R6087)
-KNOWN = {
-    'Bash: git merge': TEXT('known.git-merge'),
-    'Bash: git checkout': TEXT('known.git-checkout'),
-}
+def known():
+    return {
+        'Bash: git merge': TEXT('known.git-merge'),
+        'Bash: git checkout': TEXT('known.git-checkout'),
+    }
 
 
 def text_of(key, k):
     """The paragraph for one refused kind: what was refused (count, one example) and what to do instead. A kind
     with a granted form is not written at all (R8247, the daemon checks granted_forms first)."""
     if key == CHAIN_KEY:
-        return CHAIN_TEXT
-    if key in KNOWN:
-        return KNOWN[key]
+        return TEXT('chain')
+    if key in known():
+        return known()[key]
     ex = ''
     if k.get('examples'):
         ex = TEXT('example', example=k['examples'][0].split(': ', 1)[-1].replace('`', "'").replace('\n', ' ')[:160])
@@ -133,7 +131,7 @@ def own_class(family_dir):
 
 
 def compose(pats, paras, cls=''):
-    head = CLASS_RE.sub(lambda m: cls, HEAD, count=1) if cls else HEAD
+    head = CLASS_RE.sub(lambda m: cls, TEXT('head'), count=1) if cls else TEXT('head')
     return (head + ''.join(f'  - PreToolUse {SHELLS} command {p}\n' for p in pats) + '---\n'
             + '\n\n'.join(paras) + '\n')
 

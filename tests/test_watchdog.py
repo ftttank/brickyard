@@ -18,7 +18,7 @@ sys.path.insert(0, HERE)
 from brickyard import detach  # noqa: E402
 from brickyard.board import Board  # noqa: E402
 from brickyard.daemon import console, selfrestart, watchdog  # noqa: E402
-from brickyard.daemon.core import ENDED_WITH_HOST  # noqa: E402
+from brickyard.daemon.core import ended_with_host  # noqa: E402
 from brickyard.daemon.registry import Registry  # noqa: E402
 from brickyard.procs import pid_alive, proc_ctime  # noqa: E402
 from test_daemon import Base, M  # noqa: E402
@@ -674,7 +674,7 @@ class EndedWhileDownTests(Base):
         tick(self.fam, self.rt, now=self.now, startup=True)
         rec = self.reg().data['instances'][inst]
         self.assertEqual(rec['state'], 'stopped')
-        self.assertIn(ENDED_WITH_HOST, rec['stop_reason'])
+        self.assertIn(ended_with_host(), rec['stop_reason'])
 
     def test_later_ticks_keep_the_failure_path(self):
         self.tick()

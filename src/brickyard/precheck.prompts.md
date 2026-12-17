@@ -114,7 +114,7 @@ precheck: ok
 class:
   - wish: no forbidden word in a commit's message, author or content
   - interface: the rest
-watch: [#PRIVACY_FIX, #check, #gate]
+watch: [#check, #gate]
 
 FAILED commit privacy: rewrite those commits (message, author, content) without the word: the merge queue suite and the push refuse them too (knowledge: commit-privacy-test-failure)
 

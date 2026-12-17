@@ -18,14 +18,15 @@ from .thread_context import old_quote, thread_lines
 TEXT = texts(__file__)
 CTX_CHARS = 400
 # R10241-4: memberwork.TIMING's keys as `ab show` and the console's task view name them, in that order
-TIMING_LABELS = (('claim_wait_s', TEXT('timing.claim')), ('pull_s', TEXT('timing.pull')),
-                 ('agent_s', TEXT('timing.agent')), ('checks_s', TEXT('timing.checks')), ('push_s', TEXT('timing.push')))
+def timing_labels():
+    return (('claim_wait_s', TEXT('timing.claim')), ('pull_s', TEXT('timing.pull')),
+            ('agent_s', TEXT('timing.agent')), ('checks_s', TEXT('timing.checks')), ('push_s', TEXT('timing.push')))
 
 
 def timing_text(t):
     """-> 'waited to be claimed 5.0 s · pull + worktree 3.1 s · …' for a member card's `timing`, '' without one."""
     t = t if isinstance(t, dict) else {}
-    return ' · '.join(f'{label} {t[k]:g} s' for k, label in TIMING_LABELS if isinstance(t.get(k), (int, float)))
+    return ' · '.join(f'{label} {t[k]:g} s' for k, label in timing_labels() if isinstance(t.get(k), (int, float)))
 
 
 def _short(s, n=CTX_CHARS):

@@ -37,12 +37,18 @@ CLASS_OF_KIND = {
     'unowned': 'notify',                     # nobody can or does claim it: the user decides
 }
 # Classes the daemon never performs itself; listed in every brief so agents ask the user first.
-AGENT_CLASSES = {
-    'irreversible': TEXT('agent.irreversible'),
-    'direction': TEXT('agent.direction'),
-    'install': TEXT('agent.install'),
-    'spend_over_budget': TEXT('agent.spend'),
-}
+AGENT_CLASSES = ('irreversible', 'direction', 'install', 'spend_over_budget')
+
+
+def class_texts():
+    """-> {class: its words in the brief}, for AGENT_CLASSES."""
+    return {
+        'irreversible': TEXT('agent.irreversible'),
+        'direction': TEXT('agent.direction'),
+        'install': TEXT('agent.install'),
+        'spend_over_budget': TEXT('agent.spend'),
+    }
+
 
 DEFAULT_POLICY = {
     'max_total': 6,                  # live agent instances in the family (the user's own sessions count too)
@@ -885,4 +891,5 @@ def write_template(force=False, path=None):
 
 def agent_rules(pol):
     """Lines for a brief: what an agent must ask the user about (the policy's agent-side classes)."""
-    return [AGENT_CLASSES[c] for c in pol['require_approval'] if c in AGENT_CLASSES]
+    words = class_texts()
+    return [words[c] for c in pol['require_approval'] if c in AGENT_CLASSES]

@@ -25,8 +25,8 @@ TEXT = texts(__file__)
 VERSION = 'ab/v1'
 PREFIX = f'plan format ({VERSION}): '
 REQUIRED = ('goal',)
-RETIRED = {'next step': TEXT('retired.next-step')}
-KNOWN = REQUIRED + ('direction', 'workloads', 'current phase', 'phases', 'archived phases', 'decisions made') + tuple(RETIRED)
+RETIRED = ('next step',)
+KNOWN = REQUIRED + ('direction', 'workloads', 'current phase', 'phases', 'archived phases', 'decisions made') + RETIRED
 _VER = re.compile(r'<!--\s*plan-format:\s*(\S+?)\s*-->', re.I)
 _H2 = re.compile(r'^##\s+(.+?)\s*#*\s*$')
 _COMMENT = re.compile(r'<!--.*?-->', re.S)
@@ -133,7 +133,7 @@ def check(text):
     if 'goal' in first and not _content(first['goal'][1]):
         errs.append(TEXT('check.empty-goal'))
     # R13568: no line cap on `## Direction` (a cap cuts rules still in force; what stays is decided line by line)
-    for name, why in RETIRED.items():
+    for name in RETIRED:
         if name in first:
-            errs.append(f'`## {first[name][0]}`: {why}')
+            errs.append(f'`## {first[name][0]}`: {TEXT("retired.next-step")}')
     return [PREFIX + e for e in errs]

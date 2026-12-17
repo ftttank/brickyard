@@ -30,8 +30,6 @@ TOOLS = ('Read', 'Edit', 'Write', 'MultiEdit')
 WATCH_MAX = 3           # of the watching entries over the bar, per call
 HOOK_MIN = 0.15         # = knowhints.HOOK_MIN (kept here so the hook imports no matcher on the hot path)
 REPO_TTL = 600          # seconds: policy.json (repo map) changes rarely
-# R13998-1 (check on use): an entry with a stale mark that still holds is tagged '(stale)', and this line follows
-STALE_NOTE = TEXT('stale-note')
 
 
 def state_dir(env):
@@ -247,7 +245,7 @@ def _knowledge(path, env, sd, inst, seen=None):
     lines += [f'- {n} — {t}{tag(n)}' for n, t in a_new + s_new]
     lines += [TEXT('entries.watching', name=n, title=t, tag=tag(n)) for n, t in w_new]
     if st:
-        lines.append(STALE_NOTE)
+        lines.append(TEXT('stale-note'))      # R13998-1 (check on use): what '(stale)' on an entry that still holds means
     if more:
         lines.append(TEXT('entries.more', more=more, plan=p, target=target))
     return '\n'.join(lines)

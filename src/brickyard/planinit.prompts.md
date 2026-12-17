@@ -2,13 +2,13 @@ The words planinit.py (`ab plan init` / `ab plan adopt`) writes into a new plan,
 
 @@ manual-note
 class: interface
-watch: [#MANUAL_NOTE, #workloads_row, #setup]
+watch: [#manual_note, #workloads_row, #setup]
 
 manual mode (ab plan adopt, R1536): no daemon; sessions run ab inbox/claim/done as this workload
 
 @@ findings-pointer
 class: interface
-watch: [#FINDINGS_POINTER, #setup, brickyard:src/brickyard/plan.py#knowledge_lint]
+watch: [#setup, brickyard:src/brickyard/plan.py#knowledge_lint]
 
 # Findings
 Kept in `knowledge/` (one file per entry, front matter `title:` and `anchor:`). Check with `ab plan lint <plan_dir>` before committing.{nl}

@@ -1327,7 +1327,7 @@ class ServerTest(ServerBase):
         self.assertIn('Attached images', body)
         self.assertIn(files[0], body)
         self.assertIn(os.path.abspath(att), body)
-        # images-only (R7440: empty text -> actions.IMAGE_TEXT): still posts
+        # images-only (R7440: empty text -> the section images-only of actions.prompts.md): still posts
         code2, res2, _ = self.c.post('/api/submit', {'text': '', 'to': 'scripts',
                                                      'images': [{'data': png}]})
         self.assertEqual(code2, 200)

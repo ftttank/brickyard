@@ -94,7 +94,7 @@ class CauseGate(unittest.TestCase):
         self.assertIsNone(self.b.fold()[i].get('cause'))
         self.b.record_cause(i, FIX, 'w', INST)
         text = self.b.fold()[i]['notes'][-1]['text']
-        for _, label in causegate.FIX_KEYS:
+        for _, label in causegate.fix_keys():
             self.assertIn(label, text)
 
     def test_only_the_holder_records_it(self):

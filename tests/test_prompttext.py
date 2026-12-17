@@ -53,7 +53,7 @@ class Reader(unittest.TestCase):
         self.assertRaises(KeyError, f, '{gone}')
 
     def test_shell_words(self):
-        """Any wording stays words in a hook script (gitserve.HOOK, memberhome.PRE_PUSH); only the named variable is
+        """Any wording stays words in a hook script (gitserve.hook_text, memberhome.pre_push); only the named variable is
         one."""
         self.assertEqual(pt.shell_words('not $ref, or ab/<id> (x)', 'ref'), 'not $ref, or ab/<id> (x)')
         self.assertEqual(pt.shell_words('$refs ${ref} $(a) `b` "c" \\', 'ref'),

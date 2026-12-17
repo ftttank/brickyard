@@ -34,7 +34,7 @@ skills/{n}: watch "{x}" names no repo of this family (`<repo>:<path>`, or `{engi
 
 @@ why
 class: interface
-watch: [#WHY, #rows, brickyard:src/brickyard/control/memreview.py#units]
+watch: [#rows, brickyard:src/brickyard/control/memreview.py#units]
 
 written or changed since the last pass
 

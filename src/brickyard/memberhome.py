@@ -70,7 +70,10 @@ DEFAULTS = {
     'turn_timeout_s': 3600,
     'agent': None,
 }
-PRE_PUSH = f"""#!/bin/sh
+
+
+def pre_push():
+    return f"""#!/bin/sh
 # brickyard member machine (R9179): this clone pushes only card branches ab/<id>, never master or another branch
 while read local_ref local_sha remote_ref remote_sha; do
   case "$remote_ref" in
@@ -80,6 +83,8 @@ while read local_ref local_sha remote_ref remote_sha; do
 done
 exit 0
 """
+
+
 NOREPLY_RE = re.compile(r'^(\d+\+)?[^@\s]+@users\.noreply\.github\.com$', re.I)   # GitHub's private commit email
 PKG_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # the folder brickyard is imported from
 
@@ -215,7 +220,7 @@ class Repo:
         hooks = os.path.join(self.path, '.git', 'hooks')
         os.makedirs(hooks, exist_ok=True)
         with open(os.path.join(hooks, 'pre-push'), 'w', encoding='utf-8', newline='\n') as fh:
-            fh.write(PRE_PUSH)
+            fh.write(pre_push())
         git(['config', 'core.hooksPath', hooks.replace('\\', '/')], cwd=self.path)   # over a global hooksPath
 
     def resolve(self):

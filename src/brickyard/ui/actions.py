@@ -46,7 +46,7 @@ from ..daemon.registry import runtime_dir
 from ..membertext import foreign, posted_by
 from ..prompttext import texts
 from . import router
-from ..thread_context import LINK_NOTE, cut as _cut
+from ..thread_context import cut as _cut, link_note
 from .views import UI_INSTANCE, USER, Snapshot, full_text, question_options, turn_file
 
 TEXT = texts(__file__)
@@ -527,7 +527,7 @@ def submit(fdir, text, to=None, now=None, images=None, model=None, trigger=None,
     if not (text or '').strip():
         if not images:
             raise UsageError('empty task')
-        text = IMAGE_TEXT   # R7440: images alone are a task
+        text = TEXT('images-only')   # R7440: images alone are a task
     modify = _allowed(fdir, modify, trigger)
     flag, discuss = _split_discuss(modify)
     snap = _snap(fdir, now)
@@ -682,13 +682,6 @@ def _follow_up(fdir, snap, it, title, body, type=None, model=None, trigger=None,
     return {'id': ev['id'], 'to': to, 'from_item': it['id'], 'modify': modify, 'effort': effort}
 
 
-GRANT_TEXT = TEXT('grant')
-IMAGE_TEXT = TEXT('images-only')   # R7440: the words of a New task / Quote sent with images and no text
-# R16196-1: an empty Quote sent with Plan = "go with what you recommend" (Default still refuses an empty Quote, R16208);
-# English only (R16215); no extra rule on the answer's language, as GRANT_TEXT has none (R16234).
-PLAN_TEXT = TEXT('plan')
-
-
 def _askers(snap, q):
     """R3663: the live tasks a worker's question to the user was asked for (its refs, not addressed to a person,
     not yet authorized). An answer sent with Allow changes ticked (answer, R7096 A) authorizes them (Board.grant);
@@ -715,17 +708,19 @@ def quote(fdir, item_id, text, now=None, images=None, model=None, trigger=None, 
     """A new task to the same workload that builds on a finished one: refs it and quotes its result.
     A task waiting to go live (ab wait: claimed + waiting) counts as finished here (R771): its result is written.
     `modify` (R3556): the Quote box's own switch, never inherited from the quoted task. With it on
-    an empty `text` is GRANT_TEXT (R3663: make the change the quoted result proposed; no Authorize button);
-    with Plan it is PLAN_TEXT (R16196-1: go with the recommendation); with Default it is refused (R16208).
+    an empty `text` is the section `grant` (R3663: make the change the quoted result proposed; no Authorize button);
+    with Plan it is `plan` (R16196-1: go with the recommendation); with Default it is refused (R16208).
     `images`: optional base64 data-URL images, saved to _board/attachments/ and appended to the body (R2855)."""
     modify = _allowed(fdir, modify, trigger)
     if not (text or '').strip():
         if modify is True:
-            text = GRANT_TEXT
+            text = TEXT('grant')
         elif modify == DISCUSS:
-            text = PLAN_TEXT    # R16196-1: Plan + empty = go with the recommendation
+            # R16196-1: Plan + empty = "go with what you recommend"; English only (R16215); no extra rule on the
+            # answer's language, as `grant` has none (R16234)
+            text = TEXT('plan')
         elif images:
-            text = IMAGE_TEXT   # R7440: images alone are what to do next
+            text = TEXT('images-only')   # R7440: images alone are what to do next
         else:
             raise UsageError('write what you want done with it')     # not-prompt: the user reads it (console)
     snap = _snap(fdir, now)
@@ -744,7 +739,7 @@ def quote(fdir, item_id, text, now=None, images=None, model=None, trigger=None, 
     # R16637: a member's title is not copied into the quoting card's own words; the ref row shows it, marked
     by = foreign(posted_by(it), (clean_trigger(trigger) or {}).get('member'))
     name = TEXT('quote.member-card', by=by) if by else _cut(' '.join(it['title'].split()), 120)
-    body = TEXT('quote', text=text.strip(), i=item_id, name=name, what=what, link=LINK_NOTE)
+    body = TEXT('quote', text=text.strip(), i=item_id, name=name, what=what, link=link_note())
     if saved:
         body += '\n\n' + _image_ref(saved)
     # R5644: a manual skill's type (manual:reflect, ...) is not carried over: a Quote of a Playbook card is a plain task

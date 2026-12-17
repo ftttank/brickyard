@@ -67,7 +67,7 @@ while read local_ref local_sha remote_ref remote_sha; do
 done
 exit 0
 """.replace('<words>', memberhome.shell_words(memberhome.TEXT('pre-push.refused'), 'remote_ref')))
-        self.assertIn('refusing to push $remote_ref (', memberhome.PRE_PUSH)
+        self.assertIn('refusing to push $remote_ref (', memberhome.pre_push())
         with open(settings, encoding='utf-8') as fh:
             s = json.load(fh)
         self.assertEqual((s['member'], s['family'], s['token'], s['root']), ('alice', 'fam', 'abm_x', os.path.join(fdir, '_board')))

@@ -56,8 +56,8 @@ HOOK_STATE = 'knowledge-hook'       # <runtime dir>/<this>/: the hook's state, a
 
 QUOTE_MARK = '\n\nQuoting R'                    # ui/actions.py quote
 EARLIER_MARK = '\n\nEarlier in this thread'
-THREAD_MARK = '\n\n=== Thread so far'          # thread_context.HEADER, when a body carries the laid-out thread
-LINK_NOTE = 'are under "Thread so far"'       # a Quote's link since R4233 (thread_context.LINK_NOTE)
+THREAD_MARK = '\n\n=== Thread so far'          # thread_context.prompts.md `header`, when a body carries the laid-out thread
+LINK_NOTE = 'are under "Thread so far"'       # a Quote's link since R4233 (thread_context.link_note)
 _LINK_RE = re.compile(r'Quoting (R\d+) \((.*?)\): its ask', re.S)
 
 _TOKEN_RE = re.compile(r'[A-Za-z][A-Za-z0-9]*|[一-鿿]+')

@@ -2,7 +2,7 @@ The words planupkeep.py gives an instance. How this file is written: prompttext.
 
 @@ index-note
 class: interface
-watch: [#INDEX_NOTE, #compact_index, brickyard:src/brickyard/control/planupkeep.py#run_archive]
+watch: [#compact_index, brickyard:src/brickyard/control/planupkeep.py#run_archive]
 
 Moved to `progress_archive.md` (not read on resume; grep it when you need this history). One line per month: first … last date archived.
 

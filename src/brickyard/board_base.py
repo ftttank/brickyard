@@ -12,11 +12,16 @@ KINDS = {'request': 'R', 'decision': 'D', 'changed': 'C', 'report': 'P', 'notice
 CLAIMABLE = {'request', 'incident'}
 # R3939 / R3954: kind `change` (an FYI "I changed X", nobody works it) was mistaken for "go change it", and a
 # worker that meant the work posted the FYI. It was renamed `changed`. Old events keep the old word: fold reads
-# it as the new one (log never rewritten); a new post with the old word is refused with RENAMED's hint, so the
+# it as the new one (log never rewritten); a new post with the old word is refused with renamed()'s hint, so the
 # mix-up cannot come back silently. (The item field `intent` is gone, R4035: the card's `modify` replaced it;
 # old events that carry it are left as they are and not read.)
 OLD_KINDS = {'change': 'changed'}
-RENAMED = TEXT('kind.renamed')
+
+
+def renamed():
+    return TEXT('kind.renamed')
+
+
 DEFAULT_LEASE_S = 4 * 3600
 BROADCAST = '*'
 AUTO = 'auto'                       # instance id of events the board writes by itself (settle)
@@ -154,7 +159,6 @@ class Conflict(BoardError):
 def _clock():
     v = os.environ.get('AB_NOW')
     return float(v) if v else time.time()
-
 
 
 def _dur_text(s):

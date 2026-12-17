@@ -488,7 +488,7 @@ def delivery_of(fdir, member, it, branch, commit, items):
     if not (branch or commit):
         return {}
     if not members.settings(fdir, member)['can_code']:      # R16744 (R16155-1)
-        raise MemberApiError(TEXT('delivery.no-code', id=it["id"], no_code=NO_CODE), 403)
+        raise MemberApiError(TEXT('delivery.no-code', id=it["id"], no_code=no_code()), 403)
     if not (isinstance(branch, str) and BRANCH_RE.fullmatch(branch)):
         raise MemberApiError(TEXT('delivery.branch'), 400)
     if not branch.startswith(f'ab/{it["id"]}') or branch[len(it['id']) + 3:][:1] not in ('', '-', '/'):
@@ -499,7 +499,8 @@ def delivery_of(fdir, member, it, branch, commit, items):
             'merge': merge_record(fdir, it, branch, commit.lower(), items)}
 
 
-NO_CODE = TEXT('no-code')
+def no_code():
+    return TEXT('no-code')
 
 
 def plan_finder(pol, items):

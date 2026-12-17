@@ -597,7 +597,6 @@ class FamilyScope(unittest.TestCase):
 
     def test_a_topic_without_families_reads_the_same_in_every_family(self):
         self.assertEqual(ar.pointer(family='fam'), ar.pointer())
-        self.assertEqual(ar.pointer(), briefs.ACTION_POINTER)
         self.assertEqual(ar.hook_triggers('fam', scoped=True), ar.hook_triggers())
         bg = {'command': 'python serve.py', 'run_in_background': True}
         want = h.decide({'tool_name': 'Bash', 'tool_input': bg, 'hook_event_name': 'PostToolUse'},

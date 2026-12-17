@@ -99,10 +99,10 @@ class FileKnowledge(unittest.TestCase):
                                    'stamp': {}})
         t = self.ctx(os.path.join(self.repo, 'src', 'x.py'))
         self.assertIn('- b-dir.md — About src  (stale)', t)
-        self.assertIn(fk.STALE_NOTE, t)
+        self.assertIn(fk.TEXT('stale-note'), t)
         t = self.ctx(os.path.join(self.repo, 'src', 'y.py'))      # d-other was re-stamped since its mark
         self.assertIn('- d-other.md — About y\n', t + '\n')
-        self.assertNotIn(fk.STALE_NOTE, t)
+        self.assertNotIn(fk.TEXT('stale-note'), t)
 
     def test_nothing_to_say(self):
         self.assertIsNone(self.ctx(os.path.join(self.tmp.name, 'elsewhere.py')))   # in no mapped repo
