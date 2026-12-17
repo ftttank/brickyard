@@ -259,7 +259,7 @@ class TopicFolders(unittest.TestCase):
 
     def test_every_topic_folder_is_complete(self):
         import re
-        root = os.path.dirname(ar.__file__)
+        root = ar.folder()
         # R4844: the package holds the three kind folders and nothing else; each topic sits in its kind's folder
         self.assertEqual(sorted(n for n in os.listdir(root) if os.path.isdir(os.path.join(root, n))
                                 and not n.startswith('_')), sorted(ar.KINDS))
@@ -497,7 +497,7 @@ class FamilyScope(unittest.TestCase):
         # R3438 (R3436): the package is for every family: no skill in it is narrowed and no RULE.md in it names a
         # family (each family's project must stand without ab; a family's own skills live in its plan folder)
         self.assertEqual([k for k, r in ar.RULES.items() if r['families'] is not None], [])
-        root = os.path.dirname(ar.__file__)
+        root = ar.folder()
         for _k, n, p in ar._rule_files(root):
             if os.path.isfile(p):
                 with open(p, encoding='utf-8') as fh:

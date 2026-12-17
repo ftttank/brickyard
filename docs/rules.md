@@ -86,7 +86,7 @@ inbox each turn; nothing here depends on a particular model or tool vendor.
 
 ## Why the rules are what they are
 The rule texts (the daemon's start brief = the principle skills
-`src/brickyard/actionrules/principle/start-*/RULE.md`, `adapters/*/rules_*.md`) keep one line and a board id
+`prompts/brickyard/actionrules/principle/start-*/RULE.md`, `adapters/*/rules_*.md`) keep one line and a board id
 per rule; the reasons and history live here (R3180).
 - Three kinds of skill, three folders (R4844): `actionrules/jit/` (given at a moment: a hook, `ab post` /
   `ab done`, a message sent mid-run), `actionrules/principle/` (the start brief, `trigger: start`),
@@ -98,7 +98,7 @@ per rule; the reasons and history live here (R3180).
   skill `start-playbooks` that said so in every brief was removed in R6275 (the user's pick, R6329). Internal names (`manual_skills`, `/api/manual`,
   card type `manual:<topic>`) kept so existing policies and cards still work.
 - Adding a headless rule: one needed only while doing one thing goes into an `actionrules` topic
-  (one folder `src/brickyard/actionrules/jit/<topic>/RULE.md`: brief words, class, moment, trigger, text;
+  (one folder `prompts/brickyard/actionrules/jit/<topic>/RULE.md`: brief words, class, moment, trigger, text;
   `tests/test_action_rules.py`); one every item needs is a start skill (a folder `principle/start-<name>` with
   `trigger: start`; without `no handoff` in its `if:` rotation successors get it too) with its marker in
   `briefs.headless_must` (`tests/test_briefs.py` checks start_brief and

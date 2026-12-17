@@ -1548,7 +1548,12 @@ def follow_release(infos, results, run=worktrees.git, follow=None):
     try:
         if follow is None:
             from ..release import follow
-        f = follow(infos[0]['repo'], infos[0]['base'], run=run)
+        repo, base = infos[0]['repo'], infos[0]['base']
+        f = follow(repo, base, run=run)
+        if f is None:           # R18242: no run copy: this program may run from the checkout whose base just moved
+            from .. import promptpack
+            why = promptpack.landed(repo, base)
+            f = {'status': 'prompts_failed', 'path': repo, 'branch': base, 'output': why[-400:]} if why else None
     except Exception as e:      # never lose the merge results over it
         f = {'status': 'error', 'output': repr(e)[:300]}
     if f:

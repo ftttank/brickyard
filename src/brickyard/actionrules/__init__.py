@@ -122,12 +122,12 @@ import os
 import re
 import sys
 
-from .. import promptclass
+from .. import promptclass, promptpack
 from ..frontmatter import front_matter    # the repo's one front matter reader (flat keys, `- item` lists)
+from ..promptscope import RULES_DIR
 from ..prompttext import texts
 
 TEXT = texts(__file__)
-HERE = os.path.dirname(os.path.abspath(__file__))
 RULE_FILE = 'RULE.md'
 HOOK_EVENTS = ('PreToolUse', 'PostToolUse')
 POST_EVENT = 'ab-post'
@@ -317,18 +317,30 @@ def _rule_files(root):
     return out
 
 
-def load(root=None, family=None):
+def _packed(files):
+    """`_rule_files` of the skills in a prompt pack: every one sits in its kind's folder."""
+    out = []
+    for path in sorted(files):
+        kind, _, rest = path.partition('/')
+        if kind not in KINDS or rest.count('/') != 1:
+            raise ValueError(TEXT('load.no-kind', path=path, kinds=", ".join(KINDS)))
+        out.append((kind, rest.split('/')[0], path))
+    return out
+
+
+def load(root=None, family=None, files=None):
     """Every `<kind>/<topic>/RULE.md` under `root` -> {topic: {brief, when, head, triggers, body, order, start,
     part, if, families, kind, button, default, …}}, in `order`. `family` (R3438): `root` is that family's own
     skills folder, so each topic is for it only (`families` = (family,)); else they are the product's, for every
-    family (`families` None). R4844: in the package every skill sits in its kind's folder."""
-    root = root or HERE
+    family (`families` None). R4844: there every skill sits in its kind's folder. R18242: the product's come as
+    `files` {`<kind>/<topic>/RULE.md`: text} from the prompt pack, and no folder is read."""
     out = {}
-    for kind, name, path in _rule_files(root):
-        if kind is None and os.path.normcase(os.path.abspath(root)) == os.path.normcase(HERE):
-            raise ValueError(TEXT('load.no-kind', path=path, kinds=", ".join(KINDS)))
-        with open(path, encoding='utf-8') as fh:
-            raw = fh.read()
+    for kind, name, path in _rule_files(root) if files is None else _packed(files):
+        if files is None:
+            with open(path, encoding='utf-8') as fh:
+                raw = fh.read()
+        else:
+            raw = files[path]
         fm = front_matter(raw)
         if fm is None:
             raise ValueError(TEXT('load.no-front-matter', path=path))
@@ -409,12 +421,49 @@ def load(root=None, family=None):
     return dict(sorted(out.items(), key=lambda kv: (kv[1]['order'], kv[0])))
 
 
-RULES = load()
-# the skills for one moment of work (`ab rules <topic>`, the hook, `ab post`), and the pieces of the start brief
-TOPICS = {k: r['brief'] for k, r in RULES.items() if not (r['start'] or r['sent'] or r['manual'])}
-START = tuple(k for k, r in RULES.items() if r['start'])
-SENT = tuple(k for k, r in RULES.items() if r['sent'])      # R2084: the messages sent to a running instance
-HEADS = {k: r['head'] for k, r in RULES.items() if r['head']}
+_HAVE = {'at': None, 'rules': None}
+
+
+def product():
+    """The skills every family shares, as the prompt pack has them now (R18242: a new pack counts from the next call).
+    Ones this program cannot read never take the place of the ones it has."""
+    pack = promptpack.current()
+    at = pack.stamp()
+    if _HAVE['rules'] is None or _HAVE['at'] != at:
+        try:
+            _HAVE['rules'] = load(files=pack.rules())
+        except ValueError:
+            if _HAVE['rules'] is None:
+                raise
+        _HAVE['at'] = at
+    return _HAVE['rules']
+
+
+def folder():
+    """The folder the product's skills are written in (its jit/, principle/, playbooks/)."""
+    return os.path.join(promptpack.ROOT or '', *RULES_DIR.split('/'))
+
+
+# `actionrules.<NAME>`, worked out when it is asked for (the module's `__getattr__`): the product's skills; the ones for
+# one moment of work (`ab rules <topic>`, the hook, `ab post`); the pieces of the start brief; R2084: the messages sent
+# to a running instance; the hooks' opening sentences; and texts by name, for the callers that check one (tests)
+_LIVE = {
+    'RULES': lambda rs: rs,
+    'TOPICS': lambda rs: {k: r['brief'] for k, r in rs.items() if not (r['start'] or r['sent'] or r['manual'])},
+    'START': lambda rs: tuple(k for k, r in rs.items() if r['start']),
+    'SENT': lambda rs: tuple(k for k, r in rs.items() if r['sent']),
+    'HEADS': lambda rs: {k: r['head'] for k, r in rs.items() if r['head']},
+    'PROC_RULE': lambda rs: rs['proc']['body'],
+    'UNBLOCK_RULE': lambda rs: rs['refused']['body'],
+    'COMMIT_RULE': lambda rs: rs['commit']['body'].split('\n')[1],      # lines 1/4 (design, merge): nobody checks them
+    'TEST_RULE': lambda rs: rs['commit']['body'].split('\n')[2],
+}
+
+
+def __getattr__(name):
+    if name in _LIVE:
+        return _LIVE[name](product())
+    raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
 
 
 def family_dir(family):
@@ -440,18 +489,18 @@ def family_skills_dir(family):
 
 
 def rules_of(family=None):
-    """R3438: the skills there are for this family: the product's (RULES) and, when `family` is its folder, the
+    """R3438: the skills there are for this family: the product's (product) and, when `family` is its folder, the
     ones in `<family dir>/skills/` (each for that family only), in `order`. Read on every call (a hook is one
     process per call; the daemon reads it once per start), so an edit there counts from the next call. A family
     skill named like a product one is an error: which one an instance is given would depend on who asks."""
     src = family_skills_dir(family)
     if not (src and os.path.isdir(src)):
-        return RULES
+        return product()
     own = load(src, family=family_name(family))
-    clash = sorted(set(own) & set(RULES))
+    clash = sorted(set(own) & set(product()))
     if clash:
         raise ValueError(TEXT('rules-of.clash', src=src, clash=", ".join(clash)))
-    return dict(sorted({**RULES, **own}.items(), key=lambda kv: (kv[1]['order'], kv[0])))
+    return dict(sorted({**product(), **own}.items(), key=lambda kv: (kv[1]['order'], kv[0])))
 
 
 def marker_name(key):
@@ -517,10 +566,6 @@ def hook_triggers(family=None, scoped=False):
             if t[0] in HOOK_EVENTS and (not scoped or applies(k, family, rs))]
 
 
-# the texts by name, for the callers that check one of them (tests)
-PROC_RULE = RULES['proc']['body']
-UNBLOCK_RULE = RULES['refused']['body']
-_, COMMIT_RULE, TEST_RULE, _ = RULES['commit']['body'].split('\n')   # lines 1/4 (design, merge): nobody checks them
 
 def fill(body, values):
     """`{name}` -> values[name], in one pass (a value's own text is never read as a name); a name that is not

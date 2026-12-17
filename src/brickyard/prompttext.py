@@ -1,7 +1,8 @@
-"""R17242 (R17209-8): the words the program gives an instance are in a text file next to the program file, not in it.
+"""R17242 (R17209-8): the words the program gives an instance are in a text file of their own, not in the program file.
 
-`src/brickyard/causegate.py` has `src/brickyard/causegate.prompts.md` (a .json file of the same stem shares it). The
-program names a section and gives its values, nothing else:
+`src/brickyard/causegate.py` has `prompts/brickyard/causegate.prompts.md` (a .json file of the same stem shares it; an
+adapter's is under prompts/adapters/). The running program reads it from the prompt pack made of that folder
+(promptpack.py, R18242). It names a section and gives its values, nothing else:
 
     from .prompttext import texts
     TEXT = texts(__file__)
@@ -31,8 +32,8 @@ Words a shell script echoes go into it as "{shell_words(TEXT('name'), 'ref')}": 
 What checks it: tests/test_promptscan.py (each section has a class, its watch names code that is there, the program
 gives every value the text names, no section is unused) and that no text for an instance is written in the program: a
 sentence there fails it unless tests/not_prompts.json or a `# not-prompt: <who reads it>` comment says who reads it.
-Read once, at import: a running process keeps the words its code was written for (daemon/loaded.py counts the file as
-loaded code)."""
+Looked up at every call (R18242), so a new pack counts from the next text on: never keep what TEXT gave in a module-level
+name."""
 import os
 import re
 from collections import namedtuple
@@ -48,9 +49,21 @@ _VALUE_RE = re.compile(r'\{(\{[A-Za-z_]\w*\})\}|\{([A-Za-z_]\w*)\}')
 EDGES = {'_': ' ', 'nl': '\n'}
 
 
-def path_of(program):
-    """The text file of a program file (a path, absolute or not)."""
-    return os.path.splitext(program)[0] + EXT
+def rel_of(program):
+    """The text file of a program file, both as paths in the repository: src/brickyard/x.py ->
+    prompts/brickyard/x.prompts.md, adapters/v/y.py -> prompts/adapters/v/y.prompts.md; a tool that runs by itself
+    (tools/) is no part of the program and has it next to it."""
+    stem = os.path.splitext(program)[0] + EXT
+    return 'prompts/' + stem.removeprefix('src/') if stem.startswith(('src/', 'adapters/')) else stem
+
+
+def program_rel(rel):
+    """The other way round, without its ending (.py or .json)."""
+    stem = rel[:-len(EXT)]
+    if not stem.startswith('prompts/'):
+        return stem
+    stem = stem.removeprefix('prompts/')
+    return stem if stem.startswith('adapters/') else 'src/' + stem
 
 
 def parse(source):
@@ -89,12 +102,23 @@ def names(body):
 
 
 def texts(program):
-    """-> TEXT(name, **values), the sections of the text file next to `program` (its `__file__`)."""
-    with open(path_of(os.path.abspath(program)), encoding='utf-8') as fh:
-        sections = parse(fh.read())
+    """-> TEXT(name, **values), the sections of the text file of `program` (its `__file__`) as the prompt pack has them
+    at the call; TEXT.sections() -> all of them. An adapter from outside this repository keeps its file next to it."""
+    from . import promptpack
+    at = os.path.abspath(program)
+    own = os.path.splitext(at)[0] + EXT
+    if os.path.isfile(own) or not promptpack.ROOT:
+        def sections():
+            with open(own, encoding='utf-8') as fh:
+                return parse(fh.read())
+    else:
+        rel = rel_of(os.path.relpath(at, promptpack.ROOT).replace(os.sep, '/')).removeprefix('prompts/')
+
+        def sections():
+            return promptpack.current().sections(rel)
 
     def text(_name, **values):
-        return fill(sections[_name].body, values)
+        return fill(sections()[_name].body, values)
     text.sections = sections
     return text
 

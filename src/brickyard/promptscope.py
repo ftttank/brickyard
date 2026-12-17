@@ -10,14 +10,14 @@ Two places hold a card to it: the file-write hook (modifyguard.prompt_refusal) a
 `ab done` / `ab wait` (outside, over the files of the card's commits).
 
 PROMPT_FILES are the files that hold nothing but prompts: the shared rules and the program's words (R17242: each
-program file's are in a text file next to it). A program file is never open to such a card."""
+program file has a text file, R18242: under prompts/). A program file is never open to such a card."""
 import fnmatch
 import os
 
 from .prompttext import EXT
 
 PROMPTS = 'prompts'                              # the card's `modify` value
-RULES_DIR = 'src/brickyard/actionrules'          # the rules every family shares
+RULES_DIR = 'prompts/brickyard/actionrules'      # the rules every family shares
 PROMPT_FILES = (RULES_DIR + '/*/*/RULE.md',      # text and trigger are one file
                 '*' + EXT)                       # the program's words, the code each depends on, its class
 TEST_FILES = ('tests/*',)

@@ -2,7 +2,7 @@
 order: 300
 brief: the fields a result is handed in as, and what goes in each
 stale_if: `ab done` / `ab wait` stop taking the result as one JSON file of fields (--fields-file, result_schema.json), or done results stop mixing records (sources, commits, file and function names) into the text the user reads even without the refusal (R6802)
-watch: [brickyard:src/brickyard/result_schema.json, brickyard:src/brickyard/result_schema.prompts.md, brickyard:src/brickyard/result_schema.py#brief_lines, brickyard:src/brickyard/result_schema.py#validate]
+watch: [brickyard:src/brickyard/result_schema.json, brickyard:prompts/brickyard/result_schema.prompts.md, brickyard:src/brickyard/result_schema.py#brief_lines, brickyard:src/brickyard/result_schema.py#validate]
 class: interface
 part: section
 trigger: start

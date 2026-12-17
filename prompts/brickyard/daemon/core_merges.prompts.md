@@ -26,6 +26,12 @@ watch: [#MergeSteps.release_follow_done]
 
 从本机开发仓库取 master 失败
 
+@@ release.why.prompts
+class: interface
+watch: [#MergeSteps.release_follow_done]
+
+新的提示词包没通过检查，程序和提示词都停在原来的版本
+
 @@ release.why.error
 class: interface
 watch: [#MergeSteps.release_follow_done]

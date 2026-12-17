@@ -19,36 +19,10 @@ import posixpath
 import re
 import sys
 
-from ..prompttext import EXT, path_of
 from ..procs import pid_alive, proc_ctime, CTIME_SLACK, same_process  # noqa: F401  (re-exported)
 
 PKG_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # src/brickyard
 SHA_RE = re.compile(r'\b[0-9a-f]{7,40}\b')
-# R5063 (user answer R5067=A): actionrules/__init__.py reads every RULE.md under actionrules/ once, at import
-# (actionrules.RULES), so a process that imported it loaded those files too, and sees one added later only after
-# a restart. One entry in `modules` stands for all of them, the ones there now and the ones added later.
-RULES_PY = 'actionrules/__init__.py'
-RULES_DIR, RULES_NAME = 'actionrules', 'RULE.md'
-RULES_ENTRY = f'{RULES_DIR}/**/{RULES_NAME}'
-
-
-def _rule_md_files(pkg):
-    """-> [(relative path, mtime)] of every RULE.md under <pkg>/actionrules/."""
-    out = []
-    for d, dirs, files in os.walk(os.path.join(pkg, RULES_DIR)):
-        dirs[:] = [x for x in dirs if x != '__pycache__']
-        if RULES_NAME in files:
-            p = os.path.join(d, RULES_NAME)
-            try:
-                out.append((os.path.relpath(p, pkg).replace(os.sep, '/'), os.path.getmtime(p)))
-            except OSError:
-                pass
-    return out
-
-
-def _is_rule_md(rel):
-    """`rel` (relative to the package, '/'-separated) is a RULE.md under actionrules/."""
-    return rel.startswith(RULES_DIR + '/') and rel.endswith('/' + RULES_NAME)
 
 
 def _git(args, cwd=None):
@@ -100,6 +74,8 @@ def started(rec):
 # Each process records the brickyard .py files it imported (`modules` in daemon.json / console.json, paths
 # relative to src/brickyard, '/'-separated) and refreshes the list when it imports more. It is stale only when
 # one of those files changed after it started: a merge that touched only ui/ restarts only the console.
+# The prompts are none of them (R18242): they are looked up in the prompt pack when used (promptpack.py), so a merge of
+# words alone makes no process stale, and a `restart:` wait on it is met at once (_untouched).
 
 def adapters_dir(pkg=PKG_DIR):
     """R4408: the repo's adapters/ folder next to src/<pkg> (the daemon imports its runtime from there, e.g.
@@ -128,10 +104,6 @@ def loaded_files(pkg=PKG_DIR, modules=None):
         f = os.path.abspath(f)
         if os.path.normcase(f).startswith(tuple(roots)):
             out.add(os.path.relpath(f, pkg).replace(os.sep, '/'))
-            if os.path.isfile(path_of(f)):                 # R17242: its text file, read at import (prompttext.py)
-                out.add(os.path.relpath(path_of(f), pkg).replace(os.sep, '/'))
-    if RULES_PY in out:
-        out.add(RULES_ENTRY)                               # R5063: the RULE.md files it read at import
     return sorted(out)
 
 
@@ -145,9 +117,6 @@ def changed_files(rec, pkg=PKG_DIR):
         return None
     out = []
     for rel in mods:
-        if rel == RULES_ENTRY:                             # R5063: any RULE.md changed or added since start
-            out.extend((r, m) for r, m in _rule_md_files(pkg) if m > start + 1)
-            continue
         try:
             m = os.path.getmtime(os.path.join(pkg, *str(rel).split('/')))
         except OSError:
@@ -180,13 +149,11 @@ def newest_change(pkg=PKG_DIR):
     for d, dirs, files in (x for w in walks for x in w):
         dirs[:] = [x for x in dirs if x != '__pycache__']
         for f in files:
-            if f.endswith(('.py', EXT)):
+            if f.endswith('.py'):
                 try:
                     best = max(best, os.path.getmtime(os.path.join(d, f)))
                 except OSError:
                     pass
-    for _r, m in _rule_md_files(pkg):                      # R5063: a RULE.md merge is a code change too
-        best = max(best, m)
     return best
 
 
@@ -243,15 +210,8 @@ def _untouched(rec, head, disk, repo, run, pkg):
         return False
     prefix = os.path.relpath(os.path.abspath(pkg), os.path.abspath(repo)).replace(os.sep, '/')
     prefix = '' if prefix == '.' else prefix.rstrip('/') + '/'
-    loaded = {posixpath.normpath(prefix + str(m)) for m in mods if m != RULES_ENTRY}   # R4408: '../../adapters/..'
-    rules = RULES_ENTRY in mods
-
-    def hit(f):
-        if f in loaded:
-            return True
-        # R5063: a RULE.md under actionrules/ (added, changed or deleted) when the process read them at import
-        return rules and f.startswith(prefix) and _is_rule_md(f[len(prefix):])
-    return not any(hit(f.strip()) for f in out.splitlines() if f.strip())
+    loaded = {posixpath.normpath(prefix + str(m)) for m in mods}   # R4408: '../../adapters/..'
+    return not any(f.strip() in loaded for f in out.splitlines())
 
 
 def start_heads(rec, repo, run, pkg=PKG_DIR):

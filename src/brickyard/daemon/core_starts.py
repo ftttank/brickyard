@@ -906,6 +906,8 @@ class StartSteps:
         self.log('start', workload=wl, instance=inst, name=name, reason=reason, proposal=proposal,
                  predecessor=predecessor, cmd=handle.get('cmd'))
         self.clear_start_failures(wl, name)
+        from .. import promptpack       # R18242: a public clone: has its repository newer prompts? (not waited for)
+        promptpack.look_upstream(say=lambda why: print(f'prompt pack: {why}', flush=True))
         self.save()
         return rec
 

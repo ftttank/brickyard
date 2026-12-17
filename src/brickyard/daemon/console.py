@@ -28,7 +28,6 @@ import time
 from .. import detach
 from ..control.common import atomic_write, read_json
 from ..procs import CTIME_SLACK, pid_alive, proc_ctime, proc_exe, same_process  # noqa: F401  (CTIME_SLACK re-exported)
-from ..prompttext import EXT
 from .registry import runtime_dir
 
 TYPE = 'restart-console'
@@ -226,7 +225,7 @@ def code_mtime(root=PKG_DIR):
         if '__pycache__' in d:
             continue
         for f in files:
-            if f.endswith(('.py', EXT)):        # EXT: the words a module read at import
+            if f.endswith('.py'):
                 try:
                     best = max(best, os.path.getmtime(os.path.join(d, f)))
                 except OSError:

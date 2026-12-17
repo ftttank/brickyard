@@ -4,7 +4,7 @@ delete review as the entries (knowstale.review_body), called up when it is writt
 The units, each with a text hash (units):
     task_plan.md   one unit per content line of `## Goal` and `## Direction` (the goal and direction the user set)
     skills/<k>/<t> this plan's own rules (<knowledge home>/skills/<k>/<t>/RULE.md, ui/memory.py's 'skills' kind)
-    actionrules/<k>/<t>  the rules every family shares: brickyard code (src/brickyard/actionrules); only in the
+    actionrules/<k>/<t>  the rules every family shares: brickyard's prompts/brickyard/actionrules; only in the
                    family whose mapped repos hold that folder (the one that maintains the engine), so one review
                    per change, not one per family
     guardrails.json, approval.json  the family's two configs (<plan>/.brickyard/)
@@ -50,7 +50,7 @@ from .. import knowledge as kn
 from .. import promptclass, promptscan
 from ..frontmatter import front_matter
 from ..promptscope import RULES_DIR, is_engine
-from ..prompttext import texts
+from ..prompttext import EXT, rel_of, texts
 from .common import paths
 
 TEXT = texts(__file__)
@@ -91,7 +91,7 @@ def plan_lines(text):
 
 
 def engine_repo(repo_map):
-    """-> the mapped repo that holds brickyard's shared rules (src/brickyard/actionrules), or ''."""
+    """-> the mapped repo that holds brickyard's shared rules (prompts/brickyard/actionrules), or ''."""
     for k in sorted(repo_map or {}):
         root = repo_map[k]
         if is_engine(root):
@@ -194,7 +194,14 @@ def is_program(name):
     return '#' in name and not name.startswith('task_plan.md#')
 
 
-FORM = 2        # how the program's prompts are kept: 2 = in text files (R17242), True = among the code
+# how the program's prompts are kept: 3 = under prompts/ (R18242), 2 = text files among the code (R17242), True = in it
+FORM = 3
+
+
+def _new_name(n):
+    """A unit of form 2 (src/brickyard/x.prompts.md#no) by its name in form 3."""
+    file, _, section = n.partition('#')
+    return f'{rel_of(file[:-len(EXT)] + ".py")}#{section}' if file.endswith(EXT) else n
 
 
 def take_as_seen(st, sigs):
@@ -202,6 +209,11 @@ def take_as_seen(st, sigs):
     R16888-10); one written later is new text and is listed. R17242: so does the first pass after they moved to the
     text files, word for word under new names. -> the units taken as seen."""
     mine = {n: s for n, s in sigs.items() if is_program(n)}
+    if mine and st.get('mem_program') == 2:     # only their folder changed: what waits for a review goes on waiting
+        for k in ('mem_seen', 'mem_moved', 'mem_model'):
+            if isinstance(st.get(k), dict):
+                st[k] = {_new_name(n): v for n, v in st[k].items()}
+        st['mem_program'] = FORM
     if not mine or st.get('mem_program') == FORM:
         return set()
     if isinstance(st.get('mem_seen'), dict):

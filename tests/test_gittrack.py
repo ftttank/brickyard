@@ -161,8 +161,8 @@ class GitTrackTests(unittest.TestCase):
     def test_a_prompts_card_hands_in_prompts_and_tests_only(self):
         """R16901: the file-write hook does not see a shell write; `ab done` reads the branch's own commits. A file
         put back by a later commit is no change, and the user's grant lifts the limit."""
-        rules = os.path.join('src', 'brickyard', 'actionrules', 'jit', 'x')
-        for d in (rules, 'tests'):
+        rules = os.path.join('prompts', 'brickyard', 'actionrules', 'jit', 'x')
+        for d in (rules, 'tests', os.path.join('src', 'brickyard')):
             os.makedirs(os.path.join(self.repo, d))
         src = os.path.join('src', 'brickyard', 'x.py')
         prompt = 'def f(i):\n    return i > 3 and "do not close this card before its children"\n'
@@ -200,7 +200,7 @@ class GitTrackTests(unittest.TestCase):
         put_back = ['restore', '--source', f'{base}...', '--staged', '--worktree', '--']
         self.assertIn(' '.join(put_back), out)
         self.git(*put_back, 'new.txt', src)
-        self.write(src.replace('.py', '.prompts.md'), 'text\n')
+        self.write(os.path.join('prompts', 'brickyard', 'x.prompts.md'), 'text\n')
         code, out = self.ab('done', rid, *fields(self.board))
         self.assertEqual(code, 0, out)
         self.assertEqual(self.item(rid)['merge']['branch'], 'w/1')

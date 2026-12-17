@@ -1916,9 +1916,9 @@ class MiscTest(unittest.TestCase):
 
     def test_ui_has_no_vendor_names(self):
         bad = re.compile(r'claude|anthropic|gemini|google|vertex|openai|gpt|llama|mistral', re.I)
-        root = os.path.join(SRC, 'brickyard', 'ui')
+        roots = [os.path.join(REPO, d, 'brickyard', 'ui') for d in ('src', 'prompts')]
         hits = []
-        for dp, _, files in os.walk(root):
+        for dp, _, files in (x for root in roots for x in os.walk(root)):
             for f in files:
                 if f.endswith(('.py', '.js', '.css', '.html', '.prompts.md')):
                     with open(os.path.join(dp, f), encoding='utf-8') as fh:

@@ -175,6 +175,7 @@ class MergeSteps:
                    'diverged': TEXT('release.why.diverged'),
                    'detached': TEXT('release.why.detached'),
                    'fetch_failed': TEXT('release.why.fetch-failed'),
+                   'prompts_failed': TEXT('release.why.prompts'),
                    'error': TEXT('release.why.error')}.get(f.get('status'), '')
             if f.get('pip') == 'failed':
                 title = TEXT('release.pip.title')

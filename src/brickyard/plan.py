@@ -567,7 +567,7 @@ def manual_body(plan_dir, topic):
     fam = d.replace('\\', '/')
     values = {'plan': fam, 'khome': kn.home(d).replace('\\', '/'),
               'family': actionrules.family_name(d), 'workload': _manual_target(d) or '',
-              'skills-src': actionrules.HERE.replace('\\', '/'),
+              'skills-src': actionrules.folder().replace('\\', '/'),
               'family-skills': actionrules.family_skills_dir(d).replace('\\', '/')}
     if '{stale-list}' in body:
         # R2342: every skill for the family with its stale_if (R3081: another family's own is judged there)

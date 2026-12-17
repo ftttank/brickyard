@@ -205,6 +205,8 @@ def cmd_run(a, fdir):
     except LockTimeout:
         print(f'daemon: another `run` is active for {fdir}', file=sys.stderr)
         return 3
+    if not a.dry_run:
+        _own_prompts()
     rec = None if a.dry_run else selfrestart.write_record(fdir, getattr(a, 'raw_argv', None) or sys.argv[1:],
                                                           launcher=under or None)
     # R14207 (R14137-3): between ticks the loop sleeps on a local socket that turn ends, console actions, instance
@@ -506,6 +508,14 @@ def _auto_self_restart(fdir, rec, changed, log):
     return True
 
 
+def _own_prompts():
+    """R18242: the clone this process runs from has the prompt pack of its program (promptpack.ensure)."""
+    from .. import promptpack
+    why = promptpack.ensure()
+    if why:
+        print(f'prompt pack: {why}; going on with the one there is', file=sys.stderr, flush=True)
+
+
 def cmd_executor(a, fdir):
     """R14519: tick in executor mode (core_executor) every `--every` seconds; the board is the host's API
     (boardport.RemoteBoard, kept across ticks: its event cursor). A host it cannot reach skips that tick.
@@ -549,6 +559,8 @@ def cmd_executor(a, fdir):
             raw = list(getattr(a, 'raw_argv', None) or sys.argv[1:])
             return launcher.supervise(lambda n: launcher.module_command('brickyard.daemon', raw),
                                       ownerexec.launcher_lock(fdir), name='owner executor launcher')
+    if not (a.once or a.dry_run):
+        _own_prompts()
     pol = load_policy(fdir, over)
     rt = make_runtime(a, pol)
     if a.owner:     # R14783: the owner's machine: the board service with the owner token (ownerexec)

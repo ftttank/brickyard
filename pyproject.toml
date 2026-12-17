@@ -51,9 +51,6 @@ brickyard-runner = "brickyard.runner:main"   # R9179: a member's runner for a sh
 where = ["src"]
 
 [tool.setuptools.package-data]
-# *.prompts.md (R17242): the words a module gives an instance, next to it (prompttext.py); read at import
-"brickyard" = ["result_schema.json", "*.prompts.md"]       # R9109-2: the result fields' one definition
-"brickyard.control" = ["*.prompts.md"]
-"brickyard.daemon" = ["*.prompts.md"]
-"brickyard.ui" = ["static/*", "*.prompts.md"]
-"brickyard.actionrules" = ["*/*/RULE.md", "*.prompts.md"]   # <kind>/<topic>/RULE.md (R1250, R4844); read at import
+# no prompts in the package (R18242): they are in prompts/ and come as the prompt pack (src/brickyard/promptpack.py)
+"brickyard" = ["result_schema.json"]       # R9109-2: the result fields' one definition
+"brickyard.ui" = ["static/*"]

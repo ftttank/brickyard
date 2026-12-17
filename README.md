@@ -136,6 +136,7 @@ Running real agents (Claude Code) takes the steps in the Chinese section "试用
 | Path | What |
 |---|---|
 | `src/brickyard/` | **core** — board (event log, CAS claims, leases), inbox, identity, CLI, daemon, console, resident supervisor (`resident.py`). No vendor names (enforced by a test). |
+| `prompts/` | every word an instance is given, apart from the program: the shared rules and the program's texts. A running copy reads them from a prompt pack made from here (`src/brickyard/promptpack.py`), so new wording needs no restart or reinstall |
 | `docs/rules.md` | neutral coordination rules loaded by every adapter |
 | `adapters/<vendor>/` | runtime/injection/telemetry glue for one vendor |
 | `tests/` | zero-token tests: real CLI in subprocesses + scripted fake agents |
@@ -169,7 +170,7 @@ starts itself (daemon restart, watchdog, console) uses the run copy, and a daemo
 hands over to it after its first tick. Each time the merge queue lands branches on the development `master`, the
 daemon fast-forwards the run copy to it in the same train (no network: it fetches from the local path) and
 reinstalls only when `pyproject.toml` changed; the daemon and console notice their loaded files changed and
-restart themselves. **Merged is live.** A run copy with local changes or commits of its own is not moved: the
+restart themselves. A change of `prompts/` alone is live at once, with no restart. **Merged is live.** A run copy with local changes or commits of its own is not moved: the
 daemon posts a notice instead. If the run copy cannot start, the running daemon stays up and says so; without
 `[release]` everything runs from the checkout that started it.
 

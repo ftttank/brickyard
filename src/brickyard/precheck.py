@@ -25,7 +25,8 @@ import shutil
 import subprocess
 import sys
 
-from .prompttext import EXT, texts
+from .promptscope import RULES_DIR
+from .prompttext import EXT, program_rel, texts
 from .winproc import quiet_kw
 
 TEXT = texts(__file__)
@@ -102,10 +103,10 @@ def _brief_tests(tests):
 def tests_for(rel, tests):
     """The test files (repo-relative) that cover the changed file `rel`."""
     name = rel.rsplit('/', 1)[-1]
-    if rel.startswith('src/brickyard/actionrules/') and name == 'RULE.md':
+    if rel.startswith(RULES_DIR + '/') and name == 'RULE.md':
         return {t for t, src in tests.items() if name in src} | _brief_tests(tests)
     if name.endswith(EXT):      # R17242: the words of a program file: what covers that file, and the checks of the form
-        return tests_for(rel[:-len(EXT)] + '.py', tests) | {t for t in tests if t == 'tests/test_promptscan.py'}
+        return tests_for(program_rel(rel) + '.py', tests) | {t for t in tests if t == 'tests/test_promptscan.py'}
     if rel.startswith('tests/'):
         if name.startswith('test_') and rel in tests:
             return {rel}

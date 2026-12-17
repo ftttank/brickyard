@@ -2,7 +2,7 @@
 moment it does it, once per instance and topic. The texts are brickyard.actionrules (also `ab rules <topic>`).
 
 Which call is the moment for which topic is not written here: each topic's folder says it
-(src/brickyard/actionrules/<topic>/RULE.md, `trigger:` lines; the sentence put before the text is its `head:`).
+(prompts/brickyard/actionrules/<kind>/<topic>/RULE.md, `trigger:` lines; the sentence put before the text is its `head:`).
 This file only knows how to check a trigger line against a call, and what the path classes mean on this machine
 (PATH_CLASSES: they depend on the instance's environment).
 

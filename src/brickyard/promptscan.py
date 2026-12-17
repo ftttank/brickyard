@@ -3,8 +3,8 @@
 
 A prompt is any text an instance reads: what a rule says (actionrules/, its own files), and, here, what the program
 gives it: refusals, the bodies of cards the program posts, the brief's joined sentences, hook output, what the result
-fields say of themselves. R17242 (R17209-8): those words are in text files (prompttext.py: `<file>.prompts.md` next to
-`<file>.py`), none in the program. units() is therefore the sections of those files, `<text file>#<section>`, each with
+fields say of themselves. R17242 (R17209-8): those words are in text files (prompttext.py: `<file>.prompts.md` under
+prompts/, R18242), none in the program. units() is therefore the sections of those files, `<text file>#<section>`, each with
 the code it depends on (`watch:`) and its class.
 
 STANDALONE is the one exception: a script that runs by itself and cannot read a text file.
@@ -15,9 +15,10 @@ import os
 from collections import namedtuple
 
 from . import knowledge as kn
-from . import promptclass, prompttext
+from . import promptclass, promptpack, prompttext
 
 SOURCES = ('src/brickyard', 'adapters', 'tools', '.githooks')
+TEXTS = (promptpack.FOLDER, 'tools')
 ENGINE = 'brickyard'         # this repository's name in a `watch:`, for every family
 SKIP_DIRS = ('__pycache__', 'static', 'node_modules')
 MODULE = '(module)'          # the symbol of a whole script
@@ -29,10 +30,10 @@ STANDALONE = {'.githooks/commit-msg': (['brickyard:src/brickyard/rewind.py#colle
 Unit = namedtuple('Unit', 'name text watch own classes', defaults=((), None))
 
 
-def files(root, ext):
-    """-> the repo-relative paths under SOURCES that end with `ext` (a string or a tuple), sorted."""
+def files(root, ext, tops=SOURCES):
+    """-> the repo-relative paths under `tops` that end with `ext` (a string or a tuple), sorted."""
     out = []
-    for top in SOURCES:
+    for top in tops:
         for d, dirs, names in os.walk(os.path.join(root, *top.split('/'))):
             dirs[:] = [x for x in dirs if x not in SKIP_DIRS]
             rel = os.path.relpath(d, root).replace('\\', '/')
@@ -43,7 +44,7 @@ def files(root, ext):
 def units(root):
     """-> {name: Unit}: the prompts in the program of this checkout."""
     out = {}
-    for rel in files(root, prompttext.EXT):
+    for rel in files(root, prompttext.EXT, TEXTS):
         out.update(sections(root, rel))
     for rel, (watch, cls) in STANDALONE.items():
         try:
@@ -72,5 +73,5 @@ def sections(root, rel):
 
 def program_of(root, rel):
     """The program file a text file belongs to (a .json file only where there is no .py)."""
-    stem = rel[:-len(prompttext.EXT)]
+    stem = prompttext.program_rel(rel)
     return stem + ('.py' if os.path.isfile(os.path.join(root, *(stem + '.py').split('/'))) else '.json')

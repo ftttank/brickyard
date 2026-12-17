@@ -178,6 +178,7 @@
  "src/brickyard/plan.py#post_manual": "the user reads it (console, notice or a command they run)",
  "src/brickyard/plan.py#run_main": "the user reads it (console, notice or a command they run)",
  "src/brickyard/planinit.py": "the user reads it (console, notice or a command they run)",
+ "src/brickyard/promptpack.py": "the user reads it (console, notice or a command they run)",
  "src/brickyard/promptscan.py#Unit": "the names of its fields",
  "src/brickyard/prompttext.py#parse": "a log line, a commit subject or an error inside the program; nobody is told to act on it",
  "src/brickyard/release.py": "a log line, a commit subject or an error inside the program; nobody is told to act on it",

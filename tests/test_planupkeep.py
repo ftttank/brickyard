@@ -728,7 +728,7 @@ class KnowledgeStaleTests(Base):
         far = T0 + 30 + self.DAY
         self.assertNotIn('review posted', self.run_(far))
         # the family that maintains the engine (its code repo holds the shared rules): those and the prefs too
-        shared = os.path.join(self.code, 'src', 'brickyard', 'actionrules', 'jit', 'bar', 'RULE.md')
+        shared = os.path.join(self.code, 'prompts', 'brickyard', 'actionrules', 'jit', 'bar', 'RULE.md')
         os.makedirs(os.path.dirname(shared))
         self.write(shared, 'Shared.\n')
         self.write(cfg, '[user]\nlanguage = "zh"\n')
@@ -755,13 +755,13 @@ class KnowledgeStaleTests(Base):
         msg = ('@@ no\nclass: interface\nwatch: [#refuse, brickyard:src/lib/a.py#other]\n\n'
                '{i}: `claim_it` first, then close this card again\n')
         wake = 'from a import deliver\n\n\ndef point(r):\n    deliver(r)\n'
-        self.put('src/brickyard/actionrules/jit/wake/RULE.md',
+        self.put('prompts/brickyard/actionrules/jit/wake/RULE.md',
                  '---\nstale_if: no reconcile point wakes a worker any more\n'
                  'watch: [brickyard:src/lib, brickyard:src/lib/a.py#deliver]\n---\nGo on with that card.\n', 'rule')
         self.put('src/lib/a.py', lib, 'lib')
         self.put('src/lib/b.py', wake, 'the wake')
         self.put('src/brickyard/msg.py', 'def refuse(i):\n    return TEXT("no", i=i)\n', 'the program')
-        self.put('src/brickyard/msg.prompts.md', msg, 'its words')
+        self.put('prompts/brickyard/msg.prompts.md', msg, 'its words')
         self.assertEqual(self.run_(T0), 'ok')                                    # recorded, no card
         self.put('src/lib/b.py', wake.replace('    deliver', '    x = 1\n    deliver'), 'R7: no name it mentions')
         self.assertNotIn('review', self.run_(T0 + 20))
@@ -785,9 +785,9 @@ class KnowledgeStaleTests(Base):
         t = close(T0 + 60)
         self.assertNotIn('review', self.run_(t))                                # listed once
         # the words of the prompt: its text changed, the code did not
-        self.put('src/brickyard/msg.prompts.md', msg.replace('first, then', 'before you'), 'R8: words')
+        self.put('prompts/brickyard/msg.prompts.md', msg.replace('first, then', 'before you'), 'R8: words')
         self.assertIn('review posted', self.run_(t + 20))
-        self.assertIn('- memory: src/brickyard/msg.prompts.md#no: a prompt the program puts together, written or '
+        self.assertIn('- memory: prompts/brickyard/msg.prompts.md#no: a prompt the program puts together, written or '
                       'changed since the last pass; class: interface (', open_review()['body'])
         t = close(t + 40)
         self.assertNotIn('review', self.run_(t))
@@ -802,11 +802,11 @@ class KnowledgeStaleTests(Base):
         function that gives it or other code it names changes a name it mentions, and, unless it only says how the
         program is used, when a new model runs. The move there from the program calls up nothing."""
         from brickyard.control import knowstale, memreview
-        T = 'src/brickyard/msg.prompts.md'
+        T = 'prompts/brickyard/msg.prompts.md'
         msg = 'def refuse(i, claim_it):\n    return TEXT("no", i=i)\n'
         text = ('@@ no\nclass: habit\nwatch: [#refuse, brickyard:src/lib/a.py#other]\n\n{i}: `claim_it` first\n\n'
                 '@@ how\nclass: interface\nwatch: [#refuse]\n\nclose it with `ab done`\n')
-        self.put('src/brickyard/actionrules/jit/x/RULE.md', '---\nwatch: none (x)\nclass: interface\n---\nGo on.\n', 'r')
+        self.put('prompts/brickyard/actionrules/jit/x/RULE.md', '---\nwatch: none (x)\nclass: interface\n---\nGo on.\n', 'r')
         self.put('src/lib/a.py', 'def other():\n    return 1\n', 'lib')
         self.put('src/brickyard/msg.py', msg, 'the program')
         self.put(T, text, 'its words')
@@ -838,6 +838,12 @@ class KnowledgeStaleTests(Base):
         self.assertEqual(memreview.take_as_seen(st, sigs), {T + '#no'})
         self.assertEqual(knowstale.written_entries(st, sigs, (), 'mem_seen', 'mem_reviewing'), ['actionrules/jit/x'])
         self.assertEqual(memreview.take_as_seen(st, {T + '#later': 'e'}), set())
+        # R18242: that of one that knew them as text files next to the program: only the names change, nothing is listed
+        old = 'src/brickyard/msg.prompts.md#no'
+        st = {'mem_program': 2, 'mem_seen': {old: 'a', 'actionrules/jit/x': 'b'}, 'mem_model': {old: ['m']}}
+        self.assertEqual(memreview.take_as_seen(st, {T + '#no': 'a', 'actionrules/jit/x': 'b'}), set())
+        self.assertEqual(st, {'mem_program': memreview.FORM, 'mem_seen': {T + '#no': 'a', 'actionrules/jit/x': 'b'},
+                              'mem_model': {T + '#no': ['m']}})
 
     def ran(self, t, model, inst='abcdef12-3456'):
         """A card an instance on `model` worked."""
@@ -903,7 +909,7 @@ class KnowledgeStaleTests(Base):
         t = close(t + 60)
         self.assertNotIn('review', self.run_(t, **pol))
         # the family that keeps the shared rules: another family's model calls those up, not this family's own
-        shared = os.path.join(self.code, 'src', 'brickyard', 'actionrules')
+        shared = os.path.join(self.code, 'prompts', 'brickyard', 'actionrules')
         rule(shared, 'bar', 'class: habit\n')
         with mock.patch.object(famcount, 'peer_models', lambda d, since: ({'b': {'claude-a-5': t}}, ['c'])):
             self.assertIn('review posted', self.run_(t + 20, **pol))

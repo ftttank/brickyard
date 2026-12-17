@@ -267,7 +267,7 @@ turn. That file is the only thing the console writes that no other module writes
 ### 5. Playbooks menu (R4844, R4893, R4979)
 The header's **Playbooks** menu (it was **Manual**; manual skills are called Playbooks and sit in
 `playbooks/`, `manual/` still read) lists one row per Playbook of the shown family (`/api/state` `manual` =
-`[{topic, label, title, input, request}]`, views.manual): the package's `actionrules/playbooks/<topic>/RULE.md`
+`[{topic, label, title, input, request}]`, views.manual): the prompt pack's `actionrules/playbooks/<topic>/RULE.md`
 that are on by default (Reflect, Audit since R13232), any `default: off` one the family's policy `manual_skills`
 turns on (none ships now), and the family's own `<family dir>/skills/playbooks/`. A row opens the Playbook's page
 (`GET /api/manual?topic=…`: what it does, the card it is running, the card its button posts); its button posts

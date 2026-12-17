@@ -73,13 +73,13 @@ class Reader(unittest.TestCase):
     def test_units(self):
         """The review of the prompts sees each section, with its class, its function and the rest it depends on."""
         with tempfile.TemporaryDirectory() as tmp:
-            d = os.path.join(tmp, 'src', 'brickyard')
-            os.makedirs(d)
+            d = {'x.py': os.path.join(tmp, 'src', 'brickyard'), 'x.prompts.md': os.path.join(tmp, 'prompts', 'brickyard')}
             for n, t in (('x.py', 'def f(i, why):\n    return TEXT("no", i=i, why=why)\n'), ('x.prompts.md', FILE)):
-                with open(os.path.join(d, n), 'w', encoding='utf-8') as fh:
+                os.makedirs(d[n])
+                with open(os.path.join(d[n], n), 'w', encoding='utf-8') as fh:
                     fh.write(t)
             rel = 'src/brickyard/x.py'
-            u = ps.units(tmp)['src/brickyard/x.prompts.md#two.parts']
+            u = ps.units(tmp)['prompts/brickyard/x.prompts.md#two.parts']
             self.assertEqual((u.own, u.watch), ([f'brickyard:{rel}#f'], ['brickyard:src/brickyard/y.py']))
             self.assertEqual(u.classes, [('wish', 'never push'), ('interface', 'the rest')])
 

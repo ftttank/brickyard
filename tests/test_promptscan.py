@@ -29,8 +29,8 @@ class TextFiles(unittest.TestCase):
             return fh.read()
 
     def files(self):
-        out = ps.files(ROOT, prompttext.EXT)
-        self.assertIn('src/brickyard/causegate.prompts.md', out)
+        out = ps.files(ROOT, prompttext.EXT, ps.TEXTS)
+        self.assertIn('prompts/brickyard/causegate.prompts.md', out)
         return out
 
     def bad_watch(self, values):
@@ -73,7 +73,7 @@ class TextFiles(unittest.TestCase):
                     self.assertIn(name, secs, 'no such section (its name is a plain string in the call)')
                     self.assertEqual(prompttext.names(secs[name].body) - values, set(), 'a value it names is not given')
                 used.add(name)
-            if rel == prompttext.path_of(self.SCHEMA):
+            if rel == prompttext.rel_of(self.SCHEMA):
                 # R17288: the result fields' words are named in the JSON file, result_schema.schema puts them in
                 named = set(re.findall(r'"@@ ([^"]*)"', self.read(self.SCHEMA)))
                 self.assertEqual(sorted(named - set(secs)), [], f'{self.SCHEMA} names no section of the text file')
@@ -105,7 +105,7 @@ class NotInTheProgram(unittest.TestCase):
                'def label():\n    return "the console shows this line to the user"\n'
                'def both():\n    log("this line goes to the log of the daemon")  # not-prompt: the log\n'
                '    raise ValueError("do not close this card before its children are done")\n',
-               'src/brickyard/x.prompts.md': '@@ no\nclass: wish\nwatch: [#new]\n\nwait\n',
+               'prompts/brickyard/x.prompts.md': '@@ no\nclass: wish\nwatch: [#new]\n\nwait\n',
                'src/brickyard/f.json': json.dumps({'a': {'x-brief': 'what you did and what you saw', 'type': 'object'}}),
                'src/brickyard/page.py': 'A = "the settings page shows this to the user"\n',
                'adapters/v/hook.py': 'print("先把这一步的结果写在看板上再继续")\n',

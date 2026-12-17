@@ -41,6 +41,8 @@ os.environ['PYTHONIOENCODING'] = 'utf-8'
 os.environ['AB_MEMORY_SNAPSHOT'] = '0'   # R1172: no daemon tick in a test snapshots the real ~/.claude/projects
 os.environ['AB_GLOBAL_POLICY'] = 'off'   # R3122: no test reads the user's ~/.config/brickyard/policy.json
 os.environ['AB_ACCOUNTS'] = 'off'        # R478: nor the user's ~/.config/brickyard/accounts.json
+# R18242: the prompts are read from this checkout's prompts/ folder, never from a pack taken for it
+os.environ['AB_PROMPTS'] = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'prompts')
 os.environ['AB_RELEASE'] = 'off'         # R8698-2: nor its [release] run copy (processes start from this checkout)
 os.environ['AB_FUNNEL_AUTO'] = 'off'     # R10169: no daemon tick turns the machine's real Tailscale Funnel on / off
 os.environ['AB_BOARDSVC'] = 'off'        # R14782: no daemon tick / watchdog starts a real board service process

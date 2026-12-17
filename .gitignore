@@ -8,6 +8,8 @@ runs/
 # pip install -e . metadata and setuptools build output
 *.egg-info/
 build/
+# the prompt pack a clone took (src/brickyard/promptpack.py)
+.promptpack/
 # vscode/: written by npm ci, npm test and npm run package
 vscode/node_modules/
 vscode/out/

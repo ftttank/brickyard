@@ -253,7 +253,7 @@ Every start gets a self-contained brief (written to `_runtime/briefs/<instance>-
   script) are not seen; under permission mode `auto` they are up to the classifier.
   `modify: prompts` (R16901; `brickyard/promptscope.py`): a knowledge review reconcile posts, and every card it sets
   off, may correct prompts without the user's tick. The hook lets it write the plan's own `skills/` and, in the repo
-  that holds `src/brickyard/actionrules`, the files of `PROMPT_FILES` (the shared rules, the
+  that holds `prompts/brickyard/actionrules`, the files of `PROMPT_FILES` (the shared rules, the
   program's `*.prompts.md` text files) and `TEST_FILES`; other code (a program file, whatever changes in it), other families'
   skills, the policy file, `guardrails.json`, `approval.json` and the user's preferences are refused. It has a
   worktree and git rights, so `ab done` / `ab wait` also check the files its commits change (`cli._prompts_only`).
@@ -539,6 +539,11 @@ restarts happen by themselves.
   touched only `ui/` restarts only the console, one that touched only `daemon/` only the daemon, shared code
   (`board.py`, `control/`) both. A record without `modules` (a process from before R397) falls back to the old
   whole-tree check.
+- **Words alone restart nothing** (R18242). The prompts are in `prompts/`, apart from the program; a running process looks
+  each one up in the prompt pack when it needs it (`brickyard/promptpack.py`). The merge train makes the pack of the new
+  commit, checks it and puts it in place whole before the program files move. A text that needs a newer program than
+  the one a process runs is held back for that process: it gets the older wording until it restarts. A pack that fails
+  the check moves nothing, and the daemon posts a notice. To go back, revert the change: the next merge makes the pack.
 - **After merges settle.** A stale process is restarted only when no brickyard `.py` changed for
   `restart_quiet` (default `3m`) and no instance turn is in flight; if turns keep running, the restart goes
   ahead anyway once the change it waits for is older than `restart_max_defer` (default `30m`, `null` = wait for

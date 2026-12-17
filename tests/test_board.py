@@ -1060,7 +1060,7 @@ class BoardTests(unittest.TestCase):
         import re
         bad = re.compile(r'claude|anthropic|gemini|google|vertex|openai|gpt|llama|mistral', re.I)
         hits = []
-        for root, _, files in os.walk(os.path.join(SRC, 'brickyard')):
+        for root, _, files in [x for d in (SRC, os.path.join(os.path.dirname(SRC), 'prompts')) for x in os.walk(os.path.join(d, 'brickyard'))]:
             for f in files:
                 if f.endswith(('.py', '.prompts.md')):
                     with open(os.path.join(root, f), encoding='utf-8') as fh:

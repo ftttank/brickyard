@@ -123,7 +123,7 @@ class ModifyGuard(unittest.TestCase):
         other = os.path.join(self.tmp.name, 'plans', 'other')
         os.makedirs(os.path.join(other, '_board'))
         wt = os.path.join(self.tmp.name, 'proj-wt-abcd1234')
-        rule = ('src', 'brickyard', 'actionrules', 'jit', 'ask', 'RULE.md')
+        rule = ('prompts', 'brickyard', 'actionrules', 'jit', 'ask', 'RULE.md')
         from brickyard.daemon.policy import global_policy_path
         cfg, glob = os.path.join(self.tmp.name, 'config.toml'), global_policy_path()
         i = self.b.post('request', 'w', 'reconcile', 'review', '', modify='prompts')['id']
@@ -133,6 +133,7 @@ class ModifyGuard(unittest.TestCase):
             self.assertIsNotNone(self.call(os.path.join(wt, 'tests', 'test_x.py')))
             for root in (self.repo, wt):
                 os.makedirs(os.path.join(root, *rule[:-1]))
+                os.makedirs(os.path.join(root, 'src', 'brickyard'))
             for ok in (os.path.join(wt, *rule), os.path.join(wt, 'tests', 'test_x.py'),
                        os.path.join(wt, 'tests', 'data', 'b.txt'), os.path.join(self.fam, 'knowledge', 'k.md'),
                        os.path.join(self.fam, 'skills', 'jit', 'x', 'RULE.md'),
@@ -148,7 +149,7 @@ class ModifyGuard(unittest.TestCase):
                 self.assertIsNotNone(out, bad)
                 self.assertIn(i, out['hookSpecificOutput']['permissionDecisionReason'])
             # R17242: the program's words are in their text files; a program file stays closed, its words too
-            self.assertIsNone(self.call(os.path.join(wt, 'src', 'brickyard', 'board.prompts.md')))
+            self.assertIsNone(self.call(os.path.join(wt, 'prompts', 'brickyard', 'board.prompts.md')))
             py = os.path.join(wt, 'src', 'brickyard', 'board.py')
             with open(py, 'w', encoding='utf-8') as fh:
                 fh.write('def f(i):\n    return i > 3 and "do not close this card before its children"\n')

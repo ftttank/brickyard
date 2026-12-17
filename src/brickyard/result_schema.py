@@ -24,18 +24,19 @@ from .prompttext import fill, texts
 
 TEXT = texts(__file__)
 _PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'result_schema.json')
-_SCHEMA = None
+_SCHEMA = None, None         # the words it was made with, the schema
 _TYPES = {'object': dict, 'array': list, 'string': str}
 WORDS = '@@ '
 
 
 def schema():
-    """The parsed result_schema.json with its words put in (read once)."""
+    """The parsed result_schema.json with its words put in (made again when they changed)."""
     global _SCHEMA
-    if _SCHEMA is None:
+    words = TEXT.sections()
+    if _SCHEMA[0] is not words:
         with open(_PATH, encoding='utf-8') as fh:
-            _SCHEMA = with_words(json.load(fh), TEXT.sections)
-    return _SCHEMA
+            _SCHEMA = words, with_words(json.load(fh), words)
+    return _SCHEMA[1]
 
 
 def with_words(v, sections):

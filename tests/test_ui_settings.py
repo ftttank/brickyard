@@ -195,7 +195,7 @@ class SettingsTest(ServerBase):
         self.assertEqual([x['group'] for x in entries], sorted(
             (x['group'] for x in entries),
             key=['Settings', 'All plans on this machine', 'Worker (current adapter)'].index))
-        src = os.path.join(os.path.dirname(os.path.abspath(actionrules.__file__)), 'jit')
+        src = os.path.join(actionrules.folder(), 'jit')
         self.assertEqual(os.path.normcase(e['path']), os.path.normcase(src))
         self.assertTrue(e['exists'] and e['is_dir'])
         # R4844: one row per kind, each opening its folder

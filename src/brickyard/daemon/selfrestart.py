@@ -33,7 +33,6 @@ from .. import detach
 from ..board import CLAIMABLE, picked_option
 from ..control.common import atomic_write, now as _now, read_json
 from ..procs import proc_ctime, proc_exe
-from ..prompttext import EXT
 from .registry import runtime_dir
 
 TYPE = 'restart-daemon'
@@ -121,7 +120,7 @@ def code_mtime(root=PKG_DIR):
     for d, dirs, files in os.walk(root):
         dirs[:] = [x for x in dirs if x != '__pycache__' and not (d == root and x == 'ui')]
         for f in files:
-            if f.endswith(('.py', EXT)):        # EXT: the words a module read at import
+            if f.endswith('.py'):
                 try:
                     best = max(best, os.path.getmtime(os.path.join(d, f)))
                 except OSError:

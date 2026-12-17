@@ -89,62 +89,35 @@ class LoadedFilesTest(PkgCase):
         rec['modules'] = ['board.py']                       # before R4408: the adapter was not listed
         self.assertTrue(loaded.commit_loaded('abc1234', rec, repo=repo, run=run, pkg=pkg))
 
-    def test_rule_md_files_count(self):
-        """R5063/R5067: actionrules reads every RULE.md at import; a merge that only added or changed one (a new
-        Playbook) makes a process that imported actionrules stale, and its commit is not 'loaded'."""
+    def test_words_alone_make_no_process_stale(self):
+        """R18242: the prompts are looked up in the pack when used, so a merge that changed only them restarts nothing, and
+        a card's `restart:` wait on it is met by the process that runs."""
         repo = os.path.join(self.tmp.name, 'repo')
         pkg = os.path.join(repo, 'src', 'brickyard')
-        init = os.path.join(pkg, 'actionrules', '__init__.py')
-        old = os.path.join(pkg, 'actionrules', 'playbooks', 'reflect', 'RULE.md')
-        for f in (os.path.join(pkg, 'board.py'), init, old):
+        words = os.path.join(repo, 'prompts', 'brickyard', 'board.prompts.md')
+        rule = os.path.join(repo, 'prompts', 'brickyard', 'actionrules', 'jit', 'ask', 'RULE.md')
+        py = [os.path.join(pkg, 'board.py'), os.path.join(pkg, 'actionrules', '__init__.py')]
+        for f, t in [(f, 900) for f in py] + [(words, 5000), (rule, 5000)]:
             os.makedirs(os.path.dirname(f), exist_ok=True)
             open(f, 'w').close()
-            os.utime(f, (900, 900))
-        mods = {'a': types.SimpleNamespace(__file__=os.path.join(pkg, 'board.py'))}
-        self.assertEqual(loaded.loaded_files(pkg, mods), ['board.py'])      # no actionrules: no RULE.md
-        mods['r'] = types.SimpleNamespace(__file__=init)
-        files = loaded.loaded_files(pkg, mods)
-        self.assertEqual(files, ['actionrules/**/RULE.md', 'actionrules/__init__.py', 'board.py'])
-        rec = {'pid': 1, 'ctime': 1000.0, 'modules': files, 'head': 'h0'}
+            os.utime(f, (t, t))
+        mods = {str(n): types.SimpleNamespace(__file__=f) for n, f in enumerate(py)}
+        rec = {'pid': 1, 'ctime': 1000.0, 'modules': loaded.loaded_files(pkg, mods), 'head': 'h0'}
+        self.assertEqual(rec['modules'], ['actionrules/__init__.py', 'board.py'])
         self.assertEqual(loaded.changed_files(rec, pkg), [])
-        new = os.path.join(pkg, 'actionrules', 'playbooks', 'newskill', 'RULE.md')   # added after the start
-        os.makedirs(os.path.dirname(new))
-        open(new, 'w').close()
-        os.utime(new, (5000, 5000))
-        self.assertEqual(loaded.changed_files(rec, pkg), [('actionrules/playbooks/newskill/RULE.md', 5000)])
-        self.assertEqual(loaded.newest_change(pkg), 5000)
-        self.assertEqual(loaded.changed_files({**rec, 'modules': ['board.py']}, pkg), [])
-
-        diff = ['src/brickyard/actionrules/playbooks/newskill/RULE.md\n']
+        self.assertEqual([loaded.newest_change(pkg), selfrestart.code_mtime(pkg), console.code_mtime(pkg)], [900] * 3)
+        diff = ['prompts/brickyard/board.prompts.md\nprompts/brickyard/actionrules/jit/ask/RULE.md\n']
 
         def run(args):
             if args[2] == 'merge-base':
                 return (1, '') if args[-1] == 'h0' else (0, '')
             if args[2] == 'diff':
                 return 0, diff[0]
-            if args[2:4] == ['rev-parse', 'HEAD']:
-                return 0, 'd' * 40
-            return 1, ''
-        self.assertFalse(loaded.commit_loaded('abc1234', rec, repo=repo, run=run, pkg=pkg))
-        self.assertTrue(loaded.commit_loaded('abc1234', {**rec, 'modules': ['board.py']}, repo=repo, run=run,
-                                             pkg=pkg))                # a process that never read the rules
-        diff[0] = 'docs/notes.md\nsrc/brickyard/actionrules/README.md\n'
+            return (0, 'd' * 40) if args[2:4] == ['rev-parse', 'HEAD'] else (1, '')
         self.assertTrue(loaded.commit_loaded('abc1234', rec, repo=repo, run=run, pkg=pkg))
+        diff[0] += 'src/brickyard/board.py\n'
+        self.assertFalse(loaded.commit_loaded('abc1234', rec, repo=repo, run=run, pkg=pkg))
 
-    def test_the_text_file_of_a_module_counts(self):
-        """R17242: a module reads its `<file>.prompts.md` at import, so a merge that changed only the words makes the
-        processes that loaded the module stale."""
-        pkg = os.path.join(self.tmp.name, 'repo', 'src', 'brickyard')
-        os.makedirs(pkg)
-        for f in ('board.py', 'plan.py', 'plan.prompts.md'):
-            open(os.path.join(pkg, f), 'w').close()
-            os.utime(os.path.join(pkg, f), (900, 900))
-        mods = {n: types.SimpleNamespace(__file__=os.path.join(pkg, n + '.py')) for n in ('board', 'plan')}
-        rec = {'pid': 1, 'ctime': 1000.0, 'modules': loaded.loaded_files(pkg, mods)}
-        self.assertEqual(rec['modules'], ['board.py', 'plan.prompts.md', 'plan.py'])
-        os.utime(os.path.join(pkg, 'plan.prompts.md'), (5000, 5000))
-        self.assertEqual(loaded.changed_files(rec, pkg), [('plan.prompts.md', 5000)])
-        self.assertEqual([loaded.newest_change(pkg), selfrestart.code_mtime(pkg), console.code_mtime(pkg)], [5000] * 3)
 
     def test_records_list_this_process_modules(self):
         fdir = make_family(self.tmp.name, {'max_total': 0})

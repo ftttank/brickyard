@@ -228,7 +228,7 @@ def action_rules_src():
     """R2472: the folder of the skills' source (R4844: its jit/, principle/, manual/, one `<name>/RULE.md` per
     skill), whose folders the settings rows open, as the knowledge/ row does."""
     from .. import actionrules
-    return os.path.dirname(os.path.abspath(actionrules.__file__))
+    return actionrules.folder()
 
 
 def settings_entries(snap):
