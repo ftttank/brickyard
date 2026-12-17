@@ -41,7 +41,10 @@ def ab(board, wl, inst, *args, now=None):
         env['AB_NOW'] = str(now)
     r = subprocess.run([sys.executable, '-m', 'brickyard', '--board', board, '--as', wl, '--instance', inst] + list(args),
                        capture_output=True, text=True, encoding='utf-8', env=env, stdin=subprocess.DEVNULL)
-    return r.returncode, (r.stdout + r.stderr).strip()
+    out = (r.stdout + r.stderr).strip()
+    if r.returncode and not out:        # R18272: ended from outside or crashed; a refusal always says why
+        out = f'(`ab {args[0]}` ended with exit code {r.returncode} and printed nothing)'
+    return r.returncode, out
 
 
 _FIELDS_N = itertools.count()

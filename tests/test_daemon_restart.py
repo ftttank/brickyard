@@ -15,6 +15,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), 'src'))
 
+from realprocs import end_recorded  # noqa: E402
 from test_ui import make_family  # noqa: E402
 
 from brickyard import launcher  # noqa: E402
@@ -22,7 +23,7 @@ from brickyard.board import Board  # noqa: E402
 from brickyard.daemon import cli as dcli, selfrestart  # noqa: E402
 from brickyard.daemon.registry import plan_usage_current  # noqa: E402
 from brickyard.lock import FileLock, LockTimeout  # noqa: E402
-from brickyard.procs import pid_alive  # noqa: E402
+from brickyard.procs import pid_alive, proc_ctime, proc_exe  # noqa: E402
 
 
 class PendingTest(unittest.TestCase):
@@ -168,20 +169,26 @@ class LiveLauncherTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.fdir = make_family(self.tmp.name, {'max_total': 0, 'interval': '1s', 'propose_daemon_restart': False})
         self.log = os.path.join(self.tmp.name, 'daemon.out.txt')
-        self.pids = []
+        self.recs = []
 
     def tearDown(self):
-        for pid in self.pids:
-            if pid_alive(pid):
-                try:
-                    os.kill(pid, 15)
-                except OSError:
-                    pass
+        end_recorded(self.recs)
         time.sleep(0.5)
         try:
             self.tmp.cleanup()
         except OSError:
             pass
+
+    def test_teardown_spares_a_process_that_got_the_pid_of_an_ended_one(self):
+        """R18272: the daemon the restart ended is in the list, and its pid may by now be another test's `ab`."""
+        real_py = getattr(sys, '_base_executable', None) or sys.executable
+        for age, ends in ((60, False), (0, True)):       # 60: the ended one had the pid a minute earlier
+            p = subprocess.Popen([real_py, '-c', 'print(input())'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                 text=True)
+            end_recorded([{'pid': p.pid, 'ctime': proc_ctime(p.pid) - age, 'exe': proc_exe(p.pid)}])
+            # it answers, or not: poll() may still say None for a moment after the process was ended
+            out, _ = p.communicate('alive')
+            self.assertEqual((out.strip(), p.returncode != 0), ('', True) if ends else ('alive', False))
 
     def read_log(self):
         with open(self.log, encoding='utf-8', errors='replace') as fh:
@@ -206,7 +213,7 @@ class LiveLauncherTest(unittest.TestCase):
                                   '--runtime', 'fake', 'run'], env=env, stdin=subprocess.DEVNULL, stdout=out,
                                  stderr=subprocess.STDOUT, cwd=self.tmp.name)
         rec = self.wait_record()
-        self.pids += [rec['pid'], p.pid]                             # children first: then the launcher
+        self.recs += [rec, rec['launcher']]                          # children first: then the launcher
         self.assertNotEqual(rec['pid'], p.pid)                       # R10306-4: the daemon proper is its child
         self.assertEqual(rec['launcher']['pid'], p.pid)
         self.assertEqual(os.path.normcase(os.path.abspath(rec['log'])), os.path.normcase(os.path.abspath(self.log)))
@@ -219,7 +226,7 @@ class LiveLauncherTest(unittest.TestCase):
         b.claim(rid, 'user', 'ui', lease_s=600)
         b.done(rid, 'ui', 'approve: Restart the daemon')
         new = self.wait_record(not_pid=rec['pid'])
-        self.pids.insert(0, new['pid'])
+        self.recs.insert(0, new)
         self.assertEqual(new['launcher']['pid'], p.pid)              # the same launcher started it
         self.assertIsNone(p.poll())
         while pid_alive(rec['pid']):                                 # R11189: no deadline; the old child goes

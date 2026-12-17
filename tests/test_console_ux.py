@@ -17,6 +17,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), 'src'))
 
+from realprocs import end_recorded  # noqa: E402
 from test_ui import ServerBase, make_family  # noqa: E402
 
 from brickyard import cli  # noqa: E402
@@ -24,7 +25,7 @@ from brickyard.board import Board, BoardError, bundled_options, option_answer, p
 from brickyard.daemon import console, tick  # noqa: E402
 from brickyard.daemon.core import Tick  # noqa: E402
 from brickyard.daemon.registry import Registry  # noqa: E402
-from brickyard.procs import pid_alive, proc_ctime  # noqa: E402
+from brickyard.procs import proc_ctime  # noqa: E402
 from brickyard.runtime import FakeRuntime  # noqa: E402
 from brickyard.ui import views  # noqa: E402
 from polfile import write_policy  # noqa: E402
@@ -894,19 +895,12 @@ class ConsoleRestartLiveTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.fdir = make_family(self.tmp.name)
-        self.pids = []
+        self.recs = []
 
     def tearDown(self):
-        for pid in self.pids:
-            if pid_alive(pid):
-                try:
-                    os.kill(pid, 15)
-                except OSError:
-                    pass
+        end_recorded(self.recs)
         # Windows frees a killed process's files (console.log) a moment after TerminateProcess,
-        # longer under the full suite's load: wait for the pids to go, then retry the delete (R6658)
-        while any(pid_alive(pid) for pid in self.pids):     # R11189: no deadline
-            time.sleep(0.1)
+        # longer under the full suite's load: retry the delete (R6658)
         while True:                                         # R11189: no deadline
             try:
                 self.tmp.cleanup()
@@ -937,12 +931,12 @@ class ConsoleRestartLiveTest(unittest.TestCase):
                               '--no-attach'], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL)
         rec = self.wait_record()
-        self.pids += [rec['pid'], p.pid]                             # children first: then the launcher
+        self.recs += [rec, rec['launcher']]                          # children first: then the launcher
         self.assertEqual(rec['launcher']['pid'], p.pid)              # R10306-4: the console proper is its child
         ok, msg = console.restart(self.fdir, wait_s=float('inf'))   # R11189: no deadline on the real restart
         self.assertTrue(ok, msg + '\n' + self.log())
         new = console.read_record(self.fdir)
-        self.pids.insert(0, new['pid'])
+        self.recs.insert(0, new)
         self.assertNotEqual(new['pid'], rec['pid'])
         self.assertIn(f'now pid {new["pid"]}', msg)
         self.assertEqual(new['launcher']['pid'], p.pid)              # restarted by the same launcher
