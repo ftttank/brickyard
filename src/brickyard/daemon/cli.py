@@ -622,6 +622,7 @@ def cmd_executor(a, fdir):
         if home.should_restart(watch.error, watch.code):
             home.save_status()
             return launcher.RESTART
+        port.code_head = home.started_head or head
         return None
     try:
         while True:
@@ -649,6 +650,7 @@ def cmd_executor(a, fdir):
                 if not a.once and home.should_restart(err, watch.code if watch else None):
                     home.save_status()
                     return launcher.RESTART
+                port.code_head = home.started_head or head      # R18242: moves on over commits of words alone
             if a.once:
                 return 0 if err is None else 1
             if keeper is not None:       # R14811: the owner executor's stop / new-code checks

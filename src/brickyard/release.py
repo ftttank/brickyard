@@ -17,7 +17,7 @@ The global file is read directly, not $AB_CONFIG: that one is an adapter's ident
 R9157: merged = live. The run copy is a clone of the local development repo (no GitHub in between): its checked-out
 branch tracks a remote whose url is that repo's local path (e.g. `main` tracks `origin/master`, origin = the dev
 checkout). After a merge train lands that repo's branch, the daemon calls follow() inside the train: fetch from the
-local path, take the prompt pack of the new commit (promptpack.take, R18242: before the program files move, so that no
+local path, take the prompt pack of the new commit (promptpack.before_program, R18242: before the program files move, so that no
 process finds a program newer than its words; one that fails its check moves neither), fast-forward the run copy
 (refused, and reported, when it has local changes or its own commits), and `pip install -e` only when pyproject.toml
 changed. Words alone are live with the pack. The processes that loaded a changed file then go stale and restart
@@ -187,11 +187,10 @@ def follow(repo, base, run=_git, pip=pip_install, cfg_path=None, isfile=os.path.
         return dict(out, status='diverged', output=own.strip()[-400:])
     rc, names = run(['-C', path, 'diff', '--name-only', old, tip])
     files = [f.strip() for f in names.splitlines() if f.strip()] if rc == 0 else []
-    if run(['-C', path, 'cat-file', '-e', f'{tip}:{promptpack.FOLDER}/brickyard'])[0] == 0:
-        try:
-            out['prompts'] = promptpack.take(path, tip)
-        except promptpack.PackError as e:
-            return dict(out, status='prompts_failed', output=str(e)[-400:])
+    try:
+        out['prompts'] = promptpack.before_program(path, tip)
+    except promptpack.PackError as e:
+        return dict(out, status='prompts_failed', output=str(e)[-400:])
     rc, msg = run(['-C', path, 'merge', '--ff-only', '-q', tip], timeout=FOLLOW_TIMEOUT)
     new = run(['-C', path, 'rev-parse', 'HEAD'])[1].strip()
     if rc != 0 or new != tip:

@@ -33,8 +33,10 @@ assigned to them. Card worktrees: policy `worktrees` '*' = home/repo, in home/wt
 Self-update (R14574, the runner's R10306-1 / R10306-3 / R14214): `daemon executor --member` outside a launcher is
 the launcher (supervise): it pulls the clone and starts the executor as its child on the clone's brickyard. The
 call the child always holds on the host (daemon/boardwatch.HostWatch, R18251) is answered the moment the sha members
-clone changes and names it (host.code, check_code); one the clone is not on is pulled (only with no live instance,
-while it runs from the clone); a HEAD other than the one it started on, with no live instance, exits RESTART and the launcher starts it on the new code. A 409 "this host speaks api N"
+clone changes and names it (host.code, check_code). One the clone is not on is fetched and its prompt pack taken at
+once (R18242: every instance reads the new words from its next `ab` call on); the program files are pulled only with no
+live instance, while it runs from the clone. A HEAD whose program is not the one it started on, with no live instance,
+exits RESTART and the launcher starts it on the new code; one that changed only words restarts nothing. A 409 "this host speaks api N"
 from a newer host does the same at once. Dependencies are installed only when the clone's pyproject changed
 (sync_deps, home/deps.json). `python -m brickyard.runner run` is a shell that starts this same launcher."""
 import json
@@ -45,7 +47,7 @@ import subprocess
 import threading
 import time
 
-from . import gitserve, members, memberwork
+from . import gitserve, members, memberwork, promptpack
 from .prompttext import shell_words, texts
 from .winproc import quiet_kw
 
@@ -258,12 +260,26 @@ class Repo:
         """Fetch origin and move the clone's checkout to origin/<base> (fast-forward only; R11349: a checkout on
         another branch, e.g. master after base became main, is switched to base first)."""
         with self.lock:
-            self.ensure()
-            git(['fetch', '--prune', 'origin'], cwd=self.path, timeout=1800, env=self.env)
-            self.base = self.resolve()
+            self._fetch()
             if git(['rev-parse', '--abbrev-ref', 'HEAD'], cwd=self.path) != self.base:
                 git(['checkout', '-q', '-B', self.base, '--track', f'origin/{self.base}'], cwd=self.path)
             git(['merge', '--ff-only', f'origin/{self.base}'], cwd=self.path)
+
+    def _fetch(self):
+        self.ensure()
+        git(['fetch', '--prune', 'origin'], cwd=self.path, timeout=1800, env=self.env)
+        self.base = self.resolve()
+
+    def fetch(self):
+        """Fetch origin; the checkout stays (live code may run from it). -> the sha of origin/<base>."""
+        with self.lock:
+            self._fetch()
+            return git(['rev-parse', f'origin/{self.base}'], cwd=self.path)
+
+    def words_only(self, old, new):
+        """-> whether nothing a running program loads changed between two commits."""
+        names = git(['diff', '--name-only', old, new], cwd=self.path).splitlines()
+        return not any(n.startswith(promptpack.CODE) or n == 'pyproject.toml' for n in names)
 
     def _has(self, ref):
         return _has(self.path, ref)
@@ -438,7 +454,8 @@ class Home:
         self.stopped = False
         self.remote_path = os.path.join(cfg['home'], 'remote', 'executor.json')
         # R14574 (the runner's self-update, R10306-1 / R14214): see check_code
-        self.started_head = None    # the clone's HEAD this process started on; None: no self-update
+        self.started_head = None    # the clone's HEAD whose program this process runs; None: no self-update
+        self.words_for = (None, False)   # R18242: (host.code whose prompts were looked at, may the program move)
         self.checked_code = None    # the last host.code pulled for, once per sha (a clone on another base never gets it)
         self.next_pull = 0.0        # an older host naming no sha: pull every update_s
         self.restarting = False     # restart_due said yes: the status is not marked stopped
@@ -457,6 +474,28 @@ class Home:
         from .daemon.registry import Registry
         return not Registry(self.fdir, dry_run=True).active()
 
+    def new_words(self, sha):
+        """R18242: the host's code moved to `sha`: take its prompt pack now, cards in hand or not (once per sha).
+        -> whether the program may move to it."""
+        if not self.started_head:
+            return True             # runs the member's own copy: its words come from there
+        if self.words_for[0] != sha:
+            try:
+                tip = self.repo.fetch()
+            except (MemberError, OSError, subprocess.SubprocessError) as e:
+                self.say('update', f'could not update the code clone: {e} (tried again later)')
+                return False
+            self.clear('update')
+            try:
+                promptpack.before_program(self.repo.path, tip)
+                self.clear('prompts', 'the new prompts are in use')
+                self.words_for = (sha, True)
+            except promptpack.PackError as e:
+                self.say('prompts', f'the prompts of the host\'s new code {sha[:8]} cannot be used: {e}; going on with '
+                                    'the code and prompts there are, until the host has a newer one')
+                self.words_for = (sha, False)
+        return self.words_for[1]
+
     def pull_code(self):
         """Pull the code clone (card worktrees start from its origin/<base>). While the executor runs from the
         clone only when idle: the files of live code must not change under it. -> whether it pulled."""
@@ -471,14 +510,23 @@ class Home:
         return True
 
     def restart_due(self):
-        """-> True when the clone's HEAD is not the one this process started on and no instance runs."""
+        """-> True when the clone's HEAD has another program than this process runs and no instance runs. One that
+        changed only words (R18242) counts as the program it runs."""
         if not self.started_head:
             return False
         try:
             head = self.repo.head()
         except (MemberError, OSError, subprocess.SubprocessError):
             return False
-        if head == self.started_head or not self.idle():
+        if head == self.started_head:
+            return False
+        try:
+            if self.repo.words_only(self.started_head, head):
+                self.started_head = head
+                return False
+        except (MemberError, OSError, subprocess.SubprocessError):
+            pass                    # cannot tell: as new code
+        if not self.idle():
             return False
         self.restarting = True
         self.out(f'[{time.strftime("%H:%M:%S")}] new code {head[:8]} in the clone and no card in hand: restarting '
@@ -488,7 +536,7 @@ class Home:
     def check_code(self, sha=None):
         """After every tick, and every STATUS_EVERY_S in between. `sha`: the program the host last named as what its
         members clone (host.code, memberwork.code_head; HostWatch.code); asks the host nothing itself. One the clone
-        is not on -> pull it (once per sha); '' (a host that names none) -> pull every update_s; None (no answer
+        is not on -> its prompts now (new_words), then pull it (once per sha); '' (a host that names none) -> pull every update_s; None (no answer
         yet) -> no pull. -> True when the executor should exit RESTART now (restart_due)."""
         if sha:
             if sha != self.checked_code:
@@ -496,7 +544,7 @@ class Home:
                     on = self.repo.head() == sha
                 except (MemberError, OSError, subprocess.SubprocessError):
                     on = False
-                if on or self.pull_code():
+                if on or self.new_words(sha) and self.pull_code():
                     self.checked_code = sha
         elif sha == '' and int(self.cfg.get('update_s') or 0) > 0 and self.clock() >= self.next_pull:
             if self.pull_code():

@@ -506,6 +506,52 @@ class SelfUpdateTest(unittest.TestCase):
         self.assertTrue(h.should_restart(None, new))          # idle: pulled, restarts
         self.assertEqual(loaded.current_head(self.src), new)  # what the restarted executor sends resolve_restart
 
+    def push_files(self, files, msg):
+        for rel, text in files.items():
+            os.makedirs(os.path.dirname(os.path.join(self.seed, rel)), exist_ok=True)
+            commit_file(self.seed, rel, text, msg)
+        git(self.seed, 'push', '-q', 'origin', 'master')
+        return git(self.seed, 'rev-parse', 'HEAD')
+
+    def test_new_prompts_are_taken_with_a_card_in_hand_and_words_alone_restart_nothing(self):
+        """R18242 (R18213-1, R18232-1): the host names new code while an instance runs: its prompt pack is in place at
+        once, the program files stay until idle; a commit of words alone never restarts."""
+        from brickyard import promptpack
+        words, rule = 'prompts/brickyard/x.prompts.md', 'prompts/brickyard/actionrules/jit/go/RULE.md'
+
+        def text(body):
+            return f'@@ no\nclass: interface\nwatch: [#f]\n\n{body}\n'
+        good = ('---\norder: 1\nbrief: go\nstale_if: never\nwatch: none (x)\nclass: interface\nwhen: now\nhead: Go.\n'
+                'trigger: PreToolUse Bash command go\n---\ngo\n')
+        self.push_files({rule: good, words: text('one')}, 'R1: words')
+        h = self.home_()
+        start, clone = h.started_head, h.repo.path
+
+        def said():
+            return promptpack.read(clone).sections('brickyard/x.prompts.md')['no'].body
+        busy = mock.patch.object(memberhome.Home, 'idle', return_value=False)
+        code = self.push_files({words: text('two')}, 'R2: words')
+        with busy:
+            self.assertFalse(h.should_restart(None, code))
+            self.assertEqual((said(), h.repo.head()), ('two', start))     # new words, the program untouched
+            with mock.patch.object(h.repo, 'fetch', side_effect=AssertionError('looked at twice')):
+                self.assertFalse(h.should_restart(None, code))
+        self.assertFalse(h.should_restart(None, code))                    # idle: the clone moves, nothing restarts
+        self.assertEqual((h.repo.head(), h.started_head, h.restarting), (code, code, False))
+        code = self.push_files({words: text('three'), 'src/brickyard/memberhome.py': '# with words\n'}, 'R3: both')
+        with busy:
+            self.assertFalse(h.should_restart(None, code))
+        self.assertEqual(said(), 'three')
+        self.assertTrue(h.should_restart(None, code))                     # a program change: restarts when idle
+        h.started_head, h.restarting = code, False
+        bad = self.push_files({rule: 'no front matter\n', 'src/brickyard/memberhome.py': '# bad words\n'}, 'R4: bad')
+        self.assertFalse(h.should_restart(None, bad))                     # refused: neither words nor program move
+        self.assertEqual((said(), h.repo.head()), ('three', code))
+        self.assertIn('cannot be used', h.problems['prompts'])
+        fixed = self.push_files({rule: good}, 'R5: put right')
+        self.assertTrue(h.should_restart(None, fixed))
+        self.assertNotIn('prompts', h.problems)
+
     def test_a_sha_the_clone_never_gets_is_pulled_once(self):
         h = self.home_()
         pulls = []

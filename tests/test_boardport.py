@@ -276,7 +276,7 @@ class MemberLoopTests(ExecutorBase):
         host, tip, held, asked = os.path.join(self.tmp.name, 'host'), ['a' * 40], threading.Event(), []
 
         class Home:
-            checked_code, restarting, stopped = 'a' * 40, False, False
+            checked_code, restarting, stopped, started_head = 'a' * 40, False, False, None
 
             def __init__(self, cfg):
                 pass

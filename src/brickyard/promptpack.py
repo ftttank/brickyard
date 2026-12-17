@@ -59,6 +59,10 @@ class PackError(Exception):
     """No prompt pack can be read or made."""
 
 
+class TooOld(PackError):
+    """The program is older than any the pack is for: it has to move first, and makes its own pack as it starts."""
+
+
 def root_of(pkg=PKG):
     """The checkout the program at `pkg` runs from (<root>/src/brickyard), or None (installed without one)."""
     src = os.path.dirname(pkg)
@@ -318,8 +322,8 @@ class Pack:
         vouches for the files themselves; build has parsed them.)"""
         from . import actionrules
         if self.n < self.data['oldest']:
-            raise PackError(f'the pack is for programs from number {self.data["oldest"]} on, this one is {self.n}: '
-                            'update brickyard first')
+            raise TooOld(f'the pack is for programs from number {self.data["oldest"]} on, this one is {self.n}: '
+                         'update brickyard first')
         try:
             if not actionrules.load(files=self.rules()):
                 raise ValueError('no rules')
@@ -446,6 +450,20 @@ def take(root, commit='HEAD'):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     atomic_write(path, json.dumps(data, ensure_ascii=False))
     return data['number']
+
+
+def before_program(root, commit):
+    """The program files of the clone `root` are about to move to `commit`: its prompts first. -> the number of the pack
+    put in place (None: nothing new, a commit from before the prompts had a folder, or a program too old for it).
+    PackError: the pack does not pass, the program must stay."""
+    try:
+        _git(root, 'cat-file', '-e', f'{commit}:{FOLDER}/brickyard')
+    except PackError:
+        return None
+    try:
+        return take(root, commit)
+    except TooOld:
+        return None
 
 
 def ensure(root=ROOT):

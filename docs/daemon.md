@@ -543,7 +543,9 @@ restarts happen by themselves.
   each one up in the prompt pack when it needs it (`brickyard/promptpack.py`). The merge train makes the pack of the new
   commit, checks it and puts it in place whole before the program files move. A text that needs a newer program than
   the one a process runs is held back for that process: it gets the older wording until it restarts. A pack that fails
-  the check moves nothing, and the daemon posts a notice. To go back, revert the change: the next merge makes the pack.
+  the check moves nothing, and the daemon posts a notice. A member's executor takes the pack the moment the host names the
+  new commit, cards in hand or not; its program moves only when idle. To go back, revert the change: the next merge
+  makes the pack.
 - **After merges settle.** A stale process is restarted only when no brickyard `.py` changed for
   `restart_quiet` (default `3m`) and no instance turn is in flight; if turns keep running, the restart goes
   ahead anyway once the change it waits for is older than `restart_max_defer` (default `30m`, `null` = wait for
