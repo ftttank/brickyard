@@ -64,7 +64,7 @@ watch: [#MergeSteps.release_follow_done]
 class: interface
 watch: [#MergeSteps.release_follow_done]
 
-合并列车落地了 {branch}，但 {path} 没有前移或没有用上新的提示词：{why}。运行版停在 {old}，开发 master 在 {new}；修好之前新合并的改动都不会生效。
+合并列车落地了 {branch}，但 {path} 没有前移或没有用上新的提示词：{why}。修好之前新合并的改动都不会生效。
 
 {output}
 

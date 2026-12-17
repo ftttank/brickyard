@@ -1484,6 +1484,14 @@ class ReleaseNoticeTest(unittest.TestCase):
             self.assertIn('prompts/', body)
             self.assertIn('bad section x', body)
 
+    def test_no_run_copy_notice_has_no_empty_version(self):
+        """R18330: without a run copy follow_release passes no old/new; the body must not show '停在 ，' or '?'."""
+        body = self.notice({'status': 'prompts_failed', 'path': '/repo', 'branch': 'master',
+                            'output': 'bad section x'})
+        self.assertNotIn('停在 ，', body)
+        self.assertNotIn('?', body)
+        self.assertNotIn('None', body)
+
     def test_dirty_notice_still_says_clean_the_run_copy(self):
         body = self.notice({'status': 'dirty', 'path': '/run', 'branch': 'master', 'old': 'a' * 40,
                             'new': 'b' * 40, 'output': ' M b.txt'})
