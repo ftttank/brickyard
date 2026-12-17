@@ -22,7 +22,8 @@ Layout under `home` (prepare):
                        the family's approval classes (policy.read_policy_raw); a pull that fails is a problem line, the
                        cards go on with what it has. The runner's old home/knowledge-repo is moved here once.
   remote/executor.json the executor's RemoteBoard settings (url, family, token, member, root); holds the token
-  status.json          what the member's console shows (console_status): rewritten after every tick
+  status.json          what the member's console shows (console_status): rewritten after every tick and once
+                       a minute
 
 This machine's own budget (never the host's): runner.json's max_concurrent_turns and usd_per_day are the policy
 overrides the executor ticks with (load_policy(..., overrides)); the member's own policy file gives the rest.
@@ -30,10 +31,10 @@ The member name is the host's (its cards reply names whose token this is), so Re
 assigned to them. Card worktrees: policy `worktrees` '*' = home/repo, in home/wt/<id> (R14569, policy_overrides).
 
 Self-update (R14574, the runner's R10306-1 / R10306-3 / R14214): `daemon executor --member` outside a launcher is
-the launcher (supervise): it pulls the clone and starts the executor as its child on the clone's brickyard. Every
-poll_s after a tick the child asks the host's cards reply for host.code (the sha members clone); one the clone is
-not on is pulled (only with no live instance, while it runs from the clone); a HEAD other than the one it started
-on, with no live instance, exits RESTART and the launcher starts it on the new code. A 409 "this host speaks api N"
+the launcher (supervise): it pulls the clone and starts the executor as its child on the clone's brickyard. The
+call the child always holds on the host (daemon/boardwatch.HostWatch, R18251) is answered the moment the sha members
+clone changes and names it (host.code, check_code); one the clone is not on is pulled (only with no live instance,
+while it runs from the clone); a HEAD other than the one it started on, with no live instance, exits RESTART and the launcher starts it on the new code. A 409 "this host speaks api N"
 from a newer host does the same at once. Dependencies are installed only when the clone's pyproject changed
 (sync_deps, home/deps.json). `python -m brickyard.runner run` is a shell that starts this same launcher."""
 import json
@@ -60,10 +61,10 @@ DEFAULTS = {
     'name': None,                  # this machine's name (default: the host name)
     'max_concurrent_turns': 1,
     'usd_per_day': None,           # null: no cap
-    'poll_s': 30,                  # R14574: ask the host which code its members clone (host.code) this often
     'update_s': 300,               # R10306-1: a host that names no code sha: pull the clone this often (0: never)
     # R14574: the runner's own keys, still accepted so an old runner.json loads; the executor does not read them
     # (its heartbeats, leases, agent command and turn limits are the daemon's own)
+    'poll_s': 30,                  # R18251: retired: the host answers when something changed
     'hold_s': memberwork.HOLD_MAX_S,
     'heartbeat_s': 120,
     'lease_s': memberwork.MEMBER_LEASE_S,
@@ -87,6 +88,9 @@ exit 0
 
 NOREPLY_RE = re.compile(r'^(\d+\+)?[^@\s]+@users\.noreply\.github\.com$', re.I)   # GitHub's private commit email
 PKG_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # the folder brickyard is imported from
+
+
+STATUS_EVERY_S = 60     # R18251: the executor rewrites status.json at least this often while nothing wakes it
 
 
 class MemberError(Exception):
@@ -435,8 +439,7 @@ class Home:
         self.remote_path = os.path.join(cfg['home'], 'remote', 'executor.json')
         # R14574 (the runner's self-update, R10306-1 / R14214): see check_code
         self.started_head = None    # the clone's HEAD this process started on; None: no self-update
-        self.checked_code = None    # the last host.code pulled for (once per sha: a clone on another base never
-        self.next_check = 0.0       # gets it)
+        self.checked_code = None    # the last host.code pulled for, once per sha (a clone on another base never gets it)
         self.next_pull = 0.0        # an older host naming no sha: pull every update_s
         self.restarting = False     # restart_due said yes: the status is not marked stopped
 
@@ -482,30 +485,22 @@ class Home:
                  'on it')
         return True
 
-    def check_code(self):
-        """After a tick, every poll_s: the host's cards reply names the sha its members clone (host.code,
-        memberwork.code_head). One the clone is not on -> pull it (once per sha); an older host naming none ->
-        pull every update_s. -> True when the executor should exit RESTART now (restart_due)."""
-        now = self.clock()
-        if now >= self.next_check:
-            self.next_check = now + int(self.cfg['poll_s'])
-            from .remote import RemoteError
-            try:
-                sha = (self.call('/api/member/cards').get('host') or {}).get('code')
-            except RemoteError:
-                sha = None      # the tick's own call shows the host trouble
-            else:
-                if isinstance(sha, str) and sha:
-                    if sha != self.checked_code:
-                        try:
-                            on = self.repo.head() == sha
-                        except (MemberError, OSError, subprocess.SubprocessError):
-                            on = False
-                        if on or self.pull_code():
-                            self.checked_code = sha
-                elif int(self.cfg.get('update_s') or 0) > 0 and now >= self.next_pull:
-                    if self.pull_code():
-                        self.next_pull = now + int(self.cfg['update_s'])
+    def check_code(self, sha=None):
+        """After every tick, and every STATUS_EVERY_S in between. `sha`: the program the host last named as what its
+        members clone (host.code, memberwork.code_head; HostWatch.code); asks the host nothing itself. One the clone
+        is not on -> pull it (once per sha); '' (a host that names none) -> pull every update_s; None (no answer
+        yet) -> no pull. -> True when the executor should exit RESTART now (restart_due)."""
+        if sha:
+            if sha != self.checked_code:
+                try:
+                    on = self.repo.head() == sha
+                except (MemberError, OSError, subprocess.SubprocessError):
+                    on = False
+                if on or self.pull_code():
+                    self.checked_code = sha
+        elif sha == '' and int(self.cfg.get('update_s') or 0) > 0 and self.clock() >= self.next_pull:
+            if self.pull_code():
+                self.next_pull = self.clock() + int(self.cfg['update_s'])
         return self.restart_due()
 
     def api_refused(self, error):
@@ -530,13 +525,14 @@ class Home:
                         'every tick')
         return False
 
-    def should_restart(self, error=None):
-        """The executor loop's question after every tick (and after_tick): -> True: exit RESTART now."""
+    def should_restart(self, error=None, code=None):
+        """The executor loop's question after every tick (and after_tick); `code` as check_code's sha. -> True: exit
+        RESTART now."""
         if error is not None and self.api_refused(error):
             return True
         if error is None:
             self.clear('api')
-        return self.check_code()
+        return self.check_code(code)
 
     def call(self, path, body=None):
         if self._call is not None:
@@ -669,11 +665,12 @@ class Home:
     # ---- after every tick
     def save_status(self, working=(), spent=0.0, every_s=None):
         """home/status.json, for the member's console (console_status) and `runner status`: rewritten after every
-        tick, so its `t` says the executor is alive; every_s is the console's staleness yardstick."""
+        tick and every STATUS_EVERY_S, so its `t` says the executor is alive; every_s is the console's
+        staleness yardstick."""
         st = {'t': self.clock(), 'url': self.cfg['url'], 'family': self.cfg['family'], 'member': self.member,
               'problems': dict(self.problems), 'working': sorted(working), 'spent_today': round(float(spent), 4),
               'usd_per_day': self.cfg['usd_per_day'], 'name': self.cfg['name'], 'pid': os.getpid(),
-              'started': self.started, 'every_s': every_s or int(self.cfg['poll_s']), 'contact': self.contact,
+              'started': self.started, 'every_s': every_s or STATUS_EVERY_S, 'contact': self.contact,
               'stopped': self.stopped, 'executor': True}
         write_json(os.path.join(self.cfg['home'], 'status.json'), st)
         from . import wakeup
@@ -688,7 +685,7 @@ class Home:
             self.clear('host', f'the host board at {self.cfg["url"]} answers again')
         else:
             self.contacted(False, str(error))
-            self.say('host', f'cannot reach the host board: {error}; retried every tick (instances go on)')
+            self.say('host', f'cannot reach the host board: {error}; tried again by itself (instances go on)')
         reg = Registry(self.fdir, dry_run=True)
         working = {r.get('preclaimed') or r.get('kcard') for r in reg.active()} - {None}
         spent = reg.spent_on(day_of(self.clock()))
@@ -806,7 +803,7 @@ def ended(cfg, rc, out=print):
 def console_status(config=None, clock=time.time):
     """R10582 (R10564-5): this machine's executor as the member's console shows it beside a shared board: the config
     it would run with (only its `home` is read: the console must not fail on a half-written config), its
-    status.json and whether it still runs (rewritten after every tick: not older than two ticks)."""
+    status.json and whether it still runs (rewritten every every_s at least: not older than two of them)."""
     path = os.path.expanduser(config or CONFIG)
     home, configured = DEFAULTS['home'], os.path.exists(path)
     try:
@@ -823,7 +820,7 @@ def console_status(config=None, clock=time.time):
     if not isinstance(st, dict) or not isinstance(st.get('t'), (int, float)):
         return {'config': path, 'configured': configured, 'home': home, 'status': None, 'running': False}
     age = max(0.0, clock() - st['t'])
-    every = st.get('every_s') if isinstance(st.get('every_s'), (int, float)) else DEFAULTS['poll_s']
+    every = st.get('every_s') if isinstance(st.get('every_s'), (int, float)) else STATUS_EVERY_S
     running = not st.get('stopped') and age <= 2 * every + 30
     return {'config': path, 'configured': configured, 'home': home, 'status': st, 'running': running,
             'age_s': round(age)}

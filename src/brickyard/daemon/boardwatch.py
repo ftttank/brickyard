@@ -12,9 +12,12 @@ poke only moved for POKE_OPS).
 
 No service (or a call that fails): the thread asks again after RETRY_S; the tick meanwhile waits for the service
 anyway (core.Tick.service_down). The first answer after such a gap rings the run loop, so a daemon whose service came
-back ticks at once. The watchdog wake's self-check (core.Tick.selfcheck -> `check`) starts a thread that died."""
+back ticks at once. The watchdog wake's self-check (core.Tick.selfcheck -> `check`) starts a thread that died.
+
+A member's executor is woken by its host the same way: HostWatch (R18251)."""
 import os
 import threading
+import time
 
 from .. import wakeup
 
@@ -141,3 +144,69 @@ def stop(fdir):
         w = _WATCHERS.pop(_key(fdir), None)
     if w is not None:
         w.stop()
+
+
+# ------------------------------------------------------------------ a member's executor
+HOST_RETRY_S = 15.0  # the host did not answer: ask again after this
+HOST_GAP_S = 1.0     # s between an answer with news and the next call at least
+
+
+class HostWatch:
+    """R18251 (R14137, R18232-1): what wakes a member's executor for its host. One thread always holds one call on the
+    host (RemoteBoard.hold: /api/member/items with hold_s) and rings the executor's loop (`notify`) when the answer
+    has news: a card in scope changed, the host names another program (`code`), the host answers again; and on
+    every failed try, so the loop's own tick shows the trouble and handles a refused api. An answer without news rings
+    nobody. The tick reads the board itself: `since` here is only what was already rung for.
+    A host that answers at once without news (an older one, which does not hold) is asked again only when the
+    hold would have ended.
+
+    since, code   where the executor stands at the start: its port's seq, the program its clone is on ('' unknown)
+    self.code     the program the host's last answer named, '' when it names none, None before the first answer"""
+
+    def __init__(self, port, since=0, code='', hold_s=HOLD_S, retry_s=HOST_RETRY_S, notify=None,
+                 clock=time.monotonic, rest=None):
+        self.port, self.since, self.known = port, since, code or ''
+        self.hold_s, self.retry_s = hold_s, retry_s
+        self.notify, self.clock = notify or wakeup.notify, clock
+        self.code = None
+        self.error = None         # what the last call failed with
+        self.stopped = threading.Event()
+        self.rest = rest or self.stopped.wait
+        self.thread = None
+
+    def start(self):
+        self.thread = threading.Thread(target=self.run, name='host-watch', daemon=True)
+        self.thread.start()
+        return self
+
+    def alive(self):
+        return bool(self.thread and self.thread.is_alive())
+
+    def once(self):
+        """One held call and the pause after it. -> True when it rang."""
+        t = self.clock()
+        try:
+            got = self.port.hold(self.since, self.known, self.hold_s)
+            seq, code = int(got.get('seq') or 0), str((got.get('host') or {}).get('code') or '')
+        except Exception as e:
+            self.error = e
+            self.notify()
+            self.rest(self.retry_s)
+            return True
+        news = bool(got.get('items')) or seq < self.since or self.error is not None
+        if code and code != self.known:
+            self.known, news = code, True
+        self.since, self.code, self.error = seq, code, None
+        if news:
+            self.notify()
+        left = HOST_GAP_S if news else self.hold_s - (self.clock() - t)
+        if left > 0:
+            self.rest(left)
+        return news
+
+    def run(self):
+        while not self.stopped.is_set():
+            self.once()
+
+    def stop(self):
+        self.stopped.set()

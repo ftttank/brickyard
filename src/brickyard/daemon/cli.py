@@ -517,7 +517,7 @@ def _own_prompts():
 
 
 def cmd_executor(a, fdir):
-    """R14519: tick in executor mode (core_executor) every `--every` seconds; the board is the host's API
+    """R14519: tick in executor mode (core_executor), each time something wakes it; the board is the host's API
     (boardport.RemoteBoard, kept across ticks: its event cursor). A host it cannot reach skips that tick.
     R14531: `--member [runner.json]` = a member's machine (memberhome.Home): the clones, the family folder, the
     member name and the settings file come from the runner's config, this machine's budget overrides the policy,
@@ -526,7 +526,7 @@ def cmd_executor(a, fdir):
     (memberhome.Home.should_restart)."""
     from .. import launcher
     from .boardport import RemoteBoard, remote_config
-    from . import loaded
+    from . import boardwatch, loaded
     # R14600: the code this process runs, read before prepare() pulls the clone (what it imported is the old HEAD's)
     head = loaded.current_head()
     home, over = None, None
@@ -577,7 +577,7 @@ def cmd_executor(a, fdir):
     else:
         port = RemoteBoard(remote_config(a.remote), clock=_now)
     port.code_head = head
-    outw = None
+    outw, watch = None, None
     if not (a.once or a.dry_run):
         from . import outwatch       # R14997: a running turn's output growing rings this machine's console
         outw = outwatch.Watcher(fdir).start()
@@ -586,14 +586,16 @@ def cmd_executor(a, fdir):
     # proposals; R15621: also its proposer thread the moment a board event changes them, ownerexec.ring), turn ends
     # and console actions ring (wakeup.ring of the runtime dir) and its instances' process exits ring (procwatch -> turn_poke); else until its steps' next due moment (clocks.executor_due_moments) or the
     # watchdog wake (clocks.SWEEP_S). Each tick runs only the steps whose triggers fired (gated). The stop / new-code
-    # checks (Keeper) keep their own clock, KEEP_EVERY. A member's executor keeps --every (nothing on its machine
-    # rings for the host's board).
+    # checks (Keeper) keep their own clock, KEEP_EVERY.
+    # R18251 (R18232-1): a member's executor sleeps the same way; for its host, a thread that always holds one call
+    # there (boardwatch.HostWatch) rings it when a card or the program changed. Its ticks run every step (not gated);
+    # one that could not reach the host is made again after HOST_RETRY_S.
     listener = None
-    if keeper is not None:
+    if not (a.once or a.dry_run):
         try:
             listener = wakeup.Listener([runtime_dir(fdir)], name=wakeup.EXECUTOR_PORT_FILE)
         except OSError as e:
-            print(f'executor: no wake socket ({e!r}); ticking every {a.every:.0f}s instead', flush=True)
+            print(f'executor: no wake socket ({e!r}); ticking every {EXEC_POLL_S:.0f}s instead', flush=True)
     if keeper is not None:      # R15724: each step and the idle wait into executor_step.json, for the console
         progress.enable(fdir, progress.EXECUTOR_FILE)
 
@@ -608,13 +610,28 @@ def cmd_executor(a, fdir):
             keeper.restarting = True     # the record stays: its launcher runs on (ownerexec.running)
             return launcher.RESTART
         return None
+
+    def kept_member():
+        """R18251: the same for a member's executor while it sleeps: its status file says it is alive, new code the
+        host named that it could not take yet is tried again. Asks the host nothing."""
+        if not watch.alive():
+            watch.start()
+        if home is None:
+            return None
+        home.after_tick(watch.error, every_s=memberhome.STATUS_EVERY_S)
+        if home.should_restart(watch.error, watch.code):
+            home.save_status()
+            return launcher.RESTART
+        return None
     try:
         while True:
+            port.trouble = False
             err = None
             since, t0 = _now(), time.monotonic()
             try:
                 _print_actions(tick(fdir, rt, dry_run=a.dry_run, policy=load_policy(fdir, over), port=port,
-                                    executor=True, lock_timeout=30.0, gated=listener is not None), a)
+                                    executor=True, lock_timeout=30.0,
+                                    gated=keeper is not None and listener is not None), a)
             except Busy as e:       # R14783: the owner's daemon holds the family's tick lock: the next round
                 print(f'executor: {e}', file=sys.stderr)
                 if listener is not None:    # R15611: what it was rung for is still to do: again shortly
@@ -628,8 +645,8 @@ def cmd_executor(a, fdir):
             if not (a.once or a.dry_run):
                 _executor_ticked(fdir)
             if home is not None:
-                home.after_tick(err, every_s=int(max(1.0, a.every)) * 2)
-                if not a.once and home.should_restart(err):
+                home.after_tick(err, every_s=memberhome.STATUS_EVERY_S)
+                if not a.once and home.should_restart(err, watch.code if watch else None):
                     home.save_status()
                     return launcher.RESTART
             if a.once:
@@ -639,11 +656,17 @@ def cmd_executor(a, fdir):
                 if code is not None:
                     return code
             if listener is None:
-                _executor_wait(fdir, rt, max(1.0, a.every))
+                _executor_wait(fdir, rt, EXEC_POLL_S)
                 continue
             listener.add([runtime_dir(fdir)])      # self-check: its port file back if it was removed
             progress.mark(fdir, 'idle')
-            code = _owner_wait(fdir, rt, listener, since, kept)
+            if keeper is not None:
+                code = _owner_wait(fdir, rt, listener, since, kept)
+            else:
+                if watch is None:       # after the first tick: from what it read on
+                    watch = boardwatch.HostWatch(port, since=port.seq, code=home.checked_code if home else '').start()
+                code = _owner_wait(fdir, rt, listener, since, kept_member,
+                                   most=boardwatch.HOST_RETRY_S if err or port.trouble else None)
             if code is not None:
                 return code
             # rung again at once (the tick's own board writes come back through the daemon): one tick per MIN_GAP
@@ -654,6 +677,8 @@ def cmd_executor(a, fdir):
     finally:
         if keeper is not None:
             progress.disable(fdir)
+        if watch is not None:
+            watch.stop()
         if listener is not None:
             listener.close()
         if outw is not None:
@@ -674,9 +699,9 @@ def _executor_ticked(fdir):
 
 
 def _executor_wait(fdir, rt, secs, event=None):
-    """R14811: the executor's pause between ticks, cut short the moment one of its instances' processes ends
-    (procwatch, as the daemon's run loop: R14207), so a crashed or finished instance is seen at once, not after
-    --every. A runtime without real pids (fake) just sleeps."""
+    """R14811: the executor's pause between ticks when it has no wake socket (or in a dry run), cut short the moment
+    one of its instances' processes ends (procwatch, as the daemon's run loop: R14207). A runtime without real
+    pids (fake) just sleeps."""
     import threading
     from . import procwatch
     if not getattr(rt, 'watch_processes', False):
@@ -693,12 +718,14 @@ def _executor_wait(fdir, rt, secs, event=None):
 
 
 _EXEC_WAKE = {}
-EXEC_MIN_GAP = 1.0      # R15611: s between two starts of the owner executor's ticks at least (a burst of rings = one)
+EXEC_MIN_GAP = 1.0      # R15611: s between two starts of an executor's ticks at least (a burst of rings = one)
+EXEC_POLL_S = 15.0      # s between an executor's ticks only when no wake socket could be opened, or in a dry run
 KEEP_EVERY = 60.0       # R15611: s between the owner executor's stop / new-code checks while it sleeps (Keeper)
 
 
-def _owner_wait(fdir, rt, listener, since, check, keep_every=KEEP_EVERY):
-    """R15611: the owner executor's sleep between ticks. -> None to tick now: rung (listener), or its steps' next
+def _owner_wait(fdir, rt, listener, since, check, keep_every=KEEP_EVERY, most=None):
+    """R15611: an executor's sleep between ticks (R18251: a member's too), `most` s at most.
+    -> None to tick now: rung (listener), or its steps' next
     due moment after `since` (clocks.next_due, slot EXECUTOR) or the watchdog wake (clocks.SWEEP_S) came; else the
     exit code `check()` (the Keeper's, every `keep_every` s) returned. Its instances' processes get exit waiters
     (procwatch) that advance the turn token (resident.write_turn_poke rings the runtime dir: this listener and the
@@ -714,6 +741,7 @@ def _owner_wait(fdir, rt, listener, since, check, keep_every=KEEP_EVERY):
             print(f'executor: procwatch: {e!r}', file=sys.stderr)
     due = clocks.next_due(fdir, since, slot=clocks.EXECUTOR)
     secs = clocks.SWEEP_S if due is None else min(clocks.SWEEP_S, max(0.0, due - _now()) + DUE_MARGIN)
+    secs = secs if most is None else min(secs, most)
     t = time.monotonic()
     end = t + secs
     keep_at = t + keep_every        # R15668: the Keeper's next turn is a moment kept here, not guessed from a wait
@@ -841,9 +869,6 @@ def _parser():
     s.add_argument('--member', nargs='?', const=os.path.join('~', '.brickyard', 'runner.json'), metavar='CONFIG',
                    help="R14531: a member's machine: set up from the runner's config (default "
                         "~/.brickyard/runner.json; memberhome)")
-    s.add_argument('--every', type=float, default=15.0,
-                   help="seconds between a member executor's ticks (default 15); the owner executor (--owner) ticks "
-                        'when rung or due instead (R15611)')
     s.add_argument('--once', action='store_true', help='one tick, then exit')
     s.add_argument('--dry-run', action='store_true')
     s.add_argument('--show-text', action='store_true')

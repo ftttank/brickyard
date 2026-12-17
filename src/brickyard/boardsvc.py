@@ -149,7 +149,7 @@ def answer(path, fdir, member, body, lock, family=None):
     if path == '/api/member/cards':         # R10318: may hold
         return memberwork.held_cards(fdir, member, body, lock, family=family)
     if path == '/api/member/items':          # R14518: may hold
-        return memberwork.held_items(fdir, member, body, lock)
+        return memberwork.held_items(fdir, member, body, lock, family=family)
     if path == '/api/member/watch':          # R14997: may hold; two stats a look, no lock
         memberwork.check_api(body)
         return memberwork.held_watch(fdir, member, body)

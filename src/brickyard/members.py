@@ -206,8 +206,8 @@ def joined(fdir, name):
 # R14501 (R14469-1, Q7 c): when each member's executor last reached the board service, so the owner's console can say
 # whose executor is gone and why that member's cards sit unclaimed. `_runtime/member_seen.json` {"seen": {name: t}};
 # boardsvc.answer notes every executor's call, not a member's own console's (it proves nothing about the executor).
-# An executor ticks every 15 s by default and calls items each tick. R16747: a member may have several: "machines"
-# {token id: t} says when each was here (machine_online); "seen" is the last of any of theirs.
+# An executor always holds one items call, 25 s at most (boardwatch.HostWatch). R16747: a member may have
+# several: "machines" {token id: t} says when each was here (machine_online); "seen" is the last of any of theirs.
 SEEN_WRITE_S = 30          # one file write per member's machine per this many seconds and process
 EXECUTOR_STALE_S = 180     # no call for this long: the executor counts as offline
 _SEEN_MEM = {}             # (fdir, name, machine) -> t this process last wrote

@@ -128,6 +128,8 @@ class ExecutorSteps:
         if self.gated and not self.dry:
             clocks.record(self.family_dir, self.now, seq0, turn0, self.items, self.fired,
                           clocks.executor_due_moments(self), slot=clocks.EXECUTOR)
+        elif self.member_exec and not self.dry:     # R18251: what its sleep ends for by the clock
+            clocks.record_due(self.family_dir, clocks.executor_due_moments(self), slot=clocks.EXECUTOR)
         return self.actions
 
     # ---------------------------------------------------------------- R14555: the instances' AB_REMOTE files
@@ -191,6 +193,12 @@ class ExecutorSteps:
         self.reg.data['heartbeat_t'] = self.now
         self.reg.data['heartbeat_of'] = live
 
+    def member_ready(self):
+        """-> the workloads with a ready card of this member, by name."""
+        return sorted({i['to'] for i in self.items.values() if i['kind'] in CLAIMABLE and i['state'] == 'open'
+                       and i['to'] in self.wls and runner_of(i) == self.assignee
+                       and deps_done(i, self.items)})
+
     def executor_starts(self):
         """Claim this member's ready cards for fresh instances while this machine's policy allows (module doc)."""
         if not self.executor:
@@ -199,10 +207,7 @@ class ExecutorSteps:
             self.owner_starts()
             return
         # R14783: a card to the user is unassigned too (the owner's executor's assignee is None): never claimed
-        wls = sorted({i['to'] for i in self.items.values() if i['kind'] in CLAIMABLE and i['state'] == 'open'
-                      and i['to'] in self.wls and runner_of(i) == self.assignee
-                      and deps_done(i, self.items)})
-        for wl in wls:
+        for wl in self.member_ready():
             for _ in range(len(self.ready(wl))):
                 if not self.ready(wl):
                     break

@@ -134,9 +134,10 @@ POST /api/member/done      {api, id, instance, conclusion, basis, result, source
 POST /api/member/show      {api, id}                  -> {id, text (`ab show`, no local paths), item} (R9045-4)
 POST /api/member/post      {api, instance, kind, to, title, body, parent?, refs?, after?, options?, recommend?}
 R14518 (api 3; instances are always the member's own m.<member>.*, cards those in memberwork.in_scope):
-POST /api/member/items     {api, since?, hold_s?}     -> {seq, items, events}: the cards in this member's scope changed
+POST /api/member/items     {api, since?, hold_s?, code?} -> {seq, items, events}: the cards in this member's scope changed
                            after seq `since`, cut to memberwork.ITEM_KEYS (and MERGE_KEYS of `merge`, R14600), and
-                           their raw events after it (EVENT_KEYS, R14595) (held like cards, waking on any board write)
+                           their raw events after it (EVENT_KEYS, R14595) (held like cards, waking on any board write; R18251:
+                           with `code`, the host.code last heard, host: {code}, and a landed merge ends the hold)
 POST /api/member/wait      {api, id | idle, instance, on, fields?, resume?, deadline_s?, commit?, count_pattern?,
                            note?, delivery?} -> `ab wait` on a card that instance holds; the host daemon settles it;
                            proc:<pid> the member's executor meets (R14595); R14600: restart: needs delivery

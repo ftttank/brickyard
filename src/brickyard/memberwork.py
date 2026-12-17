@@ -769,23 +769,53 @@ def _log_stamp(root):
         return None
 
 
-def held_items(fdir, member, body, lock, clock=None, nap=None):
+def code_tip(fdir, family=None):
+    """R18251: -> a callable giving the commit of the branch members clone as its ref file has it ('' none): cheap
+    enough for every look of a held call, where code_head (a git process) is not. Only a change of it counts."""
+    from . import gitserve
+    from .daemon.clocks import read_head
+    try:
+        got = gitserve.code_repo(fdir, family)
+    except Exception:       # as code_head
+        got = None
+    return (lambda: read_head(got[0], f'refs/heads/{got[1]}')) if got else (lambda: '')
+
+
+def held_items(fdir, member, body, lock, clock=None, nap=None, family=None):
     """R14518: /api/member/items with `hold_s` (as held_cards, R10318): held until a card in scope changed after
     `since` or hold_s ran out. It wakes on any write to board.jsonl (a note moves no poke token, and the executor
     has to see notes); each look runs under the family lock, the wait between looks holds none. The reply echoes
-    `hold_s` when held."""
+    `hold_s` when held.
+    R18251: with `code` (the program the caller last heard of, '' none) the reply carries host.code (code_head) and
+    the hold also ends when that is another one: a merge landed. An executor's held call also frees what a revoked
+    machine of theirs held (free_gone), as `cards` does."""
     import time
     clock, nap = clock or time.monotonic, nap or time.sleep
     wait = hold_s(body)
+    known = body.get('code')
+    if known is not None and not isinstance(known, str):
+        raise MemberApiError('code: the host.code of the last reply (a string)', 400)   # not-prompt: the executor
     root = os.path.join(fdir, '_board')
+    tip = code_tip(fdir, family) if known is not None else (lambda: '')
     end = clock() + wait
+    to_free = bool(wait and getattr(member, 'machine', None))
+    at, code = None, None
     while True:
-        stamp = _log_stamp(root)       # before the look: a write between the two still wakes the wait
+        stamp, now_at = _log_stamp(root), tip()     # before the look: a write between the two still wakes the wait
         with lock:
             res = handle('/api/member/items', fdir, member, body)
-        if not wait or res['items'] or clock() >= end:
+            if to_free:
+                to_free = False
+                b = _board(fdir)
+                if free_gone(fdir, member, b, b.fold()):
+                    continue
+        if known is not None:
+            if now_at != at:
+                at, code = now_at, code_head(fdir, family)
+            res = dict(res, host={'code': code})
+        if not wait or res['items'] or (known is not None and (code or '') != known) or clock() >= end:
             return dict(res, hold_s=wait) if wait else res
-        while _log_stamp(root) == stamp and clock() < end:
+        while _log_stamp(root) == stamp and tip() == now_at and clock() < end:
             nap(HOLD_POLL_S)
 
 

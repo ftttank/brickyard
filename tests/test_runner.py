@@ -413,10 +413,9 @@ class SelfUpdateTest(unittest.TestCase):
         self.home = os.path.join(self.tmp.name, f'home{self.n}')
         self.cfg = memberhome.load_config(os.path.join(self.tmp.name, 'none.json'), {
             'url': 'http://127.0.0.1:9', 'family': 'fam', 'token': 'abm_x', 'repo': self.origin,
-            'knowledge_repo': self.origin, 'home': self.home, 'poll_s': 0})
+            'knowledge_repo': self.origin, 'home': self.home, 'poll_s': 0})     # poll_s: retired (R18251), still loads
         self.src = os.path.join(self.home, 'repo', 'src')
         self.out = []
-        self.code = None          # what the fake host names as host.code
         self.refuse = None        # a RemoteError the fake host raises
         self.calls = []
         mock.patch.object(memberhome, 'PKG_ROOT', self.src).start()
@@ -426,7 +425,7 @@ class SelfUpdateTest(unittest.TestCase):
         self.calls.append(path)
         if self.refuse:
             raise self.refuse
-        return {'ready': [], 'held': [], 'member': 'alice', 'host': {'code': self.code} if self.code else {}}
+        return {'ready': [], 'held': [], 'member': 'alice', 'host': {}}
 
     def home_(self, self_update=True):
         h = memberhome.Home(self.cfg, call=self.call, out=self.out.append)
@@ -449,19 +448,31 @@ class SelfUpdateTest(unittest.TestCase):
 
     def test_host_code_pulls_and_restarts_only_when_idle(self):
         h = self.home_()
-        self.code = h.started_head
-        self.assertFalse(h.should_restart())                  # what it runs on: nothing
-        self.code = self.push_new_master()
+        asked = len(self.calls)
+        self.assertFalse(h.should_restart(None, h.started_head))     # what it runs on: nothing
+        code = self.push_new_master()
+        self.assertFalse(h.should_restart())                  # the host has not answered yet: nothing
         with mock.patch.object(memberhome.Home, 'idle', return_value=False):
-            self.assertFalse(h.should_restart())              # an instance runs: no pull, no restart
-        self.assertNotEqual(h.repo.head(), self.code)
-        self.assertTrue(h.should_restart())                   # idle: pulled, restarts
-        self.assertEqual(h.repo.head(), self.code)
+            self.assertFalse(h.should_restart(None, code))    # an instance runs: no pull, no restart
+        self.assertNotEqual(h.repo.head(), code)
+        self.assertTrue(h.should_restart(None, code))         # idle: pulled, restarts
+        self.assertEqual(h.repo.head(), code)
         self.assertTrue(h.restarting)
+        self.assertEqual(len(self.calls), asked)              # R18251: it asks the host nothing of its own
+
+    def test_a_host_naming_no_code_is_pulled_every_update_s(self):
+        h = self.home_()
+        pulls = []
+        h.repo.pull = lambda: pulls.append(1)
+        h.should_restart()
+        self.assertEqual(len(pulls), 0)
+        h.should_restart(None, '')
+        h.should_restart(None, '')
+        self.assertEqual(len(pulls), 1)
 
     def test_host_code_from_the_real_cards_route_restarts_and_the_new_head_is_code_head(self):
-        """R15249 (R14600's member restart:daemon): the host's real /api/member/cards (boardsvc.answer -> held_cards)
-        names its code repo's base as host.code; the executor pulls it when idle, exits RESTART, and the process
+        """R15249 (R14600's member restart:daemon): the host's real held /api/member/items (boardsvc.answer ->
+        held_items, R18251) names its code repo's base as host.code the moment it is not the one sent; the executor pulls it when idle, exits RESTART, and the process
         the launcher starts reads the new HEAD as its code_head (cmd_executor: loaded.current_head of the clone)."""
         import threading
         from brickyard import boardsvc
@@ -478,13 +489,21 @@ class SelfUpdateTest(unittest.TestCase):
             return boardsvc.answer(path, host, 'alice', dict(body, api=memberwork.API_VERSION), lock, family='fam')
         h = memberhome.Home(self.cfg, call=real, out=self.out.append)
         h.prepare(self_update=True)
-        self.assertEqual(real('/api/member/cards', {})['host']['code'], h.started_head)
-        self.assertFalse(h.should_restart())                  # host on the code it runs: nothing
-        new = self.push_new_master()
-        self.assertEqual(real('/api/member/cards', {})['host']['code'], new)
+        ask = {'since': 0, 'code': h.checked_code}
+        self.assertEqual(real('/api/member/items', ask)['host']['code'], h.started_head)
+        self.assertFalse(h.should_restart(None, h.started_head))     # host on the code it runs: nothing
+        pushed = []
+        timer = threading.Timer(1.5, lambda: pushed.append(self.push_new_master()))
+        timer.start()
+        t0 = time.monotonic()
+        got = real('/api/member/items', dict(ask, hold_s=25))
+        timer.join()
+        new = pushed[0]
+        self.assertEqual((got['host']['code'], got['items'], got['hold_s']), (new, [], 25))
+        self.assertTrue(1.0 < time.monotonic() - t0 < 20.0)   # held, then answered for the new code alone
         with mock.patch.object(memberhome.Home, 'idle', return_value=False):
-            self.assertFalse(h.should_restart())              # a live instance: no pull, no restart
-        self.assertTrue(h.should_restart())                   # idle: pulled, restarts
+            self.assertFalse(h.should_restart(None, new))     # a live instance: no pull, no restart
+        self.assertTrue(h.should_restart(None, new))          # idle: pulled, restarts
         self.assertEqual(loaded.current_head(self.src), new)  # what the restarted executor sends resolve_restart
 
     def test_a_sha_the_clone_never_gets_is_pulled_once(self):
@@ -492,9 +511,9 @@ class SelfUpdateTest(unittest.TestCase):
         pulls = []
         real = h.repo.pull
         h.repo.pull = lambda: pulls.append(1) or real()
-        self.code = 'f' * 40                                  # another branch's head
-        self.assertFalse(h.should_restart())
-        self.assertFalse(h.should_restart())
+        code = 'f' * 40                                       # another branch's head
+        self.assertFalse(h.should_restart(None, code))
+        self.assertFalse(h.should_restart(None, code))
         self.assertEqual(len(pulls), 1)
 
     def test_api_refused_pulls_and_restarts(self):

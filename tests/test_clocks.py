@@ -243,6 +243,36 @@ class RunsTests(unittest.TestCase):
         self.assertFalse(clocks.runs('heartbeats', {clocks.BOARD, clocks.TURN}, now=1.0))
         self.assertTrue(clocks.runs('executor_starts', set(), now=1.0))       # the dispatch: every tick
 
+    def test_a_members_unstarted_ready_card_gets_a_moment(self):
+        """R18251: what held a ready card may end without ringing the member's machine: start_retry."""
+        def due(ready=('scripts',), limit=None, over=False, running=0, cap=2):
+            t = self.tick_like(instances=[{'id': f'i{n}', 'state': 'active', 'turn': {'running': True}}
+                                          for n in range(running)], data={'heartbeat_t': 1000.0})
+            t.pol['max_concurrent_turns'] = cap
+            t.member_exec, t.member_ready = True, lambda: list(ready)
+            t.plan_limit, t.over_budget = lambda: limit, lambda: over
+            return clocks.executor_due_moments(t).get('executor_starts')
+        self.assertIsNone(due(ready=()))
+        self.assertEqual(due(), 1000.0 + clocks.START_RETRY)          # refused by the host, another family's turns
+        self.assertEqual(due(limit=5000.0), 5000.0)
+        self.assertIsNone(due(running=2))                             # its own turns: their end rings
+        self.assertTrue(1000.0 < due(over=True) <= 1000.0 + 86400)    # the next day's budget
+
+    def test_read_head_of_a_branch_also_in_a_bare_repository(self):
+        with tempfile.TemporaryDirectory() as d:
+            def git(*a):
+                return subprocess.run(['git', '-C', d, '-c', 'user.name=t', '-c', 'user.email=t@t', *a], check=True,
+                                      capture_output=True, text=True).stdout.strip()
+            git('init', '-q', '-b', 'master')
+            git('commit', '-q', '--allow-empty', '-m', 'one')
+            sha = git('rev-parse', 'HEAD')
+            git('checkout', '-q', '-b', 'other')
+            git('commit', '-q', '--allow-empty', '-m', 'two')
+            self.assertEqual(clocks.read_head(d, 'refs/heads/master'), sha)
+            git('pack-refs', '--all')
+            self.assertEqual(clocks.read_head(os.path.join(d, '.git'), 'refs/heads/master'), sha)
+            self.assertEqual(clocks.read_head(d, 'refs/heads/none'), '')
+
     def test_executor_markers_are_kept_apart_from_the_daemons(self):
         clocks.STATE[clocks._key('x', clocks.EXECUTOR)] = {'due': {'heartbeats': 50.0}}
         try:

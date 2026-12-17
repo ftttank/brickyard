@@ -390,6 +390,45 @@ class MemberRunnerApiTest(ServerBase):
                                     nap=lambda _: None)
         self.assertEqual((res['items'], res['hold_s']), ([], 1))      # ran out
 
+    def test_items_hold_ends_for_new_code_without_a_git_process_per_look(self):
+        """R18251: asked with `code`, the hold also ends when the branch members clone moved; the looks in between
+        read the ref file only."""
+        import threading
+        tip, t, heads = ['a' * 40], [0.0], []
+
+        def head(fdir, family=None):
+            heads.append(1)
+            return tip[0]
+
+        def nap(s):
+            t[0] += s
+            if t[0] == 5.0:
+                tip[0] = 'b' * 40
+
+        def ask(**kw):
+            return memberwork.held_items(self.fdir, 'alice', dict({'api': API, 'since': 10 ** 9}, **kw),
+                                         threading.Lock(), clock=lambda: t[0], nap=nap)
+        with mock.patch.object(memberwork, 'code_head', head), \
+                mock.patch.object(memberwork, 'code_tip', lambda *a: lambda: tip[0]):
+            res = ask(hold_s=25, code='a' * 40)
+            self.assertEqual((t[0], res['host'], res['items'], len(heads)), (5.0, {'code': 'b' * 40}, [], 2))
+            self.assertEqual(ask(hold_s=25, code='b' * 40)['host'], {'code': 'b' * 40})
+            self.assertEqual((t[0], len(heads)), (30.0, 3))             # nothing new: held to its end, one git call
+            self.assertNotIn('host', ask())                             # an executor that sends no code
+            with self.assertRaises(memberwork.MemberApiError):
+                ask(code=5)
+
+    def test_a_held_look_frees_what_a_revoked_machine_held(self):
+        """R18251: the executors no longer ask /api/member/cards, so their held items call does it (R16747)."""
+        import threading
+        from brickyard.board_base import Worker
+        asked = []
+        with mock.patch.object(memberwork, 'free_gone', lambda f, m, b, i: asked.append(m.machine) or []):
+            for who, body in ((Worker('alice', 'm1'), {'hold_s': 0.01}), (Worker('alice', 'm1'), {}),
+                              ('alice', {'hold_s': 0.01})):
+                memberwork.held_items(self.fdir, who, dict(body, api=API, since=10 ** 9), threading.Lock())
+        self.assertEqual(asked, ['m1'])
+
     def test_wait_settled_by_the_host(self):
         cid = self.claimed()
         child = self.call('/api/member/post', {'instance': 'r', 'to': 'scripts', 'title': 'part',

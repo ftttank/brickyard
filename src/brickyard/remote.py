@@ -129,7 +129,9 @@ def call(cfg, path, body=None):
             except ValueError:
                 msg = e.reason
         code = {400: 2, 401: 4, 403: 4, 404: 4, 409: 3}.get(e.code, 4)
-        raise RemoteError(TEXT('call.refused', url=cfg["url"], path=path, status=e.code, msg=msg), code) from None
+        err = RemoteError(TEXT('call.refused', url=cfg["url"], path=path, status=e.code, msg=msg), code)
+        err.status = e.code
+        raise err from None
     except (urllib.error.URLError, OSError) as e:
         why = getattr(e, 'reason', None) or e
         raise RemoteError(TEXT('call.unreachable', url=cfg["url"], why=why), 5) from None

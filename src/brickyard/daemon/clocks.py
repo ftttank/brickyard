@@ -72,6 +72,7 @@ process (STATE), so the next tick compares against them and a daemon restart sta
 (R14207: wakeup.py; it no longer reads them on a timer)."""
 import hashlib
 import os
+import time
 
 from ..control.common import paths
 from .registry import runtime_dir
@@ -88,6 +89,7 @@ HEALTH_RETRY = 60.0     # ... and this soon again while one did not answer (MAX_
 COUNT_EVERY = 3600.0    # R14987: count: gates and rechecks count other families' boards, whose changes ring nothing here
 KEPT_POLL = 3600.0      # R14987: a kept process this machine can not wait on (procwatch.unwatchable) is looked at so often
 HEARTBEAT_RETRY = 30.0  # R15611: s after a failed lease renewal (the lease is 10 min) the owner executor tries again
+START_RETRY = 60.0      # R18251: s until a member's executor tries a ready card again that it could not start (start_retry)
 HEALTH_DUE = 'health'   # the due_moments key of the idle health checks (observe; not a step of STEPS)
 
 # (step, triggers) in the order Tick.run runs them (R10596: the order inside a group is kept)
@@ -123,8 +125,9 @@ STEPS = (
     ('guardrails', ALWAYS),                                  # R12178: once a day, its own day key
 )
 # R14519: a member's executor (Tick executor=True, core_executor) runs only these, in this order; the rest of STEPS
-# is the host daemon's global work. A member's executor runs them all every tick (its host rings nothing on this
-# machine). R15611 (R15527-1): the owner's executor runs gated (cli.cmd_executor --owner, Tick gated=True), each
+# is the host daemon's global work. A member's executor runs them all every tick; what wakes it for one (R18251): the
+# call it holds on the host (boardwatch.HostWatch), its instances' turn ends and exits, the moments of
+# executor_due_moments. R15611 (R15527-1): the owner's executor runs gated (cli.cmd_executor --owner, Tick gated=True), each
 # step by the triggers above as in the daemon -- STEPS' rows for the shared steps, EXECUTOR_TRIGGERS for its own --,
 # with its markers kept apart from a daemon's of the same family (slot EXECUTOR).
 EXECUTOR_STEPS = ('heartbeats', 'executor_starts', 'rotations', 'cancelled_claims', 'cancelled_branches', 'stopping',
@@ -177,20 +180,24 @@ def control_token(fdir):
     return tuple(_mtime(f) for f in control_files(fdir) if f)
 
 
-def read_head(repo):
+def read_head(repo, ref=None):
     """-> the commit `repo`'s HEAD points at, read from its files (no git process: this is polled every poke_poll);
-    '' when it can not be read. A worktree's `.git` file and packed refs are followed."""
+    '' when it can not be read. A worktree's `.git` file and packed refs are followed. `ref` (refs/heads/<branch>):
+    that ref's commit instead of HEAD's; a bare repository is read too."""
     try:
         gd = os.path.join(repo, '.git')
+        if not os.path.exists(gd):
+            gd = repo
         if os.path.isfile(gd):
             with open(gd, encoding='utf-8') as fh:
                 line = fh.read().strip()
             gd = os.path.normpath(os.path.join(repo, line.split(':', 1)[1].strip())) if line.startswith('gitdir:') else gd
-        with open(os.path.join(gd, 'HEAD'), encoding='utf-8') as fh:
-            head = fh.read().strip()
-        if not head.startswith('ref:'):
-            return head
-        ref = head[4:].strip()
+        if not ref:
+            with open(os.path.join(gd, 'HEAD'), encoding='utf-8') as fh:
+                head = fh.read().strip()
+            if not head.startswith('ref:'):
+                return head
+            ref = head[4:].strip()
         common = gd
         cd = os.path.join(gd, 'commondir')
         if os.path.isfile(cd):
@@ -301,6 +308,11 @@ def record(fdir, now, board_seq, turn_tok, items, fired_now, due, slot=""):
                 'sweep_t': now if fired_now & (FULL | {SWEEP}) else prev.get('sweep_t', now)}
 
 
+def record_due(fdir, due, slot=""):
+    """R18251: only the due moments, after a member executor's tick: it is not gated and compares no markers."""
+    STATE[_key(fdir, slot)] = {'due': due}
+
+
 def due_now(due, now):
     """-> True when the due moment `due` (of a step, or HEALTH_DUE) has come."""
     return isinstance(due, (int, float)) and now >= due
@@ -376,10 +388,34 @@ def due_moments(tick):
 def executor_due_moments(tick):
     """R15611: -> due_moments for the owner executor's gated tick: only its own steps' moments and the idle health
     checks (observe is its), plus the leases' renewal (heartbeats, HEARTBEAT_S after the last one while instances
-    live); the daemon's steps' moments (merges, deadline_waits ...) are the daemon's to wake for."""
+    live); the daemon's steps' moments (merges, deadline_waits ...) are the daemon's to wake for. R18251: a member's
+    executor also has a moment for a ready card it could not start (start_retry)."""
     from .boardport import HEARTBEAT_S
     out = {k: t for k, t in due_moments(tick).items() if k in EXECUTOR_STEPS or k == HEALTH_DUE}
     if tick.reg.active():
         t = (tick.reg.data.get('heartbeat_t') or 0) + HEARTBEAT_S
         out['heartbeats'] = t if t > tick.now else tick.now + HEARTBEAT_RETRY   # the last one failed: try again
+    if getattr(tick, 'member_exec', False):
+        t = start_retry(tick)
+        if t is not None:
+            out['executor_starts'] = t
     return out
+
+
+def start_retry(tick):
+    """R18251: -> when a member's executor looks again at a ready card it did not start, None when nothing of the
+    kind waits. What held it may end without ringing this machine: the plan limit (its reset), today's budget (the
+    next day), the host's refusal (Cooperate off; another machine of theirs worked on it and counts as online) or
+    another family's turns (START_RETRY). Its own turns filling the slots: none, a turn end rings."""
+    if not tick.member_ready():
+        return None
+    until = tick.plan_limit()
+    if until:
+        return until
+    if tick.over_budget():
+        d = time.localtime(tick.now)
+        return time.mktime((d.tm_year, d.tm_mon, d.tm_mday + 1, 0, 0, 0, 0, 0, -1))
+    cap = tick.pol['max_concurrent_turns']
+    if cap is not None and sum(1 for r in tick.reg.active() if r['turn'].get('running')) >= cap:
+        return None
+    return tick.now + START_RETRY

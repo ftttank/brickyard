@@ -15,8 +15,8 @@ turned back into the local id when it is one of ours (localize), so the steps co
 on the owner's machine.
 
 What the executor calls of v3 (memberwork; R14595 aligned both sides and tests them against memberwork.handle):
-  items        {since}          -> {seq, items: [row...] (cards in scope changed after since), events: [ev with
-                                   seq > since, same scope, memberwork.EVENT_KEYS]}
+  items        {since, code?, hold_s?} -> {seq, items: [row...] (cards in scope changed after since), events: [ev with
+                                   seq > since, same scope, memberwork.EVENT_KEYS], host: {code} when asked with code}
   claim / release / post / note / read   as memberwork; post/note/read without `instance` = the executor itself
                                    (host poster m.<member>.executor; post sends `from`, `type`, -> {id, seq, ts})
   heartbeat    {instances: [...]} renews every claim of those instances
@@ -109,11 +109,16 @@ class RemoteBoard:
         # R16669: what this port's calls cost so far: calls, wall (seconds here), and the service's own account of
         # them (boardsvc.Service.timed: total, queue, parse, fold, ...); core_lib.Parts takes the difference
         self.spent = {}
+        self.trouble = False    # R18251: a call did not reach the host (cmd_executor clears it before each tick)
 
     # ---------- transport
     def call(self, path, body=None):
         t = time.monotonic()
-        got = self._ask(path, body)
+        try:
+            got = self._ask(path, body)
+        except BoardError as e:
+            self.trouble = self.trouble or getattr(e, 'unreachable', False)
+            raise
         took = got.pop('took', None) if self.owner and isinstance(got, dict) else None
         for k, v in dict(took if isinstance(took, dict) else {}, calls=1, wall=time.monotonic() - t).items():
             self.spent[k] = self.spent.get(k, 0) + v
@@ -142,7 +147,9 @@ class RemoteBoard:
                 raise Conflict(str(e)) from None
             if self.owner and getattr(e, 'code', 4) == 5:
                 raise ServiceError(str(e)) from None    # R14985: the caller waits for the service (core.Tick.run)
-            raise BoardError(str(e)) from None
+            err = BoardError(str(e))
+            err.unreachable = getattr(e, 'code', 4) == 5 or getattr(e, 'status', 0) >= 500
+            raise err from None
 
     def _find_service(self, err=None):
         """Read the owner's board service record (ownerexec.owner_config) into cfg; none: ServiceError."""
@@ -181,6 +188,12 @@ class RemoteBoard:
         if since is not None:
             body['since'] = since
         return self.call('/api/member/watch', body).get('stamp')
+
+    def hold(self, since, code, hold_s):
+        """R18251: a member's held look (daemon/boardwatch.HostWatch, in its own thread): the host answers when a card
+        in scope changed after `since`, when its program is not `code` any more, else after hold_s (memberwork
+        held_items). Changes nothing on this port: the tick it wakes reads the board itself (load)."""
+        return self._ask('/api/member/items', {'since': since, 'code': code, 'hold_s': hold_s})
 
     def owner_call(self, method, *args, **kwargs):
         """R14783: one Board method on the host's board (/api/member/call, memberwork.OWNER_CALLS): the owner only."""

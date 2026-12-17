@@ -132,6 +132,198 @@ class ExecutorStartTests(ExecutorBase):
         self.assertEqual(self.host.fold()[rid]['instance'], self.on_host('fake-1'))
 
 
+class FakeClock:
+    def __init__(self):
+        self.t = 0.0
+
+    def __call__(self):
+        return self.t
+
+    def rest(self, s):
+        self.t += s
+
+
+class HostWatchTests(unittest.TestCase):
+    """R18251 (R18232-1): the member's executor asks its host only with a held call."""
+
+    def watch(self, answer, **kw):
+        """-> (HostWatch, the calls' (time, body), the rings' times); answer(n, body, clock) is the host."""
+        from brickyard.daemon.boardwatch import HostWatch
+        clock, calls, rung = FakeClock(), [], []
+
+        def call(path, body):
+            self.assertEqual(path, '/api/member/items')
+            calls.append((clock.t, body))
+            return answer(len(calls), body, clock)
+        port = RemoteBoard({'url': 'https://host', 'family': 'fam', 'token': 't', 'member': 'ann'}, clock=clock,
+                           call=call)
+        return HostWatch(port, notify=lambda: rung.append(clock.t), clock=clock, rest=clock.rest, **kw), calls, rung
+
+    def run_for(self, w, secs):
+        while w.clock() < secs:
+            w.once()
+
+    def test_a_quiet_minute_is_held_calls_only_and_rings_nobody(self):
+        def holds(n, body, clock):
+            clock.t += body['hold_s']
+            return {'seq': 7, 'items': [], 'events': [], 'host': {'code': 'a'}, 'hold_s': body['hold_s']}
+
+        def older(n, body, clock):       # knows neither hold_s nor code: answers at once
+            return {'seq': 7, 'items': [], 'events': []}
+        for host, code in ((holds, 'a'), (older, '')):
+            with self.subTest(host=host.__name__):
+                w, calls, rung = self.watch(host, since=7, code='a')
+                self.run_for(w, 60)
+                self.assertEqual([t for t, _ in calls], [0, 25, 50])
+                self.assertTrue(all(b == {'since': 7, 'code': 'a', 'hold_s': 25} for _, b in calls), calls)
+                self.assertEqual((rung, w.code), ([], code))
+
+    def test_news_rings_once_and_is_not_asked_for_again(self):
+        def host(n, body, clock):
+            if n == 1:
+                return {'seq': 9, 'items': [{'id': 'R1'}], 'host': {'code': 'a'}}
+            if n == 2:
+                return {'seq': 9, 'items': [], 'host': {'code': 'b'}}
+            clock.t += 25
+            return {'seq': 9, 'items': [], 'host': {'code': 'b'}}
+        w, calls, rung = self.watch(host, since=7, code='a')
+        self.run_for(w, 40)
+        self.assertEqual([(b['since'], b['code']) for _, b in calls[:3]], [(7, 'a'), (9, 'a'), (9, 'b')])
+        self.assertEqual((len(rung), w.code), (2, 'b'))
+
+    def test_a_host_out_of_reach_is_tried_again_after_a_while(self):
+        def host(n, body, clock):
+            if n < 3:
+                raise RemoteError('down', 5)
+            clock.t += 25
+            return {'seq': 7, 'items': []}
+        w, calls, rung = self.watch(host, since=7)
+        self.run_for(w, 31)
+        self.assertEqual([t for t, _ in calls], [0, 15, 30])
+        self.assertEqual(len(rung), 3)           # each failure, and that it answers again
+        self.assertIsNone(w.error)
+
+
+class MemberLoopTests(ExecutorBase):
+    """R18251: cmd_executor on a member's machine, its host's real routes (held_items included) behind remote.call."""
+
+    def test_the_loop_is_woken_by_a_new_card_and_by_a_turn_end_and_is_quiet_between(self):
+        import json
+        import threading
+        from types import SimpleNamespace
+        from unittest import mock
+        from brickyard import memberwork, remote
+        from brickyard.daemon import cli, clocks
+        from brickyard.daemon.registry import runtime_dir
+        from brickyard.resident import TURN_POKE_FILE, write_turn_poke
+        self.now = time.time()
+        host = os.path.join(self.tmp.name, 'host')
+        calls, ticks, end = [], [], threading.Event()
+
+        def call(cfg, path, body=None):
+            calls.append((path, dict(body or {})))
+            if path == '/api/member/items' and (body or {}).get('hold_s'):
+                return memberwork.held_items(host, 'ann', dict(body, api=memberwork.API_VERSION),
+                                             threading.Lock())
+            return self.api(path, dict(body or {}))
+
+        def ticked(fdir):
+            ticks.append(time.monotonic())
+            if end.is_set():
+                raise KeyboardInterrupt
+        settings = os.path.join(self.tmp.name, 'remote.json')
+        with open(settings, 'w', encoding='utf-8') as fh:
+            json.dump({'url': 'https://host', 'family': 'fam', 'token': 't', 'member': 'ann'}, fh)
+        a = SimpleNamespace(member=None, owner=False, remote=settings, once=False, dry_run=False, json=True,
+                            show_text=False)
+        self.addCleanup(clocks.STATE.pop, clocks._key(self.fam, clocks.EXECUTOR), None)
+
+        def until(cond, secs=20.0):
+            t = time.monotonic()
+            while not cond() and time.monotonic() - t < secs:
+                time.sleep(0.05)
+            self.assertTrue(cond())
+        with mock.patch.object(remote, 'call', call), mock.patch.object(cli, 'make_runtime', lambda a, p: self.rt), \
+                mock.patch.object(cli, '_executor_ticked', ticked), mock.patch('builtins.print'):
+            th = threading.Thread(target=cli.cmd_executor, args=(a, self.fam), daemon=True)
+            th.start()
+            try:
+                until(lambda: any(b.get('hold_s') for _, b in calls))
+                n, asked = len(ticks), len(calls)
+                time.sleep(3.0)
+                self.assertEqual((len(ticks), len(calls)), (n, asked))        # nothing new: no tick, no call
+                rid = self.card()
+                t0 = time.monotonic()
+                until(lambda: self.host.fold()[rid]['state'] == 'claimed')
+                self.assertLess(time.monotonic() - t0, 12.0)
+                time.sleep(4.0)                                               # the echo of its own claim
+                n = len(ticks)
+                write_turn_poke(os.path.join(runtime_dir(self.fam), TURN_POKE_FILE))
+                until(lambda: len(ticks) > n)
+            finally:
+                end.set()
+                write_turn_poke(os.path.join(runtime_dir(self.fam), TURN_POKE_FILE))
+                th.join(20)
+            self.assertFalse(th.is_alive())
+        self.assertNotIn('/api/member/cards', [p for p, _ in calls])
+
+    def test_new_code_on_the_host_restarts_a_sleeping_executor_at_once(self):
+        import threading
+        from types import SimpleNamespace
+        from unittest import mock
+        from brickyard import launcher, memberhome, memberwork, remote
+        from brickyard.daemon import boardport, cli, clocks
+        host, tip, held, asked = os.path.join(self.tmp.name, 'host'), ['a' * 40], threading.Event(), []
+
+        class Home:
+            checked_code, restarting, stopped = 'a' * 40, False, False
+
+            def __init__(self, cfg):
+                pass
+
+            def prepare(h, self_update=False):
+                return self.fam, 'settings', None
+
+            def restart_due(self):
+                return False
+
+            def after_tick(self, error=None, every_s=None):
+                asked.append((error, every_s))
+
+            def should_restart(self, error=None, code=None):
+                asked.append(code)
+                self.restarting = code == 'b' * 40
+                return self.restarting
+
+            def save_status(self):
+                pass
+
+        def call(cfg, path, body=None):
+            if path == '/api/member/items' and (body or {}).get('hold_s'):
+                held.set()
+                return memberwork.held_items(host, 'ann', dict(body, api=memberwork.API_VERSION),
+                                             threading.Lock())
+            return self.api(path, dict(body or {}))
+        a = SimpleNamespace(member='cfg', owner=False, remote=None, once=False, dry_run=False, json=True,
+                            show_text=False)
+        self.addCleanup(clocks.STATE.pop, clocks._key(self.fam, clocks.EXECUTOR), None)
+        got = []
+        cfg = {'url': 'https://host', 'family': 'fam', 'token': 't', 'member': 'ann'}
+        with mock.patch.object(remote, 'call', call), mock.patch.object(cli, 'make_runtime', lambda a, p: self.rt), \
+                mock.patch.object(memberhome, 'load_config', lambda p: {}), \
+                mock.patch.object(memberhome, 'Home', Home), mock.patch.object(launcher, 'child_of', lambda: 1), \
+                mock.patch.object(boardport, 'remote_config', lambda p: cfg), \
+                mock.patch.object(memberwork, 'code_head', lambda *a: tip[0]), \
+                mock.patch.object(memberwork, 'code_tip', lambda *a: lambda: tip[0]), mock.patch('builtins.print'):
+            th = threading.Thread(target=lambda: got.append(cli.cmd_executor(a, None)), daemon=True)
+            th.start()
+            self.assertTrue(held.wait(20))
+            tip[0] = 'b' * 40
+            th.join(12)
+        self.assertEqual(got, [launcher.RESTART])
+        self.assertEqual(asked, [(None, memberhome.STATUS_EVERY_S), None, (None, memberhome.STATUS_EVERY_S), 'b' * 40])
+
+
 class ExecutorGapTests(ExecutorBase):
     """R14443's member gaps the executor closes: cancel stops, plan limit holds, hand-over, kept processes."""
 

@@ -573,7 +573,7 @@ Setting up a member's machine (the member does this):
    Cooperate (with several runners, each on a line under it with its own Revoke; one alone: `members revoke --id`).
    A revoked one stops with a message, and gets no new token unless you delete the `token` line.
    Without a joined family folder, give `url`, `family` and `token` instead. Other keys (`base`, `home`,
-   `poll_s`, `agent`, ...) have defaults; an unknown key is refused with the list of known ones.
+   `name`, ...) have defaults; an unknown key is refused with the list of known ones.
    Coming from the old setup (R12045): a config still naming `repo` or `knowledge_repo` (GitHub clone URLs) is
    refused with a message saying to delete those lines; the runner then points its existing clones at the owner's
    address and switches to the owner's base branch by itself, and the GitHub invites are no longer needed.
@@ -587,8 +587,7 @@ Setting up a member's machine (the member does this):
    ```
    It keeps its own clones (code and knowledge; both are pulled when a card starts) and per-card worktrees under
    `~/.brickyard/runner`, and prints when the knowledge clone cannot be updated (the card goes on with what it has),
-   when the board cannot be
-   reached, the owner turned sharing off, the host's merge queue is stopped or blocked, or today's spend cap is
+   when the board cannot be reached, the owner turned sharing off, the host's merge queue is stopped or blocked, or today's spend cap is
    reached.
 
 A runner on another machine (a server, a second computer; R16747). Runners are not tied to the computer you post
