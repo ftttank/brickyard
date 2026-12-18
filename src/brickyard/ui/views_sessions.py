@@ -69,20 +69,24 @@ def _claims_of(snap, inst):
 ASK_LATE_S = 5 * 60   # R561: answered this long ago and the asker has not had a turn since -> red
 
 
-def _asking_of(snap, inst, turn, now):
+def _asking_of(snap, inst, turn, now, activity=None):
     """R561: the questions to the user this instance posted that are still open ('等用户回答'), or that were
-    answered after its last turn started (`late` once ASK_LATE_S went by without it being woken)."""
+    answered after its last turn ended (`late` once ASK_LATE_S went by without it being woken).
+    R18552-2: an answer that came while that turn ran reached it in-turn (not listed); one answered while it
+    works on its own background jobs is listed with `bg` and never late: it sees it when those jobs end."""
     out = []
-    started = turn.get('started_t') or 0
+    since = turn.get('ended_t') or turn.get('started_t') or 0   # ended_t not recorded yet: the start is all there is
+    act = activity or {}
+    bg = act.get('state') == 'background' or bool((act.get('bg') or {}).get('busy'))
     for i in sorted(snap.items.values(), key=lambda i: i['seq']):
         if i.get('poster') != inst or i['kind'] not in CLAIMABLE \
                 or (i.get('to') not in snap.human and i.get('to') not in ('user', 'human')):
             continue
         if i['state'] in ('open', 'claimed'):
             out.append({'id': i['id'], 'title': i['title'], 'answered_t': None, 'late': False})
-        elif i.get('closed_t') and i['closed_t'] > started and not turn.get('running'):
-            out.append({'id': i['id'], 'title': i['title'], 'answered_t': i['closed_t'],
-                        'late': now - i['closed_t'] >= ASK_LATE_S})
+        elif i.get('closed_t') and i['closed_t'] > since and not turn.get('running'):
+            out.append({'id': i['id'], 'title': i['title'], 'answered_t': i['closed_t'], 'bg': bg,
+                        'late': not bg and now - i['closed_t'] >= ASK_LATE_S})
     return out
 
 
@@ -166,7 +170,7 @@ def sessions(snap, runtime=None):
             'health_ok_t': r.get('health_ok_t'),
             # R8254: working / background / waiting / idle / ended, worked out by the daemon only
             'activity': r.get('status'),
-            'asking': _asking_of(snap, r['id'], turn, now) if r['state'] == 'active' else [],
+            'asking': _asking_of(snap, r['id'], turn, now, r.get('status')) if r['state'] == 'active' else [],
         }
 
     def regs_of(wl):

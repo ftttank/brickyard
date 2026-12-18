@@ -2255,5 +2255,50 @@ class DaemonIdleStepTest(unittest.TestCase):
         self.assertEqual((s['stuck'], s['slow'], s['unwoken']), (True, True, None))
 
 
+class AskingLateTest(unittest.TestCase):
+    """R18552-2: the sessions column's 'you answered <q>, instance not woken yet' (R561) is red only for an answer
+    that came after the instance's last turn ended: one that came during that turn reached it in-turn, one that
+    came while it works on its background jobs is seen when those jobs end."""
+    STARTED, ANSWERED, ENDED = 1000.0, 1047.0, 1271.0   # bba6bb1c turn 1 00:05:33-00:10:04, R18517 closed 00:06:20
+    BUSY = {'state': 'background', 'bg': {'busy': True}}
+    turn = {'n': 1, 'running': False, 'started_t': STARTED, 'ended_t': ENDED}
+
+    @staticmethod
+    def snap_with(closed_t, state='done'):
+        import types
+        q = {'id': 'R18517', 'seq': 18517, 'title': 'allow changes?', 'kind': 'request', 'to': 'user',
+             'poster': 'bba6bb1c', 'state': state, 'closed_t': closed_t}
+        return types.SimpleNamespace(items={'R18517': q}, human={'user'})
+
+    def ask(self, closed_t, now, activity=None, turn=None, state='done'):
+        from brickyard.ui.views_sessions import _asking_of
+        return _asking_of(self.snap_with(closed_t, state), 'bba6bb1c', turn or self.turn, now, activity)
+
+    def test_answered_during_the_turn_is_not_listed(self):   # the live case (R18552)
+        self.assertEqual(self.ask(self.ANSWERED, self.ANSWERED + 21 * 60, self.BUSY), [])
+        self.assertEqual(self.ask(self.ANSWERED, self.ANSWERED + 3600, {'state': 'idle'}), [])
+
+    def test_answered_after_the_turn_ended_goes_late(self):
+        from brickyard.ui.views_sessions import ASK_LATE_S
+        t = self.ENDED + 10
+        self.assertEqual([(a['id'], a['late']) for a in self.ask(t, t + ASK_LATE_S, {'state': 'idle'})],
+                         [('R18517', True)])
+        self.assertEqual([(a['id'], a['late']) for a in self.ask(t, t + ASK_LATE_S - 1, {'state': 'idle'})],
+                         [('R18517', False)])
+
+    def test_answered_after_the_turn_while_background_busy_is_never_late(self):
+        t = self.ENDED + 10
+        self.assertEqual([(a['id'], a['late'], a['bg']) for a in self.ask(t, t + 3600, self.BUSY)],
+                         [('R18517', False, True)])
+
+    def test_a_running_turn_lists_no_answer(self):
+        turn = {'n': 2, 'running': True, 'started_t': self.ENDED + 5}
+        self.assertEqual(self.ask(self.ENDED + 10, self.ENDED + 3600, turn=turn), [])
+
+    def test_open_question_is_listed_waiting(self):
+        out = self.ask(None, self.ENDED + 3600, state='open')
+        self.assertEqual([(a['id'], a['answered_t'], a['late']) for a in out], [('R18517', None, False)])
+
+
 if __name__ == '__main__':
     unittest.main()

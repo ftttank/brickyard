@@ -2029,7 +2029,7 @@ function instBlock(i, claimInfo, step) {
   }
   if (bg) out.push(`<div class="small${bg.state === 'background' ? '' : ' muted'}" title="It put work in the background (a command, subagents) and each finished job wakes it for a turn of its own; the daemon sends none of these turns. It is not waiting for you: a Quote or message now would cut into that work.">${bgLine(bg)}</div>`);
   for (const a of asking) out.push(a.answered_t
-    ? `<div class="small${a.late ? ' w-held' : ''}" title="${esc(a.title)}">${a.late ? '<b class="err">' : ''}you answered ${esc(a.id)} ${age(a.answered_t)} ago, ${a.late ? 'instance not woken yet</b>' : 'waking it'}</div>`
+    ? `<div class="small${a.late ? ' w-held' : ''}" title="${esc(a.title)}">${a.late ? '<b class="err">' : ''}you answered ${esc(a.id)} ${age(a.answered_t)} ago, ${a.late ? 'instance not woken yet</b>' : a.bg ? 'it sees it once its background jobs end' : 'waking it'}</div>`
     : `<div class="small" title="${esc(a.title)}">waiting for your answer to <b>${esc(a.id)}</b></div>`);
   if (i.note) out.push(`<div class="muted small">“${esc(i.note)}”</div>`);
   if (i.last_error) out.push(`<div class="w-held">${esc(i.last_error)}</div>`);
