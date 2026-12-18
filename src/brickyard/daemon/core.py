@@ -356,8 +356,8 @@ class Tick(WaitSteps, LifecycleSteps, StartSteps, HandoverSteps, WakeSteps, Cons
         r = rec.get('release_retry') if isinstance(rec.get('release_retry'), dict) else {'n': 0}
         if not r.get('held'):
             self.log('worktree', workload=rec['workload'], instance=rec['id'], ok=False,
-                     reason=f'kept worktree {rec["worktree"].get("path")}: {k} kept process(es) of this instance '
-                            'still running; removed after they end')
+                     reason=f'kept worktree {rec["worktree"].get("path")}: {k} kept process(es) of this instance '     # not-prompt: the log
+                            'still running; removed after they end')     # not-prompt: the log
         rec['worktree_released'] = False
         rec['release_retry'] = dict(r, t=self.now, held=True)
         self.changed = True
