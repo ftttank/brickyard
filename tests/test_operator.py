@@ -376,6 +376,8 @@ class GoneTests(OperatorBase):
         from brickyard.daemon.registry import Registry
         path = os.path.join(self.fam, 'wt-' + a[:8])
         os.makedirs(path, exist_ok=True)
+        with open(os.path.join(path, '.git'), 'w') as fh:     # a live worktree has its .git file (else a shell, R18386-3)
+            fh.write('gitdir: x\n')
         reg = Registry(self.fam)
         reg.instances[a].update(worktree={'path': path, 'repo': self.fam, 'branch': 'brickyard/' + a[:8],
                                           'base': 'master'}, worktree_released=released, **extra)
