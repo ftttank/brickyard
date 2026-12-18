@@ -10,6 +10,23 @@ commits behind a section.
 
 <!-- ab publish adds the newest section below this line -->
 
+### 2026-12-18 (GitHub `56dcd53` → `9a89f49`; 15 commits, 216 files, +73298 / −23546 lines)
+- the knowledge check's skip key names the check code that ran, so a restarted daemon makes its first pass even when the old process had already passed on the new commit (`dcee3f5e`)
+- the review of the checklist field's words also watches the code that defines and inherits a to-do's cause (`cb8addab`)
+- --confirm is described for any card that does a plan item, not only one posted for it; the review card says how to look up changes when the recorded check is a date or a cut commit id (`7d3e98fa`)
+- an answer without Allow changes sends the change to the result's checklist, not to a new question; the rotate message says what a successor reads; the knowledge rule says a commit marks an entry only when it touches a name the entry mentions (`a0f4e07f`)
+- README: executor split from the daemon in text and Fig. 2, dated 2026-12-17 measured numbers, new Fig. 4 (`f2b5479b`)
+- the modify guard's two refusals send a proposed change to the result's checklist with its root cause, not to explain or a question to the user (`66922a1b`)
+- no text for an instance is taken at import any more: constants made of TEXT(...) or of a rule are functions or read where they are used, and a test refuses a new one (`43222b2e`)
+- the prompts are apart from the program, in prompts/, and are read live from a prompt pack: made and checked as a merge lands, put in place whole, each text in the versions older programs can use; a change of words alone restarts nothing (`f2d79e56`)
+- python -m brickyard.promptpack says which prompts a copy reads (`7b00c9e2`)
+- a member's executor holds one call on the host and is woken by a changed card or program, its own turn ends and due moments; the 15 s tick (--every) and the 30 s version check (poll_s) are gone (`f8db0b9d`)
+- a member's machine takes the new prompt pack the moment the host names new code, cards in hand or not; its program moves when idle, and a commit of words alone restarts nothing there (`6895a6bc`)
+- a real-process test's teardown ends a process only while its pid is still the recorded one, and a test's ab that ends without a word names its exit code (`111c6aa6`)
+- run-copy notice says the fix per status; a failed prompt pack points at prompts/ (`6431b8a4`)
+- release.behind.body drops the version line (empty old/'?' new without a run copy) (`27c1c877`)
+- release.why.error names the run-copy move, not only the fast-forward (`9a89f49d`)
+
 ### 2026-12-17 (GitHub `63dc2dd` → `ccb33a7`; 134 commits, 285 files, +14739 / −4341 lines)
 - the phone shell Android and iOS share: manifest and icons (add to home screen, full screen), register hints per system, Back closes a drawer, launch on the last family, an out-of-reach page (service worker, phones only) (R16058-1) (`7a3725ba`)
 - the console on a phone: no sideways scroll, Tasks and Alerts & sessions as two panes, finger-size controls, Enter is a new line on a touch screen, the send button stays above the keyboard (R16618-2) (`ced922d6`)
