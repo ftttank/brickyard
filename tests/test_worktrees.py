@@ -177,6 +177,27 @@ class ReleaseTest(unittest.TestCase):
         self.assertTrue(os.path.isdir(self.info['path']))
         self.assertTrue(git('-C', self.repo, 'branch', '--list', self.info['branch']))
 
+    def test_discard_of_a_shell_deletes_folder_and_branch(self):
+        """R18386-3: Cleanup on a folder git no longer lists (empty, or files left by a half-done remove, the
+        branch with commits the user chose to drop): the folder and the branch go, no `worktree remove`."""
+        for leftover in (False, True):
+            with self.subTest(leftover=leftover):
+                if leftover:
+                    self.info = worktrees.create(self.cfg, 'abcdef13-3456', 'w')
+                with open(os.path.join(self.info['path'], 'b.txt'), 'w') as fh:
+                    fh.write('b\n')
+                git('-C', self.info['path'], 'add', 'b.txt')
+                git('-C', self.info['path'], 'commit', '-q', '-m', 'b')
+                if leftover:
+                    self.half_removed()
+                else:
+                    git('-C', self.repo, 'worktree', 'remove', self.info['path'])
+                    os.makedirs(self.info['path'])
+                ok, msg = worktrees.discard(self.info)
+                self.assertTrue(ok, msg)
+                self.assertFalse(os.path.exists(self.info['path']))
+                self.assertEqual(git('-C', self.repo, 'branch', '--list', self.info['branch']), '')
+
     def test_tools_and_brief(self):
         t = worktrees.tools(self.info)
         self.assertIn(f'Bash(git -C {self.info["path"]} commit *)', t)

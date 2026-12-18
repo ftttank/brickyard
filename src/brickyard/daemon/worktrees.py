@@ -411,6 +411,15 @@ def discard(info, run=git, patch_dir=None):
             patch, why = save_patch(info, patch_dir, run)
             if not patch:
                 return False, f'kept worktree {path}: patch of its uncommitted changes not saved: {why}'
+    if is_shell(path):
+        # R18386-3: what an interrupted remove left (no .git): once git no longer lists it, `worktree remove`
+        # can only fail ("is not a working tree"); the folder itself goes, the user chose to drop it all.
+        run(['-C', repo, 'worktree', 'prune'])
+        if registered(repo, path, run) is False:
+            try:
+                _rm_tree(path)
+            except OSError as e:
+                return False, f'could not delete the leftover folder {path}: {e}'
     if os.path.isdir(path):
         rc, out = run(['-C', repo, 'worktree', 'remove', '--force', path])
         if rc != 0:
