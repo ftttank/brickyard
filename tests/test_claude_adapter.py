@@ -17,6 +17,9 @@ class R423BriefTests(unittest.TestCase):
         rule = steps[0]
         for s in ('git -C', 'python -m pytest', 'with Edit', 'C:/p/.planning/fam/_scratch', 'python -c'):
             self.assertIn(s, rule)
+        # R18434 (R18389-4): build output and caches stay in the worktree or _scratch, not beside the worktree
+        self.assertIn('build output and caches (cargo `--target-dir`', rule)
+        self.assertIn('inside your own worktree or `C:/p/.planning/fam/_scratch`, never beside the worktree', rule)
         src = os.path.join(rc.REPO, 'src')
         e = rt.child_env({'PYTHONPATH': 'X'})
         self.assertEqual(e['PYTHONPATH'].split(os.pathsep), [src, 'X'])
