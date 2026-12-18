@@ -80,10 +80,18 @@ renames (R4115)
     case kept) and not the new one. Each (entry, commit, old name) fires once (state renames_seen), so a re-stamped
     entry that keeps the old name on purpose ("formerly ...") is not marked again.
 
+audits (R18357-2)
+    A later result can overturn an entry without any commit on its paths. The audit playbook (expert's audit command)
+    leaves its findings in <plan>/_runtime/audit/<ws>/: a problem in issues.json placed at
+    `plan:knowledge/<file>:<line>`, or a claim there judged `fails`, marks that entry stale with the finding as the
+    reason (audit_findings), once per (entry, audit, finding) (state audits_seen), and only while the quoted sentence
+    is still in the entry. A new or rewritten audit moves gate_key (audit_fp).
+
 delete
     Only by the review (R13311-1): no entry is deleted for its age or moved to an archive.
 """
 import hashlib
+import json
 import os
 import re
 import subprocess
@@ -691,6 +699,107 @@ def rename_reason(text, rows, seen, name):
     return '', ''
 
 
+AUDIT_DIR = ('_runtime', 'audit')
+AUDIT_FILES = ('issues.json', 'claims.jsonl', 'verdicts.jsonl')
+_KLOC_RE = re.compile(r'^plan:knowledge/([^:\s/]+\.md)(?::(\d+))?')
+_WS_RE = re.compile(r'\s+')
+QUOTE_HEAD = 60
+
+
+def _audit_dirs(plan_dir):
+    root = os.path.join(plan_dir, *AUDIT_DIR)
+    try:
+        names = sorted(os.listdir(root))
+    except OSError:
+        return []
+    return [(n, os.path.join(root, n)) for n in names if os.path.isdir(os.path.join(root, n))]
+
+
+def audit_fp(plan_dir):
+    """R18357-2: what audit_findings reads, as a stat string for gate_key (a new or rewritten audit is a move)."""
+    out = []
+    for n, d in _audit_dirs(plan_dir):
+        for f in AUDIT_FILES:
+            try:
+                s = os.stat(os.path.join(d, f))
+            except OSError:
+                continue
+            out.append(f'{n}/{f}:{s.st_size}:{int(s.st_mtime)}')
+    return ';'.join(out)
+
+
+def _load(path, lines=False):
+    try:
+        with open(path, encoding='utf-8') as fh:
+            if not lines:
+                return json.load(fh)
+            out = []
+            for ln in fh:
+                try:
+                    out.append(json.loads(ln))
+                except ValueError:
+                    continue
+            return out
+    except (OSError, ValueError):
+        return None
+
+
+def _kloc(loc):
+    m = _KLOC_RE.match(loc if isinstance(loc, str) else '')
+    return (m.group(1), m.group(2) or '') if m else None
+
+
+def audit_findings(plan_dir):
+    """R18357-2 -> [(key, entry file, quote, why)]: every finding of an audit (`<plan>/_runtime/audit/<ws>/`, written
+    by expert's audit command, playbook audit) that names a knowledge entry. Two kinds: a problem in issues.json one
+    of whose places (`loc` or `also[].loc`) is `plan:knowledge/<file>:<line>` (the other place is what it
+    contradicts), and a claim of claims.jsonl at such a place whose verdict in verdicts.jsonl is `fails`. A
+    'narrowed' verdict is not one: nearly every claim gets it."""
+    rows = []
+    for ws, d in _audit_dirs(plan_dir):
+        issues = _load(os.path.join(d, 'issues.json'))
+        for it in issues if isinstance(issues, list) else ():
+            if not isinstance(it, dict):
+                continue
+            places = [(it.get('loc'), it.get('quote'))] + [(a.get('loc'), a.get('quote'))
+                                                           for a in it.get('also') or () if isinstance(a, dict)]
+            title = str(it.get('title') or '')
+            for k, (loc, quote) in enumerate(places):
+                hit = _kloc(loc)
+                if not hit:
+                    continue
+                other = next((str(x) for j, (x, _) in enumerate(places) if j != k and x and x != loc), '')
+                why = TEXT('stale.audit', ws=ws, line=hit[1] or '?', title=title[:60], other=other or '-')
+                rows.append((f'{hit[0]}|{ws}|{title or loc}', hit[0], quote, why[:REASON_MAX]))
+        claims = {c.get('id'): c for c in _load(os.path.join(d, 'claims.jsonl'), True) or () if isinstance(c, dict)}
+        for v in _load(os.path.join(d, 'verdicts.jsonl'), True) or ():
+            if not isinstance(v, dict) or v.get('verdict') != 'fails':
+                continue
+            c = claims.get(v.get('claim')) or {}
+            hit = _kloc(c.get('loc'))
+            if hit:
+                why = TEXT('stale.audit_fails', ws=ws, line=hit[1] or '?', claim=v.get('claim'),
+                           other=str(v.get('cite') or '-'))
+                rows.append((f'{hit[0]}|{ws}|{v.get("claim")}', hit[0], c.get('quote'), why[:REASON_MAX]))
+    return rows
+
+
+def _still_there(quote, text):
+    """The sentence the finding quotes is still in the entry (its first QUOTE_HEAD characters, spaces folded): a
+    finding whose sentence was rewritten since has been dealt with. No quote: assumed there."""
+    q = _WS_RE.sub(' ', str(quote or '')).strip().rstrip('…').rstrip('.').strip()
+    return not q or q[:QUOTE_HEAD] in _WS_RE.sub(' ', text)
+
+
+def audit_reason(text, rows, seen, name):
+    """R18357-2 -> ('' or why, the seen key it fires) for an entry an audit finding names. Each (entry, audit,
+    finding) fires once (state audits_seen), so a reviewer's keep is not undone by the same finding."""
+    for key, n, quote, why in rows:
+        if n == name and key not in seen and _still_there(quote, text):
+            return why, key
+    return '', ''
+
+
 def _parse_log(out):
     """`git log --format=\\x01%h %cs %s --name-only` -> [(head, [files])]."""
     rows = []
@@ -799,7 +908,7 @@ def check(family, name, board_root, view, policy, now, state, wl_for=None, secs=
     # (code, knowledge/, engine), a knowledge/ file, the day (expires / delete age / until), or the review gate.
     # every=0 keeps the old run-every-time behaviour.
     models = _look_models(family, repo_map, view, now, st)      # R17239: a model not seen before is such a move too
-    mfp = _mem_fp(family, repo_map) if every else ''
+    mfp = (_mem_fp(family, repo_map) + '|' + audit_fp(family)) if every else ''     # R18357-2: a new audit
     key = gate_key(kd, kh, repo_map, today, review_gate(view, policy, now), heads, mfp + models) if every else None
     if key and key == st.get('key') and not st.get('headers_left'):
         st['t'] = now
@@ -859,6 +968,8 @@ def _check(family, name, board_root, view, policy, now, state, wl_for, kd, kh, s
     live, fms = set(), {}
     rename_rows = renames(engine_root(), now)     # R4115
     renames_seen = set(st.get('renames_seen') or ())
+    audit_rows = audit_findings(family)           # R18357-2
+    audits_seen = set(st.get('audits_seen') or ())
     for n, raw in _entries(kd):
         raw = kn.recorded(raw, n, log)
         live.add(n)
@@ -892,6 +1003,16 @@ def _check(family, name, board_root, view, policy, now, state, wl_for, kd, kh, s
             reason, key = rename_reason(text, rename_rows, renames_seen, n)
             if key:
                 renames_seen.add(key)
+        if not reason and any(r[1] == n for r in audit_rows):
+            if text is None:
+                try:
+                    with open(p, encoding='utf-8', newline='') as fh:
+                        text = fh.read()
+                except OSError:
+                    continue
+            reason, key = audit_reason(text, audit_rows, audits_seen, n)
+            if key:
+                audits_seen.add(key)
         if not reason:
             continue
         try:
@@ -925,6 +1046,8 @@ def _check(family, name, board_root, view, policy, now, state, wl_for, kd, kh, s
         cache.pop(n)
     if renames_seen or 'renames_seen' in st:
         st['renames_seen'] = sorted(k for k in renames_seen if k.split('|', 1)[0] in live)
+    if audits_seen or 'audits_seen' in st:
+        st['audits_seen'] = sorted(k for k in audits_seen if k.split('|', 1)[0] in live)
     lap('commit')
     out = [f'headers {headers}'] if headers else []
     if marked:

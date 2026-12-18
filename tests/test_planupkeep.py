@@ -1440,6 +1440,42 @@ class KnowledgeStaleTests(Base):
         self.assertEqual(knowstale.parse_renames('rename: Quote → new task -> Quote'), [('Quote → new task', 'Quote')])
         self.assertEqual(knowstale.parse_renames('rename: no arrow here'), [])
 
+    def test_audit_finding_on_an_entry_marks_it_once(self):
+        """R18357-2: an audit problem placed on plan:knowledge/<file>:<line> (or a claim there judged `fails`) marks
+        that entry stale with the finding; once per finding, and not when the quoted sentence is gone."""
+        import json
+        from brickyard import plan as pl
+        for n in ('tau', 'claim', 'fixed', 'clean'):
+            self.write(os.path.join(self.kd, n + '.md'),
+                       f'---\ntitle: {n}\nanchor: env:setup\nexpires: never\n---\n- {n} lowest ratio 0.69 > tau.\n')
+            _git(self.f.dir, 'add', '--', f'knowledge/{n}.md')
+            _git(self.f.dir, 'commit', '-q', '-m', 'add', '--', f'knowledge/{n}.md')
+        now = time.time()
+        self.assertFalse((self.run_(now) or '').startswith('marked'))
+        ws = os.path.join(self.f.dir, '_runtime', 'audit', '2026-12-17-x')
+        os.makedirs(ws)
+        issues = [{'title': 'ratios above tau vs 6/12', 'check': 'ledger', 'loc': 'repo:RESULTS.md:43', 'quote': 'x',
+                   'also': [{'loc': 'plan:knowledge/tau.md:6', 'quote': '- tau lowest ratio 0.69 > tau.'}]},
+                  {'title': 'already fixed', 'loc': 'plan:knowledge/fixed.md:6', 'quote': 'a sentence since rewritten'},
+                  {'title': 'code only', 'loc': 'repo:a.py:1', 'quote': 'y'}]
+        self.write(os.path.join(ws, 'issues.json'), json.dumps(issues))
+        self.write(os.path.join(ws, 'claims.jsonl'),
+                   json.dumps({'id': 'c7', 'loc': 'plan:knowledge/claim.md:6', 'quote': 'claim lowest'}) + '\n'
+                   + json.dumps({'id': 'c8', 'loc': 'plan:knowledge/clean.md:6', 'quote': 'clean'}) + '\n')
+        self.write(os.path.join(ws, 'verdicts.jsonl'),
+                   json.dumps({'claim': 'c7', 'verdict': 'fails', 'cite': 'repo:b.py:2'}) + '\n'
+                   + json.dumps({'claim': 'c8', 'verdict': 'narrowed'}) + '\n')
+        out = self.run_(now + 10)
+        self.assertTrue(out.startswith('marked 2'), out)
+        self.assertEqual(self.fm('tau')['stale'],
+                         'audit 2026-12-17-x: line 6 contradicts repo:RESULTS.md:43 (ratios above tau vs 6/12)')
+        self.assertIn('fails (claim c7; see repo:b.py:2)', self.fm('claim')['stale'])
+        self.assertNotIn('stale', self.fm('fixed'))
+        self.assertNotIn('stale', self.fm('clean'))
+        self.assertEqual(pl.knowledge_main(['stamp', self.f.dir, 'knowledge/tau.md']), 0)
+        self.assertNotIn('stale', self.fm('tau'))
+        self.assertFalse((self.run_(now + 20) or '').startswith('marked'))     # fired once
+
     def test_no_knowledge_dir_reports_nothing(self):
         os.rmdir(self.kd)
         _, view, _ = self.f.run(T0)
