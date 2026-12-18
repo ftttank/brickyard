@@ -137,6 +137,28 @@ def source(path, run=_git):
     return {'local': cur, 'remote': remote, 'branch': branch, 'repo': os.path.normpath(url)}
 
 
+def detached_from(path, repo, base, run=_git):
+    """R18489: the run copy's HEAD is detached, so source() sees no branch. -> the name of a local branch of it that
+    still tracks `base` of the local directory `repo` (the branch it should be on: it would follow this merge), or
+    None (HEAD is on a branch, or nothing of it follows that repo and branch)."""
+    rc, _ = run(['-C', path, 'symbolic-ref', '-q', 'HEAD'])
+    if rc == 0:
+        return None
+    rc, refs = run(['-C', path, 'for-each-ref', '--format=%(refname:short)%09%(upstream:remotename)%09'
+                    '%(upstream:remoteref)', 'refs/heads'])
+    if rc != 0:
+        return None
+    for line in refs.splitlines():
+        local, remote, ref = (line.split('\t') + ['', ''])[:3]
+        if not remote or remote == '.' or ref.strip() != f'refs/heads/{base}':
+            continue
+        rc, url = run(['-C', path, 'remote', 'get-url', remote])
+        url = url.strip()
+        if rc == 0 and url and os.path.isdir(url) and _same_dir(url, repo):
+            return local.strip()
+    return None
+
+
 def pip_install(python, path):
     """-> (ok, last lines of output). With the `test` extras (R8802): the merge queue runs the full suite with the
     daemon's Python, so the run copy's venv needs pytest (and xdist)."""
@@ -160,7 +182,14 @@ def follow(repo, base, run=_git, pip=pip_install, cfg_path=None, isfile=os.path.
         return None
     path = t['path']
     src = source(path, run)
-    if not src or not _same_dir(src['repo'], repo) or src['branch'] != base:
+    if not src:
+        local = detached_from(path, repo, base, run)
+        if not local:
+            return None
+        head = run(['-C', path, 'rev-parse', 'HEAD'])[1].strip()       # R18489: not moved, and the user is told
+        return {'path': path, 'branch': base, 'files': 0, 'pip': None, 'status': 'detached', 'old': head,
+                'output': f'HEAD detached at {head[:7]}; branch {local} tracks {base}'}
+    if not _same_dir(src['repo'], repo) or src['branch'] != base:
         return None
     out = {'path': path, 'branch': base, 'files': 0, 'pip': None}
     rc, old = run(['-C', path, 'rev-parse', 'HEAD'])

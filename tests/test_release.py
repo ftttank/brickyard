@@ -194,6 +194,21 @@ class FollowTest(unittest.TestCase):
         self.assertIn('own commit', out['output'])
         self.assertIn(out['status'], release.PROBLEMS)
 
+    def test_detached_run_copy_is_reported_not_skipped(self):
+        """R18489: a run copy on a detached HEAD whose branch still tracks master is a problem the user is told
+        about (release.why.detached), not silently skipped; one that tracks nothing of the repo stays None."""
+        before = self.head(self.stable)
+        commit(self.dev, CORE, 'v = 1\n')
+        git('-C', self.stable, 'checkout', '-q', '--detach')
+        out = self.follow()
+        self.assertEqual((out['status'], out['old'], out['branch']), ('detached', before, 'master'))
+        self.assertIn(out['status'], release.PROBLEMS)
+        self.assertIn('main', out['output'])
+        self.assertEqual(self.head(self.stable), before)
+        self.assertIsNone(self.follow(base='develop'))
+        git('-C', self.stable, 'branch', '--unset-upstream', 'main')
+        self.assertIsNone(self.follow())
+
     def test_follow_release_only_after_a_merge(self):
         calls = []
 
