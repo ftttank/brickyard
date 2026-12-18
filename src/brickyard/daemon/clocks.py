@@ -332,7 +332,7 @@ def due_moments(tick):
     (HEALTH_DUE)), from what the tick has in memory; a step with nothing pending is left out."""
     from ..board import merge_tracked
     from ..board_waits import wait_deadline_at
-    from .core_lib import RELEASE_RETRIES, RELEASE_RETRY_SECS
+    from .core_lib import release_due
     out = {}
     dflt = tick.pol.get('wait_deadline_default')
     ts = [wait_deadline_at(it['waiting'], dflt) for it in tick.items.values()
@@ -343,9 +343,8 @@ def due_moments(tick):
     pl = tick.reg.data.get('plan_limit')
     if isinstance(pl, dict) and pl.get('until') and any(r.get('limit_cut') for r in tick.reg.active()):
         out['limit_resumes'] = pl['until']
-    ts = [(r['release_retry'].get('t') or 0) + RELEASE_RETRY_SECS for r in tick.reg.instances.values()
-          if isinstance(r.get('release_retry'), dict) and r['release_retry'].get('n', 0) < RELEASE_RETRIES
-          and r.get('worktree_released') is False]
+    ts = [release_due(r) for r in tick.reg.instances.values()]
+    ts = [t for t in ts if t is not None]
     if ts:
         out['release_retries'] = min(ts)
     if any(merge_tracked(it) and (it.get('merge') or {}).get('state') in ('pending', 'failed')

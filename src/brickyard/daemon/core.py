@@ -67,7 +67,7 @@ from .core_handover import HandoverSteps
 from .core_hostrun import HostRunSteps
 from .core_lib import (ACTUATED_KINDS, DEFAULT_ACCOUNT, DENIALS_V, MAX_FAILS,  # noqa: F401
                        MAX_HEALTH_MISSES, MODEL_BLOCK_S, PLAN_LIMIT_FALLBACK, RELEASE_RETRIES, RELEASE_RETRY_SECS,
-                       RESIDENT_KEYS, WAIT_MISSING_AFTER, Busy, _looks_like_question, _mentions, _posix, _reply_hint,
+                       RELEASE_RETRY_LONG_SECS, RESIDENT_KEYS, release_due, WAIT_MISSING_AFTER, Busy, _looks_like_question, _mentions, _posix, _reply_hint,
                        _span, _unpicked, _user_pending, ended_with_host, hit_plan_limit, plan_dir_for, project_root)
 from .core_lifecycle import LifecycleSteps
 from .core_merges import MergeSteps
@@ -296,6 +296,8 @@ class Tick(WaitSteps, LifecycleSteps, StartSteps, HandoverSteps, WakeSteps, Cons
         # R12436 (user's pick in R12459): a task cancelled mid-work whose branch has only uncommitted changes (no
         # commits of its own) goes now, its changes saved as a patch; commits on it still ask the user
         hold = (rec.get('cancelled') or {}).get('hold')
+        if not hold and self.hold_for_kept(rec):
+            return    # R18386-2: its kept processes may run from it; release_retries removes it after they end
         removed, msg = worktrees.release(wt, run=self.git, dirty_ok=bool(hold),
                                          patch_dir=self.patch_dir() if hold else None)
         rec['worktree_released'] = removed
@@ -320,10 +322,13 @@ class Tick(WaitSteps, LifecycleSteps, StartSteps, HandoverSteps, WakeSteps, Cons
 
     def kept_notice(self, rec, msg):
         wt = rec['worktree']
+        todo = (f'The folder is still in use. The daemon keeps trying every {RELEASE_RETRY_LONG_SECS // 60} minutes '
+                'and removes it once whatever holds it lets go; a terminal, editor or file window open there holds '
+                'it until closed. Nothing to do otherwise.' if worktrees.retryable(msg) else
+                'Nothing was deleted: merge or discard the work there, then remove it with '
+                f'`git -C {wt["repo"]} worktree remove {wt["path"]}`.')
         self.board.post('notice', 'user', 'daemon', f'{rec["name"]}: {msg}'[:200],
-                        f'{rec["name"]} ({rec["id"]}) ended ({rec.get("stop_reason") or rec["state"]}). {msg}. '
-                        'Nothing was deleted: merge or discard the work there, then remove it with '
-                        f'`git -C {wt["repo"]} worktree remove {wt["path"]}`.')
+                        f'{rec["name"]} ({rec["id"]}) ended ({rec.get("stop_reason") or rec["state"]}). {msg}. {todo}')
 
     def retry_later(self, rec, removed, msg):
         """R5430: a release that failed in a way that may pass by itself (worktrees.retryable: Windows had the
@@ -334,40 +339,73 @@ class Tick(WaitSteps, LifecycleSteps, StartSteps, HandoverSteps, WakeSteps, Cons
         rec['release_retry'] = {'n': 0, 't': self.now}
         return True
 
+    def kept_running(self, rec):
+        """R18386-2: -> how many `ab proc add --keep` processes this instance still has registered (kept_procs
+        forgets each one when it ends)."""
+        from ..procs import read_procs
+        return sum(1 for e in read_procs(self.family_dir, rec['workload'], rec['id']) if e.get('keep'))
+
+    def hold_for_kept(self, rec):
+        """R18386-2: an ended instance whose kept processes still run keeps its worktree (they may run from it, as
+        namo's cloud-run control processes do: deleting it deletes their files, and Windows stops the delete half
+        way anyway). -> True when held: release_retries tries RELEASE_RETRY_LONG_SECS apart, and at once when
+        kept_procs has seen the last one end (kept_released)."""
+        k = self.kept_running(rec)
+        if not k:
+            return False
+        r = rec.get('release_retry') if isinstance(rec.get('release_retry'), dict) else {'n': 0}
+        if not r.get('held'):
+            self.log('worktree', workload=rec['workload'], instance=rec['id'], ok=False,
+                     reason=f'kept worktree {rec["worktree"].get("path")}: {k} kept process(es) of this instance '
+                            'still running; removed after they end')
+        rec['worktree_released'] = False
+        rec['release_retry'] = dict(r, t=self.now, held=True)
+        self.changed = True
+        return True
+
+    def kept_released(self, inst):
+        """R18386-2: kept_procs forgot one of `inst`'s kept processes: when none is left, its held worktree is due
+        now (release_due) instead of at the next long try."""
+        rec = self.reg.instances.get(inst)
+        r = (rec or {}).get('release_retry')
+        if isinstance(r, dict) and r.get('held') and not self.kept_running(rec):
+            r['t'] = 0
+            self.changed = True
+
     def release_retries(self):
-        """R5430: try again, RELEASE_RETRY_SECS apart and RELEASE_RETRIES times, to release an ended instance's
-        kept worktree when the keep was a failed removal (retry_later), or when its folder is now only an empty
-        shell (worktrees.is_shell: what Windows' Permission denied leaves; also records from before this,
-        whose reason was never stored). Common practice for files in use on Windows: wait and delete again."""
+        """R5430: try again to release an ended instance's kept worktree when the keep was a failed removal
+        (retry_later), or when its folder is now only a shell (worktrees.is_shell: what Windows' Permission denied
+        leaves; also records from before this, whose reason was never stored). Common practice for files in use
+        on Windows: wait and delete again. R18386-2: a folder in use is never given up on (any holder that lives
+        longer than a few minutes, a kept process, a terminal, left it for good): RELEASE_RETRIES tries
+        RELEASE_RETRY_SECS apart, the user told at the last, then RELEASE_RETRY_LONG_SECS apart until it goes
+        (release_due). Another kind of keep stops the tries (`final`). Not while its kept processes run."""
         if self.dry:
             return
         self.card_trees_sweep()     # R14569: a member's executor (no-op on the owner's machine)
         for rec in self.reg.instances.values():
             wt = rec.get('worktree')
-            if (not wt or rec.get('worktree_released') is not False or rec.get('worktree_to') or rec.get('merging')
-                    or rec['state'] not in ('stopped', 'failed') or (rec.get('cancelled') or {}).get('hold')):
+            if rec.get('release_retry') is None:     # a shell nobody tracked (no reason stored): due now
+                if release_due(dict(rec, release_retry={})) is None or not worktrees.is_shell(wt.get('path')):
+                    continue
+                rec['release_retry'] = {'n': 0, 't': 0}
+            due = release_due(rec)
+            if due is None or self.now < due or self.hold_for_kept(rec):
                 continue
-            r = rec.get('release_retry')
-            if r is None and not worktrees.is_shell(wt.get('path')):
-                continue
-            shell = worktrees.is_shell(wt.get('path'))
-            if shell and r is not None and r.get('n', 0) >= RELEASE_RETRIES and not r.get('shell'):
-                r = {'n': 0, 't': r.get('t') or 0}   # R8527: given up on before it was a shell (or before a shell
-                #  with files in it counted as one, R8520's "not a git repository"): one more round of tries
-            r = r or {'n': 0, 't': 0}
-            r['shell'] = bool(r.get('shell')) or shell
-            if r['n'] >= RELEASE_RETRIES or self.now - (r.get('t') or 0) < RELEASE_RETRY_SECS:
-                continue
+            r = rec['release_retry']
             removed, msg = worktrees.release(wt, run=self.git)
             rec['worktree_released'] = removed
-            n = r['n'] + 1 if worktrees.retryable(msg) else RELEASE_RETRIES   # another kind of keep: no more tries
+            again = worktrees.retryable(msg)
+            n = r.get('n', 0) + 1
             self.log('worktree', workload=rec['workload'], instance=rec['id'], ok=removed, reason=msg, retry=n)
             self.changed = True
             if removed:
                 rec.pop('release_retry', None)
                 continue
-            rec['release_retry'] = {'n': n, 't': self.now, 'shell': r['shell']}
-            if n >= RELEASE_RETRIES:
+            rec['release_retry'] = {'n': n, 't': self.now, 'final': not again}
+            told = r.get('n', 0) >= RELEASE_RETRIES     # told when the tries reached RELEASE_RETRIES
+            if not told and (n >= RELEASE_RETRIES or not again) \
+                    and not (not again and self.pol.get('merge_queue') and 'not merged' in msg):
                 self.kept_notice(rec, msg)
 
     def workdir_for(self, wl):

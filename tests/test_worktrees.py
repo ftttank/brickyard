@@ -400,13 +400,84 @@ class DaemonWorktreeTest(Base):
         notes = [i for i in self.board.fold().values() if i['kind'] == 'notice' and i['to'] == 'user'
                  and 'kept worktree' in i['title']]
         self.assertEqual(len(notes), 1)
-        # R8527: given up on, then found half-removed (files, no .git: R8520's game-family case): tried anew, dropped
+        self.assertIn('keeps trying', notes[0]['body'])
+        # R18386-2 (was R8527's one more round): not given up on; once it is half-removed (files, no .git: R8520's
+        # game-family case) the next long try drops it, with no second notice
         wt = rec['worktree']
         git('-C', self.repo, 'worktree', 'remove', wt['path'])
         os.makedirs(wt['path'])
         with open(os.path.join(wt['path'], 'left.txt'), 'w') as fh:
             fh.write('x\n')
+        self.tick(advance=core.RELEASE_RETRY_LONG_SECS)
+        self.assertIs(self.inst(a)['worktree_released'], True)
+        self.assertFalse(os.path.exists(wt['path']))
+
+    def test_in_use_shell_is_tried_until_it_goes(self):
+        """R18386-2: an empty shell held open for longer than RELEASE_RETRIES tries (a cloud-run control process,
+        a user's terminal) is not given up on: once the holder lets go a later try removes it."""
+        from unittest import mock
+        from brickyard.daemon import core
+        real_rmdir = os.rmdir
+        held = {'on': True}
+
+        def rmdir(path, *a, **k):
+            if held['on']:
+                raise PermissionError(32, 'The process cannot access the file because it is being used')
+            return real_rmdir(path, *a, **k)
+
+        real = worktrees.git
+
+        def flaky(args, cwd=None, timeout=60):
+            if 'worktree' in args and 'remove' in args:
+                real(args, cwd, timeout)
+                os.makedirs(args[-1])
+                return 1, "error: failed to delete '...': Permission denied"
+            return real(args, cwd, timeout)
+
         self.tick()
+        a = self.rt.started()[0]['instance']
+        wt = self.inst(a)['worktree']
+        self.finish_item(a)
+        self.write_spec('| scripts | long | ai | paused | 1 | | |')
+        self.rt.finish(a, context_pct=20.0)
+        with mock.patch.object(worktrees, 'git', flaky), mock.patch.object(worktrees.os, 'rmdir', rmdir):
+            for _ in range(3 + 2 * core.RELEASE_RETRIES):
+                self.tick()
+        rec = self.inst(a)
+        self.assertIs(rec['worktree_released'], False)
+        self.assertGreaterEqual(rec['release_retry']['n'], core.RELEASE_RETRIES)
+        self.assertTrue(worktrees.is_shell(wt['path']))
+        notes = [i for i in self.board.fold().values() if i['kind'] == 'notice' and i['to'] == 'user'
+                 and 'kept worktree' in i['title']]
+        self.assertEqual(len(notes), 1)                     # told once, at the 5th try
+        held['on'] = False
+        self.tick(advance=core.RELEASE_RETRY_LONG_SECS)
+        self.assertIs(self.inst(a)['worktree_released'], True)
+        self.assertFalse(os.path.exists(wt['path']))
+
+    def test_worktree_kept_while_its_kept_process_runs(self):
+        """R18386-2: an instance's `ab proc add --keep` process may run from its worktree (namo's cloud-run
+        control process): the worktree is not touched while it is registered, and goes once it is forgotten."""
+        from brickyard import procs
+        from brickyard.daemon import core
+        self.tick()
+        a = self.rt.started()[0]['instance']
+        wt = self.inst(a)['worktree']
+        self.finish_item(a)
+        procs.add_proc(self.fam, 'scripts', a, os.getpid(), 'cloud run', keep=True, now=self.now)
+        self.write_spec('| scripts | long | ai | paused | 1 | | |')
+        self.rt.finish(a, context_pct=20.0)
+        for _ in range(4):
+            self.tick(advance=3600)
+        rec = self.inst(a)
+        self.assertEqual(rec['state'], 'stopped')
+        self.assertIs(rec['worktree_released'], False)
+        self.assertTrue(rec['release_retry']['held'])
+        self.assertTrue(os.path.exists(os.path.join(wt['path'], '.git')))
+        self.assertFalse([i for i in self.board.fold().values() if i['kind'] == 'notice' and i['to'] == 'user'
+                          and 'kept worktree' in i['title']])
+        procs.remove_proc(self.fam, 'scripts', a, os.getpid())
+        self.tick(advance=core.RELEASE_RETRY_LONG_SECS)
         self.assertIs(self.inst(a)['worktree_released'], True)
         self.assertFalse(os.path.exists(wt['path']))
 

@@ -507,6 +507,7 @@ class WakeSteps:
                     + (TEXT('proc.ended.tail', log=e["log"], tail=tail) if tail else
                        TEXT('proc.ended.no-tail', log=e["log"]) if e.get('log') else '')))
                 remove_proc(self.family_dir, wl, inst, e['pid'])
+                self.kept_released(inst)     # R18386-2: its held worktree goes now
                 self.log('kept_proc_gone', workload=wl, instance=inst, pid=e['pid'], id=','.join(met),
                          reason=f'{label}: proc:{e["pid"]} met, {", ".join(met)} back to open')     # not-prompt: the log
                 continue
@@ -549,6 +550,7 @@ class WakeSteps:
                 assignee=(self.reg.instances.get(inst) or {}).get('host_run'),      # R16744
                 modify=True)    # R8894: find why it stopped and fix it, as before (no value = allowed)
             remove_proc(self.family_dir, wl, inst, e['pid'])
+            self.kept_released(inst)
             self.log('kept_proc_gone', workload=wl, instance=inst, pid=e['pid'], id=ev['id'],
                      reason=f'{label}: posted {ev["id"]} to {to}')
 

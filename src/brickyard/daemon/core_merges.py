@@ -344,7 +344,7 @@ class MergeSteps:
                 continue
             recs = self._on_branch(br)
             if any(r['state'] not in TERMINAL or r.get('merging') or (r.get('cancelled') or {}).get('hold')
-                   for r in recs):
+                   or self.kept_running(r) for r in recs):     # R18386-2: not while its kept processes run
                 continue
             recorded = lambda: mergequeue.only_recorded(repo, base, br, known[(repo, br)], run=self.git)
             if by_record[(repo, br)]:            # R12137: landed by the record
@@ -479,6 +479,8 @@ class MergeSteps:
         if dirty_ok:
             state, tip = 'nothing', mergequeue._sha(self.git, info['repo'], info['branch'])
         if state == 'nothing' and rec['state'] in ('stopped', 'failed') and m.get('kept_tip', '-') != tip:
+            if self.hold_for_kept(rec):
+                return None    # R18386-2: its kept processes may run from it; release_retries removes it after
             removed, msg = worktrees.release(wt, run=self.git, dirty_ok=dirty_ok,
                                              patch_dir=self.patch_dir() if dirty_ok else None)
             rec['worktree_released'] = removed
@@ -573,7 +575,7 @@ class MergeSteps:
                      suite_runs=res.get('suite_runs'), probe_runs=res.get('probe_runs'),
                      quick_runs=res.get('quick_runs'),     # R9754-3
                      regenerated=res.get('regenerated') or None, **kw)     # R7221
-            if rec['state'] in ('stopped', 'failed') and info:
+            if rec['state'] in ('stopped', 'failed') and info and not self.hold_for_kept(rec):     # R18386-2
                 removed, msg = worktrees.release(info, run=self.git)
                 rec['worktree_released'] = removed
                 self.retry_later(rec, removed, msg)

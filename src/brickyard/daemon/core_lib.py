@@ -78,6 +78,22 @@ MAX_HEALTH_MISSES = 3          # ticks a resident process may not answer (while 
 RESIDENT_KEYS = ('port', 'supervisor_pid', 'child_pid')   # copied from a resident handle into the record
 RELEASE_RETRIES = 5            # R5430: tries again at a worktree whose removal Windows stopped (folder in use) ...
 RELEASE_RETRY_SECS = 60        # ... this far apart
+RELEASE_RETRY_LONG_SECS = 600  # R18386-2: past those, and while its kept processes run, this far apart (never given up)
+
+
+def release_due(rec):
+    """R18386-2: -> when core.release_retries next tries this ended instance's kept worktree (a record it tracks
+    in `release_retry`), None when it does not (released, handed on, merging, a cancelled task's branch the user
+    decides, or a keep that is not a folder in use: `final`). In use: RELEASE_RETRIES tries RELEASE_RETRY_SECS
+    apart, then RELEASE_RETRY_LONG_SECS apart until it goes; while the instance's kept processes run (`held`)
+    RELEASE_RETRY_LONG_SECS too (kept_procs makes it due at once when the last one ends)."""
+    r = rec.get('release_retry')
+    if (not rec.get('worktree') or rec.get('worktree_released') is not False or rec.get('worktree_to')
+            or rec.get('merging') or rec.get('state') not in ('stopped', 'failed')
+            or (rec.get('cancelled') or {}).get('hold') or not isinstance(r, dict) or r.get('final')):
+        return None
+    long = r.get('held') or r.get('n', 0) >= RELEASE_RETRIES
+    return (r.get('t') or 0) + (RELEASE_RETRY_LONG_SECS if long else RELEASE_RETRY_SECS)
 PLAN_LIMIT_FALLBACK = 15 * 60  # R1575: hold this long when the limit came without a reset time
 MODEL_BLOCK_S = 6 * 3600       # R1336: an account refused a model: its items start without that model this long
 DEFAULT_ACCOUNT = 'default'    # R1336: AB_ACCOUNT for the CLI's own login (accounts.RESERVED: never an account name)
