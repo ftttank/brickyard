@@ -36,7 +36,7 @@ watch: [#MergeSteps.release_follow_done]
 class: interface
 watch: [#MergeSteps.release_follow_done]
 
-快进时出错（原因见下面的输出）；下一趟合并会再试
+运行版前移时出错（原因见下面的输出）；下一趟合并会再试
 
 @@ release.pip.title
 class: interface
