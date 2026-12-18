@@ -650,6 +650,9 @@ class KnowledgeStaleTests(Base):
         self.assertIn('knowledge: 2 entries to keep / rewrite / delete', rs[0]['title'])
         self.assertEqual(rs[0]['modify'], 'prompts')    # R16901: it and its fixes may correct a wrong rule
         self.assertIn('move candidate', body)
+        # R18430: a number or conclusion is checked against the result it cites and other entries, not only code
+        self.assertIn('the result file or card it cites, and the other entries and result files on the same '
+                      'quantity', body)
         extra = knowstale.unused_extra({'c.md': k, 'a.md': k}, [], {'unused_seen': {'c.md': T0}}, T0 + 86400)
         self.assertEqual(extra, [('a.md', k)])          # c.md was listed a day ago: not again within 30 days
         self.assertEqual(knowstale.unused_extra({'c.md': k}, [], {'unused_seen': {'c.md': T0}}, T0 + 31 * 86400),
