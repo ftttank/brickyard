@@ -220,12 +220,12 @@ An `unmet` one means the plan is not finished: post what is still to do under it
 
 @@ field.basis.brief
 class:
-  - wish: what this round adds to or overturns in the cards it builds on, with their ids
+  - wish: what this round adds to or overturns in the cards it builds on, with their ids; an overturned conclusion's other copies in knowledge and plan files fixed too (R18357-4: namo-physical-layer:R1234 left an old findings line standing)
   - habit: a premise, not what you did; a design question: look first and name it; the current state: what you read now, not an old conclusion; never "given 1"
   - interface: the rest
 watch: [#brief_lines, brickyard:src/brickyard/board_text.py#basis_problem]
 
-the facts the conclusion rests on, each `{"fact", "from"}` (at most 6 of 250 chars). `fact`: a premise, number or assumption (not what you did), as what this round adds to or overturns in the cards it builds on, with their ids (`"overturns": "<id>"` for one it overturns); a first round too. `from`: a card id, file:line, commit, log, link or tool name (a design question: look first and name it; the current state: what you read now, not an old conclusion); never "given 1". Later cards carry every round's conclusion and facts. No fact (e.g. relaying the user): `[{"fact": "none (<why>)", "from": "none"}]`.
+the facts the conclusion rests on, each `{"fact", "from"}` (at most 6 of 250 chars). `fact`: a premise, number or assumption (not what you did), as what this round adds to or overturns in the cards it builds on, with their ids (`"overturns": "<id>"` for one it overturns: fix its other copies in the plan's notes, named in `changes`); a first round too. `from`: a card id, file:line, commit, log, link or tool name (a design question: look first and name it; the current state: what you read now, not an old conclusion); never "given 1". No fact (e.g. relaying the user): `[{"fact": "none (<why>)", "from": "none"}]`.
 
 @@ field.basis.refused
 class: interface
