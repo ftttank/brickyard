@@ -309,7 +309,7 @@ def find_exe():
     return vscode_extension_exe()
 
 
-EXE_NOT_FOUND = ('claude executable not found: no `claude` on PATH, no desktop-bundled CLI, no VS Code extension '
+EXE_NOT_FOUND = ('claude executable not found: no `claude` on PATH, no desktop-bundled CLI, no VS Code extension '  # not-prompt: the user (start failed row, its request card) and the log
                  'CLI; set AB_CLAUDE_EXE or runtime option exe')
 
 
