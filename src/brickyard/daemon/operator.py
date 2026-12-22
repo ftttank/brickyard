@@ -7,7 +7,9 @@ stop   `python -m brickyard.daemon stop <instance|name>` and the console's Stop 
        already marked failed (its process was ended by hand) it records the stop: failed -> stopped, by whom,
        keeping the daemon's reason in `failed_reason`; refused when it ended holding claims.
 clear  the console's Clear button on a failed session: it leaves the Sessions column and the alerts (the
-       record and actions.jsonl keep everything; `cleared_t` / `cleared_by` say who and when).
+       record and actions.jsonl keep everything; `cleared_t` / `cleared_by` say who and when). On a failed start
+       (`start failed: …`) it is that start's retry (R18798): its proposal's `actuated` record and its workload's
+       start pause (R18795) go, and the daemon and the owner executor are woken.
 cleanup_worktree  the console's Cleanup button on a Leftover worktrees row (R10291): removes the kept worktree
        and its branch.
 
@@ -15,7 +17,7 @@ Each writes one actions.jsonl entry (`stop_requested` with by=, `cleared`, `work
 """
 from ..control.common import ControlError, UsageError, iso, now as _now
 from ..lock import LockTimeout
-from .registry import TERMINAL, Registry, action, work_lock
+from .registry import TERMINAL, Registry, action, runtime_dir, work_lock
 
 
 class Busy(ControlError):
@@ -102,24 +104,55 @@ def stop(fdir, target, by='user', why=None, now=None, lock_timeout=10.0):
 
 
 def clear(fdir, target, by='user', now=None, lock_timeout=10.0):
-    """Hide a failed instance from the Sessions column and the alerts; its record and log stay."""
+    """Hide a failed instance from the Sessions column and the alerts; its record and log stay. R18798: on a failed
+    start it is also that start's retry (_retry_start)."""
     now = _now() if now is None else float(now)
     lock = _locked(fdir, lock_timeout)
+    retry = ''
     try:
         reg = Registry(fdir)
         rec = find(reg, target)
         name = rec.get('name') or rec['id']
         if rec['state'] != 'failed':
             raise Conflict(f'{name} is {rec["state"]}; only failed sessions are cleared')
+        retry = _retry_start(reg, rec, by, now)
         if rec.get('cleared_t'):
-            return {'instance': rec['id'], 'name': name, 'already': True, 'message': f'{name} was already cleared'}
+            if retry:
+                reg.save()
+            return {'instance': rec['id'], 'name': name, 'already': True,
+                    'message': f'{name} was already cleared' + (f'; {retry}' if retry else '')}
         rec.update(cleared_t=now, cleared_by=by)
         reg.log(action(now, 'cleared', workload=rec['workload'], instance=rec['id'], by=by,
                        reason=f'failed session cleared by {by} (was: {rec.get("stop_reason") or "?"})'))
         reg.save()
-        return {'instance': rec['id'], 'name': name, 'message': f'{name}: cleared'}
+        return {'instance': rec['id'], 'name': name, 'message': f'{name}: cleared' + (f'; {retry}' if retry else '')}
     finally:
         lock.__exit__(None, None, None)
+        if retry:   # R18798: the daemon and the owner executor tick now, not at their next event
+            from .. import wakeup
+            wakeup.ring(runtime_dir(fdir))
+
+
+def _retry_start(reg, rec, by, now):
+    """R18798: Clear on an instance whose launch failed (`start failed: …`) is the retry of that start: its proposal's
+    `actuated` record goes (core_starts.recheck skipped it: `its start launched nothing`, until the proposal left the
+    list) and so does its workload's start pause (R18795, core_starts.pause_starts). Each logs one `cleared`. -> what
+    was retried (for the message), or ''."""
+    if not (rec.get('stop_reason') or '').startswith('start failed:'):
+        return ''
+    wl, pid, done = rec['workload'], rec.get('proposal'), []
+    if pid and pid in reg.data.get('actuated', {}):
+        reg.data['actuated'].pop(pid)
+        reg.log(action(now, 'cleared', id=pid, workload=wl, by=by,
+                       reason=f'retry: {by} cleared the failed start {rec.get("name") or rec["id"]}'))
+        done.append(pid)
+    if wl in (reg.data.get('start_paused') or {}):
+        sp = reg.data['start_paused'].pop(wl)
+        (reg.data.get('start_resumed') or {}).pop(wl, None)
+        reg.log(action(now, 'cleared', workload=wl, by=by,
+                       reason=f'retry: {by} lifted the start pause ({sp.get("err")})'[:300]))
+        done.append(f'{wl} start pause')
+    return f'retrying the start ({", ".join(done)})' if done else ''
 
 
 def cleanup_worktree(fdir, target, by='user', now=None, lock_timeout=10.0, run=None):

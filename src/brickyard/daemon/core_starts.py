@@ -19,6 +19,16 @@ from .core_lib import (ACTUATED_KINDS, DEFAULT_ACCOUNT, MODEL_BLOCK_S, RESIDENT_
 
 TEXT = texts(__file__)
 
+# R18795: a launch error that says the program (or a file it needs) is not there: the same start fails the same way
+# until someone fixes it, so the workload's starts pause on the first one (StartSteps.pause_starts)
+MISSING_EXE = ('[WinError 2]', '[WinError 3]', '[Errno 2]', '找不到 claude 可执行文件', 'CLI not found')
+
+
+def missing_exe(e):
+    """R18795: True when launch error `e` is a missing executable (FileNotFoundError, or its text wrapped by a
+    resident supervisor's 'could not start the agent: [WinError 2] …', or the runtime's own 'not found')."""
+    return isinstance(e, FileNotFoundError) or any(m in str(e) for m in MISSING_EXE)
+
 
 class StartSteps:
     # ------------------------------------------------------------ helpers (starts)
@@ -502,6 +512,10 @@ class StartSteps:
         n_new = max(0, want - have)
         if n_new == 0:
             return   # already satisfied (e.g. the registry knows instances reconcile can't see yet)
+        paused = self.starts_paused(wl)
+        if paused:   # R18795: not marked either, so the same proposal starts once the pause lifts
+            self.no_start(wl, paused)
+            return
         if self.plan_limit():
             self.no_start(wl, self.no_slot())
             return   # R1575: the plan usage limit holds; status and the console header say until when
@@ -540,8 +554,68 @@ class StartSteps:
             rec = self.start_instance(wl, w, reason=p['kind'], proposal=p['id'])
             if rec:
                 started.append(rec['id'])
+            elif self.starts_paused(wl, resume=False):
+                break
+        if self.starts_paused(wl, resume=False) and not started:
+            return   # R18795: the pause holds it back, not `actuated`: its lifting (exe found, Clear) starts it again
         if started or wl not in self.itemless:   # R7216: nothing to claim is not a failed start (no_item)
             self.mark(p['id'], p['kind'], started)
+
+    def starts_paused(self, wl, resume=True):
+        """R18795: -> why `wl`'s starts are paused (a launch found no executable, pause_starts), or None. With
+        `resume`, a pause lifts once the runtime says a start would find its executable now (its `start_ready()`
+        is True: e.g. the owner executor restarted after the desktop app updated its bundled CLI) -- once only:
+        a start that then fails the same way again waits for the user (Clear on the failed instance)."""
+        sp = (self.reg.data.get('start_paused') or {}).get(wl)
+        if not sp:
+            return None
+        if resume and sp.get('auto', True):
+            ready = getattr(self.rt, 'start_ready', None)
+            try:
+                ok = ready() if callable(ready) else None
+            except Exception:
+                ok = None
+            if ok:
+                self.reg.data['start_paused'].pop(wl, None)
+                self.reg.data.setdefault('start_resumed', {})[wl] = {'t': self.now, 'err': sp.get('err')}
+                self.log('start_resumed', workload=wl, reason=f'the runtime finds its executable again (was: '
+                                                              f'{sp.get("err")})'[:300])
+                return None
+        return f'starts paused: {sp.get("err")}'[:200]
+
+    def pause_starts(self, wl, rec, e):
+        """R18795: launch of `rec` failed with `e`. A missing executable fails every start the same way, whatever
+        proposal id it comes under (12-22: ten starts of one card in two minutes, #487, #488, ... each new id passing
+        `actuated`), so `wl`'s starts pause and the user is told once how to fix it and how starts go on. A
+        transient error (a resident that did not report its port in time) is left to `actuated` as before."""
+        if not missing_exe(e):
+            return
+        paused = self.reg.data.setdefault('start_paused', {})
+        if wl in paused:   # a successor's start while paused: already told
+            return
+        again = (self.reg.data.get('start_resumed') or {}).pop(wl, None)
+        err = str(e)[:300]
+        paused[wl] = {'t': self.now, 'err': err, 'instance': rec['id'], 'name': rec.get('name'), 'auto': not again}
+        self.log('start_paused', workload=wl, instance=rec['id'], reason=f'executable missing: {err}'[:300])
+        if self.dry:
+            return
+        name = rec.get('name') or rec['id']
+        cmd = f'python -m brickyard.daemon --family-dir "{_posix(self.family_dir)}" clear "{name}"'
+        if again:
+            title = f'{wl} 开工仍然暂停：自动恢复后又找不到可执行文件'
+            head = (f'运行时报告已能找到可执行文件，守护进程恢复了 {wl} 的开工，但 {name} 启动时又报同样的错误：\n\n'
+                    f'{err}\n\n这次不再自动恢复，以免反复启动。')
+        else:
+            title = f'{wl} 开工已暂停：找不到可执行文件'
+            head = (f'守护进程给 {name} 开工时，要运行的程序（或它需要的文件）不存在：\n\n{err}\n\n'
+                    f'这种错误每次开工都会一样失败，所以 {wl} 的开工先停下（卡已退回队列），不再按新的提案号反复启动。'
+                    f'找到可执行文件后会自动恢复。')
+        self.board.post('notice', 'user', 'daemon', title[:200],
+                        head + '\n\n怎么修：确认 claude（或这个 workload 用的 agent 程序）已安装；Claude 桌面版刚自动更新、'
+                        '旧版目录被删的话，重启执行端（结束 owner executor 进程，守护进程会再把它拉起来）；'
+                        '也可以用环境变量 AB_CLAUDE_EXE 指定 claude 的完整路径。\n\n'
+                        f'修好后怎么恢复：在控制台 Sessions 里对失败的 {name} 点 Clear（就是重试），或者运行：\n\n'
+                        f'```\n{cmd}\n```')
 
     def do_pause(self, p, by_user):
         wl = p['workload']
@@ -894,6 +968,7 @@ class StartSteps:
                 except Exception:
                     pass
             self.finish(rec, 'failed', f'start failed: {e}')
+            self.pause_starts(wl, rec, e)   # R18795: a missing executable pauses the workload's starts
             self.save()
             return None
         if pre:
@@ -917,6 +992,7 @@ class StartSteps:
         would; the record and actions.jsonl keep it). Other failures stay until the user clears them.
         R11986: a start error the user was told about may be told again once it comes back after this."""
         (self.reg.data.get('start_crash_notified') or {}).pop(wl, None)
+        (self.reg.data.get('start_resumed') or {}).pop(wl, None)    # R18795: the resumed start worked
         for r in self.reg.instances.values():
             if (r['workload'] == wl and r['state'] == 'failed' and not r.get('cleared_t')
                     and (r.get('stop_reason') or '').startswith('start failed:')):

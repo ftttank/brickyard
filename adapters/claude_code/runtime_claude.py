@@ -1067,6 +1067,12 @@ class ClaudeRuntime(Runtime):
     def start(self, instance_id, workload, brief, workdir, env, name=None, limits=None):
         return self._launch(instance_id, 1, brief, workdir, env, True, name, limits)
 
+    def start_ready(self):
+        """R18795: the claude CLI a start would run is there: the one it holds, else the one find_exe finds now
+        (the desktop app's update removed the old version's folder; starts look it up again)."""
+        import shutil
+        return any(x and (os.path.isfile(x) or shutil.which(x)) for x in (self.exe, find_exe()))
+
     def send(self, handle, text, workdir, env, limits=None):
         if self.alive(handle):
             raise RuntimeError_(f'{handle["instance"]} is in a turn; one turn at a time')
@@ -1304,6 +1310,9 @@ class ClaudeResidentRuntime(ResidentRuntime):
 
     def new_instance_id(self):
         return self.cli.new_instance_id()
+
+    def start_ready(self):
+        return self.cli.start_ready()     # R18795
 
     def telemetry(self, handle):
         """R1358: a turn result saved (or served) by a supervisor started before R1336 has the refusal only as

@@ -889,7 +889,8 @@ def _parser():
     s.add_argument('instance', help='instance id, id prefix, or name (e.g. skills-setup#8)')
     s.add_argument('--by', default='user')
     s.add_argument('--why', help='recorded in its stop reason')
-    s = sub.add_parser('clear', help='hide a failed instance from the console (the record and log stay)')
+    s = sub.add_parser('clear', help='hide a failed instance from the console (the record and log stay); on a '
+                                     'failed start also retry that start (R18798)')
     s.add_argument('instance')
     s.add_argument('--by', default='user')
     s = sub.add_parser('start', help='start the daemon (`run`) and the console detached, outside the process tree '

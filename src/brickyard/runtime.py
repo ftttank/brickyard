@@ -90,6 +90,11 @@ class Runtime:
     def start(self, instance_id, workload, brief, workdir, env, name=None, limits=None):
         raise NotImplementedError
 
+    def start_ready(self):
+        """R18795: would a start find its executable now? True / False; None = this runtime cannot tell. The daemon
+        asks while a workload's starts are paused for a missing executable (core_starts.starts_paused)."""
+        return None
+
     def send(self, handle, text, workdir, env, limits=None):
         raise NotImplementedError
 

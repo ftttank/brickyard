@@ -13,7 +13,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
-from test_daemon import Base  # noqa: E402
+from test_daemon import Base, FailingStart, win2  # noqa: E402
 
 from brickyard.control.common import ControlError, read_jsonl  # noqa: E402
 from brickyard.daemon import cli, operator  # noqa: E402
@@ -418,6 +418,65 @@ class GoneTests(OperatorBase):
         self._kept_worktree(a, worktree_to='someone')
         with self.assertRaises(operator.Conflict):
             operator.cleanup_worktree(self.fam, a, now=self.now, run=lambda *a, **k: (0, ''))
+
+
+class RetryStartTests(Base):
+    """R18798: Clear on a failed start is that start's retry: its proposal's `actuated` record and its workload's start
+    pause (R18795) go, and the next tick starts again."""
+
+    def setUp(self):
+        super().setUp()
+        self.board.post('request', 'scripts', 'user', 'task')
+
+    def failed(self):
+        return [r for r in self.reg().data['instances'].values() if r['state'] == 'failed']
+
+    def test_clear_retries_a_start_that_launched_nothing(self):
+        rt = FailingStart(OSError('exe missing'))
+        self.tick(rt=rt)
+        self.tick(rt=rt)
+        (bad,) = self.failed()
+        self.assertEqual(self.reg().data['actuated'][bad['proposal']].get('skipped'), 'its start launched nothing')
+        self.tick()
+        self.assertEqual(self.rt.started(), [])          # skipped, as on 12-22, however often it is woken
+        r = operator.clear(self.fam, bad['id'], now=self.now)
+        self.assertIn('retrying the start', r['message'])
+        self.assertNotIn(bad['proposal'], self.reg().data['actuated'])
+        acts = read_jsonl(os.path.join(self.fam, '_runtime', 'actions.jsonl'))
+        self.assertTrue([e for e in acts if e['action'] == 'cleared' and e.get('id') == bad['proposal']])
+        self.tick()
+        self.assertEqual(len(self.rt.started()), 1)
+
+    def test_clear_lifts_a_start_pause(self):
+        self.tick(rt=FailingStart(win2()))
+        (bad,) = self.failed()
+        self.assertIn('scripts', self.reg().data['start_paused'])
+        actions.clear_instance(self.fam, bad['id'], now=self.now)      # the console's Clear
+        self.assertNotIn('scripts', self.reg().data['start_paused'])
+        self.tick()
+        self.assertEqual(len(self.rt.started()), 1)
+
+    def test_clear_of_an_already_cleared_failed_start_still_retries(self):
+        self.tick(rt=FailingStart(win2()))
+        (bad,) = self.failed()
+        operator.clear(self.fam, bad['id'], now=self.now)
+        reg = self.reg()
+        reg.data['start_paused'] = {'scripts': {'t': self.now, 'err': 'x', 'auto': False}}
+        reg.save()
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(cli.main(['--family-dir', self.fam, 'clear', bad['id']]), 0)   # the CLI's way
+        self.assertIn('retrying the start', out.getvalue())
+        self.assertNotIn('scripts', self.reg().data['start_paused'])
+
+    def test_clear_of_another_failure_does_not_touch_starts(self):
+        self.tick(rt=FailingStart(win2()))
+        (bad,) = self.failed()
+        reg = self.reg()
+        reg.data['instances'][bad['id']]['stop_reason'] = 'process is gone'
+        reg.save()
+        r = operator.clear(self.fam, bad['id'], now=self.now)
+        self.assertNotIn('retry', r['message'])
+        self.assertIn('scripts', self.reg().data['start_paused'])
 
 
 if __name__ == '__main__':

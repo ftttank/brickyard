@@ -73,5 +73,25 @@ class R727ArchiveCmdTests(unittest.TestCase):
         self.assertEqual(res.plan_archive_cmd(), cmd)
 
 
+class R18795StartReadyTests(unittest.TestCase):
+    def test_start_ready_follows_the_exe_on_disk(self):
+        """R18795: the daemon lifts a start pause once start_ready says the CLI is there (its own, or a newer one)."""
+        import tempfile
+        from unittest import mock
+        import runtime_claude as rc
+        with tempfile.TemporaryDirectory() as d:
+            exe = os.path.join(d, 'claude.exe')
+            open(exe, 'w').close()
+            rt = rc.ClaudeRuntime(exe=exe, git_bash=False)
+            with mock.patch.object(rc, 'find_exe', return_value=None):
+                self.assertTrue(rt.start_ready())
+                os.remove(exe)                       # the desktop app's update deleted the old version's folder
+                self.assertFalse(rt.start_ready())
+            newer = os.path.join(d, 'claude-new.exe')
+            open(newer, 'w').close()
+            with mock.patch.object(rc, 'find_exe', return_value=newer):
+                self.assertTrue(rt.start_ready())
+
+
 if __name__ == '__main__':
     unittest.main()

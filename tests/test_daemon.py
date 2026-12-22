@@ -3738,5 +3738,93 @@ class PokeTests(unittest.TestCase):
         self.assertGreaterEqual(_t.monotonic() - t0, 0.04)
 
 
+class FailingStart(FakeRuntime):
+    """R18795: start raises `error`; start_ready answers `ready` (None: the runtime cannot tell)."""
+
+    def __init__(self, error, ready=None):
+        super().__init__()
+        self.error, self.ready, self.tries = error, ready, 0
+
+    def start(self, *a, **k):
+        self.tries += 1
+        raise self.error
+
+    def start_ready(self):
+        return self.ready
+
+
+class ReadyRuntime(FakeRuntime):
+    def start_ready(self):
+        return True
+
+
+def win2():
+    return FileNotFoundError(2, 'The system cannot find the file specified')
+
+
+class StartPauseTests(Base):
+    """R18795: a launch that finds no executable pauses the workload's starts: one start, one notice, whatever proposal
+    id the retries would come under; it lifts once the runtime finds its executable again."""
+
+    def setUp(self):
+        super().setUp()
+        self.item = self.board.post('request', 'scripts', 'user', 'task')['id']
+
+    def notices(self):
+        return [i for i in self.board.fold().values() if i['kind'] == 'notice' and i.get('to') == 'user']
+
+    def new_proposal_ids(self):
+        """12-22: the failed start gave its card back and reconcile proposed it again under a new id (#487, #488 ...),
+        which `actuated` did not hold back: forget the record, as a new id would."""
+        reg = self.reg()
+        reg.data['actuated'].clear()
+        reg.save()
+
+    def test_missing_exe_starts_once_and_notifies_once(self):
+        rt = FailingStart(win2())
+        for _ in range(4):
+            self.tick(rt=rt)
+            self.new_proposal_ids()
+        self.assertEqual(rt.tries, 1)
+        self.assertEqual(len(self.notices()), 1)
+        self.assertIn('scripts', self.reg().data['start_paused'])
+        self.assertEqual(self.board.fold()[self.item]['state'], 'open')   # the card is back in the queue
+        rt_no = FailingStart(win2(), ready=False)     # the runtime says not yet: still paused
+        self.tick(rt=rt_no)
+        self.assertEqual(rt_no.tries, 0)
+        rt2 = ReadyRuntime()                            # it finds its executable again: the next tick starts
+        self.tick(rt=rt2)
+        self.assertEqual(len(rt2.started()), 1)
+        self.assertNotIn('scripts', self.reg().data.get('start_paused') or {})
+        acts = read_jsonl(os.path.join(self.fam, '_runtime', 'actions.jsonl'))
+        self.assertEqual(len([e for e in acts if e['action'] == 'start_resumed']), 1)
+
+    def test_wrapped_resident_error_pauses(self):
+        rt = FailingStart(RuntimeError('resident process for x: could not start the agent: [WinError 2] The system '
+                                       'cannot find the file specified'))
+        self.tick(rt=rt)
+        self.new_proposal_ids()
+        self.tick(rt=rt)
+        self.assertEqual(rt.tries, 1)
+        self.assertIn('scripts', self.reg().data['start_paused'])
+
+    def test_transient_error_does_not_pause(self):
+        rt = FailingStart(RuntimeError('resident process did not report a port within 30s'))
+        self.tick(rt=rt)
+        self.new_proposal_ids()
+        self.tick(rt=rt)
+        self.assertEqual(rt.tries, 2)
+        self.assertNotIn('scripts', self.reg().data.get('start_paused') or {})
+
+    def test_resumed_but_failing_again_waits_for_the_user(self):
+        rt = FailingStart(win2(), ready=True)     # says it is ready, yet the start still fails
+        for _ in range(5):
+            self.tick(rt=rt)
+            self.new_proposal_ids()
+        self.assertEqual(rt.tries, 2)       # the first failure, one automatic retry, then only the user's
+        self.assertFalse(self.reg().data['start_paused']['scripts']['auto'])
+        self.assertEqual(len(self.notices()), 2)
+
+
 if __name__ == '__main__':
     unittest.main()
