@@ -21,13 +21,15 @@ TEXT = texts(__file__)
 
 # R18795: a launch error that says the program (or a file it needs) is not there: the same start fails the same way
 # until someone fixes it, so the workload's starts pause on the first one (StartSteps.pause_starts)
-MISSING_EXE = ('[WinError 2]', '[WinError 3]', '[Errno 2]', '找不到 claude 可执行文件', 'CLI not found')
+MISSING_EXE = ('[WinError 2]', '[WinError 3]', '[Errno 2]', 'CLI not found')
 
 
 def missing_exe(e):
     """R18795: True when launch error `e` is a missing executable (FileNotFoundError, or its text wrapped by a
-    resident supervisor's 'could not start the agent: [WinError 2] …', or the runtime's own 'not found')."""
-    return isinstance(e, FileNotFoundError) or any(m in str(e) for m in MISSING_EXE)
+    resident supervisor's 'could not start the agent: [WinError 2] …', or the runtime's own 'not found' /
+    '找不到 … 可执行文件')."""
+    s = str(e)
+    return isinstance(e, FileNotFoundError) or any(m in s for m in MISSING_EXE) or ('找不到' in s and '可执行文件' in s)
 
 
 class StartSteps:
@@ -611,9 +613,9 @@ class StartSteps:
                     f'这种错误每次开工都会一样失败，所以 {wl} 的开工先停下（卡已退回队列），不再按新的提案号反复启动。'
                     f'找到可执行文件后会自动恢复。')
         self.board.post('notice', 'user', 'daemon', title[:200],
-                        head + '\n\n怎么修：确认 claude（或这个 workload 用的 agent 程序）已安装；Claude 桌面版刚自动更新、'
-                        '旧版目录被删的话，重启执行端（结束 owner executor 进程，守护进程会再把它拉起来）；'
-                        '也可以用环境变量 AB_CLAUDE_EXE 指定 claude 的完整路径。\n\n'
+                        head + '\n\n怎么修：确认这个 workload 用的 agent 程序已安装；它刚自动更新、旧版目录被删的话，'
+                        '重启执行端（结束 owner executor 进程，守护进程会再把它拉起来）；'
+                        '也可以在运行时设置里指定 agent 程序的完整路径。\n\n'
                         f'修好后怎么恢复：在控制台 Sessions 里对失败的 {name} 点 Clear（就是重试），或者运行：\n\n'
                         f'```\n{cmd}\n```')
 
