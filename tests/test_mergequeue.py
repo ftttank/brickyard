@@ -1458,6 +1458,51 @@ class TestQueueTest(unittest.TestCase):
                 rc, out = mergequeue.run_tests(self.cmd, self.tmp.name, 60)
             self.assertEqual((rc, '[test queue]' in out), (0, False), out)
 
+    def test_train_goes_before_a_precheck_and_keeps_the_turn_between_stages(self):
+        """R18874: a train waiting for the turn goes before a precheck that waits too (also one that came later),
+        and its stages run one after another with no other run between them; after the train the turn is free."""
+        import io
+        import threading
+        import time
+        from brickyard.lock import FileLock, test_lock_path
+        log =os.path.join(self.tmp.name, 'order.txt')
+
+        def cmd(tag):       # 'pytest' in it: a test run; it writes its tag when it runs
+            return [sys.executable, '-c', f'open({log!r}, "a").write({tag!r})  # pytest']
+
+        intent = test_lock_path() + mergequeue.TRAIN_SUFFIX
+
+        def train():
+            with mergequeue.train_turn():
+                mergequeue.run_tests(cmd('T'), self.tmp.name, 60)
+                time.sleep(2 * mergequeue.YIELD_POLL)         # between stages: rebases, bisection
+                mergequeue.run_tests(cmd('T'), self.tmp.name, 60)
+
+        with mock.patch.object(sys, 'stderr', io.StringIO()):
+            with FileLock(test_lock_path(), timeout=1):       # another run has the cores
+                t = threading.Thread(target=train)
+                t.start()
+                while mergequeue._free(FileLock, intent):     # the train says it wants the turn
+                    time.sleep(0.01)
+                p = threading.Thread(target=lambda: mergequeue.run_tests(cmd('P'), self.tmp.name, 60))
+                p.start()                                     # an instance's precheck, after the train
+                time.sleep(2 * mergequeue.YIELD_POLL)
+            t.join()
+            p.join()
+        with open(log) as fh:
+            self.assertEqual(fh.read(), 'TTP')
+        with FileLock(test_lock_path(), timeout=0), FileLock(intent, timeout=0):   # both let go
+            pass
+
+    def test_merge_train_runs_inside_the_train_turn(self):
+        """R18874: merge_train and join_train hold train_turn (as_train) for their whole run."""
+        seen = []
+        mergequeue.as_train(lambda: seen.append(mergequeue._TRAIN.turn))()
+        self.assertIsNotNone(seen[0])
+        self.assertIsNone(getattr(mergequeue._TRAIN, 'turn', None))
+        self.assertEqual(mergequeue.merge_train.__wrapped__.__name__, 'merge_train')
+        self.assertEqual(mergequeue.join_train.__wrapped__.__name__, 'join_train')
+
 
 class ReleaseNoticeTest(unittest.TestCase):
     """R18313: the user notice release_follow_done posts when the run copy did not take a train. Each status says

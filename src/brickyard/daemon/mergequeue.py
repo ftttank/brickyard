@@ -175,21 +175,95 @@ class test_turn:
         from ..lock import FileLock
         if self.path is None:
             return self
-        try:
-            self.held = FileLock(self.path, timeout=0).__enter__()      # free: no wait, nothing said
-        except LockTimeout:
-            who = _read_who(self.path)
-            print(TEXT('queue.waits', who=who), file=sys.stderr, flush=True)
-            t0 = time.monotonic()
-            self.held = FileLock(self.path, timeout=float('inf')).__enter__()
+        train = getattr(_TRAIN, 'turn', None)
+        if train is not None:               # R18874: a train's stage: the train takes the turn once and keeps it
+            if train.held is None:
+                intent = self.path + TRAIN_SUFFIX
+                t0 = time.monotonic()
+                try:
+                    train.intent = FileLock(intent, timeout=0).__enter__()
+                except LockTimeout:         # another family's train goes first
+                    print(TEXT('queue.waits', who=_read_who(intent)), file=sys.stderr, flush=True)
+                    train.intent = FileLock(intent, timeout=float('inf')).__enter__()
+                    self.waited = time.monotonic() - t0
+                _write_who(intent, self.cwd)
+                train.held = self._take(FileLock)
+                if self.waited is not None:
+                    self.waited = time.monotonic() - t0
+            return self
+        self.held = self._take(FileLock, yield_to=self.path + TRAIN_SUFFIX)
+        return self
+
+    def _take(self, FileLock, yield_to=None):
+        """-> the turn itself (a held FileLock). `yield_to` (a run that is not a train's, R18874): while a train
+        wants the turn (holds that intent file) this run lets it go first, also when this one came earlier."""
+        said, t0 = False, time.monotonic()
+        while True:
+            if yield_to and not _free(FileLock, yield_to):
+                if not said:
+                    print(TEXT('queue.waits', who=_read_who(yield_to)), file=sys.stderr, flush=True)
+                    said = True
+                with FileLock(yield_to, timeout=float('inf')):      # until that train is done
+                    pass
+            try:
+                held = FileLock(self.path, timeout=0).__enter__()
+                break
+            except LockTimeout:
+                if not said:
+                    print(TEXT('queue.waits', who=_read_who(self.path)), file=sys.stderr, flush=True)
+                    said = True
+                if not yield_to:
+                    held = FileLock(self.path, timeout=float('inf')).__enter__()
+                    break
+                time.sleep(YIELD_POLL)      # polled, so a train that comes meanwhile is seen before the next try
+        if said:
             self.waited = time.monotonic() - t0
         _write_who(self.path, self.cwd)
-        return self
+        return held
 
     def __exit__(self, *exc):
         if self.held is not None:
             self.held.__exit__(*exc)
             self.held = None
+
+
+TRAIN_SUFFIX = '.train'     # R18874: beside the test lock: held by the train that wants the turn or has it
+YIELD_POLL = 0.5
+_TRAIN = threading.local()
+
+
+class train_turn:
+    """R18874: the merge train goes before the instances' prechecks, and keeps the turn for the whole train. Inside
+    it (merge_train, join_train) the train's first pytest run takes the intent file (TRAIN_SUFFIX: one train of
+    any family at a time), then the test lock; the next stages (quick, rest of the suite, base probe, bisection,
+    the next stack) find it held and do not queue again; both are let go when the train ends. A run that is not a
+    train's waits while the intent file is held, also when it came first, so a precheck that starts while the
+    train runs or waits does not get in between (R18862: 69 of 76 waits of the train were behind prechecks)."""
+
+    def __enter__(self):
+        self.held = self.intent = None
+        self.outer = getattr(_TRAIN, 'turn', None) is None
+        if self.outer:
+            _TRAIN.turn = self
+        return self
+
+    def __exit__(self, *exc):
+        if not self.outer:
+            return
+        _TRAIN.turn = None
+        for lk in (self.held, self.intent):
+            if lk is not None:
+                lk.__exit__(*exc)
+        self.held = self.intent = None
+
+
+def _free(FileLock, path):
+    """No train holds the intent file `path` now (taken and let go at once)."""
+    try:
+        with FileLock(path, timeout=0):
+            return True
+    except LockTimeout:
+        return False
 
 
 def _write_who(path, cwd):
@@ -1261,6 +1335,18 @@ def cooperate_disable(run, repos, infos=(), train=None, guard=None):
 _STAGE_OF = {quick: 'quick', suite: 'suite', base_probe: 'base_probe', _locate: 'bisect'}   # R11071: timed() -> stage
 
 
+def as_train(fn):
+    """R18874: `fn` runs inside train_turn: its test runs go before prechecks and keep the turn until it returns."""
+    import functools
+
+    @functools.wraps(fn)
+    def wrapped(*a, **kw):
+        with train_turn():
+            return fn(*a, **kw)
+    return wrapped
+
+
+@as_train
 def merge_train(infos, run=worktrees.git, tests=run_tests, timeout=TEST_TIMEOUT, sync=False):
     """Land several branches of one repo and base with ONE full-suite run (R532 merge train). -> one result
     per info, in order, each with `status`: merged | conflict | tests_failed | merge_failed | requeued |
@@ -1478,6 +1564,7 @@ def _locked_join(run, info):
         return {'status': 'error', 'output': f'base of {info["repo"]} stayed locked'}
 
 
+@as_train
 def join_train(info, run=worktrees.git, tests=run_tests, timeout=TEST_TIMEOUT):
     """R10653: the train with no branch that only joins the cloud, when both sides have commits (the push thread
     saw them diverge and core started it). The merge commit is made in a detached checkout beside the repo

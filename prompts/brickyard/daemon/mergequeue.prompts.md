@@ -184,7 +184,7 @@ watch: [#item_text]
 
 @@ queue.waits
 class: interface
-watch: [#test_turn.__enter__]
+watch: [#test_turn.__enter__, #test_turn._take]
 
 [test queue] another test run on this machine{if who} ({who}){end} has the cores; this one starts when it ends (R15512)
 
