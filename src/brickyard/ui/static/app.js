@@ -2453,10 +2453,7 @@ function coopHtml(c) {
     <div class="setrow-what small"><b>Waiting for you</b> (${pend.length}/${c.max_pending || 20})</div>
     ${pend.length ? pend.map(coopAsk).join('') : '<div class="muted small">none</div>'}
     ${appr.length ? `<div class="setrow-what small"><b>Approved, not collected yet</b> <span class="muted">(that device gets in when its page next asks)</span></div>` + appr.map(r => `<div class="adapter-row coop-row"><span>${esc(r.role === 'owner' ? r.device : r.name)}</span><span class="muted small">as ${r.role === 'owner' ? 'your own device' : 'a member'}</span><span class="grow"></span><button class="small ghost coop-op" data-op="reject" data-id="${esc(r.id)}">Take back</button></div>`).join('') : ''}
-    <div class="setrow-what small"><b>Your devices</b></div>
-    ${((c.owner || {}).devices || []).filter(d => !d.revoked).map(d => coopDevice(d)).join('')}
-    <div class="setrow-what small"><b>Members</b> (${mem.length}) <span class="muted">one line per device</span></div>
-    ${mem.length ? mem.map(coopMember).join('') : '<div class="muted small">none</div>'}
+    ${coopDevices(((c.owner || {}).devices || []).filter(d => !d.revoked), mem)}
     ${gone ? `<div class="muted small">${gone} revoked</div>` : ''}
     <div class="adapter-row"><span class="muted small">Tailscale Funnel</span>${fState}<span class="muted small">${esc(f.detail || '')}</span></div>
     ${c.funnel_auto && c.funnel_auto.want === 'lan' && c.funnel_auto.was !== 'public' ? '' : coopFunnelAuto(c.funnel_auto)}
@@ -2510,9 +2507,15 @@ function coopSwitchWhy(ls) {
 }
 // R17998: one member = one device: its line, its two switches, and its executors when it has several (with one, the
 // badge in the line says it all; revoking the device ends them too)
+// R18828 (R18819-1): one Devices list, one line per device (one token): yours first, marked full access, then the
+// members', marked member with their two switches. Display only: who may be what is unchanged (R18819-2).
+function coopDevices(own, mem) {
+  return `<div class="setrow-what small"><b>Devices</b> (${own.length + mem.length}) <span class="muted">one line per device: full access is you; a member gets what its switches allow</span></div>`
+    + own.map(d => coopDevice(d)).join('') + mem.map(coopMember).join('');
+}
 function coopMember(m) {
   const ex = m.executors || [], label = m.device && m.device !== m.name ? `<span>${esc(m.device)}</span>` : '';
-  return `<div class="adapter-row coop-row"><span>${esc(m.name)}</span>${label}${coopExecutor(m.executor)}<span class="muted small">${coopUse(m)}</span><span class="grow"></span>${coopRevoke(m.id, m.name)}</div>`
+  return `<div class="adapter-row coop-row"><span>${esc(m.name)}</span>${label}<span title="A member's access to this board only">${badge('member', 'idle')}</span>${coopExecutor(m.executor)}<span class="muted small">${coopUse(m)}</span><span class="grow"></span>${coopRevoke(m.id, m.name)}</div>`
     + coopSettings(m) + (ex.length > 1 ? ex.map(d => coopDevice(d, true)).join('') : '');
 }
 // R16744 (R16102-1, R16155-1): the owner's two switches per member, independent, off by default (members.settings)

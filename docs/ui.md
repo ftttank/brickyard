@@ -400,7 +400,8 @@ the owner's own page, never on one opened with a member token):
   how many; a new one also shows a toast. One nobody answers is gone after 3 days. Approved ones that have not
   collected their token yet are listed under them, with Take back (the token is made when they collect it,
   `POST /api/join/claim`, once).
-- **Your devices** and **Members**: one line per device (R17998). A member is a device: the board does not know which
+- **Devices**: one list, one line per device (R17998; one list since R18828): yours are marked **full access**,
+  members' are marked **member** and carry their two switches; the access rules are the same as before. A member is a device: the board does not know which
   ones belong to the same person, so each has its own cards, read marks and switches: on someone's phone, Mine
   leaves out what their laptop posted (All shows the whole board), and their laptop's runner does not work the phone's cards. Each line shows when it was added, last used (to the hour) and expires, with its own
   Revoke (after a confirm; it stops working at once). Yours come first, this computer on top (it cannot be revoked),

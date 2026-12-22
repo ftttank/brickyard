@@ -709,10 +709,19 @@ class CooperateTest(ServerBase):
                "coopAsk({id: 'a', name: 'phone', device: 'phone', via: 'tailnet', may_be_owner: true, member_name: 'phone'}),"
                "coopAsk({id: 'b', name: 'pc', device: 'pc', via: 'public', may_be_owner: false, member_name: 'pc-2'}),"
                "coopDevice({id: 'local'}), coopDevice({id: 'x', device: 'phone', used: 1, expires: 1, family: 'other'}),"
-               "coopMember(" + m % '' + "), coopMember(" + m % ", {id: 'e2', device: 'two', role: 'executor'}" + ")]))")
+               "coopMember(" + m % '' + "), coopMember(" + m % ", {id: 'e2', device: 'two', role: 'executor'}" + "),"
+               "coopDevices([{id: 'local'}, {id: 'x', device: 'phone', used: 1}], [" + m % '' + "])]))")
         r = subprocess.run(['node', '-e', run], stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding='utf-8')
         self.assertEqual(r.returncode, 0, r.stderr)
-        mine, theirs, here, phone, one, two = json.loads(r.stdout)
+        mine, theirs, here, phone, one, two, merged = json.loads(r.stdout)
+        # R18828: one Devices list, no separate Your devices / Members headers: yours (full access) first, then members
+        self.assertIn('<b>Devices</b> (3)', merged)
+        self.assertNotIn('Your devices', merged)
+        self.assertNotIn('<b>Members</b>', merged)
+        self.assertLess(merged.index('This computer'), merged.index('phone'))
+        self.assertLess(merged.rindex('full access'), merged.index('>member<'))
+        self.assertIn('Run by this computer', merged)
+        self.assertIn('>member<', one)
         roles = lambda h: re.findall(r'data-role="(\w+)"', h)                # noqa: E731
         self.assertEqual((roles(mine), roles(theirs)), (['owner', 'member'], ['member']))
         self.assertIn('will be called pc-2', theirs)
