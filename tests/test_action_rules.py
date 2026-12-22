@@ -270,8 +270,9 @@ class TopicFolders(unittest.TestCase):
         self.assertEqual({k: r['kind'] for k, r in ar.RULES.items()}, kinds)
         self.assertEqual(sorted(n for n, k in kinds.items() if k == 'principle'), sorted(ar.START))
         manual = [k for k, r in ar.RULES.items() if r['manual']]
-        self.assertEqual(manual, ['reflect', 'audit'])  # R8245: the Wiki playbook went; R13016: audit came
-        self.assertEqual([ar.RULES[k]['default'] for k in manual], [True, True])  # R13232: audit on for all
+        # R8245: the Wiki playbook went; R13016: audit came; R18885: autoresearch came, off by default
+        self.assertEqual(manual, ['reflect', 'audit', 'autoresearch'])
+        self.assertEqual([ar.RULES[k]['default'] for k in manual], [True, True, False])  # R13232: audit on for all
         folders = [n for n in folders if n not in manual]
         self.assertEqual(list(ar.TOPICS), ['plan', 'proc', 'refused', 'root-cause', 'commit',
                                            'ask', 'split', 'knowledge', 'knowledge-worktree'])
@@ -401,6 +402,8 @@ class TopicFolders(unittest.TestCase):
         self.assertEqual(list(ar.manual_of(None)), ['reflect', 'audit'])   # R13232: audit on by default
         self.assertEqual(list(ar.manual_of(None, ['wiki'])), ['reflect', 'audit'])   # R8245: a name of no skill: nothing
         self.assertEqual(list(ar.manual_of(None, ['audit'])), ['reflect', 'audit'])  # naming an on one: no change
+        # R18885: autoresearch is off until the policy names it
+        self.assertEqual(list(ar.manual_of(None, ['autoresearch'])), ['reflect', 'audit', 'autoresearch'])
         self.assertNotIn('reflect', ar.TOPICS)
         with tempfile.TemporaryDirectory() as d:      # R4979: the folder is playbooks/ now
             fam = os.path.join(d, 'pfam')
