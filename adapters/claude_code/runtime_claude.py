@@ -309,6 +309,14 @@ def find_exe():
     return vscode_extension_exe()
 
 
+EXE_NOT_FOUND = ('claude executable not found: no `claude` on PATH, no desktop-bundled CLI, no VS Code extension '
+                 'CLI; set AB_CLAUDE_EXE or runtime option exe')
+
+
+class ClaudeExeNotFound(RuntimeError_):
+    """R18793: no claude executable anywhere find_exe looks: a retry finds none either until one is installed."""
+
+
 def extension_binary(ext_dir, plat=None, arch=None, musl=None):
     """The CLI inside one Claude Code extension folder, looked up the way the extension does it:
     resources/native-binaries/<platform>-<arch>[-musl]/ (Node names: win32|darwin|linux, x64|arm64), on Windows
@@ -598,9 +606,14 @@ class ClaudeRuntime(Runtime):
         if output_format not in ('stream-json', 'json'):
             raise RuntimeError_('output_format is stream-json or json (the daemon parses one of them)')
         self.git_bash = git_bash   # None: pick usr\bin\bash.exe (quiet_git_bash); a path: use it; False: leave alone
-        self.exe = exe or find_exe() or ('claude' if dry_run else None)
-        if not self.exe:
-            raise RuntimeError_('claude CLI not found: set AB_CLAUDE_EXE or runtime option exe')
+        # R18793: a path given (option exe, $AB_CLAUDE_EXE) is used as given; a found one is looked up again when
+        # it is gone (the desktop app deletes the old version folder on each CLI update; an executor runs for days)
+        self._exe_given = exe or os.environ.get('AB_CLAUDE_EXE') or None
+        self._exe_found = None if self._exe_given else find_exe()
+        if not self._exe_given and not self._exe_found:
+            if not dry_run:
+                raise ClaudeExeNotFound(EXE_NOT_FOUND)
+            self._exe_given = 'claude'
         self.permission_mode = permission_mode
         self.permission_prompts = permission_prompts
         self.python = python
@@ -625,6 +638,28 @@ class ClaudeRuntime(Runtime):
         self.strict_mcp_config = strict_mcp_config
         self.slash_commands = slash_commands
         self.api = check_api(api)
+
+    @property
+    def exe(self):
+        """The CLI to start now: the given path, else the found one while it still exists, else find_exe again
+        (R18793) -> path; none anywhere -> ClaudeExeNotFound."""
+        if self._exe_given:
+            return self._exe_given
+        if not os.path.isfile(self._exe_found):
+            found = find_exe()
+            if not found:
+                raise ClaudeExeNotFound(f'{EXE_NOT_FOUND} (was {self._exe_found})')
+            self._exe_found = found
+        return self._exe_found
+
+    @exe.setter
+    def exe(self, path):
+        self._exe_given = path
+
+    @property
+    def exe_given(self):
+        """The path set by option exe / $AB_CLAUDE_EXE (or the dry-run stand-in), else None."""
+        return self._exe_given
 
     # ---------- R12789: another vendor's Anthropic-compatible endpoint ----------
     def api_key(self):
@@ -826,7 +861,10 @@ class ClaudeRuntime(Runtime):
         return a
 
     def ask(self, prompt, system=None, model=None, timeout=120.0):
-        args = self.ask_args(system, model)
+        try:
+            args = self.ask_args(system, model)
+        except ClaudeExeNotFound as e:
+            return {'ok': False, 'text': '', 'error': str(e), 'cost_usd': None}
         if self.dry_run:
             return {'ok': False, 'text': '', 'error': 'dry run: ' + ' '.join(shlex.quote(x) for x in args),
                     'cost_usd': None}
@@ -838,7 +876,7 @@ class ClaudeRuntime(Runtime):
         except subprocess.TimeoutExpired:
             return {'ok': False, 'text': '', 'error': f'no answer within {timeout:.0f}s', 'cost_usd': None}
         except OSError as e:
-            return {'ok': False, 'text': '', 'error': f'could not run {self.exe}: {e}', 'cost_usd': None}
+            return {'ok': False, 'text': '', 'error': f'could not run {args[0]}: {e}', 'cost_usd': None}
         out = p.stdout.decode('utf-8', errors='replace')
         res = None
         for line in out.splitlines():
@@ -1252,10 +1290,17 @@ class ClaudeResidentRuntime(ResidentRuntime):
         options.pop('mode', None)
         options.pop('output_format', None)    # always stream-json
         self.cli = ClaudeRuntime(log_dir=log_dir, dry_run=dry_run, **options)
-        proto_opts = dict(options, exe=self.cli.exe)
+        # R18793: only a given path is fixed here; a found one is resolved again at each start (start below)
+        proto_opts = dict(options, exe=self.cli.exe_given)
         super().__init__(protocol=ClaudeProtocol(**proto_opts),
                          protocol_spec=f'{os.path.abspath(__file__)}:ClaudeProtocol', protocol_options=proto_opts,
                          log_dir=log_dir, dry_run=dry_run, **res)
+
+    def start(self, instance_id, workload, brief, workdir, env, name=None, limits=None):
+        """R18793: the supervisor's protocol (spec protocol_options) gets the path resolved for this start, the
+        same one as argv[0], so it never looks for one itself."""
+        self.protocol_options = dict(self.protocol_options, exe=self.protocol.cli.exe)
+        return super().start(instance_id, workload, brief, workdir, env, name, limits)
 
     def new_instance_id(self):
         return self.cli.new_instance_id()

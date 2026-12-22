@@ -695,6 +695,43 @@ class ClaudeResidentTests(ResidentBase):
         self.assertIsNone(p.background_jobs({'type': 'system', 'subtype': 'task_started'}))
         self.assertEqual(p.parse('{"type":"keep_alive"}'), [])   # R17952: no work; idle, it read as a turn in flight
 
+    def test_desktop_update_removed_the_found_cli(self):
+        """R18793: the desktop app updates its bundled CLI and deletes the old version folder while an owner
+        executor keeps the runtime for days: the next start looks again (newest version now) instead of
+        starting the deleted path ([WinError 2]); the spec carries that path; none left -> a clear error."""
+        import shutil
+        from unittest import mock
+        import runtime_claude as rc
+        base = os.path.join(self.tmp.name, 'local')
+
+        def bundled(ver):
+            p = os.path.join(base, 'Claude-Data', 'claude_x', 'claude-code', ver, 'h', 'claude.exe')
+            os.makedirs(os.path.dirname(p))
+            with open(p, 'wb'):
+                pass
+            return p
+        old = bundled('2.1.352')
+        env = {k: v for k, v in os.environ.items() if k != 'AB_CLAUDE_EXE'}
+        env['LOCALAPPDATA'] = base
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch('shutil.which', return_value=None):
+            rt = rc.ClaudeCode(log_dir=os.path.join(self.tmp.name, 'logs'), ports=0)
+            self.assertEqual(rt.protocol.argv('sid', self.wd, {})[0], old)
+            shutil.rmtree(os.path.dirname(os.path.dirname(old)))
+            new = bundled('2.1.354')
+            with self.assertRaises(RuntimeError_) as cm:   # the empty file is no program: started, then refused
+                rt.start('inst-x', 'wl', 'b', self.wd, {'AB_INSTANCE': 'inst-x', 'AB_WORKLOAD': 'wl'})
+            self.assertNotIsInstance(cm.exception, FileNotFoundError)
+            spec = json.loads(read(glob.glob(os.path.join(self.tmp.name, 'logs', '**', 'resident.spec.json'),
+                                             recursive=True)[0]))
+            self.assertEqual((spec['argv'][0], spec['protocol_options'].get('exe')), (new, new))
+            shutil.rmtree(os.path.join(base, 'Claude-Data'))
+            with mock.patch.object(rc, 'vscode_extension_exe', return_value=None):
+                with self.assertRaises(rc.ClaudeExeNotFound) as cm:
+                    rt.protocol.argv('sid', self.wd, {})
+            self.assertIn('claude executable not found', str(cm.exception))
+        rt = rc.ClaudeCode(exe='C:/given/claude.exe', dry_run=True)   # given explicitly: kept as given
+        self.assertEqual(rt.protocol.argv('sid', self.wd, {})[0], 'C:/given/claude.exe')
+
     def test_daemon_dry_run_with_the_default_runtime(self):
         import runtime_claude as rc
         from brickyard.daemon.policy import default_runtime, load_policy, write_template
