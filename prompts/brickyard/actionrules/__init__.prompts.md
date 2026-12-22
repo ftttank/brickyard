@@ -80,6 +80,12 @@ watch: [#load]
 
 {path}: `button:`, `default:` and `input:` are for a manual skill (`trigger: button`)
 
+@@ load.playbook
+class: interface
+watch: [#load]
+
+{path}: `playbook:` names the Playbook a Just-in-time skill of the brickyard package belongs to (given only where that Playbook is on); not for a start, sent or button skill, nor a family's own skill (its folder is its scope)
+
 @@ load.default
 class: interface
 watch: [#load]

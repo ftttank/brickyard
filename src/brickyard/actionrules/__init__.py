@@ -38,6 +38,9 @@ One folder per topic (R1250), `<kind>/<topic>/RULE.md`, holds everything about i
                          class of a mixed text (promptclass.py): what the review asks of the skill when a model runs
                          that has not run before. Without the line all of it is reviewed then; the tests and
                          `ab plan lint` as for `watch`
+                playbook (a product Just-in-time skill only, R18887) the Playbook it belongs to: given only in a
+                         family that has that Playbook's button (`applies`; a default-off one its policy
+                         `manual_skills` turns on), so a reminder that starts a playbook is off where the playbook is
                 pointer  `no`: the brief says them elsewhere, not in the pointer line (knowledge: the step on
                          recording what an item taught, knowledge.write_pointer)
                 elsewhere  (pointer no) where the brief or the item says it instead, for the page (`document`)
@@ -139,7 +142,7 @@ SENT_EVENTS = ('daemon', 'hook', 'value')   # R2084: a message put together by t
 #                                             runtime; R2187: `value`, a text that is a value of other skills
 TRIGGER_KINDS = ('path', 'command', 'input')
 KEYS = ('order', 'brief', 'stale_if', 'watch', 'class', 'pointer', 'elsewhere', 'when', 'head', 'trigger', 'part', 'if',
-        'button', 'default', 'input', 'each')
+        'button', 'default', 'input', 'each', 'playbook')
 FAMILY_SKILLS = 'skills'    # R3438: <family dir>/skills/<kind>/<topic>/RULE.md, the skills of that family only
 KIND_JIT, KIND_PRINCIPLE, KIND_MANUAL = 'jit', 'principle', 'playbooks'
 KINDS = (KIND_JIT, KIND_PRINCIPLE, KIND_MANUAL)     # R4844: the three folders, in the settings page's order
@@ -379,6 +382,9 @@ def load(root=None, family=None, files=None):
             raise ValueError(TEXT('load.manual', path=path))
         if not manual and ('button' in fm or 'default' in fm or 'input' in fm):
             raise ValueError(TEXT('load.not-manual', path=path))
+        playbook = str(fm.get('playbook') or '').strip()
+        if 'playbook' in fm and (not playbook or start or sent or manual or family):
+            raise ValueError(TEXT('load.playbook', path=path))
         dflt = str(fm.get('default') or 'on').lower()
         if dflt not in ('on', 'off') or (dflt == 'off' and family):
             raise ValueError(TEXT('load.default', path=path))
@@ -409,7 +415,7 @@ def load(root=None, family=None, files=None):
                      # R5103 (user answer R5115): `input:` = the label of an optional text box on the skill's page
                      # (`ab plan run … --text`); what the user types goes at the end of the card (plan.post_manual)
                      'input': str(fm.get('input') or '').strip(),
-                     'each': bool(each), 'blocks': blocks if each else [],
+                     'each': bool(each), 'blocks': blocks if each else [], 'playbook': playbook,
                      'families': (family,) if family else None, 'src': os.path.dirname(path),
                      'pointer': hooked and str(fm.get('pointer') or '').lower() != 'no',
                      'elsewhere': fm.get('elsewhere') or ('' if hooked else
@@ -524,9 +530,22 @@ def manual_of(family=None, enabled=()):
 
 def applies(topic, family, rules=None):
     """R2047: is the topic for this plan family? The one place that decides it. A product topic is for every
-    family; a family's own (R3438) only for that family (so not when the family is unknown, None)."""
-    r = (rules_of(family) if rules is None else rules).get(topic)
-    return bool(r) and (r['families'] is None or family_name(family) in r['families'])
+    family; a family's own (R3438) only for that family (so not when the family is unknown, None). R18887: a
+    skill with `playbook: <topic>` only where that Playbook has a button (manual_of: its policy `manual_skills`
+    turned a default-off one on), so a product skill that belongs to a playbook is off with it; a playbook that
+    does not exist (yet) counts as off."""
+    rs = rules_of(family) if rules is None else rules
+    r = rs.get(topic)
+    if not (bool(r) and (r['families'] is None or family_name(family) in r['families'])):
+        return False
+    pb = r.get('playbook')
+    if not pb:
+        return True
+    d = family_dir(family)
+    if not d:
+        return False
+    from ..plan import manual_enabled     # the family's policy (daemon.policy); only for a skill that names one
+    return pb in manual_of(d, manual_enabled(d))
 
 
 def family_dir_of(env=None, board_root=None):

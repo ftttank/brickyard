@@ -275,7 +275,7 @@ class TopicFolders(unittest.TestCase):
         self.assertEqual([ar.RULES[k]['default'] for k in manual], [True, True, False])  # R13232: audit on for all
         folders = [n for n in folders if n not in manual]
         self.assertEqual(list(ar.TOPICS), ['plan', 'proc', 'refused', 'root-cause', 'commit',
-                                           'ask', 'split', 'knowledge', 'knowledge-worktree'])
+                                           'ask', 'split', 'knowledge', 'knowledge-worktree', 'autoresearch-launch'])
         # R2049: the other folders are the pieces of the start brief, and only they are named `start-…`
         self.assertEqual(sorted(ar.START), [n for n in folders if n.startswith('start-')])
         # R2084: ... and the messages sent to a running instance, named after who sends them
@@ -327,12 +327,16 @@ class TopicFolders(unittest.TestCase):
                     re.compile(arg)
         self.assertEqual(sorted(ar.HEADS), sorted(k for k in ar.TOPICS if ar.by_hook(k)))
         self.assertEqual(sorted(k for k in ar.TOPICS if ar.by_hook(k)),
-                         ['commit', 'knowledge', 'knowledge-worktree', 'plan', 'proc', 'refused',
-                          'root-cause'])
+                         ['autoresearch-launch', 'commit', 'knowledge', 'knowledge-worktree', 'plan', 'proc',
+                          'refused', 'root-cause'])
         # the brief names a topic in its one line, or says its words elsewhere (knowledge: the recording step);
-        # R1853: `ab post` prints ask / split on every runtime, so the brief does not name them
+        # R1853: `ab post` prints ask / split on every runtime, so the brief does not name them; R18887: a playbook's
+        # reminder is given only where the playbook is on, so the brief of every family does not name it
         self.assertEqual([k for k in ar.TOPICS if not ar.RULES[k]['pointer']],
-                         ['ask', 'split', 'knowledge', 'knowledge-worktree'])
+                         ['ask', 'split', 'knowledge', 'knowledge-worktree', 'autoresearch-launch'])
+        # R18887: only the package's jit skills may belong to a playbook (`playbook:`)
+        self.assertEqual({k: r['playbook'] for k, r in ar.RULES.items() if r['playbook']},
+                         {'autoresearch-launch': 'autoresearch'})
         self.assertEqual([k for k, r in ar.RULES.items() if r['pointer']],
                          ['plan', 'proc', 'refused', 'root-cause', 'commit'])
         self.assertEqual({k for k, *_ in ar.hook_triggers()}, set(ar.HEADS))
@@ -527,6 +531,54 @@ class FamilyScope(unittest.TestCase):
         with self.assertRaises(ValueError):         # the sender, not a family, decides what is sent
             ar.rules_of(third)
 
+    def test_a_playbooks_skill_is_given_only_where_the_playbook_is_on(self):
+        # R18887: a product jit skill with `playbook: <topic>` is for a family only while that Playbook has a
+        # button there (policy `manual_skills` for a default-off one); a playbook that is not there counts as off
+        d = os.path.join(self.tmp.name, 'pkg')
+        for kind, topic, text in (
+                ('jit', 'remind', '---\norder: 901\nbrief: you hand in\nplaybook: pb\nstale_if: never, a test\n'
+                                  'when: w\nhead: You hand in\ntrigger:\n  - PreToolUse Bash command \\bship\\b\n'
+                                  '---\nStart pb.\n'),
+                ('playbooks', 'pb', '---\norder: 902\nbrief: Run pb\nbutton: PB\ndefault: off\n'
+                                    'stale_if: never, a test\ntrigger: button\n---\nDo pb.\n')):
+            os.makedirs(os.path.join(d, kind, topic))
+            with open(os.path.join(d, kind, topic, 'RULE.md'), 'w', encoding='utf-8') as fh:
+                fh.write(text)
+        pkg = {**ar.product(), **ar.load(d)}
+        on = []
+        from brickyard import plan as plan_mod
+        with mock.patch.object(ar, 'product', return_value=pkg), \
+                mock.patch.object(plan_mod, 'manual_enabled', side_effect=lambda _d: list(on)):
+            self.assertFalse(ar.applies('remind', self.fam))
+            self.assertIsNone(self.hook(self.fam, 'PreToolUse', command='ship it'))
+            on.append('pb')
+            self.assertTrue(ar.applies('remind', self.fam))
+            self.assertIn('You hand in (shown once):\nStart pb.',
+                          self.hook(self.fam, 'PreToolUse', command='ship it')['hookSpecificOutput']['additionalContext'])
+            for fam in ('fam', None):           # a bare name or no family: its policy cannot be read
+                self.assertFalse(ar.applies('remind', fam))
+            self.assertTrue(ar.applies('proc', self.fam))       # a skill of no playbook: as before
+            del pkg['pb']                       # the playbook is gone (or not merged yet): off
+            self.assertFalse(ar.applies('remind', self.fam))
+        for bad in ('playbook:\n', 'playbook: pb\nbutton: B\n'):    # empty; on a button skill
+            with self.assertRaises(ValueError, msg=bad):
+                self.rule(bad)
+        family_skill(self.fam, 'deploy', DEPLOY + 'playbook: pb\n')    # a family's own: its folder is its scope
+        with self.assertRaises(ValueError):
+            ar.rules_of(self.fam)
+
+    def test_the_autoresearch_reminder_fires_on_ab_done_only(self):
+        # R18887: the moment is the worker's `ab done` (the full form too), not `ab wait` nor a body that says "done"
+        import re
+        arg = ar.RULES['autoresearch-launch']['triggers'][0][3]
+        full = ('python C:/x/adapters/claude_code/abx.py ab --board "C:/p/fam/_board" --as fam done R12 '
+                '--fields-file C:/p/_scratch/r.json')
+        for cmd in (full, 'ab done R12', 'ab --as w done R12 --after-merge "x"'):
+            self.assertRegex(cmd, arg, cmd)
+        for cmd in (full.replace(' done ', ' wait '), 'ab post --to user --title "done" --body "all done here"',
+                    'ab show R12', 'git commit -m "R1: done ab"'):
+            self.assertIsNone(re.search(arg, cmd), cmd)
+
     def test_each_trigger_needs_one_paragraph_per_line(self):
         # R6087: `each: trigger` gives the paragraph of the matched line only; the counts must agree
         two = 'trigger:\n  - PreToolUse Bash command \\bdeploy\\b\n  - PreToolUse Bash command \\bship\\b\n'
@@ -600,8 +652,10 @@ class FamilyScope(unittest.TestCase):
 
     def test_a_topic_without_families_reads_the_same_in_every_family(self):
         self.assertEqual(ar.pointer(family='fam'), ar.pointer())
-        self.assertEqual(ar.hook_triggers('fam', scoped=True), ar.hook_triggers())
-        bg = {'command': 'python serve.py', 'run_in_background': True}
+        # R18887: but a playbook's skill, which only a family with the playbook on is given
+        self.assertEqual(ar.hook_triggers('fam', scoped=True),
+                         [t for t in ar.hook_triggers() if not ar.RULES[t[0]]['playbook']])
+        bg ={'command': 'python serve.py', 'run_in_background': True}
         want = h.decide({'tool_name': 'Bash', 'tool_input': bg, 'hook_event_name': 'PostToolUse'},
                         {'AB_PLAN_DIR': self.fam, 'AB_INSTANCE': 'nofam'}, self.state)      # no family known
         self.assertEqual(self.hook(self.fam, **bg), want)

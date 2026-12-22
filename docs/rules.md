@@ -93,6 +93,10 @@ per rule; the reasons and history live here (R3180).
   `actionrules/playbooks/` (Playbooks, `trigger: button`: a row of the console's Playbooks menu / `ab plan run
   <plan> <topic>` posts one card whose body is the playbook; Reflect is one (Wiki went in R8245); `default: off` = only in
   a family whose policy `manual_skills` names it). load() refuses a skill in the wrong folder.
+  R18887: a jit skill of the package that belongs to a playbook says so with `playbook: <topic>` and is given only
+  in a family where that playbook has a button (`actionrules.applies`): `jit/autoresearch-launch`, the reminder
+  before `ab done` that the last experiment card of a batch starts a round of `autoresearch`, so families with
+  that playbook off never see it.
   R4979 (user answer R5003=C): "manual skill" was renamed Playbook because workers asked for one wrote a Claude
   Code SKILL.md under ~/.claude/skills; a folder still named `manual/` is read as `playbooks/`. The start
   skill `start-playbooks` that said so in every brief was removed in R6275 (the user's pick, R6329). Internal names (`manual_skills`, `/api/manual`,
