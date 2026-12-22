@@ -896,6 +896,16 @@ class EnsureTest(unittest.TestCase):
             self.assertEqual(boardsvc.ensure(fdir, spawn=spawn)[0], 'ok')
             self.assertEqual(len(spawned), 1)
 
+    def test_ensure_starts_none_for_a_deleted_family(self):
+        """R18800: a family folder that is gone (a test's temp folder) gets no service, nor its _runtime made again."""
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            fdir = os.path.join(tmp, 'proj', '.planning', 'fam')
+            spawned = []
+            action, msg = boardsvc.ensure(fdir, spawn=lambda *a, **k: spawned.append(a) or (1, 'test'))
+            self.assertEqual((action, spawned), ('gone', []), msg)
+            self.assertFalse(os.path.exists(fdir))
+
     def test_daemon_tick_starts_the_service_without_a_console(self):
         """R15349: the tick reads the board only through the service, so it starts one with no console record
         too: in this family, or in the sibling family whose service record already serves it."""

@@ -358,6 +358,8 @@ def ensure(fdir, spawn=None):
         return 'ok', f'board service pid {rec["pid"]} on port {rec["port"]}'
     if rec and launcher.running(rec):
         return 'ok', f'board service restarting under its launcher (pid {rec["launcher"]["pid"]})'
+    if launcher.family_gone(fdir):      # R18800: never a service (nor its _runtime folder made again) for no family
+        return 'gone', f'no board family at {os.path.abspath(fdir)}: no board service started'
     argv, env, cwd = launcher.module_command('brickyard.boardsvc', ['--family-dir', os.path.abspath(fdir)])
     os.makedirs(_rt(fdir), exist_ok=True)
     pid, how = (spawn or detach.spawn)(argv, log_path(fdir), cwd=cwd, env=env)
@@ -388,7 +390,8 @@ def main(argv=None):
     under = launcher.child_of()
     if under is None:
         return launcher.supervise(lambda n: launcher.module_command('brickyard.boardsvc', argv),
-                                  launcher_lock(fdir), name='board service launcher')
+                                  launcher_lock(fdir), name='board service launcher',
+                                  gone=lambda: launcher.family_gone(fdir))
     try:
         srv = make_server(fdir, '127.0.0.1', a.port)
     except OSError as e:
@@ -402,6 +405,8 @@ def main(argv=None):
     flag = {}
     if under:
         threading.Thread(target=_code_keeper, args=(rec, srv, flag), daemon=True).start()
+        # R18800: the family deleted (a test's temp folder): stop and exit 0, so the launcher ends too
+        launcher.watch_family(fdir, lambda: (flag.update(gone=True), srv.shutdown()))
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
@@ -409,6 +414,9 @@ def main(argv=None):
     finally:
         flag['stop'] = True
         srv.server_close()
+    if flag.get('gone'):
+        print(f'boardsvc: {fdir} is no board family any more; exiting', flush=True)
+        return 0
     if flag.get('restart'):
         print('boardsvc: restarting on the new code', flush=True)
         return launcher.RESTART

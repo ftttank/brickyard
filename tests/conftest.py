@@ -53,6 +53,13 @@ os.environ['AB_WATCHDOG_TASK'] = 'off'   # R14498: no member executor launcher r
 os.environ['AB_BOARD_TRANSPORT'] = 'inproc'
 # R12076: a clean machine (CI) has no git user.name / user.email, so a test's `git commit` failed there with
 # "Author identity unknown" while passing here; every test commits under a test identity (one already set wins).
+# R18800: every launcher and launched child (board service, console, daemon) a test starts writes itself into this
+# session's folder (launcher.note_for_tests); the session ends those still running when it finishes, so a test cut
+# off before its teardown leaves none behind. xdist workers inherit the controller's folder; the controller ends them.
+_OWN_PROCS = not os.environ.get('BRICKYARD_TEST_PROCS')
+if _OWN_PROCS:
+    import tempfile as _tempfile
+    os.environ['BRICKYARD_TEST_PROCS'] = _tempfile.mkdtemp(prefix='ab-test-procs-')
 for _k, _v in (('GIT_AUTHOR_NAME', 'ab-test'), ('GIT_AUTHOR_EMAIL', 'ab@test.invalid'),
                ('GIT_COMMITTER_NAME', 'ab-test'), ('GIT_COMMITTER_EMAIL', 'ab@test.invalid')):
     os.environ.setdefault(_k, _v)
@@ -223,7 +230,33 @@ def _rel(path):
     return os.path.relpath(os.path.abspath(path), _REPO).replace(os.sep, '/')
 
 
+def end_test_procs(d=None, own=None):
+    """R18800: end every process recorded in this session's folder (BRICKYARD_TEST_PROCS) that still runs (same pid,
+    creation time and exe), then remove the folder. Only the session that made the folder does it."""
+    d = d or os.environ.get('BRICKYARD_TEST_PROCS')
+    if not (_OWN_PROCS if own is None else own) or not d or not os.path.isdir(d):
+        return []
+    import json
+    import shutil
+    from brickyard.procs import same_process
+    ended = []
+    for fn in sorted(os.listdir(d)):
+        try:
+            with open(os.path.join(d, fn), encoding='utf-8') as fh:
+                rec = json.load(fh)
+            pid = int(rec['pid'])
+            if pid != os.getpid() and same_process(pid, rec.get('ctime'), rec.get('exe')):
+                os.kill(pid, 15)
+                ended.append(pid)
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+    shutil.rmtree(d, ignore_errors=True)
+    return ended
+
+
 def pytest_sessionfinish(session, exitstatus):
+    if not hasattr(session.config, 'workerinput'):
+        end_test_procs()
     if not _RUN or exitstatus != 0 or not _RUN['nodes']:
         return
     cfg = session.config

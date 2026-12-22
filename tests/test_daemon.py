@@ -2955,6 +2955,22 @@ class DryRunTests(Base):
         self.assertTrue(all(a.get('dry_run') for a in acts))
         self.assertIn('start', self.kinds(acts))
 
+    def test_dry_run_without_a_board_service_starts_none(self):
+        """R18800: a dry run whose reconcile finds no board service skips the round and starts no process (it
+        started a real board service for a test's temp family, left running after the folder was deleted)."""
+        from brickyard import boardsvc
+        from brickyard.boardclient import ServiceError
+        from brickyard.daemon import core
+
+        def down(*a, **k):
+            raise ServiceError('no board service recorded')
+        started = []
+        with mock.patch.dict(os.environ, {'AB_BOARDSVC': 'on'}), mock.patch.object(core, 'reconcile', down), \
+                mock.patch.object(boardsvc, 'ensure', lambda fdir, spawn=None: started.append(fdir) or ('start', 'x')):
+            acts = self.tick(dry_run=True)
+        self.assertIn('reconcile_skipped', self.kinds(acts))
+        self.assertEqual(started, [])
+
     def test_load_runtime(self):
         self.assertIsInstance(load_runtime('fake'), FakeRuntime)
         rt = load_runtime('adapters/claude_code/runtime_claude.py:ClaudeRuntime', {'dry_run': True, 'exe': 'x.exe'},

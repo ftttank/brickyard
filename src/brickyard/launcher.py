@@ -34,10 +34,66 @@ def child_of(environ=None):
     v = env.pop(ENV, None)
     if v is None:
         return None
+    if environ is None:
+        note_for_tests(os.getpid())
     try:
         return int(v)
     except ValueError:
         return 0
+
+
+# R18800: a test session (tests/conftest.py) names a folder here; every launcher and launched child started under it
+# writes {pid, ctime, exe} there, and the session ends the ones still running when it finishes (a test that failed
+# or was cut off before its teardown left board services and consoles running for days).
+TEST_PROCS_ENV = 'BRICKYARD_TEST_PROCS'
+
+
+def note_for_tests(pid):
+    d = os.environ.get(TEST_PROCS_ENV)
+    if not d:
+        return
+    try:
+        import json
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, f'{pid}.json'), 'w', encoding='utf-8') as fh:
+            json.dump(info(pid), fh)
+    except Exception:
+        pass
+
+
+FAMILY_LOOK_S = 60.0    # s between two looks of a launched child at the family it serves (watch_family)
+
+
+def family_gone(fdir):
+    """R18800: -> True when family folder `fdir` is no longer there: the folder is gone, or neither its board
+    (_board/board.jsonl) nor its task_plan.md is left (a test's temp folder deleted around files still held open)."""
+    if not os.path.isdir(fdir):
+        return True
+    return not (os.path.isfile(os.path.join(fdir, '_board', 'board.jsonl'))
+                or os.path.isfile(os.path.join(fdir, 'task_plan.md')))
+
+
+def watch_family(fdir, stop, every=FAMILY_LOOK_S):
+    """R18800: in a launched child (board service, console): a daemon thread that calls stop() once the family it
+    serves is gone (family_gone); the child then exits 0 and its launcher with it, instead of serving a deleted
+    folder for ever. Nothing when the family is not there at start (nothing to lose). -> the thread or None."""
+    import threading
+    import time
+    if family_gone(fdir):
+        return None
+
+    def run():
+        while True:
+            time.sleep(every)
+            try:
+                if family_gone(fdir):
+                    stop()
+                    return
+            except Exception:
+                pass
+    t = threading.Thread(target=run, daemon=True, name='family-watch')
+    t.start()
+    return t
 
 
 def info(pid):
@@ -77,10 +133,14 @@ def flush():
             pass
 
 
-def supervise(command, lock_path=None, call=subprocess.call, out=print, name='launcher', lock_wait=LOCK_WAIT):
+def supervise(command, lock_path=None, call=subprocess.call, out=print, name='launcher', lock_wait=LOCK_WAIT,
+              gone=None):
     """Run children until one exits with something other than RESTART. -> that exit code (BUSY when another
     launcher holds `lock_path`, 0 on Ctrl-C). `command(n)` -> (argv, env, cwd) of child number n (0, 1, ...): worked
-    out again for every child, so it starts the newest code; ENV is added to env here."""
+    out again for every child, so it starts the newest code; ENV is added to env here. `gone()` (R18800) -> True:
+    what the children serve is gone; no child is started again (-> 0)."""
+    if call is subprocess.call:     # a real launcher process (tests of this function pass their own call)
+        note_for_tests(os.getpid())
     held = None
     if lock_path:
         os.makedirs(os.path.dirname(lock_path), exist_ok=True)
@@ -102,6 +162,9 @@ def supervise(command, lock_path=None, call=subprocess.call, out=print, name='la
                 return 0
             if rc != RESTART:
                 return rc
+            if gone is not None and gone():
+                out(f'{name}: what it serves is gone; not starting it again')
+                return 0
             n += 1
             out(f'{name}: child exited to run new code; starting it again')
             flush()

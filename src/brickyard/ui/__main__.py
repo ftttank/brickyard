@@ -186,7 +186,8 @@ def main(argv=None):
 
         def command(n):
             return launcher.module_command('brickyard.ui', argv if n == 0 else kept)
-        return launcher.supervise(command, launcher_lock(fdir), name='console launcher')
+        return launcher.supervise(command, launcher_lock(fdir), name='console launcher',
+                                  gone=lambda: launcher.family_gone(fdir))
     rt, why = (None, 'attach disabled (--no-attach)') if a.no_attach else load_runtime_for(fdir, a.runtime, a.runtime_opt)
     if why:
         print(f'ui: {why}', file=sys.stderr)
@@ -237,6 +238,8 @@ def main(argv=None):
         print('  WARNING: bound beyond loopback; anyone who can reach this port can post and approve.', flush=True)
     if a.open or a.window:
         print(f'  opened in {_show(url, a.window)}', flush=True)
+    if under:   # R18800: the family deleted (a test's temp folder): stop and exit 0, so the launcher ends too
+        launcher.watch_family(fdir, srv.shutdown)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

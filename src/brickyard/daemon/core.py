@@ -530,7 +530,8 @@ class Tick(WaitSteps, LifecycleSteps, StartSteps, HandoverSteps, WakeSteps, Cons
             # R14986: reconcile reads the board through its service only: none this round, so no view to act on.
             # Skip the round (logged); keep the service started where the console runs, the next tick goes on.
             self.log('reconcile_skipped', reason=str(e)[:300])
-            self.timed('board_service', self.board_service)
+            if not self.dry:     # R18800: a dry run starts no process (it left real board services behind)
+                self.timed('board_service', self.board_service)
             return self.actions
         for k, v in (self.view.get('upkeep_secs') or {}).items():    # R3501: 'reconcile.knowledge 30.2s'
             self.phases['reconcile.' + k] = v
