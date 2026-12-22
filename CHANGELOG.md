@@ -10,6 +10,19 @@ commits behind a section.
 
 <!-- ab publish adds the newest section below this line -->
 
+### 2026-12-22 (GitHub `3627a65` → `7a872c4`; 11 commits, 22 files, +1061 / −617 lines)
+- a run copy on a detached HEAD is reported as 'detached' (release.why.detached shown), not skipped (`3a6ec0c1`)
+- Cleanup deletes a leftover worktree folder git no longer lists, with its branch (R18386-3) (`ed6e1532`)
+- test_operator's kept-worktree fixture has the .git file a live worktree has (not a R18386-3 shell) (`42137abd`)
+- never give up on an in-use worktree; keep it while the instance's kept processes run (`e68e1c70`)
+- mark the hold_for_kept log reason not-prompt (the log reads it) (`4689e14c`)
+- sessions column marks an answer late only if it came after the asker's last turn ended and it is not busy in the background (R18552-2) (`fe806fcb`)
+- knowstale marks an entry stale when an audit finding names it (R18357-2) (`69918080`)
+- basis field: an overturned conclusion's other copies in the plan's notes are fixed and named in changes (`1574e566`)
+- write rule: build output and caches only in own worktree or _scratch (R18389-4) (`fabe2343`)
+- knowledge review checks numbers/conclusions against the cited result and other entries on the same quantity, not only code (`7408e38d`)
+- Cooperate shows one Devices list (yours marked full access, members marked member with their switches) (`7a872c47`)
+
 ### 2026-12-18 (GitHub `56dcd53` → `9a89f49`; 15 commits, 216 files, +73298 / −23546 lines)
 - the knowledge check's skip key names the check code that ran, so a restarted daemon makes its first pass even when the old process had already passed on the new commit (`dcee3f5e`)
 - the review of the checklist field's words also watches the code that defines and inherits a to-do's cause (`cb8addab`)
