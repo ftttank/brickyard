@@ -136,11 +136,11 @@ not done: explain has a line labelled {labels}: put that text in its own field, 
 
 @@ checks.names
 class:
-  - wish: explain names nothing that only someone who has read the code can place
+  - wish: conclusion and explain name nothing that only someone who has read the code can place
   - interface: the rest
 watch: [#_checks, "brickyard:src/brickyard/board_text.py#records_in_answer"]
 
-not done: explain names {n} thing(s) that only someone who has read the code can place: {names} (R6802): they go in basis[].from or changes
+not done: conclusion / explain name {n} thing(s) that only someone who has read the code can place: {names} (R6802): they go in basis[].from or changes
 
 @@ checks.repeats
 class: interface

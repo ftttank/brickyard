@@ -598,7 +598,7 @@ explain has a line labelled {labels}: {if own}pass that text in {fields} instead
 class: wish
 watch: [#main, brickyard:src/brickyard/board_text.py#records_in_answer]
 
-explain names {n} thing(s) that only someone who has read the code can place: {names}{if more}, …{end} (R6802).
+conclusion / explain name {n} thing(s) that only someone who has read the code can place: {names}{if more}, …{end} (R6802).
 
 @@ done.late-notes
 class:

@@ -643,9 +643,13 @@ class BoardTests(unittest.TestCase):
         rc, out = ab(self.dir, 'scripts', 's1', 'wait', rid, '--on', 'user',
                      *fields(self.dir, '改了 cli.py 的 main()', '改好了', B))
         self.assertNotEqual(rc, 0)
-        self.assertIn('explain names 2 thing(s)', out)
+        self.assertIn('conclusion / explain name 2 thing(s)', out)
         self.assertIn('cli.py, main()', out)
         self.assertIn('This field: - `"explain"', out)
+        # R19045: a name only in the conclusion is refused too, and the refusal says so
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, *fields(self.dir, '分开收了', '改了 cli.py', B))
+        self.assertNotEqual(rc, 0)
+        self.assertIn('conclusion / explain name 1 thing(s)', out)
         rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, *fields(
             self.dir, '提交结果的命令现在分开收回答和记录', '改好了', B,
             changes='cli.py main(); tests/test_board.py 1 passed'))
