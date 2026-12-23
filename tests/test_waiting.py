@@ -632,6 +632,9 @@ class WaitingTests(unittest.TestCase):
         body = self.b.fold()[fired[0][1]]['body']
         self.assertIn('daemon 没数出改前改后的数', body)
         self.assertIn('所有族', body)
+        # R19145: older records move out of the live files; a 'before' count over those alone is too low
+        self.assertIn('_board/archive/*.jsonl', body)
+        self.assertIn('_runtime/actions/*.jsonl', body)
         self.assertNotIn('figures', [e for e in self.b.events() if e.get('op') == 'recheck_fired'][-1])
 
     def test_recheck_card_whose_branch_never_landed_says_why_there_are_no_figures(self):
