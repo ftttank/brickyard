@@ -10,6 +10,19 @@ commits behind a section.
 
 <!-- ab publish adds the newest section below this line -->
 
+### 2026-12-23 (GitHub `e49a432` → `32b1ae3`; 11 commits, 32 files, +925 / −44 lines)
+- product playbook autoresearch (自动科研), off by default: check up the family's project after progress, propose at most 3 to-dos for approval, add to a pending proposal instead of a new one (`d716734e`)
+- jit skills can belong to a playbook (playbook: key, given only where it is on); autoresearch-launch reminder before ab done (`fd74fb1e`)
+- merge train goes before prechecks and keeps the test turn for the whole train (`9b727856`)
+- test/temp board services and consoles end: launcher children exit (and launchers stop restarting) once their family folder is gone (launcher.family_gone/watch_family, supervise gone=); boardsvc.ensure starts none for a gone family; a dry-run tick whose reconcile finds no service starts none; conftest notes every launcher/child of the session (BRICKYARD_TEST_PROCS) and ends the live ones at session end (`3bdff829`)
+- look for claude.exe again at start when the found one is gone (`db1e8a1d`)
+- mark EXE_NOT_FOUND as not-prompt (read by the user and the log) (`dce4a954`)
+- a start that finds no executable pauses the workload's starts (one notice), resumes on start_ready or Clear; Clear on a failed start retries it (R18798) (`a2e6de3f`)
+- missing-exe match and start-pause notice name no vendor (test_core_has_no_vendor_names) (`6673900a`)
+- register StartSteps.pause_starts / starts_paused texts (user notice, log) in not_prompts.json (test_promptscan) (`d72fd9ea`)
+- ab done refuses an autoresearch card with more than 3 to-dos (R18975) (`748d00dc`)
+- add claude-opus-5-6 (first) to claude_code adapter models (`32b1ae3c`)
+
 ### 2026-12-22 (GitHub `3627a65` → `7a872c4`; 11 commits, 22 files, +1061 / −617 lines)
 - a run copy on a detached HEAD is reported as 'detached' (release.why.detached shown), not skipped (`3a6ec0c1`)
 - Cleanup deletes a leftover worktree folder git no longer lists, with its branch (R18386-3) (`ed6e1532`)
