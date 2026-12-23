@@ -688,7 +688,7 @@ class SettingsTest(ServerBase):
             s = self.c.get('/api/settings')[1]
             self.assertTrue(s['accounts'].pop('help'))        # the adapter manifest's own words, not the page's
             self.assertEqual(s['accounts'], {'supported': True, 'current': None, 'names': [], 'model': None,
-                                             'models': ['claude-opus-5-5', 'claude-opus-4-8', 'claude-opus-4-6', 'claude-fable-5-2'],
+                                             'models': ['claude-opus-5-6', 'claude-opus-5-5', 'claude-opus-4-8', 'claude-opus-4-6', 'claude-fable-5-2'],
                                              'path': path.replace('\\', '/')})
             code, res, _ = self.c.post('/api/account', {'op': 'model', 'name': 'claude-opus-5-5'})   # R687
             self.assertEqual((code, res['model']), (200, 'claude-opus-5-5'))

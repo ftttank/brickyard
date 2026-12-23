@@ -5,7 +5,7 @@
   "options": {"mode": "resident", "ports": "47200-47299"},
   "credentials": "A logged-in `claude` CLI on PATH (Anthropic account). More accounts (R478): run `claude setup-token` while signed in to the other account and add the token it prints under Account in the console settings.",
   "accounts": true,
-  "models": ["claude-opus-5-5", "claude-opus-4-8", "claude-opus-4-6", "claude-fable-5-2"],
+  "models": ["claude-opus-5-6", "claude-opus-5-5", "claude-opus-4-8", "claude-opus-4-6", "claude-fable-5-2"],
   "efforts": ["low", "medium", "high", "xhigh", "max"],
   "default_effort": "medium",
   "model_efforts": {},
