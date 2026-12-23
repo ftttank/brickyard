@@ -1685,6 +1685,9 @@ class DaemonMergeQueueTest(Base):
         asks = [it for it in self.board.fold().values() if (it.get('title') or '').startswith('[knowledge]')]
         self.assertEqual(len(asks), 1, asks)
         self.assertIn('knowledge/a.md', asks[0]['body'])
+        # R19048: merged in the card's own knowledge worktree; the main checkout's one writer is the daemon (R11131-1)
+        self.assertIn('`git -C <那个文件夹> merge origin/master`', asks[0]['body'])
+        self.assertNotIn(f'请在 {kr}', asks[0]['body'])
 
     def test_a_blocked_push_asks_the_user_once_per_set_of_hits(self):
         """R11349: push = blocked -> ONE [push] request per repo and hits; the same hits again: none; a push that

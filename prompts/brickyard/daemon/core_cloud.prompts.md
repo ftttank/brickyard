@@ -72,6 +72,6 @@ class:
   - habit: 按两边的意思合并这些条目
   - wish: 只改知识，不碰代码
   - interface: the rest
-watch: [#CloudSteps.knowledge_sync_done]
+watch: [#CloudSteps.knowledge_sync_done, brickyard:src/brickyard/daemon/knowtrees.py#land]
 
-推送线程把云端 {remote}/{name} 并入本机知识仓库 {repo} 时冲突（两边改了同一条知识）：{files}。已撤销这次并入，本机的知识提交暂时推不上去。请在 {repo} 里 `git merge {remote}/{name}`，按两边的意思合并这些条目并提交；推送线程随后推上去。只改知识，不碰代码。
+推送线程把云端 {remote}/{name} 并入本机知识仓库 {repo} 时冲突（两边改了同一条知识）：{files}。已撤销这次并入，本机的知识提交暂时推不上去。在你自己的知识工作目录里（brief 里写的 knowledge/ 所在的文件夹）运行 `git -C <那个文件夹> merge {remote}/{name}`，按两边的意思合并这些条目并提交。你的卡 done 后 daemon 把你的分支合进主干，推送线程随后推上去。只改知识，不碰代码。
