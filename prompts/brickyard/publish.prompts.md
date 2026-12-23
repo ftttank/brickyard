@@ -232,7 +232,7 @@ class:
   - interface: the rest
 watch: [#add_parser, #publish]
 
-R1464: push a Repos-to-change repo's merged base to its cloud remote, only for an item the user posted asking for it (never forced; the push thread's push_guard scan; `ab publish <repo> --item <id> [--dry-run]`). The commit still only on your branch? `ab done <id> --after-merge "ab publish <repo> --item <id>"`: the board posts that step as a new card under it once your branch merges (R8198); never close it as "someone pushes later" without it (R6469)
+R1464: push a Code repo's merged base to its cloud remote, only for an item the user posted asking for it (never forced; the push thread's push_guard scan; `ab publish <repo> --item <id> [--dry-run]`). The commit still only on your branch? `ab done <id> --after-merge "ab publish <repo> --item <id>"`: the board posts that step as a new card under it once your branch merges (R8198); never close it as "someone pushes later" without it (R6469)
 
 @@ help.repo
 class: interface
