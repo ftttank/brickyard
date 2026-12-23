@@ -167,6 +167,19 @@ class PrecheckTests(unittest.TestCase):
         self.assertIn('docs/daemon.md', mergequeue.regen_config(root))
         self.assertEqual(mergequeue.regen_keep(root), {'docs/daemon.md'})   # a hand-written file: never deleted
 
+    def test_a_program_change_brings_the_scan_for_text_in_the_program(self):
+        """R19032-2: it scans every program file and names none, so nothing picked it for the changed one; three
+        branches passed the related tests and failed the full suite on it (R18524, R18835, R18858)."""
+        self.w('tests/test_promptscan.py', 'class NotInTheProgram: pass\n')
+        git(self.repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'add', '-A')
+        git(self.repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'scan')
+        git(self.repo, 'branch', '-f', 'master', 'HEAD')               # base, not a change
+        self.w('src/brickyard/eta.py', 'y = 2\n')
+        targets, whole = precheck.pytest_targets(precheck.plan(self.repo, 'master'))
+        self.assertFalse(whole)
+        self.assertIn('tests/test_promptscan.py::NotInTheProgram::'
+                      'test_no_text_for_an_instance_is_written_in_the_program', targets)
+
     def test_picked_file_drops_its_guard(self):
         self.w('tests/test_board.py', 'class BoardTests: pass  # changed\n')
         self.assertEqual(precheck.plan(self.repo, 'master')['guards'], [])

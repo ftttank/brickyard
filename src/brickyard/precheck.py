@@ -2,7 +2,8 @@
 so a branch that would fail the merge queue's full suite (about 4 minutes a round) is caught before it is queued.
 
 It runs, in one pytest call:
-  1. GUARDS: the tests that scan the whole repo (vendor names in core and ui, no detached-process flag). These broke
+  1. GUARDS: the tests that scan the whole repo (vendor names in core and ui, no detached-process flag, and R19032-2:
+     no text for an instance written in the program, none read at import). These broke
      most merge rounds (merge_failed log, 11-18..11-19: 5 of 8 named failures were test_core_has_no_vendor_names,
      1 test_no_detached_process_anywhere), because a change anywhere can break them;
   2. the test files for what changed against the base (merge-base of HEAD and --base, plus uncommitted and
@@ -32,7 +33,9 @@ from .winproc import quiet_kw
 TEXT = texts(__file__)
 GUARDS = ('tests/test_board.py::BoardTests::test_core_has_no_vendor_names',
           'tests/test_ui.py::MiscTest::test_ui_has_no_vendor_names',
-          'tests/test_console_ux.py::NoWindowTest::test_no_detached_process_anywhere')
+          'tests/test_console_ux.py::NoWindowTest::test_no_detached_process_anywhere',
+          'tests/test_promptscan.py::NotInTheProgram::test_no_text_for_an_instance_is_written_in_the_program',
+          'tests/test_promptscan.py::ReadWhenUsed::test_no_text_is_taken_at_import')
 
 
 def _git(repo, *args):
