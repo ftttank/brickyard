@@ -8,7 +8,7 @@ import functools
 import os
 
 from ..board import AUTO, PROMPTS, Conflict, join_modify, merge_tracked
-from .. import board_repair, knowledge as kn, release
+from .. import board_repair, knowledge as kn, plans, release
 from ..procs import proc_ctime, proc_exe, same_process
 from ..prompttext import texts
 from . import console, headclock, mergequeue, worktrees
@@ -52,6 +52,11 @@ class MergeSteps:
         self.merge_sync_done(next((r['sync'] for _, r in got if isinstance(r, dict) and r.get('sync')), None))
         if got:
             cloud.wake(self.family_dir)     # R10653: base may have moved: the push thread pushes it now
+        self.after_landed(got)
+        try:
+            self.after_suites()
+        except Exception as e:          # never hold up merging over it; what is owed stays noted
+            self.log('after_suite_error', error=repr(e)[:200])
         self.release_follow_done(next((r['release'] for _, r in got if isinstance(r, dict) and r.get('release')), None))
         mine = runner.running_for(self.family_dir)
         from .. import rewind      # R2051: the console's Rewind lands its revert branch through this queue
@@ -139,7 +144,6 @@ class MergeSteps:
         self.save()
         # R9012: pull/push only with Cooperate on; R16244: a train into a plan's branch joins nothing (only base
         # has a remote side), and its privacy test scans against the base the plan goes into (`root`)
-        from .. import plans
         sync = members.cooperate_brief(self.family_dir)['enabled'] and not (
             train and plans.plan_id(train[0][1]['base']))   # an empty train: the Cooperate switch alone
         fn = self.merge_fn or (lambda infos, g=self.git, fd=self.family_dir: mergequeue.follow_release(
@@ -156,6 +160,87 @@ class MergeSteps:
             self.cooperate_switch(runner, train, fn=fn)
             return
         runner.start(self.family_dir, [r['id'] for r, _ in train], [i for _, i in train], fn)
+
+    AFTER_RETRY = 600       # R19224: seconds before an after-landing suite that could not start is tried again
+
+    def after_landed(self, got):
+        """R19224: note what a train into base left to do (registry `after_suite`, '<repo>|<base>'): landed on its quick
+        stage alone, the full suite is owed; landed after the full suite, all owed before is tested with it."""
+        for inst, res in got:
+            n = res.get('landed') if isinstance(res, dict) and res.get('status') == 'merged' else None
+            if not n:
+                continue
+            if n['light']:
+                self.after_due(n['repo'], n['base'], n['from'], self._after_workload(inst))
+            elif (self.reg.data.get('after_suite') or {}).pop(f'{worktrees._posix(n["repo"])}|{n["base"]}', None):
+                self.changed = True
+
+    def after_due(self, repo, base, old=None, workload=None):
+        """The full suite is owed on `base` of `repo` (several landings: one run). `old`: base before the landing."""
+        if mergequeue.merge_config(repo) is None:
+            return
+        repo = worktrees._posix(repo)
+        e = self.reg.data.setdefault('after_suite', {}).setdefault(f'{repo}|{base}', {'repo': repo, 'base': base})
+        e.setdefault('from', old)
+        e.update(n=(e.get('n') or 0) + 1, t=self.now, workload=workload or e.get('workload'))
+        e.pop('retry', None)
+        self.changed = True
+
+    def _after_workload(self, inst):
+        """The workload whose train member `inst` was (merges' ids), None for a rewind."""
+        kind, _, ref = inst.rpartition(':') if inst.startswith('member:') else inst.partition(':')
+        if kind in ('member', 'plan') and ref:
+            return (self.items.get(ref.split('|', 1)[0]) or {}).get('to')
+        return (self.reg.instances.get(inst) or {}).get('workload')
+
+    def after_suites(self):
+        """R19224: apply a finished after-landing suite, then start the next one owed: one at a time, on base as it is
+        now, so landings during a run share the next one. Failing: one repair card (base_broken_item: a train that meets
+        the same failures on base points at it too), unless a full suite passed on a later base meanwhile."""
+        runner, owed = mergequeue.AFTER, self.reg.data.get('after_suite') or {}
+        for key, res in runner.poll(self.family_dir) or ():
+            e = owed.get(key)
+            item, again = None, bool(e) and e.get('n') != (e.get('run') or {}).get('n')
+            if e and res['status'] == 'failed':
+                cfg = self._after_cfg(e)
+                res['since'] = mergequeue.landed_since(e['repo'], e.get('from'), res['base_sha'], run=self.git)
+                item = self.base_broken_item({'workload': cfg[0] if cfg else os.path.basename(self.family_dir)}, e, res)
+            self.log('after_suite', ok=res['status'] == 'ok', status=res['status'], commit=res.get('base_sha'),
+                     base=key, tests=res.get('tests'), ran=res.get('ran'), secs=res.get('secs'), item=item,
+                     failed=res.get('failed_names'), reason=res.get('output', '')[:200] if res['status'] == 'error' else None)
+            self.changed = True
+            if not e:
+                continue
+            if res['status'] == 'error':
+                e['retry'] = self.now + self.AFTER_RETRY
+            elif again:
+                e['from'] = res['base_sha']
+            else:
+                owed.pop(key)
+        if runner.busy(self.family_dir):
+            return
+        for key, e in sorted(owed.items(), key=lambda kv: kv[1].get('t') or 0):
+            cfg, sha = self._after_cfg(e), mergequeue._sha(self.git, e['repo'], e['base'])
+            if not cfg or not sha or (e.get('retry') or 0) > self.now:
+                continue
+            e['run'] = {'n': e.get('n'), 'sha': sha}
+            self.changed = True
+            info = {'repo': e['repo'], 'base': e['base'], 'sha': sha, 'test': cfg[1].get('test')}
+            tests = functools.partial(mergequeue.run_tests, env=mergequeue.guard_env(self.family_dir, e['base']))
+            timeout = cfg[1].get('test_timeout') or mergequeue.TEST_TIMEOUT
+            self.save()
+            runner.start(self.family_dir, [key], [info], lambda infos, g=self.git: [
+                mergequeue.after_suite(infos[0], run=g, tests=tests, timeout=timeout)])
+            return
+
+    def _after_cfg(self, e):
+        """-> (workload, worktree config) for entry `e`: the one that landed last, else the first that works in the repo."""
+        raw = read_policy_raw(self.family_dir)
+        for wl in [e.get('workload')] + sorted(self.wls):
+            cfg = worktrees.config(self.pol, raw if isinstance(raw, dict) else {}, wl) if wl else None
+            if cfg and os.path.normcase(worktrees._posix(cfg['repo'])) == os.path.normcase(e['repo']):
+                return wl, cfg
+        return None
 
     def release_follow_done(self, f):
         """R9157: log how the run copy followed a train (release.follow). When it could not move (local changes,
@@ -547,6 +632,8 @@ class MergeSteps:
         commit = mergequeue.landed_commit(repo, base, tip0, run=self.git)     # R12135: not base's tip now
         self.log('merge_recovered', workload=rec['workload'], instance=rec['id'], branch=info.get('branch'),
                  commit=commit)
+        if not plans.plan_id(base):     # R19224: how it was tested went with the lost thread
+            self.after_due(repo, base, workload=rec['workload'])
         self.merge_done(rec['id'], {'status': 'merged', 'branch': info.get('branch'), 'tip': commit,
                                     'commit': commit, 'recovered': True})
         return True
@@ -576,7 +663,7 @@ class MergeSteps:
             m['commit'] = res.get('commit')
             self.log('merged', commit=res.get('commit'), tests=res.get('tests'), train=res.get('train'),
                      suite_runs=res.get('suite_runs'), probe_runs=res.get('probe_runs'),
-                     quick_runs=res.get('quick_runs'),     # R9754-3
+                     quick_runs=res.get('quick_runs'), full=res.get('full'),     # R9754-3, R19224: why it waited
                      regenerated=res.get('regenerated') or None, **kw)     # R7221
             if rec['state'] in ('stopped', 'failed') and info and not self.hold_for_kept(rec):     # R18386-2
                 removed, msg = worktrees.release(info, run=self.git)
@@ -614,7 +701,6 @@ class MergeSteps:
         trigger: nothing scans the remote. Not taken again: a delivery whose commit was already turned back
         (registry `deliveries`), or one another live daemon process is merging. One this process lost mid-train
         (a restart) is taken again; fetch_delivery clears what it left."""
-        from .. import plans
         known = self.reg.data.get('deliveries') or {}
         raw = None
         out = []

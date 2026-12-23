@@ -47,7 +47,7 @@ watch: [#check]
 class: interface
 watch: [#check, #pytest_targets]
 
-  whole suite: {picked} of {all} test files picked, every test file runs (R15465-2); a pass here is not run again by the merge train
+  {picked} of {all} test files picked: only the changed files' own tests run here; the merge train runs the full suite once before this is live (R19224)
 
 @@ check.failed-last
 class: interface

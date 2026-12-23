@@ -219,9 +219,9 @@ class PrecheckTests(unittest.TestCase):
                 self.assertIn('not done: precheck failed', precheck.gate(env) or '')
                 self.assertFalse(precheck.passed_already(self.repo))
 
-    def test_a_selection_of_half_the_test_files_runs_all_of_them(self):
-        # R15465-2: the train's QUICK_SHARE rule: picking half the test files or more (a core module) runs every test
-        # file, so a pass is recorded for the whole suite (tests/conftest.py) and the train skips it
+    def test_a_selection_of_half_the_test_files_leaves_the_suite_to_the_train(self):
+        # R19224: picking half the test files or more (the train's QUICK_SHARE) runs only the changed files' own tests
+        # here: the one full suite before it is live is the train's
         self.w('src/brickyard/daemon/core.py', 'x = 2\n')       # test_daemon + test_other: 2 of 7 files
         targets, whole = precheck.pytest_targets(precheck.plan(self.repo, 'master'))
         self.assertFalse(whole)
@@ -231,13 +231,13 @@ class PrecheckTests(unittest.TestCase):
         pl = precheck.plan(self.repo, 'master')
         targets, whole = precheck.pytest_targets(pl)
         self.assertTrue(whole)
-        self.assertEqual(targets, [t for t in pl['test_files'] if '/test_' in t])     # no helper as a target
+        self.assertEqual(targets, [precheck.GUARDS[0], 'tests/test_daemon.py', 'tests/test_eta.py'])  # core.py's, itself
         with mock.patch.object(precheck, 'run_pytest', return_value=(0, '9 passed')) as rp, \
                 mock.patch.object(precheck, 'node_check', return_value=([], '')):
             rc, out = precheck.check(self.repo, 'master')
         self.assertEqual(rc, 0, out)
         self.assertEqual(rp.call_args[0][1], targets)
-        self.assertTrue(any('whole suite: 4 of 7' in x for x in out), out)
+        self.assertTrue(any('4 of 7 test files picked' in x for x in out), out)
 
     def test_ab_precheck_after_global_options(self):
         with mock.patch.object(precheck, 'run_pytest') as rp:

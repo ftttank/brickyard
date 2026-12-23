@@ -47,6 +47,22 @@ brickyard-runner = "brickyard.runner:main"   # R9179: a member's runner for a sh
 "tests/data/brief_baseline.txt" = ["{python}", "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests/test_briefs.py::Baseline"]
 "docs/daemon.md" = { cmd = ["{python}", "-m", "brickyard.daemon.policydoc"], keep = true }
 
+# R19224: which changes wait for the full suite before the merge queue lands them (mergequeue.full_before). A repo
+# without this table: all. `core`: broken, the daemon could not send out the card that repairs it (dispatch and
+# starting Claude, merging, the board's reads and writes, the daemon's own start). `light`: settings files that are data.
+[tool.brickyard.merge]
+core = [
+    "src/brickyard/daemon/core.py", "src/brickyard/daemon/core_starts.py", "src/brickyard/daemon/core_lib.py",
+    "src/brickyard/daemon/core_lifecycle.py", "src/brickyard/daemon/core_executor.py",
+    "src/brickyard/daemon/core_merges.py", "src/brickyard/daemon/core_plans.py", "src/brickyard/daemon/ownerexec.py",
+    "src/brickyard/daemon/mergequeue.py", "src/brickyard/daemon/worktrees.py", "src/brickyard/daemon/registry.py",
+    "src/brickyard/daemon/boardport.py", "src/brickyard/daemon/cli.py", "src/brickyard/daemon/__main__.py",
+    "src/brickyard/daemon/selfrestart.py", "src/brickyard/board.py", "src/brickyard/board_base.py",
+    "src/brickyard/boardsvc.py", "src/brickyard/launcher.py", "src/brickyard/runtime.py", "src/brickyard/lock.py",
+    "adapters/claude_code/runtime_claude.py",
+]
+light = ["adapters/*/adapter.json"]
+
 [tool.setuptools.packages.find]
 where = ["src"]
 

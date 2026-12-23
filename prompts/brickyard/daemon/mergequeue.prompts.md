@@ -83,6 +83,24 @@ watch: [#base_item_text]
 在 {base} 上也失败的测试：
 {names}{output}怎么处理：在你自己的 worktree 里查原因。代码问题：修好、提交、ab done，修复分支合入后其余分支自动重排；环境问题（如解释器缺包，实例里 pip install 会被拒）：用 ab post --to user --type unblock --parent <本卡> 把要装什么交给用户，再 ab wait <本卡> --on children；环境修好后 ab done 这张卡，队列就重试。仓库：{repo}，基线：{base}。
 
+@@ after.title
+class: interface
+watch: [#base_item_text]
+
+[merge] {base} 上线后补跑的全量没过：{if names}{some}{if more} …{end}{end}{if no names}退出码 {code}{end}
+
+@@ after.body
+class: interface
+watch: [#base_item_text, #after_suite, #full_before]
+
+有关测试不到一半、又没动核心部分的改动，相关测试通过就先上线，全量在后台补跑（R19224）。这次在 {base}（{sha}）上补跑没过，改动已经在用，尽快修。
+
+失败的测试：
+{names}
+
+上次全量通过之后上线的提交（问题多半在其中一个，新的在前）：
+{commits}{output}怎么处理：在你自己的 worktree 里跑上面失败的测试，看是哪个提交引起的，修好、提交、ab done；全量由合并队列或下一次补跑来跑，不用自己跑。仓库：{repo}，基线：{base}。
+
 @@ item.conflict.title
 class: interface
 watch: [#item_text]

@@ -415,9 +415,24 @@ default next to the repo; `name`, default `<repo>-wt-{short}`; `branch`, default
   the full suite the train runs what `ab precheck` would pick on that worktree against base (GUARDS, the test
   files of every file the stack changes) plus the files of the tests each branch last failed in the queue
   (`<git-dir>/ab-merge-failed.json`, written when a branch is handed back), in parallel like the suite; skipped
-  when that is half the test files or more, or the test command is not pytest. A failure there with the
+  when that is half the test files or more, or the test command is not pytest. **Full suite before or after
+  landing** (R19224, `mergequeue.full_before`): the rest of the suite runs before landing only when the whole stack's
+  change picks half the test files or more (`QUICK_SHARE`), touches a file listed as `core` in the repo's
+  `[tool.brickyard.merge]` (pyproject.toml: broken, the daemon could not send out the repair card), deletes a file,
+  changes a settings file not listed there as `light`, or changes a program file no test covers; a repo without that
+  table always waits. Else the stack lands on the quick stage plus `tests/test_commit_privacy.py`, and
+  the full suite is owed on base (registry `after_suite`): `mergequeue.after_suite` runs it off the tick in a
+  detached `<repo>-aftercheck`, in `AFTER_PARTS` parts, each taking the machine's test turn by itself, so a train or a
+  precheck waits for one part at most. Landings during a run share the next one; a train that ran the full suite
+  settles what was owed; a daemon restart goes on with the parts not passed yet. Failing: one `[merge] <base>
+  上线后补跑的全量没过` card (shared with `base_broken`) with the failed tests and the commits landed since the last pass;
+  logged as `after_suite`. A train into a plan's branch never runs the full suite (not live): the plan waits once, when it goes into
+  base. `ab done`'s precheck does not run it either: with half the test files picked it runs the changed files' own
+  tests only (`precheck.narrow_targets`). What passed is recorded per content for all worktrees of the repo
+  (`<git common dir>/ab-pytest-ok/<tree id>.json`). The `merged` log line's `full` says why a train waited (none: it
+  did not). A failure in the quick stage with the
   failed tests named = the stack failed, and the train goes on to the base check and
-  bisection below without a full run (the item says `预检测试没过`); otherwise the full suite runs ONCE,
+  bisection below without a full run (the item says `快速轮测试没过`); otherwise the full suite runs ONCE,
   there (worktree config `test`, default `python -m pytest -q -p no:cacheprovider`, with `AB_*` removed and the
   worktree's `src` on `PYTHONPATH`; `test_timeout`, default 7200 s, only against a hung suite (R11189); a
   pytest command also gets `-p brickyard.testlimit`, which stops one test running over 600 s (setup, call and

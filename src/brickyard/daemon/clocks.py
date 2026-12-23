@@ -242,7 +242,7 @@ def head_token(fdir):
     serves them all and writes only its home family's record; console.write_record rings every sibling's runtime
     dir) and the cloud push thread's changes (base and the cloud moved: merges joins them)."""
     from . import cloudsync, console, mergequeue
-    return (tuple(read_head(r) for r in code_repos(fdir)), getattr(mergequeue.RUNNER, 'ended', 0),
+    return (tuple(read_head(r) for r in code_repos(fdir)), mergequeue.ended(),
             _mtime(console.record_path(fdir)), tuple(_mtime(console.record_path(d)) for d in console._sibling_dirs(fdir)),
             getattr(cloudsync.PUSHER, 'changes', 0))
 

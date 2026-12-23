@@ -108,6 +108,8 @@ class PlanSteps:
             return None
         if n.strip() == '0' or worktrees.content_in(repo, base, br, run=git) is True:
             # nothing (left) to land: a train a daemon restart lost, or a branch no card has landed in
+            if self._plan_cards(cfg, br):       # R19224: how it was tested went with the lost thread
+                self.after_due(repo, base, workload=self.items[pid]['to'])
             self.plan_landed(cfg, pid, br, key, mergequeue.landed_commit(repo, base, br, run=git)
                              or mergequeue._sha(git, repo, base))
             return None
@@ -177,7 +179,8 @@ class PlanSteps:
         kw = dict(workload=rec['workload'], instance=rec['id'], branch=br, status=st, plan=pid)
         self._plan_tree_gone(repo, info['path'])
         if st == 'merged':
-            self.log('merged', commit=res.get('commit'), tests=res.get('tests'), train=res.get('train'), **kw)
+            self.log('merged', commit=res.get('commit'), tests=res.get('tests'), train=res.get('train'),
+                     suite_runs=res.get('suite_runs'), full=res.get('full'), secs=res.get('secs'), **kw)
             try:
                 self.plan_landed(cfg, pid, br, key, res['commit'])
             except Exception as err:    # the train's other results still count; the next tick finds it in base

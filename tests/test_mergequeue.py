@@ -777,6 +777,130 @@ class MergeTrainTest(unittest.TestCase):
                            'tests/test_d.py', 'tests/test_x.py']])
         self.assertEqual((res[0]['suite_runs'], res[0]['quick_runs']), (1, 1))
 
+    CORE = '[tool.brickyard.merge]\ncore = ["src/core.py"]\nlight = ["a.json"]\n'
+
+    def light_repo(self, k=1):
+        commit(self.repo, 'pyproject.toml', self.CORE)
+        commit(self.repo, 'tests/test_commit_privacy.py', 'def test_p():\n    pass\n')
+        commit(self.repo, 'src/core.py', 'x = 1\n')
+        commit(self.repo, 'gone.py', 'x = 1\n')
+        self.with_tests(k)
+
+    def test_a_small_change_lands_on_the_quick_stage(self):
+        """R19224: under half the test files, nothing core: no suite before landing; the privacy test always runs, and
+        the result says the full suite is owed on base (actions.jsonl brickyard/d7b2a48d waited 324.9 s for it)."""
+        self.light_repo()
+        old = head_sha(self.repo)
+        commit(self.infos[0]['path'], 'tests/test_a.py', 'def test_a():\n    pass  # changed\n')
+        res = self.train(1)
+        self.assertEqual(res[0]['status'], 'merged', res)
+        self.assertEqual([c[0] for c in self.suite.calls],
+                         [['pytest', '-q', '--durations=0', 'tests/test_a.py', 'tests/test_commit_privacy.py']])
+        self.assertEqual((res[0]['suite_runs'], res[0]['full']), (0, None))
+        self.assertEqual(res[0]['landed'], {'repo': self.infos[0]['repo'], 'base': 'master', 'from': old,
+                                            'light': True})
+
+    def test_what_waits_for_the_full_suite(self):
+        """R19224: core, settings, deleted, untested or half the test files wait; judged over the whole stack."""
+        self.light_repo(2)
+        p = self.infos[0]['path']
+
+        def why(*stack):
+            return mergequeue.full_before(self.infos[stack[-1]], mergequeue.selection(self.infos, list(stack)))
+
+        def after(rel, text='x = 2\n'):
+            tip = head_sha(p)
+            commit(p, rel, text)
+            got = why(0)
+            git('-C', p, 'reset', '-q', '--hard', tip)
+            return got
+        self.assertEqual(why(0), 'no tests picked')
+        commit(p, 'tests/test_a.py', 'def test_a():\n    pass  # core a.json\n')
+        self.assertIsNone(why(0))
+        self.assertIsNone(after('a.json', '{}\n'))                       # declared as data
+        self.assertIsNone(after('notes.md', 'words\n'))                  # text without a test
+        self.assertEqual(after('src/core.py'), 'core src/core.py')
+        self.assertEqual(after('b.json', '{}\n'), 'settings b.json')
+        self.assertEqual(after('pyproject.toml', self.CORE + '\n'), 'settings pyproject.toml')
+        self.assertEqual(after('tests/conftest.py'), 'settings tests/conftest.py')
+        self.assertEqual(after('src/new.py'), 'no test for src/new.py')
+        git('-C', p, 'rm', '-q', 'gone.py')
+        git('-C', p, 'commit', '-q', '-m', 'rm')
+        self.assertEqual(why(0), 'deleted gone.py')
+        git('-C', p, 'reset', '-q', '--hard', 'HEAD~1')
+        for t in 'bcd':
+            commit(p, f'tests/test_{t}.py', f'def test_{t}():\n    pass  # changed\n')
+        self.assertEqual(why(0), '4 of 6 test files')
+        q = self.infos[1]['path']                                        # stacked: the lower branch's core file counts
+        git('-C', p, 'reset', '-q', '--hard', 'HEAD~3')
+        commit(p, 'src/core.py', 'x = 3\n')
+        git('-C', q, 'reset', '-q', '--hard', head_sha(p))
+        commit(q, 'notes.md', 'words\n')
+        self.assertEqual(why(0, 1), 'core src/core.py')
+
+    def test_a_card_into_a_plans_branch_never_waits_for_the_full_suite(self):
+        """R19224: a plan's branch is not live: a core change and one of half the test files land in it on their quick
+        stage; the plan into base waits once, and what passed on the same content is not run again there."""
+        from brickyard import precheck
+        self.light_repo()
+        git('-C', self.repo, 'branch', 'plan/R1', 'master')
+        info = dict(self.infos[0], base='plan/R1')
+        p = info['path']
+        commit(p, 'src/core.py', 'x = 2\n')
+        for t in 'abcd':
+            commit(p, f'tests/test_{t}.py', f'def test_{t}():\n    pass  # changed\n')
+        res = mergequeue.merge_train([info], tests=self.suite)
+        self.assertEqual(res[0]['status'], 'merged', res)
+        self.assertEqual([c[0] for c in self.suite.calls], [['pytest', '-q', '--durations=0'] + [
+            f'tests/test_{t}.py' for t in ('a', 'b', 'c', 'd', 'commit_privacy')]])
+        self.assertNotIn('landed', res[0])
+        precheck.record_run(p, precheck.fingerprint(p), [f'tests/test_{t}.py' for t in 'abcd'], [])
+        self.suite.calls.clear()
+        other = os.path.join(self.tmp.name, 'plan-tree')
+        git('-C', self.repo, 'worktree', 'add', '-q', other, 'plan/R1')
+        res = mergequeue.merge_train([dict(info, branch='plan/R1', base='master', path=other)], tests=self.suite)
+        self.assertEqual((res[0]['status'], res[0]['full']), ('merged', 'core src/core.py'), res)
+        self.assertEqual([c[0] for c in self.suite.calls],
+                         [['pytest', '-q', '--durations=0', 'tests/test_commit_privacy.py', 'tests/test_x.py']])
+        self.assertFalse(res[0]['landed']['light'])
+
+    def test_after_suite_runs_what_did_not_pass_on_base_in_parts(self):
+        """R19224: after landing: every test file not passed on this content, in parts; a failure names its tests."""
+        from brickyard import precheck
+        self.light_repo()
+        precheck.record_run(self.repo, precheck.fingerprint(self.repo), ['tests/test_a.py'], [])
+        info = {'repo': self.repo, 'base': 'master', 'sha': head_sha(self.repo), 'test': ['pytest', '-q']}
+        with mock.patch.object(mergequeue, 'AFTER_GAP', 0), mock.patch.object(mergequeue, 'AFTER_PARTS', 2):
+            r = mergequeue.after_suite(info, tests=self.suite)
+            self.assertEqual((r['status'], r['ran'], r['base_sha']), ('ok', 5, info['sha']), r)
+            ran = [c[0][2:] for c in self.suite.calls]
+            self.assertEqual((len(ran), sorted(sum(ran, []))), (2, sorted(
+                f'tests/test_{t}.py' for t in ('b', 'c', 'd', 'x', 'commit_privacy'))))
+            r = mergequeue.after_suite(dict(info, sha=commit(self.repo, 'FAIL', 'x\n')), tests=self.suite)
+        self.assertEqual((r['status'], r['failed_names']), ('failed', ['tests/test_x.py::test_y']), r)
+        self.assertFalse(os.path.exists(self.repo + '-aftercheck'))
+
+    def test_after_runner_does_not_hold_the_process_and_wakes_a_tick(self):
+        """R19224: a daemon thread (a restart does not wait for the after-landing suite); its end changes what wakes a
+        tick, and a failing part's output is kept beside the train's files."""
+        fam = os.path.join(self.tmp.name, 'fam')
+        os.makedirs(mergequeue.runtime_dir(fam))
+        commit(self.repo, 'FAIL', 'x\n')
+        self.with_tests(1)
+        info = {'repo': self.repo, 'base': 'master', 'sha': head_sha(self.repo), 'test': ['pytest', '-q']}
+        runner = mergequeue.AfterRunner()
+        with mock.patch.object(mergequeue, 'AFTER', runner), mock.patch.object(mergequeue, 'AFTER_GAP', 0):
+            before = mergequeue.ended()
+            runner.start(fam, ['k'], [info], lambda i: [mergequeue.after_suite(i[0], tests=self.suite)])
+            thread = runner.jobs[fam]['thread']
+            self.assertTrue(thread.daemon)
+            thread.join()
+            self.assertEqual(mergequeue.ended(), before + 1)
+            (key, r), = runner.poll(fam)
+        self.assertEqual((key, r['status']), ('k', 'failed'), r)
+        self.assertTrue(os.path.isfile(r['output_file']))
+        self.assertIsNone(mergequeue.read_train(fam))                    # not shown as a running train
+
     def test_a_changed_content_runs_everything_again(self):
         """R13200: a record of another content (the code moved on) skips nothing."""
         from brickyard import precheck
@@ -2139,6 +2263,50 @@ class DaemonMergeQueueTest(Base):
         self.assertIn('merged', self.kinds(self.acts(4)))
         self.assertEqual(len([i for i in self.board.fold().values() if i['title'].startswith('[merge]')]), 1)
         self.assertTrue(os.path.exists(os.path.join(self.repo, 'b.txt')))
+
+    def test_full_suite_after_landing_is_shared_and_its_failure_posts_one_card(self):
+        """R19224: light landings owe one full suite on base; landings during a run share the next one; failing, one
+        card names the tests and the commits since the last pass; a later train that ran the suite settles it."""
+        from brickyard.daemon.core import Tick
+        old = commit(self.repo, 'pyproject.toml', '[tool.brickyard.merge]\ncore = []\n')
+        t = Tick(self.fam, self.rt, now=self.now)
+        t.refresh_board()
+        t.wls = {'scripts': {}}         # run() sets it from reconcile before the merge step
+
+        def landed(light=True, frm=old):
+            t.after_landed([('i1', {'status': 'merged', 'landed': {'repo': self.repo, 'base': 'master', 'from': frm,
+                                                                   'light': light}})])
+        shas, answers = [], []
+
+        def suite(info, **kw):
+            shas.append(info['sha'])
+            return dict(answers.pop(0), base_sha=info['sha'])
+        bad = {'status': 'failed', 'failed_names': ['t.py::a'], 'output': 'boom', 'returncode': 1}
+        runner = mergequeue.SyncRunner()
+        with mock.patch.object(mergequeue, 'AFTER', runner), mock.patch.object(mergequeue, 'after_suite', suite):
+            one = commit(self.repo, 'b.txt', 'b\n', msg='R1: first')
+            answers += [{'status': 'ok'}, bad, bad]
+            landed()
+            t.after_suites()                                             # runs on `one`
+            two = commit(self.repo, 'c.txt', 'c\n', msg='R2: second')
+            landed()                                                     # two more during it: one run for both
+            landed()
+            t.after_suites()
+            self.assertEqual(shas, [one, two])
+            t.after_suites()
+            self.assertEqual(t.reg.data['after_suite'], {})
+            cards = [i for i in self.board.fold().values() if i['title'].startswith('[merge]')]
+            self.assertEqual(len(cards), 1)
+            self.assertIn('t.py::a', cards[0]['title'])
+            self.assertIn('R2: second', cards[0]['body'])
+            self.assertNotIn('R1: first', cards[0]['body'])              # passed with the run before
+            self.assertEqual((cards[0]['to'], cards[0]['modify']), ('scripts', True))
+            landed()                                                     # fails again, but a train's own full suite
+            t.after_suites()                                             # passed on a later base meanwhile
+            landed(light=False)
+            t.after_suites()
+            self.assertEqual((len(shas), t.reg.data['after_suite']), (3, {}))
+        self.assertEqual(len([i for i in self.board.fold().values() if i['title'].startswith('[merge]')]), 1)
 
     def test_broken_base_item_is_reused_while_open(self):
         from brickyard.daemon.core import Tick

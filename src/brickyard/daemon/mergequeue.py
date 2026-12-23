@@ -18,7 +18,10 @@ takes every branch that is ready (of one repo and base) and lands them as one tr
      each branch last failed); failing with named tests, the full suite is not run and step 3's failure path
      below goes on with those tests. R13200: on one content nothing that passed runs twice: the quick stage leaves
      out what passed on exactly the top's content (the precheck's record), and after it passes only the REST of
-     the suite runs (tests/test_commit_privacy.py always: it judges commits, not content). Otherwise
+     the suite runs (tests/test_commit_privacy.py always: it judges commits, not content). R19224: the rest runs
+     only when the stack must wait for it (full_before: half the test files or more, a core file, ...); else the
+     stack lands on the quick stage and the daemon runs the full suite on base afterwards (after_suite), as it
+     does not at all for a plan's branch, which is not live. Otherwise
      the full test suite ONCE, in the last worktree (worktree config `test`, default `python -m pytest -q`, plus
      `-n auto --dist loadgroup` when pytest-xdist is installed, R2221), at below-normal CPU priority. A failed
      test is not rerun (R11189: the tests hold no time limits, so a failure is a failure, not load). Failing:
@@ -53,6 +56,7 @@ base would change nothing. It holds however the change got there; a Rewind of a 
 (its merge record's `landed`) and plain ancestry (loaded.card_loaded, headclock.plan_wait_commits), and listed
 in `_runtime/wait_commits.json` for the console.
 """
+import contextlib
 import json
 import os
 import re
@@ -531,21 +535,75 @@ def quick_targets(infos, stack):
 
 def _quick_plan(infos, stack):
     """-> (quick_targets, every test file of the top worktree); ([], []) when the plan cannot be made."""
+    sel = selection(infos, stack)
+    if sel is None:
+        return [], []
+    if not sel['files'] and not sel['guards'] or sel['big']:
+        return [], sel['test_files']
+    return list(sel['guards']) + sel['files'], sel['test_files']
+
+
+def selection(infos, stack):
+    """R19224 -> precheck.plan of the whole stack (its top worktree against base) plus `files`: the test files picked
+    with those each branch last failed, `last`: the latter, `big`: they are QUICK_SHARE of all or more. None when it
+    cannot be made."""
     from .. import precheck as pc
     top = infos[stack[-1]]
     try:
         pl = pc.plan(top['path'], top['base'])
     except OSError:
-        return [], []
+        return None
     if pl is None:
-        return [], []
-    every = set(pl['test_files'])
-    files = set(pl['tests'])
+        return None
+    every, last = set(pl['test_files']), set()
     for j in stack[:-1]:
-        files |= {n.split('::', 1)[0] for n in pc.merge_failed(infos[j]['path'])} & every
-    if not files and not pl['guards'] or len(files) >= QUICK_SHARE * max(len(every), 1):
-        return [], sorted(every)
-    return list(pl['guards']) + sorted(files), sorted(every)
+        last |= {n.split('::', 1)[0] for n in pc.merge_failed(infos[j]['path'])} & every
+    files = set(pl['tests']) | last
+    return dict(pl, files_changed=pl['files'], files=sorted(files), last=sorted(last),
+                big=len(files) >= QUICK_SHARE * max(len(every), 1))
+
+
+PROGRAM_EXT = ('.py', '.js', '.ts', '.css', '.html')
+TEXT_EXT = ('.md', '.txt')
+
+
+def merge_config(path):
+    """R19224: `[tool.brickyard.merge]` of `path`/pyproject.toml, None when the repo declares none: `core`, the files
+    whose break would keep the daemon from sending out a repair card, and `light`, the settings files that are data."""
+    m = _own_config(path).get('merge')
+    return m if isinstance(m, dict) else None
+
+
+def full_before(info, sel):
+    """R19224 (the user's choice in R19220): why the stack whose top is `info` waits for the full suite before it lands,
+    or None: it lands on its quick stage. None for a plan's branch: not live, the plan waits once when it goes into
+    base. Else None only in a repo that declares its core files (merge_config), when the picked tests (`sel`,
+    selection()) are under QUICK_SHARE and nothing in it is core, deleted, without tests or of an unknown kind."""
+    import fnmatch
+    from .. import plans
+    if sel is None:
+        return 'no selection'
+    if plans.plan_id(info['base']):
+        return None
+    cfg = merge_config(info['path'])
+    if cfg is None or 'pytest' not in str(test_cmd(info)):
+        return 'repo'
+
+    def among(f, key):
+        return any(fnmatch.fnmatchcase(f, p) for p in cfg.get(key) or [])
+    if sel['gone']:
+        return 'deleted ' + sel['gone'][0]
+    for f in sel['files_changed']:
+        if among(f, 'core'):
+            return 'core ' + f
+        if f == 'tests/conftest.py' or not (f.startswith('tests/') or f.endswith(PROGRAM_EXT + TEXT_EXT)
+                                           or among(f, 'light')):
+            return 'settings ' + f
+        if f in sel['untested'] and not f.endswith(TEXT_EXT):
+            return 'no test for ' + f
+    if not sel['files']:
+        return 'no tests picked'
+    return f'{len(sel["files"])} of {len(sel["test_files"])} test files' if sel['big'] else None
 
 
 # R13200: tests whose result depends on the commits (messages, authors), not on the content the fingerprint is
@@ -557,7 +615,7 @@ def _is_test_file(t):
     return t.split('::', 1)[0].rsplit('/', 1)[-1].startswith('test_')
 
 
-def quick(infos, stack, tests, timeout):
+def quick(infos, stack, tests, timeout, sel=None, only=False):
     """R9754-3: before the full suite, the selected tests (quick_targets) on the top of the stack, in parallel like
     the suite. -> None when skipped (no selection, or a test command that is not pytest: then the whole suite
     runs), else a dict like suite()'s with quick=True, `targets`, `ran` (what it ran) and `rest`: the test files
@@ -567,15 +625,21 @@ def quick(infos, stack, tests, timeout):
     R13200 (user's choice in R13200): on one and the same content nothing that passed runs again. What passed on
     exactly this content of the top worktree (precheck.passed_on_this_state: the instance's precheck and own runs,
     a single-card train on an unmoved base) is left out of this stage and of the rest; the rest is every test file
-    but those and this stage's. NEVER_SKIP always runs."""
+    but those and this stage's. NEVER_SKIP always runs.
+    R19224: `sel` = selection(), when made already. `only`: the stack lands on this stage, no suite follows: NEVER_SKIP
+    runs in it, and a selection of half the suite is narrowed (precheck.narrow_targets) instead of left to the suite."""
     from .. import precheck as pc
     info = infos[stack[-1]]
     cmd = test_cmd(info)
     if 'pytest' not in str(cmd):
         return None
-    targets, every = _quick_plan(infos, stack)
-    if not every:
+    sel = sel or selection(infos, stack)
+    if not sel or not sel['test_files']:
         return None
+    every, targets = sel['test_files'], [] if sel['big'] else list(sel['guards']) + sel['files']
+    if only:
+        targets = targets or pc.narrow_targets(sel, sel['last'])
+        targets += [f for f in NEVER_SKIP if f in every and f not in targets]
     try:
         files, nodes = pc.passed_on_this_state(info['path'])
     except OSError:
@@ -688,24 +752,80 @@ def base_probe(info, run, tests, names, timeout):
     """R8890: run the tests `names` (node ids; None: the full suite) on base itself, in a detached worktree made
     for it and removed after. A test that fails there is not any branch's fault (the base or the environment is
     broken). -> dict like probe()'s / suite()'s plus `base_sha`, or None when no checkout of base could be made."""
-    import shutil
-    repo, path = info['repo'], base_path(info['repo'])
-    run(['-C', repo, 'worktree', 'remove', '--force', path])         # one a dead train left behind
-    if os.path.isdir(path):
-        shutil.rmtree(path, ignore_errors=True)
-    run(['-C', repo, 'worktree', 'prune'])
-    rc, _ = run(['-C', repo, 'worktree', 'add', '--detach', '-q', path, info['base']], timeout=300)
-    if rc != 0:
-        return None
-    try:
+    path = base_path(info['repo'])
+    with checkout(run, info['repo'], path, info['base']) as ok:
+        if not ok:
+            return None
         if not names:
             return dict(suite(info, path, tests, timeout), base_sha=_sha(run, path, 'HEAD'))
         return dict(probe(info, path, tests, names, timeout), base_sha=_sha(run, path, 'HEAD'))
-    finally:
+
+
+@contextlib.contextmanager
+def checkout(run, repo, path, ref):
+    """A throw-away detached worktree of `ref` at `path`, removed after. -> whether git made it."""
+    import shutil
+
+    def clean():
         run(['-C', repo, 'worktree', 'remove', '--force', path])
         if os.path.isdir(path):
             shutil.rmtree(path, ignore_errors=True)
         run(['-C', repo, 'worktree', 'prune'])
+    clean()         # one a dead run left behind
+    rc, _ = run(['-C', repo, 'worktree', 'add', '--detach', '-q', path, ref], timeout=300)
+    if rc != 0:
+        yield False
+        return
+    try:
+        yield True
+    finally:
+        clean()
+
+
+# R19224: the full suite after landing. What landed on its quick stage alone (full_before) gets it here, on base, off
+# the tick and off the train. In parts, each taking the machine's test turn by itself: a train or a precheck that comes
+# meanwhile waits for one part at most (it goes before the next one), and a part that passed is recorded for this
+# content (precheck.record_run), so a daemon restart goes on where it was.
+AFTER_PARTS = 10
+AFTER_GAP = 2.0         # s between two parts: over YIELD_POLL, so a waiting precheck gets the turn
+
+
+def after_suite(info, run=worktrees.git, tests=run_tests, timeout=TEST_TIMEOUT):
+    """Every test file on `info['sha']` (a commit of base) but those that passed on this content. -> {'status': 'ok' |
+    'failed' | 'error', 'base_sha', 'ran': test files run, 'tests', 'secs'}; failed: also failed_names, returncode,
+    output, output_file. Every part runs, so one card names all that fails."""
+    from .. import precheck as pc
+    t0, sha = time.monotonic(), info['sha']
+    path = os.path.abspath(info['repo']).rstrip('/\\') + '-aftercheck'
+    with checkout(run, info['repo'], path, sha) as ok:
+        if not ok:
+            return {'status': 'error', 'base_sha': sha, 'output': f'no checkout of {sha[:10]} at {path}'}
+        every = [f for f in pc._test_files(path) if _is_test_file(f)]
+        passed = pc.passed_on_this_state(path)[0] - set(NEVER_SKIP)
+        left = sorted((f for f in every if f not in passed), key=lambda f: -os.path.getsize(os.path.join(path, f)))
+        out = {'status': 'ok', 'base_sha': sha, 'ran': len(left), 'tests': None}
+        cmd, names, texts_ = test_cmd(info), [], []
+        for i, part in enumerate(p for p in (left[k::AFTER_PARTS] for k in range(AFTER_PARTS)) if p):
+            if i:
+                time.sleep(AFTER_GAP)
+            rc, tout = tests(with_targets(cmd, part), path, timeout)
+            pr = pytest_run(str(cmd), tout) or {}
+            out['tests'] = add_counts(out['tests'], _counts(pr))
+            if rc in (0, 5) and not pr.get('failed') and not pr.get('errors'):      # 5: no test in these files
+                continue
+            r = _failed({}, rc, tout, pr, {'branch': info['base']}, f'after-{i + 1}')
+            out.update(status='failed', returncode=rc, output_file=out.get('output_file') or r['output_file'])
+            names += r['failed_names']
+            texts_.append(r['output'])
+        if texts_:
+            out.update(failed_names=list(dict.fromkeys(names)), output='\n'.join(texts_)[:FAILURE_MAX])
+        return dict(out, secs=round(time.monotonic() - t0, 1))
+
+
+def landed_since(repo, old, new, run=worktrees.git, limit=20):
+    """The commits a failing after_suite may be due to: `<sha> <subject>` lines, newest first."""
+    rc, out = run(['-C', repo, 'log', '--format=%h %s', f'-{limit}', f'{old}..{new}' if old else new])
+    return out.splitlines() if rc == 0 else []
 
 
 # R769: the queue's rebases record conflicts and replay resolutions git has seen (an instance resolved the same
@@ -744,7 +864,8 @@ def regen_config(path):
     return {f: e[0] for f, e in _regen_entries(path).items()}
 
 
-def _regen_entries(path):
+def _own_config(path):
+    """-> the `[tool.brickyard]` table of `path`/pyproject.toml, {} when none."""
     import tomllib
     try:
         with open(os.path.join(path, 'pyproject.toml'), 'rb') as fh:
@@ -752,8 +873,11 @@ def _regen_entries(path):
     except (OSError, ValueError):
         return {}
     tool = d.get('tool') if isinstance(d.get('tool'), dict) else {}
-    own = tool.get('brickyard') if isinstance(tool.get('brickyard'), dict) else {}
-    r = own.get('regenerate') or {}
+    return tool.get('brickyard') if isinstance(tool.get('brickyard'), dict) else {}
+
+
+def _regen_entries(path):
+    r = _own_config(path).get('regenerate') or {}
     if not isinstance(r, dict):
         return {}
     out = {}
@@ -1422,16 +1546,21 @@ def merge_train(infos, run=worktrees.git, tests=run_tests, timeout=TEST_TIMEOUT,
 
     timed('rebase', build, ready)
     full_runs = probes = quick_runs = 0
-    passed = None
+    passed = why_full = None
     base_bad, base_good, base_rep, base_whole = set(), set(), None, False     # R8890: what failed on base itself
     broken = None
     while stack:
         top = stack[-1]
         # R9754-3: the quick stage first; a failure in it (with its tests named) is the stack's failure, no full run
-        q = timed('quick', quick, infos, stack, tests, timeout)
+        sel = selection(infos, stack)
+        why_full = full_before(infos[top], sel)
+        q = timed('quick', quick, infos, stack, tests, timeout, sel, why_full is None)
         quick_runs += q is not None and bool(q['targets'])
         if q is not None and not q['ok'] and q.get('failed_names'):
             r = q
+        elif why_full is None and (q is None or q['ok']):     # R19224: lands on the quick stage
+            passed = dict(q or {'tests': None}, light=True)
+            break
         else:
             # R13200: after a passing quick stage only the rest (quick()'s `rest`); else the whole suite
             rest = q.get('rest') if q is not None and q['ok'] else None
@@ -1540,13 +1669,17 @@ def merge_train(infos, run=worktrees.git, tests=run_tests, timeout=TEST_TIMEOUT,
             except Exception as e:      # noqa: BLE001  a changelog never stops a train that passed
                 print(f'mergequeue: changelog not written: {e}', file=sys.stderr)
             land = log_sha or land
+        from .. import plans
+        note = {}       # R19224: what core_merges.after_landed needs of a train into base
+        if not plans.plan_id(base):
+            note = {'landed': {'repo': repo, 'base': base, 'from': _sha(run, repo, base), 'light': bool(passed.get('light'))}}
         why = timed('ff', _ff, run, repo, base, land)
         for i in stack:
             res = results[i]
             if not why:     # R10653: core wakes the push thread once the results are in
                 res.update(status='merged', commit=res['tip'], tests=passed.get('tests'),
                            train=len(stack), suite_runs=full_runs, probe_runs=probes,
-                           quick_runs=quick_runs)
+                           quick_runs=quick_runs, full=None if passed.get('light') else why_full, **note)
                 continue
             _reset(run, infos[i], res)
             res.update(status='merge_failed', output=why, tests=passed.get('tests'))
@@ -2007,6 +2140,34 @@ class Runner:
 RUNNER = Runner()
 
 
+class AfterRunner(Runner):
+    """R19224: runs after_suite. A daemon thread: a restart does not wait for it (the registry still says it is owed)."""
+
+    def start(self, family_dir, insts, infos, fn=None):
+        job = {'insts': list(insts), 'result': None, 't': time.time()}
+
+        def work():
+            _STAGE.rec = {'path': train_path(family_dir)}       # where save_output puts a failing part's output
+            job['result'] = _run_train(fn, infos)
+            job['end'] = time.time()
+            with self.lock:
+                self.ended += 1
+            wakeup.notify()
+
+        job['thread'] = threading.Thread(target=work, name='after-suite', daemon=True)
+        with self.lock:
+            self.jobs[family_dir] = job
+        job['thread'].start()
+
+
+AFTER = AfterRunner()
+
+
+def ended():
+    """Trains and after-landing suites finished in this process: a change wakes a tick, which applies the results."""
+    return getattr(RUNNER, 'ended', 0) + AFTER.ended
+
+
 class _Done:
     @staticmethod
     def is_alive():
@@ -2056,6 +2217,11 @@ def base_item_text(info, res, branch):
     """R8890: -> (title, body) of the ONE item for a base (or environment) that fails tests by itself."""
     base, names = info['base'], res.get('failed_names') or []
     sha = (res.get('base_sha') or '')[:10]
+    if 'since' in res:        # R19224: found by after_suite, on what is live already
+        return TEXT('after.title', base=base, names=names, some=', '.join(names[:3]), more=len(names) > 3,
+                    code=res.get('returncode'))[:200], TEXT(
+            'after.body', base=base, sha=sha, names='\n'.join(f'- {n}' for n in names) or TEXT('base.no-names'),
+            commits='\n'.join(f'- {c}' for c in res['since']), output=_output_text(res, True), repo=info['repo'])
     title = TEXT('base.title', base=base, names=names, some=', '.join(names[:3]), more=len(names) > 3,
                  code=res.get("returncode"))
     body = TEXT('base.body', branch=branch, base=base, sha=sha,

@@ -370,7 +370,7 @@ def _train_token():
     applied by a tick (merged row, worktree cleanup, then the restart), so its end must wake one. R10653: so does
     the push thread when base and the cloud diverged (a train joins them) or it pulled the cloud into base."""
     from . import cloudsync, mergequeue
-    return getattr(mergequeue.RUNNER, 'ended', 0), cloudsync.PUSHER.changes
+    return mergequeue.ended(), cloudsync.PUSHER.changes
 
 
 DUE_MARGIN = 0.1    # s past a due moment, so the tick that wakes for it has `now` behind it

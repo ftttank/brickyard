@@ -17,7 +17,8 @@ The merge queue runs the same selection on the whole train before its full suite
 and before that `node --check` on each changed .js file (skipped with a note when node is not installed).
 First of all (R11634) the files the repo makes from its code (`[tool.brickyard.regenerate]` in pyproject.toml)
 are made again in the worktree; one that changed fails the precheck at once, left rewritten for the instance to commit.
-When the picked test files are at least half of them, every test file runs (pytest_targets, the train's QUICK_SHARE).
+When the picked test files are at least half of them, only the changed files' own tests run here (pytest_targets):
+such a branch waits for one full suite before it is live, the train's, and no second one here (R19224).
 The tests run until they are done, no limit on the whole run (R15465-2); a hanging test is stopped by the per-test
 limit and fails the run. Exit 1 when anything fails, 2 when the repo or base cannot be read, else 0."""
 import os
@@ -60,6 +61,15 @@ def changed_files(repo, base):
         _, out = _git(repo, *args)
         files.update(x.strip() for x in out.splitlines() if x.strip())
     return sorted(f for f in files if os.path.isfile(os.path.join(repo, f)))
+
+
+def gone_files(repo, base):
+    """R19224: the changed paths changed_files() leaves out: deleted or renamed away (or a name git had to quote)."""
+    rc, mb = _git(repo, 'merge-base', 'HEAD', base)
+    if rc != 0 or not mb.strip():
+        return []
+    _, out = _git(repo, 'diff', '--name-only', '--no-renames', mb.strip())
+    return sorted(f for f in {x.strip() for x in out.splitlines()} if f and not os.path.isfile(os.path.join(repo, f)))
 
 
 def _test_files(repo):
@@ -133,6 +143,24 @@ def tests_for(rel, tests):
     return hit
 
 
+def own_tests(rel, tests):
+    """R19224: the few test files that are the changed file's own: itself, tests/test_<stem>.py, else its package's
+    (daemon/core_x.py: tests/test_daemon.py). What still runs when tests_for picks half the suite."""
+    name = rel.rsplit('/', 1)[-1]
+    if name == 'RULE.md' and rel.startswith(RULES_DIR + '/'):
+        return _brief_tests(tests)
+    if name.endswith(EXT):
+        return own_tests(program_rel(rel) + '.py', tests) | {t for t in tests if t == 'tests/test_promptscan.py'}
+    if rel.startswith('tests/'):
+        return {rel} & set(tests) if name.startswith('test_') else set()
+    if not name.endswith('.py'):
+        return tests_for(rel, tests)
+    for stem in (name[:-3], rel.split('/')[-2] if '/' in rel else ''):
+        if f'tests/test_{stem}.py' in tests:
+            return {f'tests/test_{stem}.py'}
+    return set()
+
+
 def node_check(repo, js_files):
     """-> (problems, note). Each problem is (path, output)."""
     if not js_files:
@@ -150,21 +178,26 @@ def node_check(repo, js_files):
 
 
 def plan(repo, base):
-    """-> dict(files, js, tests, guards, failed, test_files: all of them) or None when the base cannot be resolved. `failed` (R9754-3): the
+    """-> dict(files, js, tests, guards, failed, test_files: all of them) or None when the base cannot be resolved.
+    R19224: also `gone` (gone_files), `untested` (changed files no test covers) and `own` (own_tests). `failed` (R9754-3): the
     test files of the tests the merge queue last saw fail on this worktree's branch (merge_failed()), so the
     instance fixing a `[merge] … 全量测试没过` card is checked on exactly those, not the full suite."""
     files = changed_files(repo, base)
     if files is None:
         return None
     tests = _test_files(repo)
-    picked = set()
+    picked, own, untested = set(), set(), []
     for f in files:
-        picked |= tests_for(f, tests)
+        hit = tests_for(f, tests)
+        picked |= hit
+        own |= own_tests(f, tests)
+        untested += [] if hit else [f]
     failed = sorted({n.split('::', 1)[0] for n in merge_failed(repo)} & set(tests) - picked)
     picked |= set(failed)
     guards = [g for g in GUARDS if g.split('::', 1)[0] in tests and g.split('::', 1)[0] not in picked]
     return {'files': files, 'js': [f for f in files if f.endswith('.js')], 'tests': sorted(picked),
-            'guards': guards, 'failed': failed, 'test_files': sorted(tests)}
+            'guards': guards, 'failed': failed, 'test_files': sorted(tests), 'own': sorted(own),
+            'gone': gone_files(repo, base), 'untested': untested}
 
 
 MERGE_FAILED_FILE = 'ab-merge-failed.json'
@@ -214,15 +247,23 @@ def run_pytest(repo, targets):
 
 
 def pytest_targets(pl):
-    """-> (targets, whole). The guards and the picked test files; R15465-2: when the picked files are at least
-    mergequeue.QUICK_SHARE of all test files (a change to board.py / daemon/core.py), every test file instead, the
-    train's own rule: the whole suite is about as quick, and once it passed on this content (tests/conftest.py records
-    it) the merge train runs none of it again (mergequeue.quick)."""
+    """-> (targets, narrowed). The guards and the picked test files. R19224 (in place of R15465-2, which ran every test
+    file here): when the picked files are at least mergequeue.QUICK_SHARE of all test files (a change to board.py), only
+    narrow_targets. The train runs the full suite on what it lands, before it is live; run here too, it was the second
+    one as soon as base had moved or the card landed in a plan's branch first."""
     from .daemon.mergequeue import QUICK_SHARE
-    every = [t for t in pl['test_files'] if t.rsplit('/', 1)[-1].startswith('test_')]
-    if every and len(pl['tests']) >= QUICK_SHARE * len(pl['test_files']):
-        return every, True
+    if pl['tests'] and len(pl['tests']) >= QUICK_SHARE * len(pl['test_files']):
+        return narrow_targets(pl), True
     return pl['guards'] + pl['tests'], False
+
+
+def narrow_targets(pl, more=()):
+    """R19224: the guards, the changed files' own tests and the tests that last failed in the queue (`more`: those of
+    the other branches of a train)."""
+    files = set(pl['own']) | set(pl['failed']) | set(more)
+    every = set(pl['test_files'])
+    return ([g for g in GUARDS if g.split('::', 1)[0] in every and g.split('::', 1)[0] not in files]
+            + sorted(files & every))
 
 
 def _read_text(p):
@@ -324,17 +365,26 @@ def _record_ok(repo):
             pass
 
 
-RUNS_FILE = 'ab-pytest-ok.json'
+RUNS_DIR = 'ab-pytest-ok'
+RUNS_KEEP = 200
 
 
-def _runs_file(repo):
-    f = _ok_file(repo)
-    return os.path.join(os.path.dirname(f), RUNS_FILE) if f else None
+def _runs_file(repo, fp):
+    """R19224: the record of content `fp`, in the git dir all worktrees of the repo share: a plan's branch is tested in
+    a worktree made for its train, and its content is often exactly what its last card's train just tested."""
+    rc, gd = _git(repo, 'rev-parse', '--git-common-dir')
+    return os.path.join(repo, gd.strip(), RUNS_DIR, fp + '.json') if fp and rc == 0 and gd.strip() else None
 
 
-def _read_runs(repo):
+def _prune_runs(d):
+    old = sorted((os.path.join(d, f) for f in os.listdir(d)), key=os.path.getmtime)[:-RUNS_KEEP]
+    for f in old:
+        os.remove(f)
+
+
+def _read_runs(repo, fp):
     import json
-    f = _runs_file(repo)
+    f = _runs_file(repo, fp)
     try:
         with open(f, encoding='utf-8') as fh:
             rec = json.load(fh)
@@ -349,28 +399,36 @@ def record_run(repo, fp_start, files, nodes):
     that ran (both repo-relative, '/'). Kept only when the state did not change during the run (`fp_start` is the
     fingerprint at the start); runs on the same state add up, a new state starts over."""
     import json
-    fp, f = fingerprint(repo), _runs_file(repo)
+    fp = fingerprint(repo)
+    f = _runs_file(repo, fp)
     if not fp or fp != fp_start or not f:
         return False
-    rec = _read_runs(repo)
+    rec = _read_runs(repo, fp)
     if rec.get('fingerprint') != fp:
         rec = {'fingerprint': fp, 'files': [], 'nodes': []}
     rec['files'] = sorted(set(rec.get('files') or []) | set(files))
     rec['nodes'] = sorted(set(rec.get('nodes') or []) | set(nodes))
     try:
-        with open(f + '.tmp', 'w', encoding='utf-8') as fh:
+        os.makedirs(os.path.dirname(f), exist_ok=True)
+        tmp = f'{f}.{os.getpid()}.tmp'
+        with open(tmp, 'w', encoding='utf-8') as fh:
             json.dump(rec, fh)
-        os.replace(f + '.tmp', f)
+        os.replace(tmp, f)
     except OSError:
         return False
+    try:
+        _prune_runs(os.path.dirname(f))
+    except OSError:         # another run removed one meanwhile
+        pass
     return True
 
 
 def covered_already(repo, targets):
     """R9588: True when every pytest target (a test file, or a test id like the GUARDS) already passed in a pytest
     run on exactly this state (fingerprint) of the worktree, so `ab done` need not run it again."""
-    rec = _read_runs(repo)
-    if not targets or not rec.get('fingerprint') or rec['fingerprint'] != fingerprint(repo):
+    fp = fingerprint(repo)
+    rec = _read_runs(repo, fp)
+    if not targets or not fp or rec.get('fingerprint') != fp:
         return False
     files, nodes = set(rec.get('files') or []), set(rec.get('nodes') or [])
     # a helper the plan lists as a target (tests/conftest.py, tests/polfile.py) holds no tests: nothing to cover
@@ -379,10 +437,11 @@ def covered_already(repo, targets):
 
 
 def passed_on_this_state(repo):
-    """R13200: -> (files, nodes) that passed in pytest runs on exactly this state (fingerprint) of the worktree
-    (record_run), (set(), set()) when the record is of another state or there is none. The merge queue skips them."""
-    rec = _read_runs(repo)
-    if not rec.get('fingerprint') or rec['fingerprint'] != fingerprint(repo):
+    """R13200: -> (files, nodes) that passed in pytest runs on exactly this state (fingerprint), in any worktree of
+    the repo (record_run), (set(), set()) when the record is of another state or there is none. The merge queue skips them."""
+    fp = fingerprint(repo)
+    rec = _read_runs(repo, fp)
+    if not fp or rec.get('fingerprint') != fp:
         return set(), set()
     return set(rec.get('files') or []), set(rec.get('nodes') or [])
 
