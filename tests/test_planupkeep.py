@@ -739,6 +739,8 @@ class KnowledgeStaleTests(Base):
         body = [r for r in self.reviews() if r['state'] == 'open'][0]['body']
         self.assertIn('- memory: actionrules/jit/bar: a rule every family shares', body)
         self.assertIn("it carries this card's `modify: prompts`", body)      # R16901: no "needs Allow changes"
+        self.assertNotIn('one card per rule', body)       # R19046: the review changes a shared rule or prompt itself
+        self.assertIn('RULE.md: change it in your worktree)', body)
         self.assertIn('- memory: user-prefs: ', body)
 
     def put(self, rel, text, subject):
