@@ -412,6 +412,21 @@ def files_missing(it, items, f):
     return TEXT('checklist.no-files', lost=", ".join(lost)) if lost else ''
 
 
+AUTORESEARCH_TYPE = 'manual:autoresearch'   # = plan.MANUAL_TYPE + the Playbook `autoresearch`
+AUTORESEARCH_MAX_TODOS = 3                  # R18868-3: the user's limit of to-dos a round (R18975: checked here)
+
+
+def too_many_todos(it, f):
+    """R18975 (the user): '' or why the checklist of fields `f` that `it` hands in is refused: an autoresearch card
+    proposes at most AUTORESEARCH_MAX_TODOS to-dos a round, so the user approves no more than that."""
+    if (it or {}).get('type') != AUTORESEARCH_TYPE:
+        return ''
+    todos = [c['id'] for c in f.get('checklist') or () if c.get('kind') == 'todo']
+    if len(todos) <= AUTORESEARCH_MAX_TODOS:
+        return ''
+    return TEXT('checklist.too-many-todos', n=len(todos), todos=", ".join(todos), most=AUTORESEARCH_MAX_TODOS)
+
+
 def files_text(f):
     """R17100-6: the files the to-dos of fields `f` change, for an instance that carries the list on or posts its
     cards ('' when none are recorded). Never part of checklist_text: the user reads that one."""

@@ -29,7 +29,7 @@ from .board_waits import _holds_card
 from .plans import plan_id
 from .prompttext import texts
 from .thread_context import (acceptance_problem, checked_frame, checklist_missing, early_todos, files_missing,
-                             plan_frame)
+                             plan_frame, too_many_todos)
 
 TEXT = texts(__file__)
 
@@ -525,6 +525,9 @@ def main(argv=None):
                     bad = files_missing(folded[a.id], folded, a.fields)
                     if bad:
                         raise _field_refusal(b, a.cmd, 'checklist', f'checklist {bad} (R17100).')
+                    bad = too_many_todos(folded[a.id], a.fields)
+                    if bad:
+                        raise _field_refusal(b, a.cmd, 'checklist', f'checklist {bad} (R18975).')
                     # R16517: a wait on cards, the user or a process, or one with --resume, comes back: not the end
                     closes = a.cmd == 'done' or not (a.resume or any(
                         _holds_card(x.strip()) for v in a.on for x in v.split(',')))

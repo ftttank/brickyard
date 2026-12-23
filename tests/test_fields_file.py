@@ -219,6 +219,26 @@ class FieldsFileTests(unittest.TestCase):
         self.assertEqual([p for p, _ in result_schema.validate(dict(good(), checklist=[dict(acc, files=[])]))],
                          ['checklist[0].files'])
 
+    def test_autoresearch_proposes_at_most_three_todos(self):
+        """R18975 (the user): an autoresearch card hands in at most 3 to-dos; another card type has no such limit."""
+        def todos(n):
+            t = {'kind': 'todo', 'what': 't', 'under': 'R9-3', 'cause': {'not_a_fix': 'n'}}
+            return dict(good(), checklist=[dict(t, id=f'R9-{i + 4}', files=[f'src/f{i}.py']) for i in range(n)]
+                        + [good()['checklist'][2]], dropped=[])
+
+        def card(type_):
+            rid = Board(self.dir).post('request', 'scripts', 'user', 'research', instance='ui', type=type_)['id']
+            ab(self.dir, 'scripts', 's1', 'claim', rid)
+            return rid
+        a = card('manual:autoresearch')
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', a, '--fields-file', self.file(todos(4)))
+        self.assertNotEqual(rc, 0)
+        self.assertIn('has 4 to-dos (R9-4, R9-5, R9-6, R9-7); an autoresearch round proposes at most 3', out)
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', a, '--fields-file', self.file(todos(3)))
+        self.assertEqual(rc, 0, out)
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', card('manual:reflect'), '--fields-file', self.file(todos(4)))
+        self.assertEqual(rc, 0, out)
+
     def test_a_new_todo_names_its_files_an_old_one_need_not(self):
         """R17100-6: the key is asked for on `ab done`, not for a to-do carried on from a list without it; the files
         reach the next instance and no text the user reads."""

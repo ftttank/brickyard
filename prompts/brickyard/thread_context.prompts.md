@@ -172,6 +172,14 @@ watch: [#files_missing]
 
 does not say in `files` which files {lost} will change (`[]`: none)
 
+@@ checklist.too-many-todos
+class:
+  - wish: at most {most} to-dos a round of autoresearch
+  - interface: the rest
+watch: [#too_many_todos]
+
+has {n} to-dos ({todos}); an autoresearch round proposes at most {most} (the user's limit): merge or drop to-dos until {most} are left
+
 @@ checklist.files
 class: interface
 watch: [#files_text, #thread_lines]
