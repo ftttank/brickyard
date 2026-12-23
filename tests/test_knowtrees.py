@@ -223,6 +223,43 @@ def test_tick_lands_done_cards_and_posts_one_knowledge_only_card_per_conflict(tm
     assert len(logs) == 2 and len(posts) == 1
 
 
+def test_the_card_for_a_skill_file_may_change_prompts(tmp_path, monkeypatch):
+    """R19094: a conflicting or refused skill file goes to a card the write guard lets fix it."""
+    from types import SimpleNamespace
+    from brickyard import knowcheck
+    from brickyard.daemon import worktrees
+    from brickyard.daemon.core import Tick
+    from brickyard.promptscope import PROMPTS
+    plan, kr = _plan(tmp_path)
+
+    def skill(home, topic, text):
+        p = os.path.join(home, 'skills', 'jit', topic, 'RULE.md')
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, 'w', encoding='utf-8') as fh:
+            fh.write(text)
+        return p
+
+    for iid, text in (('R20', 'twenty\n'), ('R21', 'twenty-one\n')):
+        skill(knowtrees.ensure(plan, iid), 'same', text)
+    posts, logs = [], []
+    fake = SimpleNamespace(
+        dry=False, now=1000.0, git=worktrees.git, family_dir=plan, wls={'fam': {}}, changed=False,
+        items={'R20': {'state': 'done'}, 'R21': {'state': 'done'}, 'R22': {'state': 'done'}},
+        reg=SimpleNamespace(data={}), KNOWLEDGE_RETRY=Tick.KNOWLEDGE_RETRY,
+        log=lambda what, **kw: logs.append(kw),
+        board=SimpleNamespace(post=lambda *a, **kw: posts.append(kw) or {'id': f'R3{len(posts)}'}))
+    Tick._knowledge_cards(fake, knowtrees, plan, kr)
+    assert [kw['status'] for kw in logs] == ['landed', 'conflict']
+    knowcheck.install(kr)
+    skill(knowtrees.ensure(plan, 'R22'), 'bad', 'no front matter\n')
+    Tick._knowledge_cards(fake, knowtrees, plan, kr)
+    assert logs[-1]['status'] == 'rejected' and logs[-1]['files'][0].startswith('skills/jit/bad/RULE.md: ')
+    assert [p['modify'] for p in posts] == [PROMPTS, PROMPTS]
+    h = knowtrees.ensure(plan, 'R31')           # the repair card's own knowledge worktree
+    monkeypatch.setenv(kn.CARD_HOME_ENV, h)
+    assert modifyguard.prompt_refusal(modifyguard._norm(skill(h, 'bad', 'x')), plan, plan) == ''
+
+
 def test_merge_the_repository_check_refuses_is_undone_and_names_the_problem(tmp_path):
     from brickyard import knowcheck
     plan, kr = _plan(tmp_path)

@@ -211,7 +211,8 @@ class MergeSteps:
         takes effect (done; a code card once its merge record is merged, R11095-4), what it left uncommitted
         committed for it; a cancelled card's branch is thrown away. A conflict, or a merge the repository's commit
         check refused (R11968-3, knowcheck: the hooks are (re)written here first), goes to the family as ONE
-        knowledge-only card per card branch, and is not tried again until the repository's head moves."""
+        knowledge-only card per card branch, and is not tried again until the repository's head moves. R19094: that
+        card may change prompts when a skill file is among the files (modifyguard closes skills/ to it otherwise)."""
         if self.dry:
             return
         from . import knowtrees
@@ -257,8 +258,10 @@ class MergeSteps:
                 title, body = ((TEXT('knowledge.conflict.title', iid=iid), knowtrees.conflict_body)
                                if res['status'] == 'conflict' else
                                (TEXT('knowledge.rejected.title', iid=iid), knowtrees.rejected_body))
+                skill = any(f.startswith('skills/') for f in res['files'])      # a path, or '<path>: <problem>'
                 ev = self.board.post('request', to if to in self.wls else 'user', 'daemon', title[:200],
-                                     body(repo, iid, res['files']), refs=[iid], modify=False)
+                                     body(repo, iid, res['files']), refs=[iid],
+                                     modify=PROMPTS if skill else False)
                 cur['item'] = ev['id']
             state[iid] = cur
 
