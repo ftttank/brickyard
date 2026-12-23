@@ -615,7 +615,7 @@ class:
   - interface: the rest
 watch: [#main, brickyard:src/brickyard/board_text.py#answer_left_in_note]
 
-not {cmd}: explain points to a note instead of holding the answer (R2630). The user reads the result (the console, the parent's children list, a Quote); notes do not show there, so an answer left only in a note is lost to them. Write the answer itself into explain (shorten it if you like) and drop the pointer. The note(s) it points to:
+not {cmd}: explain points to a note instead of holding the answer (R2630). The parent's children list and a Quote show only the result, never the notes. Write the answer itself into explain (shorten it if you like) and drop the pointer. The note(s) it points to:
 {notes}
 
 @@ knowledge.no-entry
