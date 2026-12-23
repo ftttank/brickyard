@@ -88,7 +88,7 @@ The user {verb} {id} ({title}) with:
 
 {ans}
 
-Read {id} (`ab show {id}`) for what was asked. {if plan}It was a question reconcile asked about the whole plan. {end}Act on the answer (or, if it is a question/pushback, answer it and say what you changed). Then `ab read {id}` and name {id} in your explain.{if hint}
+Read {id} (`ab show {id}`) for what was asked. {if plan}It was a question reconcile asked about the whole plan. {end}{if no hint}Act on the answer (or, if it is a question/pushback, answer it and say what you changed).{end}{if hint}Act on it as the note below says.{end} Then `ab read {id}` and name {id} in your explain.{if hint}
 
 Note (R2904/R2994): {hint}.{end}
 

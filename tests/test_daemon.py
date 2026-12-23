@@ -1466,6 +1466,16 @@ class PeerTests(Base):   # R345: every instance is a peer; instances follow the 
             note = TEXT('answer.note', verb='answered', id='R1', title='t', which='w', ans=ans, hint=hint)
             self.assertIs('do not ask it again' in note, again, note)
 
+    def test_answer_card_does_not_contradict_its_hint(self):
+        """R19049: the discuss hint says to change nothing until they pick, so the card says `act on the answer` and
+        `say what you changed` only when no hint says what to do."""
+        from brickyard.daemon.core_wakes import TEXT
+        for ans, decided in (('A: go', True), ('都不好', False)):
+            hint = _reply_hint({'options': self.AB}, ans, True, {})[1]
+            body = TEXT('answer.card', verb='answered', id='R1', title='t', ans=ans, plan=False, hint=hint)
+            self.assertIs('say what you changed' in body, decided, body)
+            self.assertIs('as the note below says' in body, not decided, body)
+
     def test_unpicked(self):
         q = {'options': self.AB}
         self.assertTrue(_unpicked(q, '都不好'))
