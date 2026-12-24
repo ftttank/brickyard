@@ -170,12 +170,15 @@ class ResultFieldsTests(unittest.TestCase):
         after it; a note from while it was worked and the daemon's own do not."""
         from brickyard.thread_context import thread_lines
         b, rid = Board(self.dir), self.card()
-        ab(self.dir, 'scripts', 's1', 'note', rid, '--text', '做到一半')
+        rc, out = ab(self.dir, 'scripts', 's1', 'note', rid, '--text', '做到一半')
+        self.assertEqual(rc, 0, out)
         rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, *args(self.dir))
         self.assertEqual(rc, 0, out)
         b.note(rid, '看板自己的话', by='daemon')
-        ab(self.dir, 'scripts', 's2', 'note', rid, '--text', '取代 R9-1：改成换索引')
-        ab(self.dir, 'scripts', 's2', 'note', rid, '--text', '取代 R9-2：不加按钮')
+        rc, out = ab(self.dir, 'scripts', 's2', 'note', rid, '--text', '取代 R9-1：改成换索引')
+        self.assertEqual(rc, 0, out)
+        rc, out = ab(self.dir, 'scripts', 's2', 'note', rid, '--text', '取代 R9-2：不加按钮')
+        self.assertEqual(rc, 0, out)
         c = b.post('request', 'scripts', 'user', 'go', instance='ui', refs=[rid], modify=True)['id']
         later = b.post('request', 'scripts', 'user', 'side question', instance='ui', refs=[c])['id']
         items = b.fold()
