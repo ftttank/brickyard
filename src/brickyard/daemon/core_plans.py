@@ -90,7 +90,8 @@ class PlanSteps:
         if e.get('merging') or any(r.get('merging') for r in self._plan_users(cfg, br)):
             return None
         tip = mergequeue._sha(git, repo, br)
-        fix = self.items.get(e.get('fix') or '')
+        # R19512: plan_done posts the repair in the tick that looks for the next train; self.items is older than it
+        fix = e.get('fix') and (self.items.get(e['fix']) or self.board.fold().get(e['fix']))
         if fix:
             m = fix.get('merge') or {}
             landed = m.get('landed') if m.get('state') == 'merged' else None

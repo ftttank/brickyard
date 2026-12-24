@@ -286,6 +286,19 @@ class PlanLandingTest(Base):
         self.assertFalse(self.has(f'plan/{pid}'))
         self.assertEqual(len([i for i in self.board.fold().values() if i['title'].startswith('[merge]')]), 1)
 
+    def test_a_failed_plan_does_not_take_the_next_train_beside_its_repair(self):
+        """R19512: a train longer than the cadence is followed by the next one in the tick that posts the repair card."""
+        self.write_policy(**dict(self.policy, merge_cadence=0), repos={'scripts': [self.repo]},
+                          worktrees={'scripts': {'repo': self.repo, 'test': test_mergequeue.suite_cmd(self.tmp.name)}})
+        pid, (a,) = self.plan(1)
+        self.in_plan(pid, [a])
+        commit(self.repo, 'p0.txt', 'master\n')
+        self.board.done(pid, 'me', 'done')
+        acts = self.acts(5)
+        self.assertEqual([e['action'] for e in acts if e.get('branch') == f'plan/{pid}'
+                          and e['action'] in ('merge_start', 'merge_failed')], ['merge_start', 'merge_failed'])
+        self.assertEqual(len([i for i in self.board.fold().values() if i['title'].startswith('[merge]')]), 1)
+
     def test_a_repair_that_left_a_commit_out_does_not_count_as_the_plan(self):
         pid, (a,) = self.plan(1)
         self.in_plan(pid, [a])
