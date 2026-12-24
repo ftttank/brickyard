@@ -1,4 +1,5 @@
 """R2222: `ab precheck` picks the guard tests, the tests for changed files and node --check, and fails on failure."""
+import glob
 import os
 import subprocess
 import tempfile
@@ -89,20 +90,35 @@ class PrecheckTests(unittest.TestCase):
                  'tests/test_y.py': ''}
         self.assertEqual(precheck.tests_for('prompts/brickyard/eta.prompts.md', tests), set(tests) - {'tests/test_y.py'})
 
-    def test_rule_md_brings_the_brief_tests(self):
-        # R2551: a skill's RULE.md (start-* or any trigger) runs the start-brief tests, not just files naming RULE.md.
-        for t in ('test_briefs.py', 'test_action_rules.py', 'test_handoff.py', 'test_mentions.py'):
-            self.w('tests/' + t, "X = 'RULE.md'\n" if t == 'test_mentions.py' else '\n')
-        git(self.repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'add', '-A')
-        git(self.repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'tests')
-        git(self.repo, 'branch', '-f', 'master', 'HEAD')               # the test files are base, not changes
-        self.w('prompts/brickyard/actionrules/proc/RULE.md', '---\ntrigger: proc\n---\nchanged\n')
-        want = ['tests/test_action_rules.py', 'tests/test_briefs.py', 'tests/test_handoff.py',
-                'tests/test_mentions.py']
-        self.assertEqual(precheck.plan(self.repo, 'master')['tests'], want)
-        self.w('docs/RULE.md', 'not a skill\n')                       # a RULE.md elsewhere: name mapping only
-        os.remove(os.path.join(self.repo, 'prompts', 'brickyard', 'actionrules', 'proc', 'RULE.md'))
-        self.assertEqual(precheck.plan(self.repo, 'master')['tests'], ['tests/test_mentions.py'])
+    def test_a_rule_brings_the_tests_of_that_rule(self):
+        """R19460: every rule's file is RULE.md, so that name alone picked the tests of all rules. R2551: the tests that
+        compare the start brief or go over every rule do not name the rule and are picked all the same."""
+        every = {'tests/test_action_rules.py', 'tests/test_briefs.py', 'tests/test_handoff.py',
+                 'tests/test_promptscan.py', 'tests/test_ui_power.py'}
+        tests = dict.fromkeys(every | {'tests/test_daemon.py', 'tests/test_ask_dep_hint.py'}, '')
+        tests.update({'tests/test_any.py': "X = 'RULE.md'\n", 'tests/test_path.py': "'skills/jit/commit/RULE.md'\n",
+                      'tests/test_key.py': "'actionrules/jit/commit'\n", 'tests/test_near.py': "'jit/commit-late'\n",
+                      'tests/test_text.py': "ar.RULES['commit']['body']\n", 'tests/test_git.py': "git('commit')\n"})
+
+        def picked(key):
+            return precheck.tests_for(f'prompts/brickyard/actionrules/{key}/RULE.md', tests) - every
+        for key in ('jit/commit', 'jit/proc', 'principle/start-item'):
+            self.assertLessEqual(every, precheck.tests_for(f'prompts/brickyard/actionrules/{key}/RULE.md', tests))
+        self.assertEqual(picked('jit/commit'), {'tests/test_path.py', 'tests/test_key.py', 'tests/test_text.py'})
+        self.assertEqual(picked('jit/proc'), set())
+        self.assertEqual(picked('jit/ask'), {'tests/test_ask_dep_hint.py'})
+        self.assertEqual(picked('principle/start-item'), {'tests/test_daemon.py'})
+        self.assertEqual(precheck.tests_for('docs/RULE.md', tests),       # not a shared rule: by its name, as any file
+                         {'tests/test_any.py', 'tests/test_path.py'})
+
+    def test_the_listed_rule_tests_and_rules_exist(self):
+        """R19460: a test file or rule renamed without RULE_TESTS would drop out of the merge train's round unseen."""
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        rules = os.path.join(root, *precheck.RULES_DIR.split('/'))
+        for pat, files in precheck.RULE_TESTS:
+            self.assertTrue(glob.glob(os.path.join(rules, *pat.split('/'))), pat)
+            for f in files:
+                self.assertTrue(os.path.isfile(os.path.join(root, f)), f)
 
     def test_tests_the_merge_queue_saw_fail_are_picked(self):
         """R9754-3: the fixer of a `[merge] … 测试没过` card gets those tests in `ab done`'s precheck, by file."""

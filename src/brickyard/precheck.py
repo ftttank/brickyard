@@ -7,16 +7,18 @@ It runs no tests (R19301, the user in R19282: one test round from hand-in to liv
   3. R13151-2: the commit privacy scan (privacy_scan: the push thread's scan of the commits not pushed yet), every
      time, also when this state passed already (a commit message is not content).
 
-plan() also picks the related tests; `ab precheck` prints them for the instance to run while it works, and the merge
-train runs the same selection for its whole stack (mergequeue.one_round):
+plan() also picks the related tests; `ab precheck` only prints their names, and the merge train runs the same
+selection for its whole stack (mergequeue.one_round):
   - GUARDS: the tests that scan the whole repo (vendor names in core and ui, no detached-process flag, and R19032-2:
     no text for an instance written in the program, none read at import): a change anywhere can break them;
   - the test files for what changed against the base (merge-base of HEAD and --base, plus uncommitted and
     untracked files): tests/test_<stem>.py, and every test file that imports the module or names the file;
     a <file>.prompts.md (prompttext.py) is taken as its <file>.py, with tests/test_promptscan.py;
-    an actionrules/**/RULE.md also brings the start-brief tests (BRIEF_TESTS, tests/test_briefs_*);
+    an actionrules/<kind>/<topic>/RULE.md: the tests that name that rule, and those that read its words without
+    naming it (RULE_TESTS);
   - R9754-3: the files of the tests the merge queue last saw fail on this branch (merge_failed()).
 Exit 1 when anything fails, 2 when the repo or base cannot be read, else 0."""
+import fnmatch
 import os
 import re
 import shutil
@@ -100,20 +102,41 @@ def _module_patterns(rel):
 SPLIT_FACADES = ('src/brickyard/ui/views.py',     # R3058: split into views_*.py, re-exported by views.py
                  'src/brickyard/daemon/core.py')  # R11632: Tick's steps split into core_*.py mixins
 
-BRIEF_TESTS = ('tests/test_briefs.py', 'tests/test_action_rules.py', 'tests/test_handoff.py')
+# R19460: the test files that read a shared rule's words without naming the rule, by `<kind>/<topic>`. `*`: they go over
+# every rule (its front matter, the Reflect card's list of each `stale_if`) or compare the whole start brief (R2551).
+# The rest check sentences of a message made from the rule. Found by garbling every rule's words and running the suite;
+# a test of that sort added in another file is added here, else the merge train does not run it for such a change.
+RULE_TESTS = (
+    ('*', ('tests/test_action_rules.py', 'tests/test_briefs.py', 'tests/test_handoff.py', 'tests/test_promptscan.py',
+           'tests/test_ui_power.py')),
+    ('principle/*', ('tests/test_board.py', 'tests/test_daemon.py', 'tests/test_eta.py', 'tests/test_mergequeue.py',
+                     'tests/test_resident.py', 'tests/test_userprefs.py', 'tests/test_worktrees.py')),
+    ('jit/daemon-*', ('tests/test_daemon.py',)),
+    ('jit/hook-plan-guard', ('tests/test_plan_write_guard.py',)),
+    ('jit/plan', ('tests/test_plan_write_guard.py',)),
+    ('jit/ask', ('tests/test_ask_dep_hint.py',)),
+    ('jit/knowledge', ('tests/test_knowledge_home.py', 'tests/test_knowledge_rules_hook.py', 'tests/test_plan.py')),
+    ('jit/value-knowledge', ('tests/test_board.py', 'tests/test_plan.py')),
+    ('playbooks/audit', ('tests/test_plan.py',)),
+    ('playbooks/reflect', ('tests/test_board.py',)),
+)
 
 
-def _brief_tests(tests):
-    """R2551: the tests that check the composed start brief sentence by sentence. A RULE.md does not name them, so the
-    name-based mapping missed them and a skill edit passed here but failed the merge queue (R2429)."""
-    return {t for t in tests if t in BRIEF_TESTS}
+def _rule_tests(key, tests):
+    """The test files for the shared rule `key` (`<kind>/<topic>`): RULE_TESTS, and those that name it by its path or
+    take its text by its topic. The file name alone says nothing: every rule's is RULE.md (R19460)."""
+    topic = re.escape(key.rsplit('/', 1)[-1])
+    named = re.compile(rf"(?<![\w-]){re.escape(key)}(?![\w-])|(?<![\w-]){topic}/RULE\.md"
+                       rf"|(?:\bRULES\[|\b(?:text|render|posted)\()['\"]{topic}['\"]")
+    listed = {t for pat, files in RULE_TESTS if fnmatch.fnmatchcase(key, pat) for t in files}
+    return {t for t, src in tests.items() if t in listed or named.search(src)}
 
 
 def tests_for(rel, tests):
     """The test files (repo-relative) that cover the changed file `rel`."""
     name = rel.rsplit('/', 1)[-1]
     if rel.startswith(RULES_DIR + '/') and name == 'RULE.md':
-        return {t for t, src in tests.items() if name in src} | _brief_tests(tests)
+        return _rule_tests(rel[len(RULES_DIR) + 1:-len('/RULE.md')], tests)
     if name.endswith(EXT):      # R17242: the words of a program file: what covers that file, and the checks of the form
         return tests_for(program_rel(rel) + '.py', tests) | {t for t in tests if t == 'tests/test_promptscan.py'}
     if rel.startswith('tests/'):
