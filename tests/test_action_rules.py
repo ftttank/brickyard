@@ -99,7 +99,7 @@ class ActionRulesHook(unittest.TestCase):
         self.assertNotIn(ar.COMMIT_RULE, t)
         self.assertIsNone(self.call('Write', file_path=os.path.join(self.plan, '_scratch', 'body.md')))
         t = self.call('Edit', file_path=os.path.join(self.code, 'x.py'))
-        for want in (ar.COMMIT_RULE, 'never run the full suite', 'precheck', 'rebases the branch',
+        for want in (ar.COMMIT_RULE, 'never run the other related tests', 'precheck', 'rebases the branch',
                      '--on restart:daemon|restart:console --commit <your sha>'):
             self.assertIn(want, t)
         # R12144: the recheck rule is the brickyard family's own skill (set-recheck), not the product's: the commit
@@ -858,7 +858,7 @@ class RulesCommandAndBrief(unittest.TestCase):
         for keep in ('/code/repo-wt-1', 'Make every code change and commit there, never in /code/repo',
                      'Do not merge'):
             self.assertIn(keep, n)
-        for gone in ('ff-only', 'restart:daemon', 'rebases', 'never run the full suite'):    # R6275 (#10)
+        for gone in ('ff-only', 'restart:daemon', 'rebases', 'never run the other related tests'):    # R6275 (#10)
             self.assertNotIn(gone, n)
             self.assertIn(gone, ar.text('commit'))
 
