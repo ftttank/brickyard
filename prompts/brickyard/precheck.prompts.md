@@ -41,7 +41,7 @@ watch: [#check, #privacy_scan]
 class: interface
 watch: [#check]
 
-  their files: {tests}
+  related test files: {tests}
 
 @@ check.failed-last
 class: interface

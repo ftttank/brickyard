@@ -148,8 +148,8 @@ watch: [#item_text]
 class: interface
 watch: [#item_text]
 
-合并队列把 {br}（{name} 的工作）rebase 到 {base} 后跑了{if full}全量测试{end}{if no full}相关测试（守卫测试、改动文件对应的测试、上次失败的测试）{end}，没有 0 失败（失败不复跑，R11189），所以没合并；分支已恢复成原来的提交。{if stack}
-这一批里它叠在 {under} 之上（那些已经通过并合并），二分查到是它让测试失败。{end}
+合并队列把 {br}（{name} 的工作）rebase 到 {base} 后跑了{if full}全量测试{end}{if no full}相关测试（守卫测试、改动文件对应的测试、上次失败的测试）{end}，没有通过（失败不复跑，R11189），所以没合并；分支已恢复成原来的提交。{if stack}
+这一批里它叠在 {under} 之上，二分查到是它让下面的测试失败，不是那些分支。{end}
 
 失败的测试：
 {names}

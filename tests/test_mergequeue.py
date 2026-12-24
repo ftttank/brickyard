@@ -707,6 +707,9 @@ class MergeTrainTest(unittest.TestCase):
         self.assertEqual([r['status'] for r in res], ['base_broken', 'tests_failed', 'base_broken'], res)
         self.assertEqual(res[1]['failed_names'], ['tests/test_x.py::test_z'])
         self.assertEqual(res[0]['failed_names'], ['tests/test_x.py::test_y'])
+        _, body = mergequeue.item_text({'id': 'i1', 'name': 'fam/w#1'}, self.infos[1], res[1])
+        self.assertIn(self.infos[0]['branch'], body)
+        self.assertNotIn('已经通过并合并', body)     # R19550: the branch below it did not land here
         base = mergequeue.base_path(self.repo)
         # test_y is known bad: asked in one probe, run once (R11189)
         self.assertEqual(sum(1 for c in self.suite.calls if c[1] == base), 1)
