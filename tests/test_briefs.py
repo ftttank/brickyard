@@ -215,6 +215,8 @@ class HeadlessMustTests(unittest.TestCase):
         self.assertLess(cause, b.index('What you hand in is the `checklist`', step))
         self.assertIn('changing that text is a fix, never `not_a_fix`', b)
         self.assertIn('copied from the four answers you found before listing items', b)
+        # R19387: the method is chosen when a change is proposed, so the rule stands here, not at the first code edit
+        self.assertIn('Before you write a to-do (R19387): look up how others usually do it', b)
         # R16030 (R16012, namo-physical-layer:R1760): a question back, or the instance granting it, triggers it too
         self.assertIn('The user says (even as a question) or you grant that an instance or the code did something '
                       'wrong', b)
