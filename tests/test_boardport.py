@@ -204,31 +204,92 @@ class HostWatchTests(unittest.TestCase):
         self.assertIsNone(w.error)
 
 
+class HeldHost:
+    """R19566: the host's end of the executor's held calls (the real held_items) with no clock in it: a hold lasts an
+    hour, so only news ends one. `replies` has what each held call was answered with. After `expect(carries)` a call
+    that looks again and again although the news is there, with no reply for which carries(reply) is true, sets
+    `missed`: the hold did not see it. `over` ends the call still held when the test is done."""
+
+    def __init__(self, host):
+        import threading
+        self.host, self.replies, self.missed = host, [], False
+        self.carries, self.over = None, threading.Event()
+
+    def expect(self, carries):
+        """Call it once the news is on the host."""
+        self.carries = carries
+
+    def __call__(self, body):
+        import threading
+        from brickyard import memberwork
+        late = []
+
+        def nap(s):
+            if self.over.is_set():
+                raise RemoteError('the test is over', 5)
+            carries = self.carries
+            if carries and not any(carries(r) for r in self.replies):
+                late.append(1)           # the first may follow a look made just before the news
+                self.missed = self.missed or len(late) > 1
+            time.sleep(s)
+        got = memberwork.held_items(self.host, 'ann', dict(body, api=memberwork.API_VERSION, hold_s=3600),
+                                    threading.Lock(), nap=nap)
+        self.replies.append(got)
+        return got
+
+
 class MemberLoopTests(ExecutorBase):
-    """R18251: cmd_executor on a member's machine, its host's real routes (held_items included) behind remote.call."""
+    """R18251: cmd_executor on a member's machine, its host's real routes (held_items included) behind remote.call.
+    R19566: no wait here has a deadline. The loop's own timed wakes are off (no_timed_wakes) and a hold lasts an hour
+    (HeldHost), so a tick after the first one was rung for."""
+
+    def no_timed_wakes(self):
+        """-> the seconds to the next due moment (None: none) the executor's sleeps would have had."""
+        import functools
+        from unittest import mock
+        from brickyard import memberwork
+        from brickyard.daemon import cli, clocks
+        real, dues = clocks.next_due, []
+
+        def next_due(fdir, after, slot=''):
+            due = real(fdir, after, slot=slot)
+            dues.append(None if due is None else due - after)
+            return None
+        for p in (mock.patch.object(memberwork, 'HOLD_MAX_S', 3600), mock.patch.object(clocks, 'SWEEP_S', 1e6),
+                  mock.patch.object(clocks, 'next_due', next_due),
+                  mock.patch.object(cli, '_owner_wait', functools.partial(cli._owner_wait, keep_every=1e6))):
+            p.start()
+            self.addCleanup(p.stop)
+        return dues
+
+    def until(self, cond, th, held):
+        """Wait for `cond`, however long it takes; fail when it can not come any more."""
+        while not cond():
+            self.assertFalse(held.missed, 'the held call did not end on the news')
+            self.assertTrue(th.is_alive() or cond(), 'the executor ended')
+            time.sleep(0.05)
 
     def test_the_loop_is_woken_by_a_new_card_and_by_a_turn_end_and_is_quiet_between(self):
         import json
         import threading
         from types import SimpleNamespace
         from unittest import mock
-        from brickyard import memberwork, remote
+        from brickyard import remote
         from brickyard.daemon import cli, clocks
         from brickyard.daemon.registry import runtime_dir
         from brickyard.resident import TURN_POKE_FILE, write_turn_poke
         self.now = time.time()
-        host = os.path.join(self.tmp.name, 'host')
+        held, dues = HeldHost(os.path.join(self.tmp.name, 'host')), self.no_timed_wakes()
         calls, ticks, end = [], [], threading.Event()
 
         def call(cfg, path, body=None):
             calls.append((path, dict(body or {})))
             if path == '/api/member/items' and (body or {}).get('hold_s'):
-                return memberwork.held_items(host, 'ann', dict(body, api=memberwork.API_VERSION),
-                                             threading.Lock())
+                return held(body)
             return self.api(path, dict(body or {}))
 
         def ticked(fdir):
-            ticks.append(time.monotonic())
+            ticks.append(1)
             if end.is_set():
                 raise KeyboardInterrupt
         settings = os.path.join(self.tmp.name, 'remote.json')
@@ -238,33 +299,31 @@ class MemberLoopTests(ExecutorBase):
                             show_text=False)
         self.addCleanup(clocks.STATE.pop, clocks._key(self.fam, clocks.EXECUTOR), None)
 
-        def until(cond, secs=20.0):
-            t = time.monotonic()
-            while not cond() and time.monotonic() - t < secs:
-                time.sleep(0.05)
-            self.assertTrue(cond())
+        def carries(rid):
+            return lambda reply: any(i['id'] == rid for i in reply['items'])
         with mock.patch.object(remote, 'call', call), mock.patch.object(cli, 'make_runtime', lambda a, p: self.rt), \
                 mock.patch.object(cli, '_executor_ticked', ticked), mock.patch('builtins.print'):
             th = threading.Thread(target=cli.cmd_executor, args=(a, self.fam), daemon=True)
             th.start()
             try:
-                until(lambda: any(b.get('hold_s') for _, b in calls))
+                self.until(lambda: any(b.get('hold_s') for _, b in calls) and dues, th, held)
                 n, asked = len(ticks), len(calls)
                 time.sleep(3.0)
                 self.assertEqual((len(ticks), len(calls)), (n, asked))        # nothing new: no tick, no call
+                self.assertEqual((dues, held.replies), ([None], []))          # and no timed wake was due
                 rid = self.card()
-                t0 = time.monotonic()
-                until(lambda: self.host.fold()[rid]['state'] == 'claimed')
-                self.assertLess(time.monotonic() - t0, 12.0)
+                held.expect(carries(rid))
+                self.until(lambda: self.host.fold()[rid]['state'] == 'claimed', th, held)
+                self.assertTrue(any(carries(rid)(r) for r in held.replies))   # what woke the loop for it
                 time.sleep(4.0)                                               # the echo of its own claim
                 n = len(ticks)
                 write_turn_poke(os.path.join(runtime_dir(self.fam), TURN_POKE_FILE))
-                until(lambda: len(ticks) > n)
+                self.until(lambda: len(ticks) > n, th, held)
             finally:
                 end.set()
+                held.over.set()
                 write_turn_poke(os.path.join(runtime_dir(self.fam), TURN_POKE_FILE))
-                th.join(20)
-            self.assertFalse(th.is_alive())
+                th.join()
         self.assertNotIn('/api/member/cards', [p for p, _ in calls])
 
     def test_new_code_on_the_host_restarts_a_sleeping_executor_at_once(self):
@@ -273,7 +332,9 @@ class MemberLoopTests(ExecutorBase):
         from unittest import mock
         from brickyard import launcher, memberhome, memberwork, remote
         from brickyard.daemon import boardport, cli, clocks
-        host, tip, held, asked = os.path.join(self.tmp.name, 'host'), ['a' * 40], threading.Event(), []
+        tip, asked, calls = ['a' * 40], [], []
+        held = HeldHost(os.path.join(self.tmp.name, 'host'))
+        self.no_timed_wakes()
 
         class Home:
             checked_code, restarting, stopped, started_head = 'a' * 40, False, False, None
@@ -300,9 +361,8 @@ class MemberLoopTests(ExecutorBase):
 
         def call(cfg, path, body=None):
             if path == '/api/member/items' and (body or {}).get('hold_s'):
-                held.set()
-                return memberwork.held_items(host, 'ann', dict(body, api=memberwork.API_VERSION),
-                                             threading.Lock())
+                calls.append(body)
+                return held(body)
             return self.api(path, dict(body or {}))
         a = SimpleNamespace(member='cfg', owner=False, remote=None, once=False, dry_run=False, json=True,
                             show_text=False)
@@ -317,9 +377,16 @@ class MemberLoopTests(ExecutorBase):
                 mock.patch.object(memberwork, 'code_tip', lambda *a: lambda: tip[0]), mock.patch('builtins.print'):
             th = threading.Thread(target=lambda: got.append(cli.cmd_executor(a, None)), daemon=True)
             th.start()
-            self.assertTrue(held.wait(20))
-            tip[0] = 'b' * 40
-            th.join(12)
+            try:
+                self.until(lambda: calls, th, held)
+                tip[0] = 'b' * 40
+                held.expect(lambda reply: reply['host']['code'] == tip[0])
+                self.until(lambda: not th.is_alive(), th, held)
+            finally:
+                Home.should_restart = lambda self, error=None, code=None: True
+                held.over.set()          # a loop that still sleeps is rung by the call that fails
+                th.join()
+        self.assertEqual(held.replies[0]['host']['code'], 'b' * 40)      # what woke it
         self.assertEqual(got, [launcher.RESTART])
         self.assertEqual(asked, [(None, memberhome.STATUS_EVERY_S), None, (None, memberhome.STATUS_EVERY_S), 'b' * 40])
 
@@ -1394,16 +1461,13 @@ class OwnerExecutorTests(ExecutorBase):
         self.addCleanup(lis.close)
         rt = type('RT', (), {'watch_processes': False})()
         wakeup.ring(runtime_dir(self.fam))           # what a turn end / console action rings reaches it
-        t0 = time.monotonic()
-        self.assertIsNone(cli._owner_wait(self.fam, rt, lis, cli._now(), lambda: 7))
-        self.assertLess(time.monotonic() - t0, 5.0)
+        self.assertIsNone(cli._owner_wait(self.fam, rt, lis, cli._now(), lambda: 7))    # not the Keeper's 7
         self.assertEqual(cli._owner_wait(self.fam, rt, lis, cli._now(), lambda: 7, keep_every=0.05), 7)
         key = clocks._key(self.fam, clocks.EXECUTOR)
         self.addCleanup(clocks.STATE.pop, key, None)
-        clocks.STATE[key] = {'due': {'heartbeats': cli._now() + 0.2}}
-        t0 = time.monotonic()
-        self.assertIsNone(cli._owner_wait(self.fam, rt, lis, cli._now(), lambda: 7))    # its due moment came
-        self.assertLess(time.monotonic() - t0, 5.0)
+        since = cli._now()
+        clocks.STATE[key] = {'due': {'heartbeats': since + 0.2}}
+        self.assertIsNone(cli._owner_wait(self.fam, rt, lis, since, lambda: 7))         # its due moment came
 
     def test_owner_wait_early_timeout_is_not_the_keepers_turn(self):
         """R15668: a listener wait that times out before the time it was asked for (Windows timer granularity, a
@@ -1649,9 +1713,7 @@ class OwnerExecutorTests(ExecutorBase):
                               'handle': {'pid': p.pid, 'ctime': proc_ctime(p.pid)}}
         r.save()
         rt = type('RT', (), {'watch_processes': True})()
-        t0 = time.monotonic()
-        self.assertTrue(cli._executor_wait(self.fam, rt, 60.0))
-        self.assertLess(time.monotonic() - t0, 30.0)
+        self.assertTrue(cli._executor_wait(self.fam, rt, 3600.0))      # False when the time ran out
 
     def test_proposer_writes_a_new_cards_start_without_a_daemon_tick_and_rings_the_executor(self):
         """R15621: the daemon's proposer thread reconciles on a board change (not after the running tick's steps) and
@@ -1697,9 +1759,7 @@ class OwnerExecutorTests(ExecutorBase):
         lis = wakeup.Listener([runtime_dir(self.fam)], name=wakeup.EXECUTOR_PORT_FILE)
         self.addCleanup(lis.close)
         self.assertTrue(ownerexec.ring(self.fam))
-        t0 = time.monotonic()
-        self.assertIsNone(cli._owner_wait(self.fam, self.rt, lis, cli._now(), lambda: 0))
-        self.assertLess(time.monotonic() - t0, 30.0)
+        self.assertIsNone(cli._owner_wait(self.fam, self.rt, lis, cli._now(), lambda: 0))   # not the check's 0
 
     def test_owner_executor_without_once_runs_under_a_launcher(self):
         from brickyard import launcher
