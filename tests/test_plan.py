@@ -520,3 +520,20 @@ def test_audit_playbook_body_names_the_family(tmp_path):
     assert f'--plan {plan}' in body and f'{plan}/_runtime/audit/' in body
     assert '{' not in body and 'D:/expert/review/run.py audit <workspace>' in body
     assert '--topic' not in body      # R17989: the command ignores it; it takes the claims from the project itself
+
+
+def test_autoresearch_playbook_body_runs_the_audit_without_its_paid_step(tmp_path):
+    """R19422 / R19412 / R19082: the autoresearch card judges the track from a real audit, every audit command it is
+    given leaves out the paid pre-screen, its result has the three parts, and nothing in it forbids fixing code."""
+    fam = tmp_path / 'somefam'
+    fam.mkdir()
+    body = pl.manual_body(str(fam), 'autoresearch')
+    plan = str(fam).replace('\\', '/')
+    assert '{' not in body and f'{plan}/_runtime/audit/' in body
+    cmds = [c for c in body.split('`') if 'review/run.py audit' in c]
+    assert len(cmds) == 2 and all(c.endswith(' --no-screen') for c in cmds), cmds
+    guide = next(c for c in body.split('`') if c.endswith('playbooks/audit/RULE.md'))
+    assert os.path.isfile(guide), guide       # the audit Playbook it points to for the rest is there to be read
+    parts = [body.index(f'\n{n}. {t}:') for n, t in ((1, 'Progress'), (2, 'Track'), (3, 'Next step'))]
+    assert parts == sorted(parts)
+    assert 'changes no code' not in body
