@@ -556,7 +556,7 @@ class PlanBranchTest(Base):
         self.assertEqual(sorted(got), sorted([part, lone]))
         reg = self.reg().data['instances']
         wp, wl = reg[got[part]['instance']]['worktree'], reg[got[lone]['instance']]['worktree']
-        self.assertEqual((wp['base'], wp['plan'], wp['root']), (f'plan/{r2}', r2, 'master'))
+        self.assertEqual((wp['base'], wp['plan']), (f'plan/{r2}', r2))
         self.assertEqual(got[part]['env']['AB_WORKTREE_BASE'], f'plan/{r2}')
         self.assertEqual(git('-C', wp['path'], 'rev-parse', 'HEAD'), git('-C', self.repo, 'rev-parse', f'plan/{r2}'))
         self.assertEqual(wl['base'], 'master')

@@ -93,16 +93,6 @@ def base_lock_path(repo):
     return os.path.join(tempfile.gettempdir(), f'brickyard-base-{hashlib.sha1(key.encode()).hexdigest()[:12]}.lock')
 
 
-TEST_LOCK_ENV = 'BRICKYARD_TEST_LOCK'          # R15512: set in the suite's own env: its children hold the turn
-
-
-def test_lock_path():
-    """R15512: the one lock file of the machine's test runs (the merge train's suite and every instance's precheck
-    take turns with all cores); BRICKYARD_TEST_LOCK_FILE points it elsewhere (the lock's own tests)."""
-    import tempfile
-    return os.environ.get('BRICKYARD_TEST_LOCK_FILE') or os.path.join(tempfile.gettempdir(), 'brickyard-tests.lock')
-
-
 def base_lock(repo, timeout=BASE_LOCK_TIMEOUT):
     """R9083-3: what moves base in a repo's main checkout takes this lock: the merge train while it joins the
     remote (join) and while it fast-forwards (ff), the push thread's fast-forward to a newer remote (cloudsync,

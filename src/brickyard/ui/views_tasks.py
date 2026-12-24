@@ -852,7 +852,7 @@ def restart_state(snap):
     `restart_hold`) and the daemon (daemon_restart.json). Computed once per snapshot."""
     if getattr(snap, '_restart', None) is None:
         merging = [{'branch': m.get('branch'), 'since': m.get('t'), 'workload': r.get('workload')}
-                   for r in snap.reg.instances.values() for m in [r.get('merging')] if m]
+                   for r in snap.reg.instances.values() for m in [r.get('merging')] if m and not m.get('into')]
         holds = dict(snap.reg.data.get('restart_hold') or {})
         try:
             from ..daemon.selfrestart import restart_hold
@@ -871,7 +871,7 @@ def _hm(t):
 
 
 def next_round(snap, queued=False, brief=False):
-    """R837 (policy merge_cadence): -> one line on when the next merge-queue round (full suite -> merge -> restart
+    """R837 (policy merge_cadence): -> one line on when the next merge-queue round (tests -> merge -> restart
     what went stale) runs, or None with the cadence off. `queued`: said of a branch not in the running train.
     R11462 `brief`: only when, to follow "no merge running · next " in the Daemon card's summary ("at 01:50
     (every 30m)"), without repeating "next merge round" or the restart that is said of a waiting card."""
@@ -911,7 +911,7 @@ def restart_why(snap, proc, merging=True):
         m = st['merging'][0]
         more = f' +{len(st["merging"]) - 1} more' if len(st['merging']) > 1 else ''
         bits.append(f'merging ({m["branch"]}{more}, {_mins(snap.now - (m["since"] or snap.now))}; '
-                    'goes into master once the full suite passes)')
+                    'goes into master once its tests pass)')
     h = st.get(proc)
     if isinstance(h, dict):
         eta = h.get('eta')

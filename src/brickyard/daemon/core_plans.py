@@ -2,7 +2,7 @@
 
 The cards of a plan land in `plan/<plan card>` (plans.py). Before each train, every such branch is looked at
 (plan_candidates): once plans.status says the plan is ready and the branch holds something base does not, it joins
-the train into base like any branch (rebase, full suite, fast-forward, the run copy follows), from a worktree made
+the train into base like any branch (rebase, tests, fast-forward, the run copy follows), from a worktree made
 for that train only (plan_worktree). Afterwards:
   landed       every card's merge record says base and the commit the plan landed as (Board.land_plan), so restart
                waits are judged by it and --after-merge steps go out; the branch goes, unless an instance worktree
@@ -87,7 +87,7 @@ class PlanSteps:
     def _plan_candidate(self, cfg, pid, br, key):
         repo, base, git = worktrees._posix(cfg['repo']), cfg['base'], self.git
         e = (self.reg.data.get('plans') or {}).get(key) or {}
-        if e.get('merging'):
+        if e.get('merging') or any(r.get('merging') for r in self._plan_users(cfg, br)):
             return None
         tip = mergequeue._sha(git, repo, br)
         fix = self.items.get(e.get('fix') or '')
@@ -108,8 +108,6 @@ class PlanSteps:
             return None
         if n.strip() == '0' or worktrees.content_in(repo, base, br, run=git) is True:
             # nothing (left) to land: a train a daemon restart lost, or a branch no card has landed in
-            if self._plan_cards(cfg, br):       # R19224: how it was tested went with the lost thread
-                self.after_due(repo, base, workload=self.items[pid]['to'])
             self.plan_landed(cfg, pid, br, key, mergequeue.landed_commit(repo, base, br, run=git)
                              or mergequeue._sha(git, repo, base))
             return None

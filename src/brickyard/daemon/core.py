@@ -267,7 +267,7 @@ class Tick(WaitSteps, LifecycleSteps, StartSteps, HandoverSteps, WakeSteps, Cons
 
     def new_worktree(self, wl, inst, plan=None):
         """R16244: `plan` (a plan card id) -> the worktree starts from and lands in that plan's branch (made from
-        the configured base when new); its info keeps `plan` and the configured base as `root`."""
+        the configured base when new); its info keeps `plan`."""
         raw = read_policy_raw(self.family_dir)
         cfg = worktrees.config(self.pol, raw if isinstance(raw, dict) else {}, wl)
         if not cfg:
@@ -277,7 +277,7 @@ class Tick(WaitSteps, LifecycleSteps, StartSteps, HandoverSteps, WakeSteps, Cons
         from .. import plans
         root = cfg['base']
         cfg = dict(cfg, base=plans.ensure_branch(cfg['repo'], plan, root, run=self.git))
-        return dict(worktrees.create(cfg, inst, wl, run=self.git), plan=plan, root=root)
+        return dict(worktrees.create(cfg, inst, wl, run=self.git), plan=plan)
 
     def drop_worktree(self, rec):
         """At the end of an instance whose worktree no successor took: remove it if clean and merged."""

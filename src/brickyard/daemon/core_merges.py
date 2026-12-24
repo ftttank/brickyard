@@ -21,8 +21,8 @@ TEXT = texts(__file__)
 
 class MergeSteps:
     def merges(self):
-        """Land the ready worktree branches (of one repo and base) as one train: stacked rebases, ONE full
-        suite, ff-only (mergequeue.merge_train, R532). The work runs in a thread; its results are applied on a
+        """Land the ready worktree branches (of one repo and base) as one train: stacked rebases, ONE test round,
+        ff-only (mergequeue.merge_train, R532, R19301). The work runs in a thread; its results are applied on a
         later tick."""
         if self.dry:
             return
@@ -35,7 +35,12 @@ class MergeSteps:
             if not runner.busy(self.family_dir):
                 self.cooperate_switch(runner, [])
             return
-        got = runner.poll(self.family_dir) or ()
+        lane = mergequeue.plan_lane(self.family_dir)
+        got = runner.poll(self.family_dir) or []
+        solo = sum(1 for _, r in got if isinstance(r, dict) and r.get('solo'))
+        if solo:
+            self.reg.data['merge_solo'] = solo
+        got += runner.poll(lane) or []
         for inst, res in got:
             if inst.startswith('cooperate:'):
                 self.cooperate_switch_done(res)
@@ -52,13 +57,8 @@ class MergeSteps:
         self.merge_sync_done(next((r['sync'] for _, r in got if isinstance(r, dict) and r.get('sync')), None))
         if got:
             cloud.wake(self.family_dir)     # R10653: base may have moved: the push thread pushes it now
-        self.after_landed(got)
-        try:
-            self.after_suites()
-        except Exception as e:          # never hold up merging over it; what is owed stays noted
-            self.log('after_suite_error', error=repr(e)[:200])
         self.release_follow_done(next((r['release'] for _, r in got if isinstance(r, dict) and r.get('release')), None))
-        mine = runner.running_for(self.family_dir)
+        mine = runner.running_for(self.family_dir) | runner.running_for(lane)
         from .. import rewind      # R2051: the console's Rewind lands its revert branch through this queue
         def elsewhere(e):             # a rewind another daemon process merges (a `tick` beside `run`)
             return e.get('pid') != os.getpid() and same_process(e.get('pid'), e.get('ctime'), e.get('exe'))
@@ -77,11 +77,17 @@ class MergeSteps:
             if self.merge_recover(rec, m):
                 continue              # it had landed: finished as merged
             self.log('merge_lost', workload=rec['workload'], instance=rec['id'], branch=m.get('branch'))
-        if other or runner.busy(self.family_dir):
+        if other:
             return
         from . import selfrestart
         if selfrestart.draining_merges(self.family_dir):
             return                    # R826: the daemon restarts itself once its last train ended; next train after
+        self.drop_barred_merges()
+        order = sorted(self.reg.instances.values(),
+                       key=lambda r: (r.get('stopped_t') or r.get('started_t') or 0, r['id']))
+        self.plan_merges(runner, order)
+        if runner.busy(self.family_dir):
+            return
         from .. import members
         sw = members.switch_pending(self.family_dir)
         if sw == 'enable':            # R9104-1: turned at once, not on the round's cadence; no train beside it
@@ -89,22 +95,24 @@ class MergeSteps:
             return
         if sw != 'disable' and not self.merge_round_open():
             return                    # R837: not this round yet, or a restart goes first
-        self.drop_barred_merges()
-        order = sorted(self.reg.instances.values(),
-                       key=lambda r: (r.get('stopped_t') or r.get('started_t') or 0, r['id']))
         train = []
+        solo = self.reg.data.get('merge_solo') or 0     # R19301: the last failure named no test: one branch a train
+
+        def joins(info):
+            return not train or (not solo and (info['repo'], info['base'])
+                                 == (train[0][1]['repo'], train[0][1]['base']))
         for rec in order:
-            info = self.merge_candidate(rec)
-            if info and (not train or (info['repo'], info['base']) == (train[0][1]['repo'], train[0][1]['base'])):
+            info = None if self.into_plan(rec) else self.merge_candidate(rec)
+            if info and joins(info):
                 train.append((rec, info))
         for key, info in rewind.candidates(self.family_dir, self.pol, run=self.git):
-            if not train or (info['repo'], info['base']) == (train[0][1]['repo'], train[0][1]['base']):
+            if joins(info):
                 train.append(({'id': 'rewind:' + key, 'workload': 'rewind'}, info))
         for rec, info in self.delivery_candidates():  # R9045-2: members' card branches, fetched in the train
-            if not train or (info['repo'], info['base']) == (train[0][1]['repo'], train[0][1]['base']):
+            if not plans.plan_id(info['base']) and joins(info):
                 train.append((rec, info))
         for rec, info in self.plan_candidates():      # R16253: a finished plan's branch, into base as a whole
-            if not train or (info['repo'], info['base']) == (train[0][1]['repo'], train[0][1]['base']):
+            if joins(info):
                 info = self.plan_worktree(rec, info)
                 if info:
                     train.append((rec, info))
@@ -112,48 +120,26 @@ class MergeSteps:
             if not self.cooperate_switch(runner, train, check_only=True):
                 return                # refused (members' cards): the switch stays on, merging goes on next tick
         elif not train:
+            self.reg.data.pop('merge_solo', None)
             if diverged:              # R10653: both sides moved and no branch waits: a train only for the join
                 self.cloud_join(runner, *diverged[0])
             return
-        for rec, info in train:
-            if rec['id'].startswith('rewind:'):
-                rewind.update(self.family_dir, rec['id'][len('rewind:'):], state='merging', info=info,
-                              pid=os.getpid(), ctime=proc_ctime(os.getpid()), exe=proc_exe(os.getpid()))
-                self.log('merge_start', workload='rewind', instance=rec['id'], branch=info['branch'], train=len(train))
-                continue
-            if rec['id'].startswith('plan:'):
-                self.plan_entry(rec['id'][len('plan:'):])['merging'] = {
-                    'pid': os.getpid(), 'ctime': proc_ctime(os.getpid()), 'exe': proc_exe(os.getpid()), 't': self.now}
-                self.log('merge_start', workload=rec['workload'], instance=rec['id'], branch=info['branch'],
-                         train=len(train), plan=info['plan'])
-                continue
-            if rec['id'].startswith('member:'):
-                self.reg.data.setdefault('deliveries', {})[info['item']] = {
-                    'state': 'merging', 'commit': info['commit'], 't': self.now, 'pid': os.getpid(),
-                    'ctime': proc_ctime(os.getpid()), 'exe': proc_exe(os.getpid())}
-                self.log('merge_start', workload=rec['workload'], instance=rec['id'], branch=info['branch'],
-                         train=len(train), member=info['member'], commit=info['commit'])
-                continue
-            rec['merging'] = {'pid': os.getpid(), 'ctime': proc_ctime(os.getpid()), 'exe': proc_exe(os.getpid()),
-                              't': self.now, 'branch': info['branch'], 'tip0': info.get('tip0')}
-            self.log('merge_start', workload=rec['workload'], instance=rec['id'], branch=info['branch'],
-                     train=len(train))
+        if solo > 1:
+            self.reg.data['merge_solo'] = solo - 1
+        else:
+            self.reg.data.pop('merge_solo', None)
+        self.mark_merging(train)
         cad = self.pol.get('merge_cadence') or 0
         if cad:                       # R837: this round's start; the next one is due a cadence later
             self.reg.data['merge_round'] = {'t': self.now, 'cadence': cad, 'next': self.now + cad, 'wait': None}
         self.save()
-        # R9012: pull/push only with Cooperate on; R16244: a train into a plan's branch joins nothing (only base
-        # has a remote side), and its privacy test scans against the base the plan goes into (`root`)
-        sync = members.cooperate_brief(self.family_dir)['enabled'] and not (
-            train and plans.plan_id(train[0][1]['base']))   # an empty train: the Cooperate switch alone
+        sync = members.cooperate_brief(self.family_dir)['enabled']      # R9012: pull/push only with Cooperate on
         fn = self.merge_fn or (lambda infos, g=self.git, fd=self.family_dir: mergequeue.follow_release(
             infos, mergequeue.merge_train(
                 infos, run=g, timeout=max(i.get('test_timeout') or mergequeue.TEST_TIMEOUT for i in infos),
                 sync=sync,      # R12974: the suite's privacy test scans with this family's push_guard.json
-                tests=functools.partial(mergequeue.run_tests, env=mergequeue.guard_env(
-                    fd, infos[0].get('root') or infos[0]['base']))),
+                tests=functools.partial(mergequeue.run_tests, env=mergequeue.guard_env(fd, infos[0]['base']))),
             run=g))                   # R9157: merged = live, the run copy moves to the new base inside the train
-                                      # (a plan's branch: release.follow is no-op, it follows base only)
         if any(i.get('delivery') for _, i in train):
             fn = mergequeue.with_deliveries(fn, run=self.git)      # R9045-2: fetch those first, in the thread
         if sw == 'disable':
@@ -161,86 +147,57 @@ class MergeSteps:
             return
         runner.start(self.family_dir, [r['id'] for r, _ in train], [i for _, i in train], fn)
 
-    AFTER_RETRY = 600       # R19224: seconds before an after-landing suite that could not start is tried again
+    @staticmethod
+    def into_plan(rec):
+        """-> the plan branch that instance `rec`'s worktree lands in, else None (base)."""
+        b = (rec.get('worktree') or {}).get('base')
+        return b if plans.plan_id(b) else None
 
-    def after_landed(self, got):
-        """R19224: note what a train into base left to do (registry `after_suite`, '<repo>|<base>'): landed on its quick
-        stage alone, the full suite is owed; landed after the full suite, all owed before is tested with it."""
-        for inst, res in got:
-            n = res.get('landed') if isinstance(res, dict) and res.get('status') == 'merged' else None
-            if not n:
-                continue
-            if n['light']:
-                self.after_due(n['repo'], n['base'], n['from'], self._after_workload(inst))
-            elif (self.reg.data.get('after_suite') or {}).pop(f'{worktrees._posix(n["repo"])}|{n["base"]}', None):
-                self.changed = True
-
-    def after_due(self, repo, base, old=None, workload=None):
-        """The full suite is owed on `base` of `repo` (several landings: one run). `old`: base before the landing."""
-        if mergequeue.merge_config(repo) is None:
+    def plan_merges(self, runner, order):
+        """R19301: land the ready cards of one plan in its branch: rebase and fast-forward, no tests (the branch is not
+        live), so seconds. A lane of its own beside the train into base: neither waits for the other, and it takes no
+        merge round (merge_cadence). Not into a branch its plan's own train has now (what landed there would be lost
+        when that train ends, plan_landed)."""
+        lane = mergequeue.plan_lane(self.family_dir)
+        if runner.busy(lane):
             return
-        repo = worktrees._posix(repo)
-        e = self.reg.data.setdefault('after_suite', {}).setdefault(f'{repo}|{base}', {'repo': repo, 'base': base})
-        e.setdefault('from', old)
-        e.update(n=(e.get('n') or 0) + 1, t=self.now, workload=workload or e.get('workload'))
-        e.pop('retry', None)
-        self.changed = True
+        going = {plans.branch(k.partition('|')[0]) for k, e in (self.reg.data.get('plans') or {}).items()
+                 if e.get('merging')}
+        cands = [(rec, self.merge_candidate(rec)) for rec in order if self.into_plan(rec) not in (None, *going)]
+        cands += [(rec, i) for rec, i in self.delivery_candidates()
+                  if plans.plan_id(i['base']) and i['base'] not in going]
+        cands = [(rec, i) for rec, i in cands if i]
+        train = [(rec, i) for rec, i in cands
+                 if (i['repo'], i['base']) == (cands[0][1]['repo'], cands[0][1]['base'])]
+        if not train:
+            return
+        self.mark_merging(train, into=train[0][1]['base'])
+        self.save()
+        fn = self.merge_fn or functools.partial(mergequeue.merge_train, run=self.git)
+        if any(i.get('delivery') for _, i in train):
+            fn = mergequeue.with_deliveries(fn, run=self.git)
+        runner.start(lane, [r['id'] for r, _ in train], [i for _, i in train], fn)
 
-    def _after_workload(self, inst):
-        """The workload whose train member `inst` was (merges' ids), None for a rewind."""
-        kind, _, ref = inst.rpartition(':') if inst.startswith('member:') else inst.partition(':')
-        if kind in ('member', 'plan') and ref:
-            return (self.items.get(ref.split('|', 1)[0]) or {}).get('to')
-        return (self.reg.instances.get(inst) or {}).get('workload')
-
-    def after_suites(self):
-        """R19224: apply a finished after-landing suite, then start the next one owed: one at a time, on base as it is
-        now, so landings during a run share the next one. Failing: one repair card (base_broken_item: a train that meets
-        the same failures on base points at it too), unless a full suite passed on a later base meanwhile."""
-        runner, owed = mergequeue.AFTER, self.reg.data.get('after_suite') or {}
-        for key, res in runner.poll(self.family_dir) or ():
-            e = owed.get(key)
-            item, again = None, bool(e) and e.get('n') != (e.get('run') or {}).get('n')
-            if e and res['status'] == 'failed':
-                cfg = self._after_cfg(e)
-                res['since'] = mergequeue.landed_since(e['repo'], e.get('from'), res['base_sha'], run=self.git)
-                item = self.base_broken_item({'workload': cfg[0] if cfg else os.path.basename(self.family_dir)}, e, res)
-            self.log('after_suite', ok=res['status'] == 'ok', status=res['status'], commit=res.get('base_sha'),
-                     base=key, tests=res.get('tests'), ran=res.get('ran'), secs=res.get('secs'), item=item,
-                     failed=res.get('failed_names'), reason=res.get('output', '')[:200] if res['status'] == 'error' else None)
-            self.changed = True
-            if not e:
-                continue
-            if res['status'] == 'error':
-                e['retry'] = self.now + self.AFTER_RETRY
-            elif again:
-                e['from'] = res['base_sha']
+    def mark_merging(self, train, **into):
+        """Every member of a starting train is marked merging (its instance gets no turn, the console shows it) and
+        logged. `into`: the plan branch, for the plan lane (not a train into base: left out of its length and state)."""
+        from .. import rewind
+        proc = {'pid': os.getpid(), 'ctime': proc_ctime(os.getpid()), 'exe': proc_exe(os.getpid())}
+        for rec, info in train:
+            more = {}
+            if rec['id'].startswith('rewind:'):
+                rewind.update(self.family_dir, rec['id'][len('rewind:'):], state='merging', info=info, **proc)
+            elif rec['id'].startswith('plan:'):
+                self.plan_entry(rec['id'][len('plan:'):])['merging'] = dict(proc, t=self.now)
+                more = {'plan': info['plan']}
+            elif rec['id'].startswith('member:'):
+                self.reg.data.setdefault('deliveries', {})[info['item']] = dict(
+                    proc, state='merging', commit=info['commit'], t=self.now)
+                more = {'member': info['member'], 'commit': info['commit']}
             else:
-                owed.pop(key)
-        if runner.busy(self.family_dir):
-            return
-        for key, e in sorted(owed.items(), key=lambda kv: kv[1].get('t') or 0):
-            cfg, sha = self._after_cfg(e), mergequeue._sha(self.git, e['repo'], e['base'])
-            if not cfg or not sha or (e.get('retry') or 0) > self.now:
-                continue
-            e['run'] = {'n': e.get('n'), 'sha': sha}
-            self.changed = True
-            info = {'repo': e['repo'], 'base': e['base'], 'sha': sha, 'test': cfg[1].get('test')}
-            tests = functools.partial(mergequeue.run_tests, env=mergequeue.guard_env(self.family_dir, e['base']))
-            timeout = cfg[1].get('test_timeout') or mergequeue.TEST_TIMEOUT
-            self.save()
-            runner.start(self.family_dir, [key], [info], lambda infos, g=self.git: [
-                mergequeue.after_suite(infos[0], run=g, tests=tests, timeout=timeout)])
-            return
-
-    def _after_cfg(self, e):
-        """-> (workload, worktree config) for entry `e`: the one that landed last, else the first that works in the repo."""
-        raw = read_policy_raw(self.family_dir)
-        for wl in [e.get('workload')] + sorted(self.wls):
-            cfg = worktrees.config(self.pol, raw if isinstance(raw, dict) else {}, wl) if wl else None
-            if cfg and os.path.normcase(worktrees._posix(cfg['repo'])) == os.path.normcase(e['repo']):
-                return wl, cfg
-        return None
+                rec['merging'] = dict(proc, t=self.now, branch=info['branch'], tip0=info.get('tip0'), **into)
+            self.log('merge_start', workload=rec['workload'], instance=rec['id'], branch=info['branch'],
+                     train=len(train), **more, **into)
 
     def release_follow_done(self, f):
         """R9157: log how the run copy followed a train (release.follow). When it could not move (local changes,
@@ -632,8 +589,6 @@ class MergeSteps:
         commit = mergequeue.landed_commit(repo, base, tip0, run=self.git)     # R12135: not base's tip now
         self.log('merge_recovered', workload=rec['workload'], instance=rec['id'], branch=info.get('branch'),
                  commit=commit)
-        if not plans.plan_id(base):     # R19224: how it was tested went with the lost thread
-            self.after_due(repo, base, workload=rec['workload'])
         self.merge_done(rec['id'], {'status': 'merged', 'branch': info.get('branch'), 'tip': commit,
                                     'commit': commit, 'recovered': True})
         return True
@@ -663,7 +618,7 @@ class MergeSteps:
             m['commit'] = res.get('commit')
             self.log('merged', commit=res.get('commit'), tests=res.get('tests'), train=res.get('train'),
                      suite_runs=res.get('suite_runs'), probe_runs=res.get('probe_runs'),
-                     quick_runs=res.get('quick_runs'), full=res.get('full'),     # R9754-3, R19224: why it waited
+                     quick_runs=res.get('quick_runs'), full=res.get('full'),     # R19224: why the round was the full suite
                      regenerated=res.get('regenerated') or None, **kw)     # R7221
             if rec['state'] in ('stopped', 'failed') and info and not self.hold_for_kept(rec):     # R18386-2
                 removed, msg = worktrees.release(info, run=self.git)
@@ -686,7 +641,7 @@ class MergeSteps:
             m['item'] = ev['id']
             self.log('merge_failed', item=ev['id'], files=res.get('files'), failed=res.get('failed_names'),
                      suite_runs=res.get('suite_runs'), probe_runs=res.get('probe_runs'),
-                     quick_runs=res.get('quick_runs'), quick=res.get('quick') or None, **kw)     # R9754-3
+                     quick_runs=res.get('quick_runs'), **kw)     # R9754-3
         elif st == 'base_broken':
             m.update(item=self.base_broken_item(rec, info, res), base_sha=res.get('base_sha'))
             self.log('merge_base_broken', item=m['item'], failed=res.get('failed_names'), **kw)
@@ -724,8 +679,6 @@ class MergeSteps:
                     'base': m.get('base') or 'master', 'branch': d['branch'], 'commit': d['commit'],
                     'path': mergequeue.delivery_path(m['repo'], it['id']),
                     'test': cfg.get('test'), 'test_timeout': cfg.get('test_timeout')}
-            if plans.plan_id(info['base']):     # R16255: lands in its plan's branch (memberwork.merge_record);
-                info['root'] = cfg.get('base') or 'master'      # `root` as new_worktree's
             out.append(({'id': 'member:' + it['id'], 'workload': it['to']}, info))
         return out
 

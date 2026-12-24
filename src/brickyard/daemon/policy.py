@@ -71,7 +71,7 @@ DEFAULT_POLICY = {
     'rules_in_system': True,         # R4334: the start brief's rules go into the system prompt (shared 1-hour cache
                                      # prefix) when the runtime can take one; the item etc. stay the first message.
                                      # false: the whole brief is the first message, as before
-    'merge_queue': True,             # the daemon lands worktree branches (rebase on base, full suite 0 failures,
+    'merge_queue': True,             # the daemon lands worktree branches (rebase on base, tests 0 failures,
                                      # ff-only; a conflict or failure becomes an item); instances only commit (R373)
     'plan_branches': True,           # R16244 (R16179-1): a plan's cards start from and land in its own branch
                                      # plan/<plan card>, which goes into base as a whole once the plan is done
@@ -94,7 +94,7 @@ DEFAULT_POLICY = {
                                      # asking (a notice says which process and which commits); false: it asks (R397)
     'owner_executor': True,          # R14811: the working half runs in its own process (`daemon executor --owner`,
                                      # started beside the board service); false: the daemon runs it itself
-    'merge_cadence': '3m',           # R837: one merge-queue round (train: full suite -> merge) at most this often; the
+    'merge_cadence': '3m',           # R837: one merge-queue round (train: tests -> merge) at most this often; the
                                      # gap after a train is the restart window (stale processes restart at once, the
                                      # next train waits for them). 0/null: trains start whenever branches are ready
     'restart_quiet': '3m',           # (merge_cadence off only) auto restart once no brickyard .py changed for this long
@@ -207,7 +207,7 @@ POLICY_PANEL = {
                          '(the owner executor, beside the board service); off: by the daemon itself.',
                          doc='R14811: it restarts by itself on new code; `restart:daemon` is met once the daemon '
                              'and it both run the commit.'),
-    'merge_queue': _p('Merge and restart', 'bool','The daemon lands worktree branches (rebase, full suite, '
+    'merge_queue': _p('Merge and restart', 'bool','The daemon lands worktree branches (rebase, tests, '
                       'fast-forward); instances only commit.'),
     'plan_branches': _p('Merge and restart', 'bool', 'The cards of a plan start from and land in the plan\'s own '
                         'branch, which goes live as a whole once the plan is done.',

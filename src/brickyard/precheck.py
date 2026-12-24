@@ -1,26 +1,22 @@
-"""`ab precheck` (R2222): a few-second check an instance runs in its own worktree before `ab done` / `ab wait`,
-so a branch that would fail the merge queue's full suite (about 4 minutes a round) is caught before it is queued.
+"""`ab precheck` (R2222): the seconds-long checks an instance runs in its own worktree before `ab done` / `ab wait`.
+It runs no tests (R19301, the user in R19282: one test round from hand-in to live, the merge train's):
 
-It runs, in one pytest call:
-  1. GUARDS: the tests that scan the whole repo (vendor names in core and ui, no detached-process flag, and R19032-2:
-     no text for an instance written in the program, none read at import). These broke
-     most merge rounds (merge_failed log, 11-18..11-19: 5 of 8 named failures were test_core_has_no_vendor_names,
-     1 test_no_detached_process_anywhere), because a change anywhere can break them;
-  2. the test files for what changed against the base (merge-base of HEAD and --base, plus uncommitted and
-     untracked files): tests/test_<stem>.py, and every test file that imports the module or names the file;
-     a <file>.prompts.md (prompttext.py) is taken as its <file>.py, with tests/test_promptscan.py;
-     an actionrules/**/RULE.md also brings the start-brief tests (BRIEF_TESTS, tests/test_briefs_*);
-  3. R9754-3: the files of the tests the merge queue last saw fail on this branch (merge_failed());
-  4. R13151-2: the commit privacy scan (privacy_scan: the push thread's scan of the commits not pushed yet), run
-     directly and every time, also when the tests passed on this state already (a commit message is not content);
-The merge queue runs the same selection on the whole train before its full suite (mergequeue.quick).
-and before that `node --check` on each changed .js file (skipped with a note when node is not installed).
-First of all (R11634) the files the repo makes from its code (`[tool.brickyard.regenerate]` in pyproject.toml)
-are made again in the worktree; one that changed fails the precheck at once, left rewritten for the instance to commit.
-When the picked test files are at least half of them, only the changed files' own tests run here (pytest_targets):
-such a branch waits for one full suite before it is live, the train's, and no second one here (R19224).
-The tests run until they are done, no limit on the whole run (R15465-2); a hanging test is stopped by the per-test
-limit and fails the run. Exit 1 when anything fails, 2 when the repo or base cannot be read, else 0."""
+  1. R11634: the files the repo makes from its code (`[tool.brickyard.regenerate]` in pyproject.toml) are made again in
+     the worktree; one that changed fails the precheck at once, left rewritten for the instance to commit;
+  2. `node --check` on each changed .js file (skipped with a note when node is not installed);
+  3. R13151-2: the commit privacy scan (privacy_scan: the push thread's scan of the commits not pushed yet), every
+     time, also when this state passed already (a commit message is not content).
+
+plan() also picks the related tests; `ab precheck` prints them for the instance to run while it works, and the merge
+train runs the same selection for its whole stack (mergequeue.one_round):
+  - GUARDS: the tests that scan the whole repo (vendor names in core and ui, no detached-process flag, and R19032-2:
+    no text for an instance written in the program, none read at import): a change anywhere can break them;
+  - the test files for what changed against the base (merge-base of HEAD and --base, plus uncommitted and
+    untracked files): tests/test_<stem>.py, and every test file that imports the module or names the file;
+    a <file>.prompts.md (prompttext.py) is taken as its <file>.py, with tests/test_promptscan.py;
+    an actionrules/**/RULE.md also brings the start-brief tests (BRIEF_TESTS, tests/test_briefs_*);
+  - R9754-3: the files of the tests the merge queue last saw fail on this branch (merge_failed()).
+Exit 1 when anything fails, 2 when the repo or base cannot be read, else 0."""
 import os
 import re
 import shutil
@@ -74,7 +70,7 @@ def gone_files(repo, base):
 
 def _test_files(repo):
     """{'tests/<sub>/<f>.py': source} for every .py under tests/, subdirectories too (R13868-6: the merge queue's
-    rest after its quick stage is these, so a file left out here never ran there); __pycache__ and dot dirs skipped."""
+    full round is these, so a file left out here never ran there); __pycache__ and dot dirs skipped."""
     d = os.path.join(repo, 'tests')
     out = {}
     for root, dirs, names in os.walk(d):
@@ -143,24 +139,6 @@ def tests_for(rel, tests):
     return hit
 
 
-def own_tests(rel, tests):
-    """R19224: the few test files that are the changed file's own: itself, tests/test_<stem>.py, else its package's
-    (daemon/core_x.py: tests/test_daemon.py). What still runs when tests_for picks half the suite."""
-    name = rel.rsplit('/', 1)[-1]
-    if name == 'RULE.md' and rel.startswith(RULES_DIR + '/'):
-        return _brief_tests(tests)
-    if name.endswith(EXT):
-        return own_tests(program_rel(rel) + '.py', tests) | {t for t in tests if t == 'tests/test_promptscan.py'}
-    if rel.startswith('tests/'):
-        return {rel} & set(tests) if name.startswith('test_') else set()
-    if not name.endswith('.py'):
-        return tests_for(rel, tests)
-    for stem in (name[:-3], rel.split('/')[-2] if '/' in rel else ''):
-        if f'tests/test_{stem}.py' in tests:
-            return {f'tests/test_{stem}.py'}
-    return set()
-
-
 def node_check(repo, js_files):
     """-> (problems, note). Each problem is (path, output)."""
     if not js_files:
@@ -179,24 +157,23 @@ def node_check(repo, js_files):
 
 def plan(repo, base):
     """-> dict(files, js, tests, guards, failed, test_files: all of them) or None when the base cannot be resolved.
-    R19224: also `gone` (gone_files), `untested` (changed files no test covers) and `own` (own_tests). `failed` (R9754-3): the
+    R19224: also `gone` (gone_files), `untested` (changed files no test covers). `failed` (R9754-3): the
     test files of the tests the merge queue last saw fail on this worktree's branch (merge_failed()), so the
-    instance fixing a `[merge] … 全量测试没过` card is checked on exactly those, not the full suite."""
+    instance fixing a `[merge] … 全量测试没过` card is told exactly those, not the full suite."""
     files = changed_files(repo, base)
     if files is None:
         return None
     tests = _test_files(repo)
-    picked, own, untested = set(), set(), []
+    picked, untested = set(), []
     for f in files:
         hit = tests_for(f, tests)
         picked |= hit
-        own |= own_tests(f, tests)
         untested += [] if hit else [f]
     failed = sorted({n.split('::', 1)[0] for n in merge_failed(repo)} & set(tests) - picked)
     picked |= set(failed)
     guards = [g for g in GUARDS if g.split('::', 1)[0] in tests and g.split('::', 1)[0] not in picked]
     return {'files': files, 'js': [f for f in files if f.endswith('.js')], 'tests': sorted(picked),
-            'guards': guards, 'failed': failed, 'test_files': sorted(tests), 'own': sorted(own),
+            'guards': guards, 'failed': failed, 'test_files': sorted(tests),
             'gone': gone_files(repo, base), 'untested': untested}
 
 
@@ -236,34 +213,6 @@ def record_merge_failed(repo, names):
     except OSError:
         return False
     return True
-
-
-def run_pytest(repo, targets):
-    """R15465-2: no limit on the whole run, it runs until the selected tests are done: a cut-off run said nothing about
-    the tests it never reached (R8424 let it through). A hanging test is stopped and named by the per-test limit
-    (run_tests' brickyard.testlimit, R15510), which ends the run as a failure."""
-    from .daemon.mergequeue import default_test_cmd, run_tests
-    return run_tests(default_test_cmd() + list(targets), repo, timeout=None)
-
-
-def pytest_targets(pl):
-    """-> (targets, narrowed). The guards and the picked test files. R19224 (in place of R15465-2, which ran every test
-    file here): when the picked files are at least mergequeue.QUICK_SHARE of all test files (a change to board.py), only
-    narrow_targets. The train runs the full suite on what it lands, before it is live; run here too, it was the second
-    one as soon as base had moved or the card landed in a plan's branch first."""
-    from .daemon.mergequeue import QUICK_SHARE
-    if pl['tests'] and len(pl['tests']) >= QUICK_SHARE * len(pl['test_files']):
-        return narrow_targets(pl), True
-    return pl['guards'] + pl['tests'], False
-
-
-def narrow_targets(pl, more=()):
-    """R19224: the guards, the changed files' own tests and the tests that last failed in the queue (`more`: those of
-    the other branches of a train)."""
-    files = set(pl['own']) | set(pl['failed']) | set(more)
-    every = set(pl['test_files'])
-    return ([g for g in GUARDS if g.split('::', 1)[0] in every and g.split('::', 1)[0] not in files]
-            + sorted(files & every))
 
 
 def _read_text(p):
@@ -423,19 +372,6 @@ def record_run(repo, fp_start, files, nodes):
     return True
 
 
-def covered_already(repo, targets):
-    """R9588: True when every pytest target (a test file, or a test id like the GUARDS) already passed in a pytest
-    run on exactly this state (fingerprint) of the worktree, so `ab done` need not run it again."""
-    fp = fingerprint(repo)
-    rec = _read_runs(repo, fp)
-    if not targets or not fp or rec.get('fingerprint') != fp:
-        return False
-    files, nodes = set(rec.get('files') or []), set(rec.get('nodes') or [])
-    # a helper the plan lists as a target (tests/conftest.py, tests/polfile.py) holds no tests: nothing to cover
-    return all(t.split('::', 1)[0] in files or t in nodes or not t.rsplit('/', 1)[-1].startswith('test_')
-               for t in targets)
-
-
 def passed_on_this_state(repo):
     """R13200: -> (files, nodes) that passed in pytest runs on exactly this state (fingerprint), in any worktree of
     the repo (record_run), (set(), set()) when the record is of another state or there is none. The merge queue skips them."""
@@ -452,12 +388,10 @@ def check(repo, base, list_only=False, env=None):
     pl = plan(repo, base)
     if pl is None:
         return 2, [TEXT('check.no-base', base=base, repo=repo)]
-    targets, whole = pytest_targets(pl)
     out = [TEXT('check.head', repo=repo, base=base, n=len(pl["files"])),
            TEXT('check.guards', names=', '.join(g.rsplit('::', 1)[-1] for g in pl['guards']) or '-'),
            TEXT('check.privacy-plan', base=base),
            TEXT('check.tests', tests=' '.join(pl['tests']) or '-'),
-           *([TEXT('check.whole', picked=len(pl["tests"]), all=len(pl["test_files"]))] if whole else []),
            TEXT('check.failed-last', tests=' '.join(pl['failed']) or '-'),
            TEXT('check.node', files=' '.join(pl['js']) or '-')]
     from .daemon.mergequeue import regen_config
@@ -469,7 +403,7 @@ def check(repo, base, list_only=False, env=None):
         stale, notes = regenerate_stale(repo)
         out += notes
         if stale:
-            # R11634: found here, not after the merge queue's full suite (R10878, R10879); the instance commits
+            # R11634: found here, not in the merge train's tests (R10878, R10879); the instance commits
             return 1, out + [TEXT('check.stale', f=f) for f in stale] + [TEXT('check.result-failed')]
     failed = False
     bad, note = node_check(repo, pl['js'])
@@ -483,16 +417,6 @@ def check(repo, base, list_only=False, env=None):
     if hits:
         failed = True
         out += [TEXT('privacy.hit', h=h) for h in hits] + [TEXT('privacy.fix')]
-    if targets and covered_already(repo, targets):
-        # R9588: the instance just ran these tests on this exact HEAD + uncommitted state and they passed
-        # (tests/conftest.py recorded it); running them again only made `ab done` take minutes.
-        out.append(TEXT('check.covered'))
-    elif targets:
-        rc, o = run_pytest(repo, targets)
-        lines = o.rstrip().splitlines()
-        named = [x for x in lines if x.startswith(('FAILED', 'ERROR'))]
-        out += lines if rc != 0 else named + lines[-1:]
-        failed = failed or rc != 0
     out.append(TEXT('check.result-failed') if failed else TEXT('check.result-ok'))
     if not failed:
         _record_ok(repo)

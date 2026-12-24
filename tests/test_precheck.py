@@ -71,7 +71,7 @@ class PrecheckTests(unittest.TestCase):
         self.assertEqual(pl['tests'], ['tests/test_new.py', 'tests/test_render.py', 'tests/test_uses_fake.py'])
 
     def test_test_files_in_subdirectories_count(self):
-        """R13868-6: the merge queue's rest after the quick stage is plan()['test_files']; a test file in a
+        """R13868-6: the merge train's full round is plan()['test_files']; a test file in a
         subdirectory of tests/ was left out of it (only the top level was listed), so it never ran there."""
         self.w('tests/sub/test_deep.py', 'from brickyard.eta import y\n')
         self.w('tests/__pycache__/junk.py', '\n')
@@ -100,12 +100,6 @@ class PrecheckTests(unittest.TestCase):
         want = ['tests/test_action_rules.py', 'tests/test_briefs.py', 'tests/test_handoff.py',
                 'tests/test_mentions.py']
         self.assertEqual(precheck.plan(self.repo, 'master')['tests'], want)
-        with mock.patch.object(precheck, 'run_pytest', return_value=(1, 'FAILED tests/test_briefs.py::x\n'
-                                                                        '1 failed')) as rp, \
-                mock.patch.object(precheck, 'node_check', return_value=([], '')):
-            why = precheck.gate({'AB_WORKTREE': self.repo, 'AB_WORKTREE_BASE': 'master'})
-        self.assertIn('FAILED tests/test_briefs.py::x', why)
-        self.assertTrue(set(want) <= set(rp.call_args[0][1]))
         self.w('docs/RULE.md', 'not a skill\n')                       # a RULE.md elsewhere: name mapping only
         os.remove(os.path.join(self.repo, 'prompts', 'brickyard', 'actionrules', 'proc', 'RULE.md'))
         self.assertEqual(precheck.plan(self.repo, 'master')['tests'], ['tests/test_mentions.py'])
@@ -139,14 +133,12 @@ class PrecheckTests(unittest.TestCase):
         git(self.repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'add', '-A')
         git(self.repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'gen')
         self.w('src.txt', 'v2\n')
-        with mock.patch.object(precheck, 'run_pytest', return_value=(0, '1 passed')) as rp, \
-                mock.patch.object(precheck, 'node_check', return_value=([], '')):
+        with mock.patch.object(precheck, 'node_check', return_value=([], '')):
             rc, out = precheck.check(self.repo, 'master')
             self.assertEqual(rc, 1, out)
             self.assertEqual([x.split(' was ')[0] for x in out if x.startswith('FAILED regenerate')],
                              ['FAILED regenerate: base.txt', 'FAILED regenerate: doc.md'])
             self.assertTrue(any('did not write broken.txt' in x for x in out), out)
-            rp.assert_not_called()                                         # refused before the tests
             with open(os.path.join(self.repo, 'base.txt')) as fh:
                 self.assertEqual(fh.read(), 'made from v2\n')
             with open(os.path.join(self.repo, 'doc.md')) as fh:
@@ -157,9 +149,8 @@ class PrecheckTests(unittest.TestCase):
             why = precheck.gate({'AB_WORKTREE': self.repo, 'AB_WORKTREE_BASE': 'master'}) or ''
             self.assertIn('not done: precheck failed', why)
             self.assertIn('FAILED regenerate: doc.md', why)
-            rc, out = precheck.check(self.repo, 'master')                  # now up to date: the tests run
+            rc, out = precheck.check(self.repo, 'master')                  # now up to date
             self.assertEqual(rc, 0, out)
-            rp.assert_called()
 
     def test_this_repo_regenerates_the_settings_table_in_place(self):
         from brickyard.daemon import mergequeue
@@ -175,10 +166,8 @@ class PrecheckTests(unittest.TestCase):
         git(self.repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'scan')
         git(self.repo, 'branch', '-f', 'master', 'HEAD')               # base, not a change
         self.w('src/brickyard/eta.py', 'y = 2\n')
-        targets, whole = precheck.pytest_targets(precheck.plan(self.repo, 'master'))
-        self.assertFalse(whole)
         self.assertIn('tests/test_promptscan.py::NotInTheProgram::'
-                      'test_no_text_for_an_instance_is_written_in_the_program', targets)
+                      'test_no_text_for_an_instance_is_written_in_the_program', precheck.plan(self.repo, 'master')['guards'])
 
     def test_picked_file_drops_its_guard(self):
         self.w('tests/test_board.py', 'class BoardTests: pass  # changed\n')
@@ -188,59 +177,22 @@ class PrecheckTests(unittest.TestCase):
         self.assertIsNone(precheck.plan(self.repo, 'nope'))
         self.assertEqual(precheck.main(['--repo', self.repo, '--base', 'nope']), 2)
 
-    def test_failure_is_exit_1_and_pass_is_0(self):
+    def test_exit_codes_and_no_test_is_run(self):
+        """R19301 (R19282): the hand-in runs no tests, it only names the related ones; the train runs them once."""
         self.w('src/brickyard/eta.py', 'y = 2\n')
-        with mock.patch.object(precheck, 'run_pytest', return_value=(1, 'FAILED tests/test_eta.py::x\n1 failed')) as rp, \
-                mock.patch.object(precheck, 'node_check', return_value=([], '')):
-            self.assertEqual(precheck.main(['--repo', self.repo, '--base', 'master']), 1)
-            self.assertIn('tests/test_eta.py', rp.call_args[0][1])
-        with mock.patch.object(precheck, 'run_pytest', return_value=(0, '2 passed')), \
-                mock.patch.object(precheck, 'node_check', return_value=([('a.js', 'SyntaxError')], '')):
-            self.assertEqual(precheck.main(['--repo', self.repo, '--base', 'master']), 1)
-        with mock.patch.object(precheck, 'run_pytest', return_value=(0, '2 passed')), \
-                mock.patch.object(precheck, 'node_check', return_value=([], 'node not installed: skipped')):
-            self.assertEqual(precheck.main(['--repo', self.repo, '--base', 'master']), 0)
-
-    def test_tests_run_to_the_end_and_an_unfinished_run_is_refused(self):
-        # R15465-2: no limit on the whole run (R8424 let a cut-off run with no failure seen through); a run that did
-        # not finish (the per-test limit stopped a hanging test, R15510) is refused, never let through
+        self.w('tests/test_eta.py', 'def test_ok():\n    assert False\n')
         from brickyard.daemon import mergequeue
-        env = {'AB_WORKTREE': self.repo, 'AB_WORKTREE_BASE': 'master'}
-        self.w('src/brickyard/eta.py', 'y = 2\n')
-        with mock.patch.object(mergequeue, 'run_tests', return_value=(0, '1 passed')) as rt:
-            precheck.run_pytest(self.repo, ['tests/test_eta.py'])
-        self.assertIsNone(rt.call_args.kwargs['timeout'])
-        for cut in ('....s..x.  [ 40%]\n[test limit] tests/test_eta.py::test_ok ran over 120s; stopped',
-                    '....s..x.  [ 40%]\n[merge queue] test run timed out after 600s'):
-            with mock.patch.object(precheck, 'run_pytest', return_value=(124 if 'timed out' in cut else 1, cut)), \
-                    mock.patch.object(precheck, 'node_check', return_value=([], '')):
-                rc, out = precheck.check(self.repo, 'master')
-                self.assertEqual((rc, out[-1]), (1, 'precheck: FAILED'), cut)
-                self.assertIn('not done: precheck failed', precheck.gate(env) or '')
-                self.assertFalse(precheck.passed_already(self.repo))
-
-    def test_a_selection_of_half_the_test_files_leaves_the_suite_to_the_train(self):
-        # R19224: picking half the test files or more (the train's QUICK_SHARE) runs only the changed files' own tests
-        # here: the one full suite before it is live is the train's
-        self.w('src/brickyard/daemon/core.py', 'x = 2\n')       # test_daemon + test_other: 2 of 7 files
-        targets, whole = precheck.pytest_targets(precheck.plan(self.repo, 'master'))
-        self.assertFalse(whole)
-        self.assertEqual(targets, [precheck.GUARDS[0], 'tests/test_daemon.py', 'tests/test_other.py'])
-        self.w('tests/test_eta.py', 'def test_ok():\n    assert 1\n')
-        self.w('tests/fake_agent.py', '# changed\n')           # + test_eta, test_uses_fake: 4 of 7 (with the helper)
-        pl = precheck.plan(self.repo, 'master')
-        targets, whole = precheck.pytest_targets(pl)
-        self.assertTrue(whole)
-        self.assertEqual(targets, [precheck.GUARDS[0], 'tests/test_daemon.py', 'tests/test_eta.py'])  # core.py's, itself
-        with mock.patch.object(precheck, 'run_pytest', return_value=(0, '9 passed')) as rp, \
-                mock.patch.object(precheck, 'node_check', return_value=([], '')):
+        with mock.patch.object(mergequeue, 'run_tests') as rt, \
+                mock.patch.object(precheck, 'node_check', return_value=([], 'node not installed: skipped')):
             rc, out = precheck.check(self.repo, 'master')
-        self.assertEqual(rc, 0, out)
-        self.assertEqual(rp.call_args[0][1], targets)
-        self.assertTrue(any('4 of 7 test files picked' in x for x in out), out)
+            self.assertEqual((rc, out[-1]), (0, 'precheck: ok'))
+            self.assertTrue(any('tests/test_eta.py' in x for x in out), out)
+        rt.assert_not_called()
+        with mock.patch.object(precheck, 'node_check', return_value=([('a.js', 'SyntaxError')], '')):
+            self.assertEqual(precheck.main(['--repo', self.repo, '--base', 'master']), 1)
 
     def test_ab_precheck_after_global_options(self):
-        with mock.patch.object(precheck, 'run_pytest') as rp:
+        with mock.patch('brickyard.daemon.mergequeue.run_tests') as rp:
             rc = ab_main(['--board', os.path.join(self.repo, 'nob'), '--as', 'x', 'precheck', '--repo', self.repo,
                           '--list'])
         self.assertEqual(rc, 0)
@@ -252,19 +204,18 @@ class PrecheckTests(unittest.TestCase):
         env = {'AB_WORKTREE': self.repo, 'AB_WORKTREE_BASE': 'master'}
         self.assertIsNone(precheck.gate(env))                               # nothing changed: nothing to run
         self.w('src/brickyard/eta.py', 'y = 2\n')
-        with mock.patch.object(precheck, 'run_pytest', return_value=(1, 'FAILED tests/test_eta.py::x\n1 failed')), \
-                mock.patch.object(precheck, 'node_check', return_value=([], '')):
+        with mock.patch.object(precheck, 'node_check', return_value=([('a.js', 'SyntaxError')], '')):
             why = precheck.gate(env)
         self.assertIn('not done: precheck failed', why)
-        self.assertIn('FAILED tests/test_eta.py::x', why)
-        with mock.patch.object(precheck, 'run_pytest', return_value=(0, '1 passed')) as rp, \
-                mock.patch.object(precheck, 'node_check', return_value=([], '')):
+        self.assertIn('FAILED a.js', why)
+        self.assertFalse(precheck.passed_already(self.repo))
+        with mock.patch.object(precheck, 'node_check', return_value=([], '')) as nc:
             self.assertIsNone(precheck.gate(env))
             self.assertIsNone(precheck.gate(env))                           # same state: cached pass
-            self.assertEqual(rp.call_count, 1)
-            self.w('src/brickyard/eta.py', 'y = 3\n')
+            self.assertEqual(nc.call_count, 1)
+            self.w('src/brickyard/eta.py', 'y = 333\n')
             self.assertIsNone(precheck.gate(env))                           # changed again: runs again
-            self.assertEqual(rp.call_count, 2)
+            self.assertEqual(nc.call_count, 2)
         self.assertIsNone(precheck.gate(dict(env, PYTEST_CURRENT_TEST='x')))   # never recurses into a test run
         self.assertIsNone(precheck.gate({}))                                # no worktree: interactive use
 
@@ -277,8 +228,7 @@ class PrecheckTests(unittest.TestCase):
         self.assertIn('commit privacy scan', '\n'.join(precheck.check(self.repo, 'master', list_only=True)[1]))
         clean = mock.patch.object(mergequeue, 'unpushed_scan', return_value=([], '', ''))
         dirty = mock.patch.object(mergequeue, 'unpushed_scan', return_value=(['abc1234 message: bad word'], '', ''))
-        with mock.patch.object(precheck, 'run_pytest', return_value=(0, '1 passed')), \
-                mock.patch.object(precheck, 'node_check', return_value=([], '')):
+        with mock.patch.object(precheck, 'node_check', return_value=([], '')):
             with dirty:
                 why = precheck.gate(env) or ''
             self.assertIn('FAILED commit privacy: abc1234', why)
@@ -294,63 +244,25 @@ class PrecheckTests(unittest.TestCase):
                              ([], 'skipped (master has no remote branch)'))
         self.assertEqual(precheck.privacy_scan(self.repo, 'master', {})[0], [])   # no plan folder: nothing
 
-    def test_gate_skips_tests_the_instance_just_passed_on_this_state(self):
-        # R9588: tests/conftest.py records a passing run against HEAD + uncommitted state; the gate then does not
-        # run those tests again, unless the code changed after the run or the run did not cover every target.
-        env = {'AB_WORKTREE': self.repo, 'AB_WORKTREE_BASE': 'master'}
+    def test_what_passed_on_this_state_is_recorded_by_content(self):
+        # R9588, R10301: tests/conftest.py records a passing run against the content (a tree id), so the commit after it
+        # changes nothing and an edit does; the merge train leaves out what passed (mergequeue.one_round).
         # R11071: each edit changes the file's size. git compares mtimes in whole seconds, so a same-size rewrite in
         # the second of the last index write looked unchanged to the first fingerprint() calls (stale tree), not later
         self.w('src/brickyard/eta.py', 'y = 22\n')
-        targets = precheck.plan(self.repo, 'master')
-        targets = targets['guards'] + targets['tests']
-        self.assertFalse(precheck.covered_already(self.repo, targets))
+        self.w('tests/test_new.py', 'def test_x():\n    pass\n')                         # untracked counts
         self.assertFalse(precheck.record_run(self.repo, 'stale', ['tests/test_eta.py'], []))   # changed mid-run
         fp = precheck.fingerprint(self.repo)
-        self.assertTrue(precheck.record_run(self.repo, fp, ['tests/test_eta.py'], []))
-        self.assertFalse(precheck.covered_already(self.repo, targets))                    # the guard not yet
-        self.assertTrue(precheck.record_run(self.repo, fp, [], [precheck.GUARDS[0]]))     # a second run adds up
-        self.assertTrue(precheck.covered_already(self.repo, targets))
-        self.assertTrue(precheck.covered_already(self.repo, targets + ['tests/conftest.py']))   # a helper: no tests
-        with mock.patch.object(precheck, 'run_pytest', return_value=(0, '1 passed')) as rp, \
-                mock.patch.object(precheck, 'node_check', return_value=([], '')):
-            self.assertIsNone(precheck.gate(env))
-            rp.assert_not_called()
-            self.w('src/brickyard/eta.py', 'y = 333\n')                                  # edited after the run
-            self.assertFalse(precheck.covered_already(self.repo, targets))
-            self.assertIsNone(precheck.gate(env))
-            self.assertEqual(rp.call_count, 1)
-        self.w('src/brickyard/eta.py', 'y = 4444\n')                                     # a state not yet passed
-        fp = precheck.fingerprint(self.repo)
-        self.assertTrue(precheck.record_run(self.repo, fp, ['tests/test_eta.py'], [precheck.GUARDS[0]]))
-        with mock.patch.object(precheck, 'run_pytest', return_value=(0, '1 passed')) as rp, \
-                mock.patch.object(precheck, 'node_check', return_value=([('a.js', 'SyntaxError')], '')):
-            self.assertIn('not done', precheck.gate(env))                                # node --check still runs
-            rp.assert_not_called()
-
-    def test_tests_run_before_the_commit_still_count_after_it(self):
-        # R10301: workers test, then `git commit`, then `ab done`; the fingerprint is the content (a tree id), so the
-        # commit alone does not make the precheck run the same tests again; an edit after the commit does.
-        env = {'AB_WORKTREE': self.repo, 'AB_WORKTREE_BASE': 'master'}
-        self.w('src/brickyard/eta.py', 'y = 22\n')        # R11071: a new size each edit (see the test above)
-        self.w('tests/test_new.py', 'def test_x():\n    pass\n')                         # untracked counts
-        pl = precheck.plan(self.repo, 'master')
-        targets = pl['guards'] + pl['tests']
-        fp = precheck.fingerprint(self.repo)
         _, st_before = precheck._git(self.repo, 'status', '--porcelain')
-        self.assertTrue(precheck.record_run(self.repo, fp, pl['tests'], pl['guards']))
+        self.assertTrue(precheck.record_run(self.repo, fp, ['tests/test_eta.py'], []))
+        self.assertTrue(precheck.record_run(self.repo, fp, [], [precheck.GUARDS[0]]))     # a second run adds up
         self.assertEqual(precheck._git(self.repo, 'status', '--porcelain')[1], st_before)   # real index untouched
         git(self.repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'add', '-A')
         git(self.repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'work')
         self.assertEqual(precheck.fingerprint(self.repo), fp)
-        with mock.patch.object(precheck, 'run_pytest', return_value=(0, '1 passed')) as rp, \
-                mock.patch.object(precheck, 'node_check', return_value=([], '')):
-            self.assertIsNone(precheck.gate(env))
-            rp.assert_not_called()
-            self.assertTrue(precheck.passed_already(self.repo))
-            self.w('src/brickyard/eta.py', 'y = 333\n')                                  # edited after the commit
-            self.assertFalse(precheck.covered_already(self.repo, targets))
-            self.assertIsNone(precheck.gate(env))
-            self.assertEqual(rp.call_count, 1)
+        self.assertEqual(precheck.passed_on_this_state(self.repo), ({'tests/test_eta.py'}, {precheck.GUARDS[0]}))
+        self.w('src/brickyard/eta.py', 'y = 333\n')                                      # edited after the commit
+        self.assertEqual(precheck.passed_on_this_state(self.repo), (set(), set()))
         leftovers = [f for f in os.listdir(os.path.join(self.repo, '.git')) if f.startswith('ab-fp-index')]
         self.assertEqual(leftovers, [])
 

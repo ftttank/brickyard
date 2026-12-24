@@ -180,10 +180,9 @@ def pytest_configure(config):
     config.addinivalue_line('markers', 'xdist_group(name): run in one pytest-xdist worker (--dist loadgroup)')
 
 
-# R9588: `ab done` / `ab wait` run the precheck (guards + the tests for the changed files) and took minutes, up to
-# 10, right after the instance had run the same tests on the same code. A session that passes records what ran
-# against the worktree's content (precheck.record_run: a tree id, R10301); the precheck skips the tests
-# already covered on exactly that state. Only when the code under test is this checkout's src (an instance's
+# R9588: a session that passes records what ran against the worktree's content (precheck.record_run: a tree id,
+# R10301); the merge train leaves out what passed on exactly that content. Only when the code under
+# test is this checkout's src (an instance's
 # worktree run without `-o pythonpath=<worktree>/src` imports the main checkout's brickyard) and nothing was
 # filtered out; on the xdist controller only (it gets every worker's reports).
 _REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

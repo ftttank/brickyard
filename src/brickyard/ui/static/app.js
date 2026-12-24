@@ -1035,7 +1035,7 @@ const TASK_BUCKETS = {   // value: [label, empty text]; order and meaning match 
 const OLD_BUCKETS = { unread: 'needs_you', cancelled: 'done', queued: 'in_progress', working: 'in_progress', waiting: 'in_progress' };
 // R747: where a waiting task's commit stands (views.merge_status): [label, badge class, tooltip]
 const MERGE_LABEL = {
-  merged: ['merged', 'active', 'on master, loads at the next restart'], merging: ['merging', 'waiting', 'in this merge batch; goes into master once the full suite passes'],
+  merged: ['merged', 'active', 'on master, loads at the next restart'], merging: ['merging', 'waiting', 'in this merge batch; goes into master once its tests pass'],
   in_plan: ['merged into plan (not live)', 'waiting', "in its plan's branch; goes into master with the whole plan (R16254)"],
   queued: ['queued to merge', 'question', 'not on master yet: the merge queue takes it once its instance is idle'],
   failed: ['merge failed', 'error', 'the merge queue could not land it; a repair card has it (R13204)'], missing: ['not merged', 'error', 'not on master, and no rewritten or redone commit found'],

@@ -6,7 +6,7 @@ What the console's Rewind button does (actions.rewind -> start()):
   2. each is reverted, newest first, without touching any checkout: `git merge-tree --write-tree
      --merge-base=<C> <cur> <C>^` (git >= 2.38) computes the result; a clean one becomes a commit (commit-tree);
   3. clean: the revert commits go on branch `rewind/<id>` and the daemon's merge queue lands it like any branch
-     (rebase, full suite, ff-only; candidates()/finish()); conflict: nothing changes, the conflicting lines are
+     (rebase, tests, ff-only; candidates()/finish()); conflict: nothing changes, the conflicting lines are
      listed mechanically (file, line range in the current file, which later commit/item last changed them:
      `git blame`), as a warning under the console's Alerts block (top of Sessions & processes) that the user marks read (alerts()).
      A conflict or red tests in the queue end the same way. Nothing is redone: the user opens a new task for that.
@@ -279,7 +279,7 @@ def start(fdir, key, tree, pol, run=worktrees.git, now=None):
     if rc != 0:
         return update(fdir, key, **entry, state='failed', message=f'git branch {branch} 失败：{out[-200:]}')
     return update(fdir, key, **entry, state='queued', branch=branch, tip=res['tip'],
-                  message=f'没有冲突：{len(commits)} 个提交的撤销已放进合并队列（分支 {branch}），全量测试通过就合入 {base}。')
+                  message=f'没有冲突：{len(commits)} 个提交的撤销已放进合并队列（分支 {branch}），测试通过就合入 {base}。')
 
 
 # ------------------------------------------------------------------ daemon: through the merge queue
@@ -333,7 +333,7 @@ def finish(fdir, key, info, res, run=worktrees.git):
         names = res.get('failed_names') or []
         _cleanup(e, info, run)
         return update(fdir, key, state='tests_failed', read=False,
-                      message='撤销后全量测试没过，没合入：\n' + ('\n'.join(f'- {n}' for n in names[:10]) or
+                      message='撤销后测试没过，没合入：\n' + ('\n'.join(f'- {n}' for n in names[:10]) or
                                                      (res.get('output') or '')[-500:]))
     _cleanup(e, info, run)
     return update(fdir, key, state='merge_failed' if st == 'merge_failed' else 'failed', read=False,

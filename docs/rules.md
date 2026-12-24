@@ -167,5 +167,5 @@ per rule; the reasons and history live here (R3180).
 - Unblock items: classifier denials (`rm -rf`, worktree remove, `~/.claude/` writes, anything needing a screen)
   are refused for good headless; the user chose one manual `/unblock` sweep over a resident interactive session
   per family.
-- Tests (R532): the merge queue runs the full suite once per batch at low priority; per-instance full runs
-  multiplied CPU load. `ab precheck` (R2222) catches the repo-wide guards in seconds before the queue.
+- Tests (R532, R19301): the merge queue tests each batch once, at low priority; per-instance full runs
+  multiplied CPU load. `ab precheck` (R2222) runs no tests: generated files, `node --check`, the privacy scan.

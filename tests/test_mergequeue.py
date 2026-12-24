@@ -280,7 +280,7 @@ class MergeBranchTest(unittest.TestCase):
         self.assertEqual(plans.ensure_branch(self.repo, 'R9', 'master', run=worktrees.git), 'plan/R9')   # kept
         live = commit(self.repo, 'c.txt', 'c\n')           # master moves on: the plan branch stays where it began
         git('-C', self.wt, 'reset', '-q', '--hard', 'plan/R9')
-        info = dict(self.info, base='plan/R9', plan='R9', root='master')
+        info = dict(self.info, base='plan/R9', plan='R9')
         tip = commit(self.wt, 'b.txt', 'b\n')
         res = mergequeue.merge_branch(info)
         self.assertEqual(res['status'], 'merged', res)
@@ -539,7 +539,7 @@ class MergeTrainTest(unittest.TestCase):
             self.assertTrue(os.path.exists(os.path.join(self.repo, f'f{n}.txt')))
         self.assertEqual((res[0]['train'], res[0]['suite_runs']), (3, 1))
         for r in res:                                                            # R3127: the train's phases
-            self.assertEqual(sorted(r['secs']), ['ff', 'quick', 'rebase', 'suite'])     # R13200: quick apart
+            self.assertEqual(sorted(r['secs']), ['ff', 'probe', 'quick', 'rebase', 'suite'])
             self.assertTrue(all(isinstance(v, float) and v >= 0 for v in r['secs'].values()), r['secs'])
         self.assertGreater(res[0]['secs']['rebase'], 0)
 
@@ -577,53 +577,64 @@ class MergeTrainTest(unittest.TestCase):
         self.assertEqual(on_branch, [(['pytest', '-q', '--durations=0'], self.infos[0]['path'])])     # the full run only
         self.assertNotIn('flaky', res[0])
 
-    def test_failure_bisected_by_failed_tests_rest_land_at_once(self):
-        """R2219: the bisection runs only the failed tests; the branch after the bad one lands in the same
-        train after one more full run without the bad one."""
+    def test_bad_branch_goes_back_the_ones_before_it_land_the_ones_after_wait(self):
+        """R19301 (R19287, R532's way): one round; the bisection runs only the failed test (R2219); the branch before the
+        bad one lands now, the one after it is put back for the next train, no second round here."""
         tips = [commit(self.infos[0]['path'], 'f0.txt', '0\n'), commit(self.infos[1]['path'], 'FAIL', 'x\n'),
                 commit(self.infos[2]['path'], 'f2.txt', '2\n')]
         res = self.train()
-        self.assertEqual([r['status'] for r in res], ['merged', 'tests_failed', 'merged'], res)
-        self.assertEqual(git('-C', self.repo, 'rev-parse', 'master'), res[2]['commit'])
-        self.assertTrue(os.path.exists(os.path.join(self.repo, 'f2.txt')))
+        self.assertEqual([r['status'] for r in res], ['merged', 'tests_failed', 'requeued'], res)
+        self.assertEqual(git('-C', self.repo, 'rev-parse', 'master'), res[0]['commit'])
+        self.assertTrue(os.path.exists(os.path.join(self.repo, 'f0.txt')))
+        self.assertFalse(os.path.exists(os.path.join(self.repo, 'f2.txt')))
         self.assertFalse(os.path.exists(os.path.join(self.repo, 'FAIL')))
         self.assertEqual(res[1]['failed_names'], ['tests/test_x.py::test_y'])
         self.assertEqual(res[1]['stacked_on'], [self.infos[0]['branch']])
-        # full runs: the train, then the stack without the bad branch; the rest only the failed test
-        self.assertEqual(len(self.suite.full_runs()), 2, self.suite.calls)
+        self.assertIn(self.infos[1]['branch'], res[2]['output'])
+        self.assertEqual(len(self.suite.full_runs()), 1, self.suite.calls)
         probes = [c for c in self.suite.calls if c not in self.suite.full_runs()]
-        self.assertTrue(probes and all(c[0][-1] == 'tests/test_x.py::test_y' for c in probes), probes)
-        # probe runs: base, then the bisection's two steps, each once (R11189: no reruns)
-        self.assertEqual((res[0]['suite_runs'], res[0]['probe_runs']), (2, 3))
-        self.assertEqual(len(probes), 3, probes)
-        # not merged: back on its own commits, nothing of the stack left in it
-        self.assertEqual(git('-C', self.infos[1]['path'], 'rev-parse', 'HEAD'), tips[1])
-        self.assertEqual(res[1]['tip'], tips[1])
+        self.assertTrue(all(c[0][-1] == 'tests/test_x.py::test_y' for c in probes), probes)
+        # base, then the bisection's two steps, each once (R11189: no reruns)
+        self.assertEqual((res[0]['suite_runs'], res[0]['probe_runs'], len(probes)), (1, 3, 3))
+        for n in (1, 2):      # not merged: back on their own commits, nothing of the stack left in them
+            self.assertEqual((git('-C', self.infos[n]['path'], 'rev-parse', 'HEAD'), res[n]['tip']), (tips[n], tips[n]))
+        self.assertEqual(self.train()[2]['status'], 'requeued')      # the bad one is still in this train: core leaves it
+        self.assertEqual(mergequeue.merge_train(self.infos[2:], tests=self.suite)[0]['status'], 'merged')
 
-    def test_first_branch_failing_the_rest_still_lands(self):
+    def test_first_branch_failing_lands_nothing_this_round(self):
+        commit(self.infos[0]['path'], 'a.txt', 'one\n')
         commit(self.infos[0]['path'], 'FAIL', 'x\n')
         commit(self.infos[1]['path'], 'f1.txt', '1\n')
-        res = self.train(2)
-        self.assertEqual([r['status'] for r in res], ['tests_failed', 'merged'], res)
-        self.assertTrue(os.path.exists(os.path.join(self.repo, 'f1.txt')))
-        self.assertFalse(os.path.exists(os.path.join(self.repo, 'FAIL')))
-
-    def test_branch_conflicting_with_the_bad_one_is_retried_at_once(self):
-        """R2219: a branch that clashed with a branch that then failed the suite lands in the same train."""
-        commit(self.infos[0]['path'], 'f0.txt', '0\n')
-        commit(self.infos[1]['path'], 'a.txt', 'one\n')
-        commit(self.infos[1]['path'], 'FAIL', 'x\n')
-        commit(self.infos[2]['path'], 'a.txt', 'two\n')
+        commit(self.infos[2]['path'], 'a.txt', 'two\n')              # clashed with the bad one: waits too
+        before = head_sha(self.repo)
         res = self.train()
-        self.assertEqual([r['status'] for r in res], ['merged', 'tests_failed', 'merged'], res)
-        with open(os.path.join(self.repo, 'a.txt'), encoding='utf-8') as fh:
-            self.assertEqual(fh.read(), 'two\n')
+        self.assertEqual([r['status'] for r in res], ['tests_failed', 'requeued', 'requeued'], res)
+        self.assertEqual((head_sha(self.repo), len(self.suite.full_runs())), (before, 1))
+
+    def test_a_failure_without_a_test_name_sends_the_branches_one_by_one(self):
+        """R19301: nothing to bisect with: base only collects (no test runs there), no branch is blamed in a train of
+        two, each goes alone next (`solo`); alone it is handed back. Base that cannot collect is base_broken."""
+        broken = []
+
+        def tests(cmd, cwd, timeout=None):
+            self.suite.calls.append((cmd, cwd))
+            return (0, '3 tests collected') if '--collect-only' in cmd and not broken else (4, 'ImportError: conftest')
+        for n in (0, 1):
+            commit(self.infos[n]['path'], f'f{n}.txt', 'x\n')
+        res = mergequeue.merge_train(self.infos[:2], tests=tests)
+        self.assertEqual([(r['status'], r.get('solo')) for r in res], [('requeued', True)] * 2, res)
+        self.assertEqual([c[1] for c in self.suite.calls], [self.infos[1]['path'], mergequeue.base_path(self.repo)])
+        res = mergequeue.merge_train(self.infos[:1], tests=tests)
+        self.assertEqual((res[0]['status'], res[0]['failed_names']), ('tests_failed', []), res)
+        broken.append(1)
+        res = mergequeue.merge_train(self.infos[:2], tests=tests)
+        self.assertEqual([r['status'] for r in res], ['base_broken'] * 2, res)
 
     def test_all_failing_lands_nothing(self):
         before = git('-C', self.repo, 'rev-parse', 'master')
         tips = [commit(i['path'], 'FAIL', f'{n}\n') for n, i in enumerate(self.infos[:2])]
         res = self.train(2)
-        self.assertEqual([r['status'] for r in res], ['tests_failed', 'tests_failed'], res)
+        self.assertEqual([r['status'] for r in res], ['tests_failed', 'requeued'], res)
         self.assertEqual(git('-C', self.repo, 'rev-parse', 'master'), before)
         self.assertEqual([git('-C', i['path'], 'rev-parse', 'HEAD') for i in self.infos[:2]], tips)
 
@@ -701,81 +712,12 @@ class MergeTrainTest(unittest.TestCase):
         self.assertEqual(sum(1 for c in self.suite.calls if c[1] == base), 1)
 
     def with_tests(self, k):
-        """Five test files on master and the first `k` worktrees moved onto it (the quick stage picks from them)."""
+        """Five test files on master and the first `k` worktrees moved onto it (the related tests are picked from them)."""
         os.makedirs(os.path.join(self.repo, 'tests'), exist_ok=True)
         for t in 'xabcd':
             commit(self.repo, f'tests/test_{t}.py', f'def test_{t}():\n    pass\n')
         for i in self.infos[:k]:
             git('-C', i['path'], 'reset', '-q', '--hard', 'master')
-
-    def test_quick_stage_failure_skips_the_full_suite(self):
-        """R9754-3: the stack's changed test file fails in the quick stage: handed back without a full run, the
-        failed tests recorded in its worktree for the fixer's precheck; the item says not to run the full suite."""
-        from brickyard import precheck
-        self.with_tests(1)
-        commit(self.infos[0]['path'], 'tests/test_x.py', 'def test_x():\n    pass  # changed\n')
-        commit(self.infos[0]['path'], 'FAIL', 'x\n')
-        res = self.train(1)
-        self.assertEqual(res[0]['status'], 'tests_failed', res)
-        self.assertTrue(res[0]['quick'])
-        cmds = [c[0] for c in self.suite.calls if c[1] == self.infos[0]['path']]
-        self.assertEqual(cmds, [['pytest', '-q', '--durations=0', 'tests/test_x.py']])     # R11189: not rerun
-        self.assertNotIn(['pytest', '-q', '--durations=0'], [c[0] for c in self.suite.calls])              # no full suite anywhere
-        self.assertEqual((res[0]['suite_runs'], res[0]['quick_runs']), (0, 1))
-        self.assertEqual(precheck.merge_failed(self.infos[0]['path']), ['tests/test_x.py::test_y'])
-        title, body = mergequeue.item_text({'id': 'i1', 'name': 'fam/w#1'}, self.infos[0], res[0])
-        self.assertIn('快速轮测试没过', title)
-        self.assertIn('失败在快速轮里', body)
-        self.assertIn('不要跑全量', body)
-        self.assertNotIn('已记在这个工作树里', body)       # R17595: not so on a plan's repair card (its tree is gone)
-
-    def test_quick_stage_passing_then_only_the_rest(self):
-        """R13200: the quick stage passes: only the test files it did not run follow, not the whole suite."""
-        self.with_tests(2)
-        commit(self.infos[0]['path'], 'tests/test_a.py', 'def test_a():\n    pass  # changed\n')
-        commit(self.infos[1]['path'], 'f1.txt', '1\n')
-        res = self.train(2)
-        self.assertEqual([r['status'] for r in res], ['merged', 'merged'], res)
-        rest = ['tests/test_b.py', 'tests/test_c.py', 'tests/test_d.py', 'tests/test_x.py']
-        self.assertEqual([c[0] for c in self.suite.calls], [['pytest', '-q', '--durations=0', 'tests/test_a.py'],
-                                                            ['pytest', '-q', '--durations=0'] + rest])
-        self.assertEqual((res[0]['suite_runs'], res[0]['quick_runs']), (1, 1))
-        self.assertEqual(res[0]['tests']['passed'], 6)          # both runs counted (3 + 3 in the fake suite)
-
-    def test_rest_failure_says_so(self):
-        """R13200 + R13183-1: the quick stage passes, the rest fails: the card says the failure is in the rest."""
-        self.with_tests(1)
-        commit(self.infos[0]['path'], 'tests/test_a.py', 'def test_a():\n    pass  # changed\n')
-        commit(self.infos[0]['path'], 'FAIL', 'x\n')
-
-        def tests(cmd, cwd, timeout=None):        # the quick stage (test_a) passes; FAIL fails test_x's file only
-            if 'tests/test_a.py' in cmd:
-                self.suite.calls.append((cmd, cwd))
-                return 0, '1 passed in 0.1s\n'
-            return self.suite(cmd, cwd, timeout)
-        res = mergequeue.merge_train(self.infos[:1], tests=tests)
-        self.assertEqual(res[0]['status'], 'tests_failed', res)
-        self.assertEqual((res[0]['part'], res[0]['quick']), ('rest', False))
-        title, body = mergequeue.item_text({'id': 'i1', 'name': 'fam/w#1'}, self.infos[0], res[0])
-        self.assertIn('剩余全量测试没过', title)
-        self.assertIn('失败在剩余全量里', body)
-
-    def test_what_passed_on_the_same_content_is_not_run_again(self):
-        """R13200: a single-card train on an unmoved base tests the content its precheck passed on: neither the
-        quick stage nor the rest runs those again; the commit privacy test always runs."""
-        from brickyard import precheck
-        commit(self.repo, 'tests/test_commit_privacy.py', 'def test_p():\n    pass\n')
-        self.with_tests(1)
-        p = self.infos[0]['path']
-        commit(p, 'tests/test_a.py', 'def test_a():\n    pass  # changed\n')
-        self.assertTrue(precheck.record_run(p, precheck.fingerprint(p), ['tests/test_a.py', 'tests/test_b.py',
-                                                                         'tests/test_commit_privacy.py'], []))
-        res = self.train(1)
-        self.assertEqual(res[0]['status'], 'merged', res)
-        self.assertEqual([c[0] for c in self.suite.calls],          # no quick run: test_a passed on this content
-                         [['pytest', '-q', '--durations=0', 'tests/test_c.py', 'tests/test_commit_privacy.py',
-                           'tests/test_d.py', 'tests/test_x.py']])
-        self.assertEqual((res[0]['suite_runs'], res[0]['quick_runs']), (1, 1))
 
     CORE = '[tool.brickyard.merge]\ncore = ["src/core.py"]\nlight = ["a.json"]\n'
 
@@ -786,19 +728,61 @@ class MergeTrainTest(unittest.TestCase):
         commit(self.repo, 'gone.py', 'x = 1\n')
         self.with_tests(k)
 
-    def test_a_small_change_lands_on_the_quick_stage(self):
-        """R19224: under half the test files, nothing core: no suite before landing; the privacy test always runs, and
-        the result says the full suite is owed on base (actions.jsonl brickyard/d7b2a48d waited 324.9 s for it)."""
+    def test_a_small_change_runs_only_its_related_tests_once(self):
+        """R19301: under half the test files, nothing core: the one round is the related tests (privacy always), also
+        when they fail: the failed names are kept in the worktree and the card says which round it was."""
+        from brickyard import precheck
         self.light_repo()
-        old = head_sha(self.repo)
-        commit(self.infos[0]['path'], 'tests/test_a.py', 'def test_a():\n    pass  # changed\n')
+        p = self.infos[0]['path']
+        commit(p, 'tests/test_a.py', 'def test_a():\n    pass  # changed\n')
+        tip = commit(p, 'FAIL.md', 'words\n')
+        related = ['pytest', '-q', '--durations=0', 'tests/test_a.py', 'tests/test_commit_privacy.py']
+        git('-C', p, 'mv', 'FAIL.md', 'FAIL')
+        with mock.patch.object(mergequeue, 'full_reason', return_value=None):
+            git('-C', p, 'commit', '-q', '-m', 'fail')
+            res = self.train(1)
+        self.assertEqual((res[0]['status'], res[0]['part']), ('tests_failed', 'related'), res)
+        self.assertEqual([c[0] for c in self.suite.calls if c[1] == p], [related])
+        self.assertEqual((res[0]['suite_runs'], res[0]['quick_runs']), (0, 1))
+        self.assertEqual(precheck.merge_failed(p), ['tests/test_x.py::test_y'])
+        title, body = mergequeue.item_text({'id': 'i1', 'name': 'fam/w#1'}, self.infos[0], res[0])
+        self.assertIn('相关测试没过', title)
+        self.assertIn('不要跑全量', body)
+        git('-C', p, 'reset', '-q', '--hard', tip)
+        precheck.record_merge_failed(p, ['tests/test_b.py::test_b'])     # what failed last time runs too
+        self.suite.calls.clear()
         res = self.train(1)
-        self.assertEqual(res[0]['status'], 'merged', res)
-        self.assertEqual([c[0] for c in self.suite.calls],
-                         [['pytest', '-q', '--durations=0', 'tests/test_a.py', 'tests/test_commit_privacy.py']])
-        self.assertEqual((res[0]['suite_runs'], res[0]['full']), (0, None))
-        self.assertEqual(res[0]['landed'], {'repo': self.infos[0]['repo'], 'base': 'master', 'from': old,
-                                            'light': True})
+        self.assertEqual((res[0]['status'], res[0]['suite_runs'], res[0]['quick_runs'], res[0]['full']),
+                         ('merged', 0, 1, None), res)
+        self.assertEqual([c[0] for c in self.suite.calls], [related[:4] + ['tests/test_b.py', related[4]]])
+
+    def test_a_large_or_core_change_runs_the_full_suite_instead(self):
+        """R19301: the full suite in place of the related tests, not after them; what passed on exactly this content is
+        left out (R13200), but never the privacy test, and nothing once the content moved on."""
+        from brickyard import precheck
+        self.light_repo()
+        p = self.infos[0]['path']
+        commit(p, 'src/core.py', 'x = 2\n')
+        ran = ['tests/test_a.py', 'tests/test_b.py', 'tests/test_commit_privacy.py']
+        self.assertTrue(precheck.record_run(p, precheck.fingerprint(p), ran, []))
+        res = mergequeue.one_round(self.infos, [0], self.suite, 60, mergequeue.selection(self.infos, [0]), True)
+        self.assertTrue(res['ok'])
+        self.assertEqual([c[0][3:] for c in self.suite.calls],
+                         [[f'tests/test_{x}.py' for x in ('c', 'commit_privacy', 'd', 'x')]])
+        self.suite.calls.clear()
+        commit(p, 'src/core.py', 'x = 33\n')
+        res = self.train(1)
+        self.assertEqual((res[0]['status'], res[0]['full'], res[0]['suite_runs'], res[0]['quick_runs']),
+                         ('merged', 'core src/core.py', 1, 0), res)
+        self.assertEqual([c[0] for c in self.suite.calls], [['pytest', '-q', '--durations=0']])
+
+    def test_a_card_lands_in_its_plans_branch_untested(self):
+        """R19301: a plan's branch is not live; the plan is tested in the train that takes it into base."""
+        self.light_repo()
+        git('-C', self.repo, 'branch', 'plan/R1', 'master')
+        commit(self.infos[0]['path'], 'src/core.py', 'x = 2\n')
+        res = mergequeue.merge_train([dict(self.infos[0], base='plan/R1')], tests=self.suite)
+        self.assertEqual((res[0]['status'], self.suite.calls), ('merged', []), res)
 
     def test_what_waits_for_the_full_suite(self):
         """R19224: core, settings, deleted, untested or half the test files wait; judged over the whole stack."""
@@ -806,7 +790,7 @@ class MergeTrainTest(unittest.TestCase):
         p = self.infos[0]['path']
 
         def why(*stack):
-            return mergequeue.full_before(self.infos[stack[-1]], mergequeue.selection(self.infos, list(stack)))
+            return mergequeue.full_reason(self.infos[stack[-1]], mergequeue.selection(self.infos, list(stack)))
 
         def after(rel, text='x = 2\n'):
             tip = head_sha(p)
@@ -814,7 +798,7 @@ class MergeTrainTest(unittest.TestCase):
             got = why(0)
             git('-C', p, 'reset', '-q', '--hard', tip)
             return got
-        self.assertEqual(why(0), 'no tests picked')
+        self.assertIsNone(why(0))
         commit(p, 'tests/test_a.py', 'def test_a():\n    pass  # core a.json\n')
         self.assertIsNone(why(0))
         self.assertIsNone(after('a.json', '{}\n'))                       # declared as data
@@ -845,7 +829,7 @@ class MergeTrainTest(unittest.TestCase):
         info = {'path': root, 'base': 'master', 'test': ['pytest', '-q']}
 
         def why(f):
-            return mergequeue.full_before(info, {'gone': [], 'files_changed': [f], 'untested': [], 'big': False,
+            return mergequeue.full_reason(info, {'gone': [], 'files_changed': [f], 'untested': [], 'big': False,
                                                  'files': ['tests/test_a.py'], 'test_files': ['tests/test_a.py'] * 9})
         core = mergequeue.merge_config(root)['core']
         self.assertTrue(core)
@@ -853,83 +837,6 @@ class MergeTrainTest(unittest.TestCase):
         self.assertEqual([why(f) for f in core], ['core ' + f for f in core])
         for f in ('src/brickyard/daemon/core_cloud.py', 'adapters/claude_code/adapter.json'):
             self.assertIsNone(why(f), f)
-
-    def test_a_card_into_a_plans_branch_never_waits_for_the_full_suite(self):
-        """R19224: a plan's branch is not live: a core change and one of half the test files land in it on their quick
-        stage; the plan into base waits once, and what passed on the same content is not run again there."""
-        from brickyard import precheck
-        self.light_repo()
-        git('-C', self.repo, 'branch', 'plan/R1', 'master')
-        info = dict(self.infos[0], base='plan/R1')
-        p = info['path']
-        commit(p, 'src/core.py', 'x = 2\n')
-        for t in 'abcd':
-            commit(p, f'tests/test_{t}.py', f'def test_{t}():\n    pass  # changed\n')
-        res = mergequeue.merge_train([info], tests=self.suite)
-        self.assertEqual(res[0]['status'], 'merged', res)
-        self.assertEqual([c[0] for c in self.suite.calls], [['pytest', '-q', '--durations=0'] + [
-            f'tests/test_{t}.py' for t in ('a', 'b', 'c', 'd', 'commit_privacy')]])
-        self.assertNotIn('landed', res[0])
-        precheck.record_run(p, precheck.fingerprint(p), [f'tests/test_{t}.py' for t in 'abcd'], [])
-        self.suite.calls.clear()
-        other = os.path.join(self.tmp.name, 'plan-tree')
-        git('-C', self.repo, 'worktree', 'add', '-q', other, 'plan/R1')
-        res = mergequeue.merge_train([dict(info, branch='plan/R1', base='master', path=other)], tests=self.suite)
-        self.assertEqual((res[0]['status'], res[0]['full']), ('merged', 'core src/core.py'), res)
-        self.assertEqual([c[0] for c in self.suite.calls],
-                         [['pytest', '-q', '--durations=0', 'tests/test_commit_privacy.py', 'tests/test_x.py']])
-        self.assertFalse(res[0]['landed']['light'])
-
-    def test_after_suite_runs_what_did_not_pass_on_base_in_parts(self):
-        """R19224: after landing: every test file not passed on this content, in parts; a failure names its tests."""
-        from brickyard import precheck
-        self.light_repo()
-        precheck.record_run(self.repo, precheck.fingerprint(self.repo), ['tests/test_a.py'], [])
-        info = {'repo': self.repo, 'base': 'master', 'sha': head_sha(self.repo), 'test': ['pytest', '-q']}
-        with mock.patch.object(mergequeue, 'AFTER_GAP', 0), mock.patch.object(mergequeue, 'AFTER_PARTS', 2):
-            r = mergequeue.after_suite(info, tests=self.suite)
-            self.assertEqual((r['status'], r['ran'], r['base_sha']), ('ok', 5, info['sha']), r)
-            ran = [c[0][2:] for c in self.suite.calls]
-            self.assertEqual((len(ran), sorted(sum(ran, []))), (2, sorted(
-                f'tests/test_{t}.py' for t in ('b', 'c', 'd', 'x', 'commit_privacy'))))
-            r = mergequeue.after_suite(dict(info, sha=commit(self.repo, 'FAIL', 'x\n')), tests=self.suite)
-        self.assertEqual((r['status'], r['failed_names']), ('failed', ['tests/test_x.py::test_y']), r)
-        self.assertFalse(os.path.exists(self.repo + '-aftercheck'))
-
-    def test_after_runner_does_not_hold_the_process_and_wakes_a_tick(self):
-        """R19224: a daemon thread (a restart does not wait for the after-landing suite); its end changes what wakes a
-        tick, and a failing part's output is kept beside the train's files."""
-        fam = os.path.join(self.tmp.name, 'fam')
-        os.makedirs(mergequeue.runtime_dir(fam))
-        commit(self.repo, 'FAIL', 'x\n')
-        self.with_tests(1)
-        info = {'repo': self.repo, 'base': 'master', 'sha': head_sha(self.repo), 'test': ['pytest', '-q']}
-        runner = mergequeue.AfterRunner()
-        with mock.patch.object(mergequeue, 'AFTER', runner), mock.patch.object(mergequeue, 'AFTER_GAP', 0):
-            before = mergequeue.ended()
-            runner.start(fam, ['k'], [info], lambda i: [mergequeue.after_suite(i[0], tests=self.suite)])
-            thread = runner.jobs[fam]['thread']
-            self.assertTrue(thread.daemon)
-            thread.join()
-            self.assertEqual(mergequeue.ended(), before + 1)
-            (key, r), = runner.poll(fam)
-        self.assertEqual((key, r['status']), ('k', 'failed'), r)
-        self.assertTrue(os.path.isfile(r['output_file']))
-        self.assertIsNone(mergequeue.read_train(fam))                    # not shown as a running train
-
-    def test_a_changed_content_runs_everything_again(self):
-        """R13200: a record of another content (the code moved on) skips nothing."""
-        from brickyard import precheck
-        self.with_tests(1)
-        p = self.infos[0]['path']
-        self.assertTrue(precheck.record_run(p, precheck.fingerprint(p), ['tests/test_a.py', 'tests/test_b.py'], []))
-        commit(p, 'tests/test_a.py', 'def test_a():\n    pass  # changed\n')
-        res = self.train(1)
-        self.assertEqual(res[0]['status'], 'merged', res)
-        self.assertEqual([c[0] for c in self.suite.calls],
-                         [['pytest', '-q', '--durations=0', 'tests/test_a.py'],
-                          ['pytest', '-q', '--durations=0', 'tests/test_b.py', 'tests/test_c.py', 'tests/test_d.py',
-                           'tests/test_x.py']])
 
     def test_failure_text_keeps_the_failure_not_the_timing_table(self):
         """R13183-1 (board.jsonl:4128): the card got the output's last 3000 characters, pytest's timing table and
@@ -952,35 +859,6 @@ class MergeTrainTest(unittest.TestCase):
         big = mergequeue.failure_text('=== FAILURES ===\n' + 'x' * 20000, limit=1000)
         self.assertLess(len(big), 1100)
         self.assertIn('中间略', big)
-
-    def test_quick_targets_add_last_failures_and_skip_a_big_selection(self):
-        from brickyard import precheck
-        self.with_tests(2)
-        commit(self.infos[1]['path'], 'tests/test_a.py', 'def test_a():\n    pass  # changed\n')
-        precheck.record_merge_failed(self.infos[0]['path'], ['tests/test_b.py::test_b'])
-        self.assertEqual(mergequeue.quick_targets(self.infos, [0, 1]), ['tests/test_a.py', 'tests/test_b.py'])
-        commit(self.infos[1]['path'], 'tests/test_c.py', 'def test_c():\n    pass  # changed\n')
-        commit(self.infos[1]['path'], 'tests/test_d.py', 'def test_d():\n    pass  # changed\n')
-        self.assertEqual(mergequeue.quick_targets(self.infos, [1]), [])                  # 3 of 5 files: just the suite
-        self.assertEqual(mergequeue.quick_targets(self.infos, [2]), [])                  # nothing picked
-
-    def test_a_big_selection_the_precheck_passed_whole_is_not_run_again(self):
-        """R15465-2: no quick stage for a big selection, but the instance's precheck ran every test file on this
-        content (precheck.pytest_targets): the suite runs only the commit privacy test, not the whole suite again."""
-        from brickyard import precheck
-        commit(self.repo, 'tests/test_commit_privacy.py', 'def test_p():\n    pass\n')
-        self.with_tests(1)
-        p = self.infos[0]['path']
-        for t in 'abc':
-            commit(p, f'tests/test_{t}.py', f'def test_{t}():\n    pass  # changed\n')
-        self.assertEqual(mergequeue.quick_targets(self.infos, [0]), [])                   # 3 of 6: no quick stage
-        every = ['tests/test_' + t + '.py' for t in ('a', 'b', 'c', 'commit_privacy', 'd', 'x')]
-        self.assertTrue(precheck.record_run(p, precheck.fingerprint(p), every, []))
-        res = self.train(1)
-        self.assertEqual(res[0]['status'], 'merged', res)
-        self.assertEqual([c[0] for c in self.suite.calls],
-                         [['pytest', '-q', '--durations=0', 'tests/test_commit_privacy.py']])
-        self.assertEqual((res[0]['suite_runs'], res[0]['quick_runs']), (1, 0))
 
     def during_suite(self, fn):
         """The suite runs `fn` once, at its first full run (a commit straight on base while the train tests)."""
@@ -1541,109 +1419,6 @@ class MergeSecsClockTest(unittest.TestCase):
                                                         'parts': {'settle': 2.1, 'families': 0.2}})])
 
 
-class TestQueueTest(unittest.TestCase):
-    """R15512: one pytest run on the machine at a time (mergequeue.test_turn in run_tests): the train's suite and
-    every precheck wait for the run before them; a run's own children and a non-pytest command do not."""
-
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        from brickyard.lock import TEST_LOCK_ENV
-        env = mock.patch.dict(os.environ, {'BRICKYARD_TEST_LOCK_FILE': os.path.join(self.tmp.name, 't.lock')})
-        env.start()
-        self.addCleanup(env.stop)
-        for k in ('PYTEST_CURRENT_TEST', TEST_LOCK_ENV):    # as the daemon and `ab done` run it, not in a test
-            os.environ.pop(k, None)
-        # 'pytest' in the command makes it a test run; it prints whether its children see the turn as held
-        self.cmd = [sys.executable, '-c', 'import os; print("held", os.environ.get("BRICKYARD_TEST_LOCK"))  # pytest']
-
-    def test_a_run_waits_for_the_one_holding_the_turn(self):
-        import io
-        import threading
-        from brickyard.lock import FileLock, test_lock_path
-        said, res = threading.Event(), []
-
-        class Err(io.StringIO):
-            def write(self, s):
-                if '[test queue]' in s:
-                    said.set()
-                return super().write(s)
-
-        err = Err()
-        with FileLock(test_lock_path(), timeout=1):          # another run (the train, a precheck) has the cores
-            with mock.patch.object(sys, 'stderr', err):
-                t = threading.Thread(target=lambda: res.append(mergequeue.run_tests(self.cmd, self.tmp.name, 60)))
-                t.start()
-                said.wait()                                  # R11189: no deadline
-            self.assertTrue(t.is_alive())                    # blocked on the turn while it is held
-            self.assertEqual(res, [])
-        t.join()
-        rc, out = res[0]
-        self.assertEqual(rc, 0, out)
-        self.assertIn('held 1', out)
-        self.assertIn('[test queue] waited', out)
-        self.assertIn('has the cores; this one starts when it ends', err.getvalue())
-
-    def test_free_turn_inner_runs_and_other_commands_do_not_wait(self):
-        from brickyard.lock import TEST_LOCK_ENV, FileLock, test_lock_path
-        rc, out = mergequeue.run_tests(self.cmd, self.tmp.name, 60)          # free: taken at once, nothing said
-        self.assertEqual((rc, '[test queue]' in out, 'held 1' in out), (0, False, True), out)
-        with FileLock(test_lock_path(), timeout=1):
-            rc, out = mergequeue.run_tests([sys.executable, '-c', 'print(1)'], self.tmp.name, 60)   # not pytest
-            self.assertEqual((rc, out.strip()), (0, '1'))
-            with mock.patch.dict(os.environ, {TEST_LOCK_ENV: '1'}):          # a child of the run holding it
-                rc, out = mergequeue.run_tests(self.cmd, self.tmp.name, 60)
-            self.assertEqual((rc, '[test queue]' in out), (0, False), out)
-            with mock.patch.dict(os.environ, {'PYTEST_CURRENT_TEST': 'x'}):  # inside a pytest run
-                rc, out = mergequeue.run_tests(self.cmd, self.tmp.name, 60)
-            self.assertEqual((rc, '[test queue]' in out), (0, False), out)
-
-    def test_train_goes_before_a_precheck_and_keeps_the_turn_between_stages(self):
-        """R18874: a train waiting for the turn goes before a precheck that waits too (also one that came later),
-        and its stages run one after another with no other run between them; after the train the turn is free."""
-        import io
-        import threading
-        import time
-        from brickyard.lock import FileLock, test_lock_path
-        log =os.path.join(self.tmp.name, 'order.txt')
-
-        def cmd(tag):       # 'pytest' in it: a test run; it writes its tag when it runs
-            return [sys.executable, '-c', f'open({log!r}, "a").write({tag!r})  # pytest']
-
-        intent = test_lock_path() + mergequeue.TRAIN_SUFFIX
-
-        def train():
-            with mergequeue.train_turn():
-                mergequeue.run_tests(cmd('T'), self.tmp.name, 60)
-                time.sleep(2 * mergequeue.YIELD_POLL)         # between stages: rebases, bisection
-                mergequeue.run_tests(cmd('T'), self.tmp.name, 60)
-
-        with mock.patch.object(sys, 'stderr', io.StringIO()):
-            with FileLock(test_lock_path(), timeout=1):       # another run has the cores
-                t = threading.Thread(target=train)
-                t.start()
-                while mergequeue._free(FileLock, intent):     # the train says it wants the turn
-                    time.sleep(0.01)
-                p = threading.Thread(target=lambda: mergequeue.run_tests(cmd('P'), self.tmp.name, 60))
-                p.start()                                     # an instance's precheck, after the train
-                time.sleep(2 * mergequeue.YIELD_POLL)
-            t.join()
-            p.join()
-        with open(log) as fh:
-            self.assertEqual(fh.read(), 'TTP')
-        with FileLock(test_lock_path(), timeout=0), FileLock(intent, timeout=0):   # both let go
-            pass
-
-    def test_merge_train_runs_inside_the_train_turn(self):
-        """R18874: merge_train and join_train hold train_turn (as_train) for their whole run."""
-        seen = []
-        mergequeue.as_train(lambda: seen.append(mergequeue._TRAIN.turn))()
-        self.assertIsNotNone(seen[0])
-        self.assertIsNone(getattr(mergequeue._TRAIN, 'turn', None))
-        self.assertEqual(mergequeue.merge_train.__wrapped__.__name__, 'merge_train')
-        self.assertEqual(mergequeue.join_train.__wrapped__.__name__, 'join_train')
-
-
 class ReleaseNoticeTest(unittest.TestCase):
     """R18313: the user notice release_follow_done posts when the run copy did not take a train. Each status says
     its own fix: a pack that failed its check is fixed in prompts/, not by cleaning the run copy."""
@@ -1729,7 +1504,7 @@ class DaemonMergeQueueTest(Base):
         acts = self.tick()
         self.assertIn('merged', self.kinds(acts))
         secs = [e for e in acts if e['action'] == 'merged'][0]['secs']      # R3127: where the time went
-        self.assertEqual(sorted(secs), ['ff', 'poll', 'quick', 'rebase', 'suite', 'total', 'wait'])
+        self.assertEqual(sorted(secs), ['ff', 'poll', 'probe', 'quick', 'rebase', 'suite', 'total', 'wait'])
         self.assertEqual(secs['wait'], 0.0)                                 # ready and started in one tick
         # R5396: total is by Tick.wall (fake now + the tick's real run time), so a loaded machine adds a few tenths
         self.assertTrue(60.0 <= secs['total'] < 70.0, secs)
@@ -2280,49 +2055,62 @@ class DaemonMergeQueueTest(Base):
         self.assertEqual(len([i for i in self.board.fold().values() if i['title'].startswith('[merge]')]), 1)
         self.assertTrue(os.path.exists(os.path.join(self.repo, 'b.txt')))
 
-    def test_full_suite_after_landing_is_shared_and_its_failure_posts_one_card(self):
-        """R19224: light landings owe one full suite on base; landings during a run share the next one; failing, one
-        card names the tests and the commits since the last pass; a later train that ran the suite settles it."""
-        from brickyard.daemon.core import Tick
-        old = commit(self.repo, 'pyproject.toml', '[tool.brickyard.merge]\ncore = []\n')
-        t = Tick(self.fam, self.rt, now=self.now)
+    def test_a_plans_card_lands_beside_a_running_train(self):
+        """R19301: the plan lane: a card goes into its plan's branch while a train into base runs, takes no merge round
+        and runs no test; it waits only while its plan's own train has that branch."""
+        self.write_policy(**self.policy, plan_branches=True, repos={'scripts': [self.repo]},
+                          worktrees={'scripts': {'repo': self.repo, 'test': suite_cmd(self.tmp.name)}})
+        ask = self.board.post('request', 'scripts', 'user', 'plan it', modify=False)['id']
+        self.board.claim(ask, 'scripts', 'x')
+        self.board.done(ask, 'x', 'planned')
+        pid = self.board.post('request', 'elsewhere', 'user', 'make it', refs=[ask], modify=True)['id']
+        part = self.board.post('request', 'scripts', 'user', 'a part', parent=pid, modify=True)['id']
+        self.tick()
+        a = self.board.fold()[part]['instance']
+        wt = self.inst(a)['worktree']
+        self.assertEqual(wt['base'], f'plan/{pid}')
+        sha = commit(wt['path'], 'FAIL', 'x\n', msg=f'{part}: x')         # a suite would fail on it
+        self.board.done(part, a, 'done', extra={'merge': dict(wt, shas=[sha])})
+        self.rt.finish(a)
+
+        class Alive:
+            @staticmethod
+            def is_alive():
+                return True
+        t = self.tick_obj()
+        fam = t.family_dir
+        mergequeue.RUNNER.jobs[fam] = {'insts': ['other'], 'result': None, 'thread': Alive(), 'end': None, 't': 1.0}
+        t.reg.data['plans'] = {f'{pid}|{self.repo}': {'merging': {'pid': os.getpid()}}}
         t.refresh_board()
-        t.wls = {'scripts': {}}         # run() sets it from reconcile before the merge step
+        t.plan_merges(mergequeue.RUNNER, list(t.reg.instances.values()))
+        self.assertFalse(mergequeue.RUNNER.busy(mergequeue.plan_lane(fam)))
+        acts = self.acts(3)
+        self.assertEqual([(e['branch'], e['into']) for e in acts if e['action'] == 'merge_start'],
+                         [(wt['branch'], f'plan/{pid}')], acts)
+        self.assertIn('merged', self.kinds(acts))
+        self.assertEqual(git('-C', self.repo, 'show', f'plan/{pid}:FAIL'), 'x')
+        self.assertEqual(git('-C', self.repo, 'log', '--format=%s', '-1', 'master'), 'init')
+        self.assertIsNone((self.reg().data.get('merge_round') or {}).get('t'))     # no round started
+        self.assertTrue(mergequeue.RUNNER.busy(fam))                      # the train into base goes on
 
-        def landed(light=True, frm=old):
-            t.after_landed([('i1', {'status': 'merged', 'landed': {'repo': self.repo, 'base': 'master', 'from': frm,
-                                                                   'light': light}})])
-        shas, answers = [], []
+    def test_after_a_failure_without_a_name_each_train_takes_one_branch(self):
+        """R19301: `solo` results: as many trains as there were branches carry one each, then trains are shared again."""
+        t = self.tick_obj()
+        t.pol['merge_cadence'] = 0
+        t.refresh_board()
+        t.reg.instances.clear()
+        for n in 'abc':
+            t.reg.instances[n] = {'id': n, 'workload': 'scripts', 'state': 'stopped', 'started_t': 1.0}
+        sizes = []
 
-        def suite(info, **kw):
-            shas.append(info['sha'])
-            return dict(answers.pop(0), base_sha=info['sha'])
-        bad = {'status': 'failed', 'failed_names': ['t.py::a'], 'output': 'boom', 'returncode': 1}
-        runner = mergequeue.SyncRunner()
-        with mock.patch.object(mergequeue, 'AFTER', runner), mock.patch.object(mergequeue, 'after_suite', suite):
-            one = commit(self.repo, 'b.txt', 'b\n', msg='R1: first')
-            answers += [{'status': 'ok'}, bad, bad]
-            landed()
-            t.after_suites()                                             # runs on `one`
-            two = commit(self.repo, 'c.txt', 'c\n', msg='R2: second')
-            landed()                                                     # two more during it: one run for both
-            landed()
-            t.after_suites()
-            self.assertEqual(shas, [one, two])
-            t.after_suites()
-            self.assertEqual(t.reg.data['after_suite'], {})
-            cards = [i for i in self.board.fold().values() if i['title'].startswith('[merge]')]
-            self.assertEqual(len(cards), 1)
-            self.assertIn('t.py::a', cards[0]['title'])
-            self.assertIn('R2: second', cards[0]['body'])
-            self.assertNotIn('R1: first', cards[0]['body'])              # passed with the run before
-            self.assertEqual((cards[0]['to'], cards[0]['modify']), ('scripts', True))
-            landed()                                                     # fails again, but a train's own full suite
-            t.after_suites()                                             # passed on a later base meanwhile
-            landed(light=False)
-            t.after_suites()
-            self.assertEqual((len(shas), t.reg.data['after_suite']), (3, {}))
-        self.assertEqual(len([i for i in self.board.fold().values() if i['title'].startswith('[merge]')]), 1)
+        def train(infos):
+            sizes.append(len(infos))
+            return [{'status': 'requeued', **({'solo': True} if len(sizes) == 1 else {})} for _ in infos]
+        t.merge_fn, t.merge_runner = train, mergequeue.SyncRunner()
+        t.merge_candidate = lambda rec: {'branch': rec['id'], 'repo': 'r', 'base': 'master', 'path': 'p'}
+        for _ in range(5):
+            t.merges()
+        self.assertEqual(sizes, [3, 1, 1, 1, 3])
 
     def test_broken_base_item_is_reused_while_open(self):
         from brickyard.daemon.core import Tick

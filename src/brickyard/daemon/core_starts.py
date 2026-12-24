@@ -394,7 +394,7 @@ class StartSteps:
         root, pid = cfg['base'], plans.plan_id(m.get('base'))
         info = worktrees.create(dict(cfg, repo=m['repo'], base=m.get('base') or root), inst, wl, run=self.git,
                                 start=tip)
-        return dict(info, plan=pid, root=root) if pid else info
+        return dict(info, plan=pid) if pid else info
 
     # ------------------------------------------------------------ 3/4. proposals
     def proposals(self, kinds=None):

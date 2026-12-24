@@ -29,7 +29,7 @@ precheck {repo} against {base}: {n} changed file(s)
 class: interface
 watch: [#check, #GUARDS]
 
-  guards: {names}
+  related tests, not run here (R19301): the merge train runs them once before this is live. guards: {names}
 
 @@ check.privacy-plan
 class: interface
@@ -41,13 +41,7 @@ watch: [#check, #privacy_scan]
 class: interface
 watch: [#check]
 
-  tests:  {tests}
-
-@@ check.whole
-class: interface
-watch: [#check, #pytest_targets]
-
-  {picked} of {all} test files picked: only the changed files' own tests run here; the merge train runs the full suite once before this is live (R19224)
+  their files: {tests}
 
 @@ check.failed-last
 class: interface
@@ -91,12 +85,6 @@ class: interface
 watch: [#check, #gate]
 
 FAILED commit privacy: {h}
-
-@@ check.covered
-class: interface
-watch: [#check, #covered_already]
-
-tests: already passed on this exact state of the worktree (recorded by tests/conftest.py); not run again
 
 @@ check.result-failed
 class: interface

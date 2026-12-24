@@ -488,7 +488,7 @@ plan files (R1519, R1521, R1536): `ab plan lint|archive|show|run|reflect|knowled
 class: interface
 watch: [#_parser, brickyard:src/brickyard/precheck.py#main]
 
-R2222: a few-second check of your worktree before `ab done` / `ab wait`: repo-wide guard tests, the tests for what changed, node --check on changed .js (`ab precheck [--repo DIR] [--base BRANCH] [--list]`)
+R2222: a few-second check of your worktree before `ab done` / `ab wait`: generated files up to date, node --check on changed .js, the commit privacy scan; it runs no tests, only names the related ones (`ab precheck [--repo DIR] [--base BRANCH] [--list]`)
 
 @@ help.rules
 class: interface

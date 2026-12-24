@@ -10,7 +10,7 @@ Under pytest-xdist the stopped process is a worker: xdist reports "worker 'gwN' 
 as a failure of that test (the FAILED line names it; the worker's own `[test limit]` line goes into the
 controller's capture and is not shown), and R15510/R15470 make that end the whole run: pytest_configure sets
 xdist's --max-worker-restart to 0, so xdist shuts the other workers down after their current test instead of
-starting a new worker and running on (that replaced worker kept a hung train or precheck going to its whole-run
+starting a new worker and running on (that replaced worker kept a hung train going to its whole-run
 cap). R15486 adds pytest_testnodedown, in the controller: at that first node down it shuts the session down
 before xdist re-queues the dead worker's work. Left to xdist, the train's --dist loadgroup put the dead worker's
 whole group back, the hung test with it, on another worker: the hung test hung again, 600 s at a time, until

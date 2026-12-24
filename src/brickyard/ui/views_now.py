@@ -24,7 +24,7 @@ STEP_LABEL = {'work': 'working', 'tests': 'running tests', 'precheck': 'precheck
               'merge': 'waiting for the merge', 'restart': 'waiting for a restart', 'wait': 'waiting',
               'starting': 'starting', 'stopping': 'stopping', 'idle': 'idle'}
 STAGE_LABEL = {'start': 'starting', 'fetch': "fetching members' branches", 'sync': 'joining the cloud',
-               'rebase': 'rebase', 'quick': 'quick tests', 'suite': 'full test suite',
+               'rebase': 'rebase', 'quick': 'related tests', 'suite': 'full test suite',
                'base_probe': 'checking the failures on master', 'bisect': 'bisecting a failure',
                'ff': 'fast-forward master', 'release': 'moving the run copy'}
 TRAIN_SAMPLE = 5            # the last trains the estimate takes the median of
@@ -107,7 +107,7 @@ def train_lengths(actions):
     (the branches started in one tick share its `t`) to the first end of any of its branches."""
     starts = {}
     for e in actions:
-        if e.get('action') == 'merge_start' and e.get('branch') and e.get('t'):
+        if e.get('action') == 'merge_start' and e.get('branch') and e.get('t') and not e.get('into'):
             starts.setdefault(e['t'], set()).add(e['branch'])
     out = []
     for t0 in sorted(starts):
@@ -129,7 +129,8 @@ def train(snap):
     """-> {running, since, stage, stage_label, stage_since, branches: [{branch, card}], eta_at, typical_s, sample}
     or {running: False, next} when none runs."""
     from ..daemon import mergequeue, progress
-    recs = [(r, r['merging']) for r in snap.reg.instances.values() if r.get('merging')]
+    # R19301: `into`: a card going into its plan branch, not in a train into base
+    recs = [(r, m) for r in snap.reg.instances.values() for m in [r.get('merging')] if m and not m.get('into')]
     f = mergequeue.read_train(snap.fdir)
     step = progress.read(snap.fdir)
     if f and not (daemon_running(snap) and step and step.get('pid') == f.get('pid')):

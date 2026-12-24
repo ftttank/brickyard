@@ -150,7 +150,7 @@ A family that joined someone else's shared board has one more row right under it
   - **Rewind** (done only; R2051/R2054) = the program reverts **that task's own commits** (and its sub-items',
     as recorded by `ab done`, mapped to their shas on base), no agent and no redo (open a new task for that).
     `brickyard.rewind` tries each revert with `git merge-tree` without touching a checkout. Clean: the revert
-    commits go on branch `rewind/<id>` and the daemon's merge queue lands it (rebase, full suite, ff-only).
+    commits go on branch `rewind/<id>` and the daemon's merge queue lands it (rebase, tests, ff-only).
     Conflict (now, or when the queue rebases), red tests, or nothing recorded: nothing changes; a warning in
     the Alerts block (top of Sessions & processes) lists the conflicting lines (file, line range, the later commit that changed them, by
     `git blame`) until you mark it read. The card shows the rewind's state. Effects outside git are not undone.
