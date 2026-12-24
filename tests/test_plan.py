@@ -537,3 +537,4 @@ def test_autoresearch_playbook_body_runs_the_audit_without_its_paid_step(tmp_pat
     parts = [body.index(f'\n{n}. {t}:') for n, t in ((1, 'Progress'), (2, 'Track'), (3, 'Next step'))]
     assert parts == sorted(parts)
     assert 'changes no code' not in body
+    assert 'ab note <pending id> --text "' in body       # `ab note` refuses the text without --text

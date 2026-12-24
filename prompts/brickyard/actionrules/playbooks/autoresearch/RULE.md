@@ -31,7 +31,7 @@ Step 4, fix wrong code. Code of this family's own project that the audit or the 
 
 Step 5, the proposal. At most 3 to-dos in all (the user's limit, R18868-3; `ab done` refuses a checklist with more), each a card the user would let run: what it does, why the audit or the checkup calls for it, what it changes (`files`) and what it costs (none extra). Off track: the first one brings it back.
 - No pending proposal: hand this card in with them as its `checklist` (kind `todo`, ids `<this id>-1` …, each with `files`; a change of direction is a to-do too). The user approves by Quoting this card with Allow changes; the board then posts the to-dos as cards.
-- A pending proposal: post no new proposal. Add to it with `ab note <pending id> "<what this round adds: new findings, a to-do it would change or replace, with the card ids>"`, one note per finding, the total still at most 3 to-dos; hand this card in without a checklist.
+- A pending proposal: post no new proposal. Add to it with `ab note <pending id> --text "<what this round adds: new findings, a to-do it would change or replace, with the card ids>"`, one note per finding, the total still at most 3 to-dos; hand this card in without a checklist.
 - Nothing new to propose: post nothing and add nothing.
 Do not Quote the proposal or post its to-dos as cards yourself.
 
