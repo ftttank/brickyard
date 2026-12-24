@@ -259,6 +259,17 @@ def latest_checklist(rs):
     return (o, checklist_text(f)) if f else (None, '')
 
 
+def added_notes(o):
+    """R19383-3 (the user, R19383): the notes written on `o` after its result was handed in, oldest first: a later
+    round adds to a pending proposal, or replaces a to-do of it, with `ab note` (the autoresearch Playbook), and no
+    result field holds that. Not the board's own notes (daemon, reconcile), nor those from while it was worked."""
+    from .board import SYSTEM_POSTERS
+    w = o.get('waiting') if o.get('state') == 'claimed' else None
+    t = o.get('closed_t') if o.get('state') == 'done' else (w or {}).get('t')
+    return [n for n in o.get('notes') or () if t and n['t'] > t and n.get('from') not in SYSTEM_POSTERS
+            and (n.get('text') or '').strip()]
+
+
 def thread_lines(it, items, budget=BUDGET_TOKENS, viewer=None):
     """-> (lines, ids): the "Thread so far" section for `it` ([] when it builds on nothing) and the ids of the
     rounds in it. R7936 (the user, R7891 / R7895 / R7915): each round carries its ask; the quoted round (the
@@ -266,7 +277,8 @@ def thread_lines(it, items, budget=BUDGET_TOKENS, viewer=None):
     bases, read in order, are the line of reasoning: never folded or cut); a result without a conclusion (older
     ones) whole; the parent its conclusion + basis once done, else nothing past its ask. No round is folded to
     one line any more: only when the whole is over `budget` are the long asks (and old whole results) cut, to
-    ASK_CAPS in turn, and as a last resort the quoted round's result. R16637: asks, results, child results and the
+    ASK_CAPS in turn, and as a last resort the quoted round's result. The notes added to the quoted round, and to
+    the one the checklist is from, after they were handed in follow the checklist (added_notes). R16637: asks, results, child results and the
     checklist a member wrote come marked as theirs, unless `viewer` is that member (membertext)."""
     rs = rounds(it, items)
     if not rs:
@@ -299,6 +311,12 @@ def thread_lines(it, items, budget=BUDGET_TOKENS, viewer=None):
     if checklist:
         clist = [TEXT('thread.checklist', src=src["id"]),
                  mark('\n'.join(x for x in (checklist, files_text(list_round(src))) if x), next(m for f, m in reversed(authored_rounds(src)) if f['checklist']), viewer)]
+    # R19383-3: what was added later to the quoted round and to the round the list is from, whole like the list
+    for o in {o['id']: o for o in ([rs[0][0]] if rs[0][1] == 'ref' else []) + ([src] if src else [])}.values():
+        rows = [mark(TEXT('thread.added-note', seq=n.get('seq'), by=n.get('from') or '?', text=n['text'].strip()),
+                     rec_by(n, items), viewer) for n in added_notes(o)]
+        if rows:
+            clist.append(TEXT('thread.added-notes', i=o['id'], rows='\n'.join(rows)))
     budget -= sum(tokens(x) for x in clist)
 
     def total():

@@ -86,6 +86,19 @@ watch: [#thread_lines, #latest_checklist]
 
 === The latest checklist on the Quote chain (R8587): {src}'s, handed in with its result. Items carried on from earlier lists keep their ids; `dropped:` says what was left out. ===
 
+@@ thread.added-note
+class: interface
+watch: [#thread_lines]
+
+note {seq} ({by}): {text}
+
+@@ thread.added-notes
+class: interface
+watch: [#thread_lines, #added_notes, brickyard:prompts/brickyard/actionrules/playbooks/autoresearch/RULE.md]
+
+=== Notes added to {i} after its result was handed in (R19383-3), oldest first. They are newer than its result and its to-dos: where a note replaces or changes a to-do, the card you post for it (same id) says what the note says, not the old words; a later note overrides an earlier one. ===
+{rows}
+
 @@ thread.note
 class: interface
 watch: [#thread_lines, #rounds]

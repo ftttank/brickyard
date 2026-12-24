@@ -321,7 +321,8 @@ set: the click authorizes it, R3556); while one is open it posts no second. `POS
   - Passed on (Thread so far, `thread_context`): every earlier round gives its conclusion and basis facts, a
     fact's `from` cut down to the card ids in it; the quoted round gives conclusion, explain, every fact with its
     full `from`, and changes (no recheck, no knowledge); the latest checklist and dropped along the Quote chain
-    are carried whole. So a decision later rounds must follow goes into the checklist item it binds or the
+    are carried whole, and after them the notes added to the quoted round and to the checklist's round once
+    they were handed in (`added_notes`, R19383-3; not the daemon's or reconcile's). So a decision later rounds must follow goes into the checklist item it binds or the
     conclusion, never only into explain (the start-fields brief says so; nothing checks it).
   - Drawn: every payload that carries a result also carries `rounds` (`board_text.result_view` for a card,
     `event_view` for one thread event): oldest first, each a fields dict plus `more` (the board's own text around

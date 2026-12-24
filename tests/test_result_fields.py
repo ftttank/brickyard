@@ -165,6 +165,28 @@ class ResultFieldsTests(unittest.TestCase):
         self.assertEqual(text.count('R9-2 | 加按钮'), 1)
         self.assertIn('dropped: R8-3: 已做完', text)
 
+    def test_thread_carries_notes_added_after_hand_in(self):
+        """R19383-3: a later round's `ab note` on a proposal reaches the card that Quotes it, or that Quotes a round
+        after it; a note from while it was worked and the daemon's own do not."""
+        from brickyard.thread_context import thread_lines
+        b, rid = Board(self.dir), self.card()
+        ab(self.dir, 'scripts', 's1', 'note', rid, '--text', '做到一半')
+        rc, out = ab(self.dir, 'scripts', 's1', 'done', rid, *args(self.dir))
+        self.assertEqual(rc, 0, out)
+        b.note(rid, '看板自己的话', by='daemon')
+        ab(self.dir, 'scripts', 's2', 'note', rid, '--text', '取代 R9-1：改成换索引')
+        ab(self.dir, 'scripts', 's2', 'note', rid, '--text', '取代 R9-2：不加按钮')
+        c = b.post('request', 'scripts', 'user', 'go', instance='ui', refs=[rid], modify=True)['id']
+        later = b.post('request', 'scripts', 'user', 'side question', instance='ui', refs=[c])['id']
+        items = b.fold()
+        for card in (c, later):
+            text = '\n'.join(thread_lines(items[card], items)[0])
+            self.assertEqual(text.count('取代 R9-1：改成换索引'), 1)
+            self.assertLess(text.index('R9-1 | 改缓存'), text.index('取代 R9-1'))     # after the list it changes
+            self.assertLess(text.index('取代 R9-1'), text.index('取代 R9-2'))
+            for no in ('做到一半', '看板自己的话'):
+                self.assertNotIn(no, text)
+
     def test_recheck_and_knowledge_read_from_the_field(self):
         from brickyard.board_text import item_rounds, knowledge_missing, recheck_set
         self.assertTrue(recheck_set({'recheck': '数 X | 现在 1'}))
