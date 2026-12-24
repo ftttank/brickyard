@@ -498,7 +498,8 @@ class Tick(WaitSteps, LifecycleSteps, StartSteps, HandoverSteps, WakeSteps, Cons
         if self.gated:
             seq0 = self.board_seq()
             turn0 = read_turn_poke(os.path.join(runtime_dir(self.family_dir), TURN_POKE_FILE))
-            self.fired = clocks.fired(self.family_dir, self.now, seq0, turn0, self.items,
+            head0 = clocks.head_mark(self.family_dir, self.items)
+            self.fired = clocks.fired(self.family_dir, self.now, seq0, turn0, head0,
                                       max(self.pol['interval'] or 0, clocks.SWEEP_S))
             dues = self.dues = clocks.dues(self.family_dir)
             if clocks.SWEEP in self.fired and not self.dry:
@@ -582,7 +583,7 @@ class Tick(WaitSteps, LifecycleSteps, StartSteps, HandoverSteps, WakeSteps, Cons
             except ServiceError as e:    # R14986: the next tick's reconcile writes it
                 self.log('reconcile_skipped', reason=str(e)[:300])
         if self.gated and not self.dry:
-            clocks.record(self.family_dir, self.now, seq0, turn0, self.items, self.fired, clocks.due_moments(self))
+            clocks.record(self.family_dir, self.now, seq0, turn0, head0, self.fired, clocks.due_moments(self))
             if self.split:
                 # R15611 (R15527-1): the owner executor sleeps until rung: its start / scale proposals are written
                 # and the board events this tick was woken for are seen, so it ticks now (not on a timer)

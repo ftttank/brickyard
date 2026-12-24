@@ -66,8 +66,9 @@ check their own period first and return at once (R14207: compact, archive and th
 when nothing they work on changed since their last run; the period is only how often at most). `tick()` outside the run loop (`daemon tick`, the tests, the
 console) is not gated: every step runs, as before.
 
-Each tick reads the markers below once; their values after the tick (its own writes included) are kept in this
-process (STATE), so the next tick compares against them and a daemon restart starts with a full tick.
+Each tick compares the markers below with those kept in this process (STATE); a daemon restart starts with a full
+tick. board, turn and head are kept as read at the start of the tick (R19594: a train that ends while a tick runs is
+the next tick's event); control as it is after the tick, which writes some of those files itself (instances.json).
 `wake_token(fdir)` is what the run loop reads between ticks besides the board and turn pokes, each time it is woken
 (R14207: wakeup.py; it no longer reads them on a timer)."""
 import hashlib
@@ -249,15 +250,17 @@ def head_token(fdir):
 
 def wake_token(fdir):
     """What the run loop watches between ticks besides the board and turn pokes (R10651): a change from
-    wake_base (read after the tick) ends the wait. R10866: so does a plan the head thread finished since the last
+    wake_base ends the wait. R10866: so does a plan the head thread finished since the last
     tick applied its plans (headclock seq vs taken)."""
     from . import headclock
     return control_token(fdir), head_token(fdir), headclock.seq(fdir)
 
 
-def wake_base(fdir):
+def wake_base(fdir, heads):
+    """Called after the tick; `heads` = head_token as read before it, so a HEAD that moved during it wakes the loop
+    (R19594). The control files are read now: the tick writes some of them itself."""
     from . import headclock
-    return control_token(fdir), head_token(fdir), headclock.taken(fdir)
+    return control_token(fdir), heads, headclock.taken(fdir)
 
 
 def wait_token(items):
@@ -274,7 +277,12 @@ def wait_token(items):
     return h.hexdigest()
 
 
-def fired(fdir, now, board_seq, turn_tok, items, sweep_s, slot=""):
+def head_mark(fdir, items):
+    """What the head trigger compares. A tick reads it once, for `fired` and `record` alike (R19594)."""
+    return head_token(fdir), wait_token(items)
+
+
+def fired(fdir, now, board_seq, turn_tok, head, sweep_s, slot=""):
     """-> the set of triggers that fired since this process's last gated tick of `fdir` (all of FULL on the first).
     SWEEP (R14987): SWEEP_S since the last one -- the tick self-checks, no step runs for it (runs)."""
     st = STATE.get(_key(fdir, slot))
@@ -287,7 +295,7 @@ def fired(fdir, now, board_seq, turn_tok, items, sweep_s, slot=""):
         out.add(TURN)
     if control_token(fdir) != st.get('control'):
         out.add(CONTROL)
-    if head_token(fdir) != st.get('head') or wait_token(items) != st.get('waits'):
+    if head != st.get('head'):
         out.add(HEAD)
     if now - (st.get('sweep_t') or 0) >= sweep_s:
         out.add(SWEEP)
@@ -299,12 +307,12 @@ def dues(fdir, slot=""):
     return dict((STATE.get(_key(fdir, slot)) or {}).get('due') or {})
 
 
-def record(fdir, now, board_seq, turn_tok, items, fired_now, due, slot=""):
-    """After a gated tick: keep the markers as they are now (the tick's own writes included) and the due moments."""
+def record(fdir, now, board_seq, turn_tok, head, fired_now, due, slot=""):
+    """After a gated tick: keep the due moments and the markers -- board, turn and head as given to `fired` (what
+    changed since is the next tick's), control as it is now (the tick's own writes included)."""
     k = _key(fdir, slot)
     prev = STATE.get(k) or {}
-    STATE[k] = {'board': board_seq, 'turn': turn_tok, 'control': control_token(fdir), 'head': head_token(fdir),
-                'waits': wait_token(items), 'due': due,
+    STATE[k] = {'board': board_seq, 'turn': turn_tok, 'control': control_token(fdir), 'head': head, 'due': due,
                 'sweep_t': now if fired_now & (FULL | {SWEEP}) else prev.get('sweep_t', now)}
 
 

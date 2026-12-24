@@ -84,7 +84,8 @@ class ExecutorSteps:
         if self.gated:      # R15611: the owner executor's run loop: each step by its triggers (clocks.EXECUTOR_*)
             seq0 = self.board_seq()
             turn0 = read_turn_poke(os.path.join(runtime_dir(self.family_dir), TURN_POKE_FILE))
-            self.fired = clocks.fired(self.family_dir, self.now, seq0, turn0, self.items, clocks.SWEEP_S,
+            head0 = clocks.head_mark(self.family_dir, self.items)
+            self.fired = clocks.fired(self.family_dir, self.now, seq0, turn0, head0, clocks.SWEEP_S,
                                       slot=clocks.EXECUTOR)
             self.dues = clocks.dues(self.family_dir, slot=clocks.EXECUTOR)
         self.view = {'workloads': [], 'human': list(HUMAN)}
@@ -126,7 +127,7 @@ class ExecutorSteps:
         self.timed('statuses', self.write_statuses)
         self.timed('save', self.save)
         if self.gated and not self.dry:
-            clocks.record(self.family_dir, self.now, seq0, turn0, self.items, self.fired,
+            clocks.record(self.family_dir, self.now, seq0, turn0, head0, self.fired,
                           clocks.executor_due_moments(self), slot=clocks.EXECUTOR)
         elif self.member_exec and not self.dry:     # R18251: what its sleep ends for by the clock
             clocks.record_due(self.family_dir, clocks.executor_due_moments(self), slot=clocks.EXECUTOR)

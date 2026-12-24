@@ -259,6 +259,8 @@ def cmd_run(a, fdir):
             # advances it, never the tick: read before every tick, one more tick per train at most); `since`: due
             # moments (the next merge round, a restart's eta) after it are what the wait below wakes for.
             trains, since = _train_token(), _now()
+            # R19594: the code HEADs and console records too: one that moved during the tick wakes the next at once
+            heads = None if a.dry_run else clocks.head_token(fdir)
             t0 = time.monotonic()
             n_acts = 0
             try:
@@ -286,10 +288,10 @@ def cmd_run(a, fdir):
                 if self_restart(fdir, rec, log, rt=rt):
                     return launcher.RESTART     # run.lock is released below; the launcher starts the new code
 
-            # R10651: also woken by what the gated tick's other clocks watch (console/operator files, code HEADs),
-            # compared with their values after this tick, so its own writes do not wake it again
+            # R10651: also woken by what the gated tick's other clocks watch: code HEADs, compared with `heads`, and
+            # console/operator files, compared with their values after this tick, so its own writes do not wake it
             wake = (lambda: (_train_token(), clocks.wake_token(fdir))) if not a.dry_run else _train_token
-            base = (trains, clocks.wake_base(fdir)) if not a.dry_run else trains
+            base = (trains, clocks.wake_base(fdir, heads)) if not a.dry_run else trains
             if listener is not None:
                 listener.add([runtime_dir(fdir)])    # R14987 self-check: its port file back if it was removed
             chained = _between_ticks(interval, board_tok, poke_poll, turn_poke, pre, chained,

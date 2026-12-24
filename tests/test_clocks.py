@@ -4,12 +4,13 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), 'src'))
 sys.path.insert(0, HERE)
 
-from brickyard.daemon import clocks, core, headclock  # noqa: E402
+from brickyard.daemon import clocks, core, headclock, mergequeue  # noqa: E402
 from brickyard.daemon import tick  # noqa: E402
 from test_daemon import Base  # noqa: E402
 
@@ -91,6 +92,38 @@ class GatedTickTests(Base):
             with self.subTest(trigger=trigger):
                 self.assertEqual(self.event_steps_after(emit), self.expected(trigger))
 
+    def head_event_during_a_tick(self, emit):
+        """-> the event steps of the tick after, when `emit()` happened once the tick had read what fired."""
+        real = clocks.fired
+
+        def fired(*a, **k):
+            out = real(*a, **k)
+            emit()
+            return out
+        self.quiet()
+        before = clocks.head_token(self.fam)
+        with mock.patch.object(clocks, 'fired', fired):
+            self.assertNotIn('merge_landings', self.gtick())
+        # the run loop does not sleep on it either
+        self.assertNotEqual(clocks.wake_token(self.fam)[1], clocks.wake_base(self.fam, before)[1])
+        ran = self.gtick() & EVENT_STEPS
+        self.assertFalse(self.gtick() & EVENT_STEPS)        # seen once
+        return ran
+
+    def test_a_train_that_ends_during_a_tick_is_the_next_ticks_event(self):
+        """R19594 (R19374: six minutes without a step after a merge): the tick recorded the train as seen."""
+        def end():
+            mergequeue.RUNNER.ended += 1
+        self.assertEqual(self.head_event_during_a_tick(end), self.expected(clocks.HEAD))
+
+    def test_a_console_restart_during_a_tick_is_the_next_ticks_event(self):
+        from brickyard.daemon import console
+
+        def restart():
+            with open(console.record_path(self.fam), 'w', encoding='utf-8') as fh:
+                fh.write('{"x": 1}\n')
+        self.assertEqual(self.head_event_during_a_tick(restart), self.expected(clocks.HEAD))
+
     def test_each_due_step_runs_when_its_moment_comes(self):
         saved = clocks.due_moments
         want = self.expected(clocks.DUE)
@@ -134,7 +167,7 @@ class GatedTickTests(Base):
         reg.set_held('wake:scripts', 'spend_over_budget', 'wake scripts', self.now)
         reg.save()
         clocks.record(self.fam, self.now, self.board.last_seq(), clocks.STATE[clocks._key(self.fam)]['turn'],
-                      self.board.fold(), set(), {})     # this write as if the daemon's own: nothing fired
+                      clocks.head_mark(self.fam, self.board.fold()), set(), {})     # this write as if the daemon's own: nothing fired
         self.gtick()
         self.assertIn('wake:scripts', self.reg().data['held'])
 
@@ -159,7 +192,7 @@ class GatedTickTests(Base):
             self.assertEqual(set(core.LAST_PHASES['head']), set(headclock.STEPS))
             self.assertFalse(set(headclock.STEPS) & set(core.LAST_PHASES['phases']))   # not run in the tick
             self.assertTrue(headclock.busy(self.fam))                    # the tick returned while it plans
-            base = clocks.wake_base(self.fam)                            # what the run loop reads after the tick
+            base = clocks.wake_base(self.fam, clocks.head_token(self.fam))   # what the run loop reads after the tick
             self.assertEqual(clocks.wake_token(self.fam)[2], base[2])    # nothing finished yet: no wake
             gate.set()
             self.assertTrue(headclock.join(self.fam, NO_DEADLINE))
