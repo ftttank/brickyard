@@ -173,13 +173,17 @@ class HeadlessMustTests(unittest.TestCase):
             print(f'R585 brief length, {kind} item: {len(t)} chars')
             # R1323=A: every kind of item gets the closing check in its done step
             # R6802: it sits on the --result field now (the last section, start-fields), not in the done step
-            # R8581 (R8577 item 6): reworded to "only what no other field holds"; the check and the count rule stay
+            # R8581 (R8577 item 6): the check and the count rule stay
             # R13678: "the answer itself ... not just a pointer" moved here from the user's old default style
             self.assertIn('each thing the item asked, the answer itself in plain words (not just a pointer) until '
                           'it is clear (checked from '
                           'first-hand records: commit, result file, child results); what is missing', t)
             self.assertIn('A number says what it counts, a small sample is "preliminary"', t)
             self.assertIn("this card's conclusion, basis and to-do list", t)
+            # R19287-3: not retold covers every older card, not only the Quote chain; going back says why it was left
+            self.assertIn('what an older card told (before raising a cost or problem, search the board', t)
+            self.assertIn('Back to an old way: why it was changed then, is that solved now', t)
+            self.assertNotIn('a result in Thread so far (name its id', t)
             self.assertLess(len(t), limit, (kind, len(t)))
 
     # --- R585: the brief is cut to the item the daemon claimed -------------------------------------------------

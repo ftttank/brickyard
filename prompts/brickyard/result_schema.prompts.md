@@ -182,12 +182,12 @@ watch: [#brief_lines]
 
 @@ field.explain.brief
 class:
-  - wish: for the user to read, only what no other field holds, each thing the item asked, in plain words until it is clear; where you did it another way, a choice you made for them and why, what the user does next; nothing retold; no file and function names, commit ids or test lists in it
+  - wish: for the user to read, only what no other field holds, each thing the item asked, in plain words until it is clear; where you did it another way, a choice you made for them and why, what the user does next; nothing retold, also from older cards outside the Quote chain; going back to an old way says why it was changed then and whether that problem is solved now (R19287, R19292); no file and function names, commit ids or test lists in it
   - habit: not just a pointer; checked from first-hand records; a number says what it counts, a small sample is "preliminary"
   - interface: where a record goes instead, a path or command in a fenced code block
 watch: [#brief_lines, brickyard:src/brickyard/board_text.py#body_repeats_problem]
 
-for the user to read, only what no other field holds: each thing the item asked, the answer itself in plain words (not just a pointer) until it is clear (checked from first-hand records: commit, result file, child results); what is missing, where you did it another way or read the user's words narrower or wider, a choice you made for them and why; what the user does next. A number says what it counts, a small sample is "preliminary". Not retold (the user reads them too): this card's conclusion, basis and to-do list, this card's `given`, a result in Thread so far (name its id, write what is new). No records in it (refused): file and function names, commit ids and test lists go in a basis item's `from` or in `changes`; a path or command the user is to open or type goes in a fenced code block.
+for the user to read: each thing the item asked, the answer itself in plain words (not just a pointer) until it is clear (checked from first-hand records: commit, result file, child results); what is missing, where you did it another way or read the user's words narrower or wider, a choice you made for them and why; what the user does next. A number says what it counts, a small sample is "preliminary". Not retold: this card's conclusion, basis and to-do list, what an older card told (before raising a cost or problem, search the board, open the hits; name the id, write what is new). Back to an old way: why it was changed then, is that solved now. No records (refused): file and function names, commit ids, test lists go in `from` or `changes`; what the user is to open or type: in a fenced code block.
 
 @@ field.explain.refused
 class: interface
