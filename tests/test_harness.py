@@ -2,6 +2,7 @@
 import os
 import subprocess
 import sys
+import tempfile
 import unittest
 
 
@@ -31,5 +32,28 @@ class StdinHandleTests(unittest.TestCase):
                             'tests/test_harness.py::StdinHandleTests::test_subprocess_without_stdin_argument'],
                            cwd=root, env={**os.environ, 'PYTHONPATH': src}, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                            text=True, encoding='utf-8', errors='replace')   # R11189: no deadline
+        self.assertEqual(r.returncode, 0, r.stdout[-3000:])
+        self.assertIn('1 passed', r.stdout)
+
+
+class CodeUnderTest(unittest.TestCase):
+    """R19479: a run tests the checkout its tests are in, not the brickyard PYTHONPATH names."""
+    ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+    def test_brickyard_is_this_checkouts(self):
+        import brickyard
+        self.assertEqual(os.path.normcase(os.path.realpath(os.path.dirname(brickyard.__file__))),
+                         os.path.normcase(os.path.realpath(os.path.join(self.ROOT, 'src', 'brickyard'))))
+
+    def test_also_when_pythonpath_names_another(self):
+        with tempfile.TemporaryDirectory() as other:
+            os.makedirs(os.path.join(other, 'brickyard'))
+            with open(os.path.join(other, 'brickyard', '__init__.py'), 'w', encoding='utf-8'):
+                pass
+            r = subprocess.run([sys.executable, '-m', 'pytest', '-q', '-p', 'no:cacheprovider',     # no -k, no -n
+                                'tests/test_harness.py::CodeUnderTest::test_brickyard_is_this_checkouts'],
+                               cwd=self.ROOT, env={**os.environ, 'PYTHONPATH': other}, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf-8',
+                               errors='replace')
         self.assertEqual(r.returncode, 0, r.stdout[-3000:])
         self.assertIn('1 passed', r.stdout)

@@ -15,8 +15,14 @@ piped stdout/stderr in the locale codepage (cp936 here) unless PYTHONUTF8/PYTHON
 shell had PYTHONUTF8 set, a daemon instance did not, so `ab done`'s refusal ('怎么验证: ...') failed to decode and
 test_cli_rejects_done_without_verify_line_on_user_items failed only under the daemon. Force UTF-8 for children."""
 import os
+import sys
 
 import pytest
+
+# R19479: the code under test is this checkout's src, whatever PYTHONPATH or an install names (an instance's names the
+# installed copy). Before anything here imports brickyard: pytest_sessionstart does so in an unfiltered run, ahead of
+# the test files' own sys.path lines, so a whole file run serially tested the installed code, and with -k this one's.
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'src'))
 
 # R9590: a daemon worker's own test run (AB_INSTANCE set; the merge queue strips AB_* before its run) yields the CPU:
 # below-normal priority (inherited by its xdist workers, as the merge train's suite in mergequeue.run_tests), so the
@@ -182,9 +188,8 @@ def pytest_configure(config):
 
 # R9588: a session that passes records what ran against the worktree's content (precheck.record_run: a tree id,
 # R10301); the merge train leaves out what passed on exactly that content. Only when the code under
-# test is this checkout's src (an instance's
-# worktree run without `-o pythonpath=<worktree>/src` imports the main checkout's brickyard) and nothing was
-# filtered out; on the xdist controller only (it gets every worker's reports).
+# test is this checkout's src (a plugin given with -p may have imported another brickyard before the path was set
+# above) and nothing was filtered out; on the xdist controller only (it gets every worker's reports).
 _REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _RUN = {}
 
