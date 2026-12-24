@@ -224,11 +224,13 @@ CTYPES = {'.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.
 # R1816: /api/state's `console` = {boot, ui, stale}. boot names this console process (a new one after a restart);
 # ui = content hash of the page files above, read from disk on every request: a merge into the checkout this
 # console runs from changes it at once and the open page reloads itself when the user is idle (app.js
-# liveState); stale = this process loaded .py files that changed since it started, so the daemon restarts it
-# soon (autorestart.py) and a lost connection then reads "restarting", not "offline".
+# liveState), but not told while this process is stale (console_info, R19369); stale = this process loaded .py
+# files that changed since it started, so the daemon restarts it soon (autorestart.py) and a lost connection then
+# reads "restarting", not "offline".
 BOOT = f'{os.getpid()}-{time.time():.0f}'
 _ui_lock = threading.Lock()
 _ui_seen = [None, None]   # (name, mtime_ns, size) of each page file, its hash
+_ui_told = [None]         # the page version last told while this process was not stale (console_info)
 
 
 def ui_version():
@@ -266,6 +268,18 @@ def console_stale(home_dir):
         return bool(_console.changed(rec))
     except Exception:
         return False
+
+
+def console_info(home_dir):
+    """-> `console` of a state reply (R1816 above). R19369: the console alone orders its restart and the pages'
+    reload. While it is stale it goes on telling the version from before, so no page reloads into the restart;
+    the restarted console tells the new one."""
+    ui = ui_version()   # before `stale`: a merge landing between the two is then seen as stale, not told
+    stale = console_stale(home_dir)
+    with _ui_lock:
+        if not stale or _ui_told[0] is None:
+            _ui_told[0] = ui
+        return {'boot': BOOT, 'ui': _ui_told[0], 'stale': stale}
 
 
 class App:
@@ -618,8 +632,7 @@ class Families:
                 self.shared_views[key] = (board, htag, st)
         n, al = self.picker_count(st.get('tasks'), st.get('waiting'))
         fl = self.info(None, shared=(key, (n, (st.get('power') or {}).get('state'))))
-        st = dict(st, families=fl,
-                  console={'boot': BOOT, 'ui': ui_version(), 'stale': console_stale(self.home.fdir)})
+        st = dict(st, families=fl, console=console_info(self.home.fdir))
         core = json.dumps(st, ensure_ascii=False).encode('utf-8')
         tag = '"' + hashlib.sha1(core).hexdigest() + '"'
         if tag == etag:
@@ -720,8 +733,7 @@ class Families:
         fams = lap('families', self.info, app, known)
         lap('join', members.watch_join, app.fdir)   # R14214: a console restarted with a join request pending listens again
         return dict(st, families=fams, joining=lap('join', members.joining_status, app.fdir),   # R8635-3
-                    console=lap('console', lambda: {'boot': BOOT, 'ui': ui_version(),
-                                                    'stale': console_stale(self.home.fdir)}))
+                    console=lap('console', console_info, self.home.fdir))
 
     def member_state_reply(self, app, member, etag=None, token=None):
         """R8540/R14993: /api/state for a member: the board service's state view for their token (memberview's cut,
@@ -736,8 +748,7 @@ class Families:
             ny, al = self.picker_count(st.get('tasks'), st.get('waiting'))
             row = {'name': st.get('family') or paths(app.fdir)['name'], 'dir': None, 'home': False, 'current': True,
                    'needs_you': ny, 'power': (st.get('power') or {}).get('state'), 'alerts': al}
-            st = dict(st, families=[row],
-                      console={'boot': BOOT, 'ui': ui_version(), 'stale': console_stale(self.home.fdir)})
+            st = dict(st, families=[row], console=console_info(self.home.fdir))
             core = json.dumps(st, ensure_ascii=False).encode('utf-8')
             tag = '"' + hashlib.sha1(core).hexdigest() + '"'
             with app.state_lock:
@@ -852,10 +863,11 @@ def make_handler(fams):
                     or self.headers.get('Sec-Fetch-Site') != 'same-origin' or self._route() != 'local'):
                 return False
             if u.path == '/api/state':
-                tag = f'"reload-{ui_version()}"'
+                info = dict(console_info(fams.home.fdir), stale=False)
+                tag = f'"reload-{info["ui"]}"'
                 same = self.headers.get('If-None-Match') == tag
                 body = {'family': q.get('family') or 'brickyard', 'now': time.time(), 'families': 1,
-                        'console': {'boot': BOOT, 'ui': ui_version(), 'stale': False}}
+                        'console': info}
                 self._send(304 if same else 200, b'' if same else body, etag=tag)
                 return True
             self._stream_head()

@@ -252,6 +252,37 @@ class LiveUpdateTest(ServerBase):
         console.save_record(self.fdir, dict(rec, started_t=time.time() + 60))
         self.assertFalse(server.console_stale(self.fdir))    # nothing changed since it started
 
+    def _told(self, py_changed):
+        """-> the page version told before and after a merge that changes app.js (and a loaded .py: py_changed)."""
+        from brickyard.daemon import console
+        from brickyard.ui import server
+        static = os.path.join(self.fdir, 'static_copy')
+        shutil.copytree(server.STATIC, static)
+        rec = {'pid': os.getpid(), 'started_t': time.time() + 60, 'modules': ['ui/server.py']}
+        with mock.patch.object(server, 'STATIC', static):
+            console.save_record(self.fdir, rec)
+            a = self.c.get('/api/state')[1]['console']
+            with open(os.path.join(static, 'app.js'), 'a', encoding='utf-8') as fh:
+                fh.write('\n// new version\n')
+            if py_changed:
+                console.save_record(self.fdir, dict(rec, started_t=1.0))
+            b = self.c.get('/api/state')[1]['console']
+            self.assertEqual((a['stale'], b['stale']), (False, py_changed))
+            console.save_record(self.fdir, rec)      # as the restarted console: not stale any more
+            c = self.c.get('/api/state')[1]['console']
+        return a['ui'], b['ui'], c['ui']
+
+    def test_new_page_is_told_at_once_when_only_the_page_changed(self):
+        a, b, c = self._told(False)
+        self.assertNotEqual(a, b)
+        self.assertEqual(b, c)
+
+    def test_new_page_is_told_only_after_the_restart(self):
+        # R19369: else the open page reloads itself into the console's restart and may stay blank (R19360)
+        a, b, c = self._told(True)
+        self.assertEqual(a, b)
+        self.assertNotEqual(b, c)
+
     def test_page_reloads_when_idle_and_says_restarting(self):
         from brickyard.ui import server
         with open(os.path.join(server.STATIC, 'app.js'), encoding='utf-8') as fh:

@@ -6,6 +6,37 @@
      interactive-widget: Android's keyboard shrinks the page instead of covering a drawer's text box -->
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <title>brickyard console</title>
+<!-- R19360: the page may be loaded just while the console restarts, and every reconnect lives in app.js. So when a
+     file of the page does not arrive, ask for it until the console answers: a script (or the end of this html)
+     missing: load the page again; the style sheet: put it in again. A script that arrives but throws is not this. -->
+<script>
+(() => {
+  let waiting = false;
+  function again(url, then) {
+    let ms = 1000;
+    const next = () => setTimeout(ask, ms);
+    const ask = () => fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(15000) })
+      .then(r => { if (!r.ok) throw r.status; then(); })
+      .catch(() => { ms = Math.min(ms * 2, 10000); next(); });
+    next();
+  }
+  function reloadPage(url) {
+    if (waiting) return;
+    waiting = true;
+    window.stop();   // no later script runs without this one (app.js would use up the saved drafts)
+    const h = document.getElementById('hstat');
+    if (h) h.textContent = 'The page did not load completely. Trying again…';
+    again(url, () => location.reload());
+  }
+  addEventListener('error', e => {
+    const el = e.target;
+    if (el.tagName === 'SCRIPT') reloadPage(el.src);
+    else if (el.tagName === 'LINK' && el.rel === 'stylesheet') again(el.href, () => el.replaceWith(el.cloneNode()));
+  }, true);
+  // an html cut off half way: Chromium fires neither error, DOMContentLoaded nor load for it
+  setTimeout(() => { if (!document.querySelector('script[src$="app.js"]')) reloadPage(location.href); }, 10000);
+})();
+</script>
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <link rel="manifest" href="/app.webmanifest">
 <link rel="apple-touch-icon" href="/icon-180.png">
