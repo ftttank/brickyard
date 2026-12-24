@@ -188,7 +188,7 @@ Every start gets a self-contained brief (written to `_runtime/briefs/<instance>-
   pattern matches the program at the start of the command and the first word after its options, so a word only
   inside an argument such as a commit message does not fire it, R6364), and
   commits that file to the plan repo (the user sees it in git and can delete a line with its paragraph). Its
-  `class:` names the wish, habit and interface parts, so a new model's review looks at it; a family's own `class:`
+  `class:` names the wish, habit and interface parts, so a review knows which is which; a family's own `class:`
   lines stay when a kind is added (R17493). The
   action-rules hook gives that paragraph just before the next call of that kind, once per instance and line.
   The paragraph says what to do instead: known ways for kinds refused on purpose (`git merge` in a worktree,

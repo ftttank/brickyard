@@ -293,7 +293,7 @@ class TopicFolders(unittest.TestCase):
         # R2342: every skill says when it goes stale (Reflect checks each against knowledge/)
         for k, r in ar.RULES.items():
             self.assertGreater(len(r['stale_if']), 20, f'{k}/RULE.md has no stale_if')
-            # R17239: ... and which class of text it is (promptclass.py), for the review a new model calls up
+            # R17239: ... and which class of text it is (promptclass.py), for the review
             self.assertTrue(r['class'], f'{k}/RULE.md has no `class:` line')
         orders = [r['order'] for r in ar.RULES.values()]
         self.assertEqual(len(set(orders)), len(orders))

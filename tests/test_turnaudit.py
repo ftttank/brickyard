@@ -398,7 +398,7 @@ class DaemonDenialTests(Base):
         self.assertIn('没人能批准', deniedskill.text_of('Bash: curl -sL', {'n': 2, 'examples': []}))
 
     def test_the_written_skill_names_its_habit_and_wish_parts_and_keeps_a_family_class(self):
-        """R17493: marked `interface` as a whole, its habit and wish sentences were never reviewed for a new model;
+        """R17493: marked `interface` as a whole, its habit and wish sentences were never reviewed as such;
         and adding a kind wrote a family's own `class:` lines over."""
         from brickyard import actionrules, promptclass
         from brickyard.daemon import deniedskill

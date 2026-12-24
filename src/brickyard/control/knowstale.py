@@ -907,9 +907,8 @@ def check(family, name, board_root, view, policy, now, state, wl_for=None, secs=
     # R10660: with a throttle set (the daemon's 300 s), a pass runs only when something it reads moved: a repo HEAD
     # (code, knowledge/, engine), a knowledge/ file, the day (expires / delete age / until), or the review gate.
     # every=0 keeps the old run-every-time behaviour.
-    models = _look_models(family, repo_map, view, now, st)      # R17239: a model not seen before is such a move too
     mfp = (_mem_fp(family, repo_map) + '|' + audit_fp(family)) if every else ''     # R18357-2: a new audit
-    key = gate_key(kd, kh, repo_map, today, review_gate(view, policy, now), heads, mfp + models) if every else None
+    key = gate_key(kd, kh, repo_map, today, review_gate(view, policy, now), heads, mfp) if every else None
     if key and key == st.get('key') and not st.get('headers_left'):
         st['t'] = now
         lap('heads')
@@ -922,7 +921,7 @@ def check(family, name, board_root, view, policy, now, state, wl_for=None, secs=
     finally:
         if every:   # a delete commit moved knowledge/ and a HEAD: key the state it left (HEADs read again)
             st['key'] = gate_key(kd, kh, repo_map, today, review_gate(view, policy, now), None,
-                                 mfp + _look_models(family, repo_map, view, now, st))
+                                 mfp)
 
 
 def _mem_fp(family, repo_map):
@@ -930,14 +929,6 @@ def _mem_fp(family, repo_map):
     try:
         return memreview.fingerprint(family, repo_map)
     except Exception:       # R13573: the other memory must not stop the knowledge pass
-        return ''
-
-
-def _look_models(family, repo_map, view, now, st):
-    from . import memreview
-    try:
-        return memreview.look_models(family, repo_map, view['items'], now, st)
-    except Exception:       # as _mem_fp
         return ''
 
 
@@ -957,7 +948,7 @@ def gate_key(kd, kh, repo_map, today, gate, heads=None, mem=''):
 def _check(family, name, board_root, view, policy, now, state, wl_for, kd, kh, st, today, repo_map, heads, lap):
     from ..plan import _entries
     cache = st.setdefault('cache', {})
-    for k in ('pending', 'unmark', 'restamp'):      # R11095-3: no mark commits left to retry
+    for k in ('pending', 'unmark', 'restamp', 'models', 'mem_model'):      # R11095-3, R19327: no longer kept
         st.pop(k, None)
     touched = touched_files(repo_map)
     marks = kn.read_marks(family)                   # R11095-3: marks and re-stamps are runtime state
@@ -1088,7 +1079,6 @@ def _check(family, name, board_root, view, policy, now, state, wl_for, kd, kh, s
             st['mem_reviewing'] = sorted(set(st.get('mem_reviewing') or ()) | set(mem[0]))
             for n in mem[0]:        # R16904: the card says what moved; a later commit marks it anew
                 st.get('mem_moved', {}).pop(n, None)
-                st.get('mem_model', {}).pop(n, None)
             st['pairs_seen'] = sorted(got.get('keys', keys))
             seen = {n: t for n, t in (st.get('unused_seen') or {}).items()
                     if n in live and now - float(t or 0) < UNUSED_DAYS * 86400}
@@ -1157,17 +1147,16 @@ def written_entries(st, sigs, stale=(), seen_key='seen', reviewing_key='reviewin
 
 
 def _mem_rows(family, repo_map, st):
-    """R13573 -> (the memory units written or changed since last seen, or (R16904) whose code changed, or (R17239)
-    that a new model calls up, their review rows: memreview.rows)."""
+    """R13573 -> (the memory units written or changed since last seen, or (R16904) whose code changed, their review
+    rows: memreview.rows)."""
     from . import memreview
     try:
         sigs, lines, deps = memreview.units(family, repo_map)
         taken = memreview.take_as_seen(st, sigs)
         written = written_entries(st, sigs, (), 'mem_seen', 'mem_reviewing')
         moved = memreview.code_moved(deps, st, repo_map, taken)
-        models = memreview.model_new(deps, st)
-        names = sorted({*written, *moved, *models})
-        return names, memreview.rows(names, lines, family, repo_map, set(written), moved, deps, models) if names else []
+        names = sorted({*written, *moved})
+        return names, memreview.rows(names, lines, family, repo_map, set(written), moved, deps) if names else []
     except Exception:       # the other memory must not stop the knowledge pass
         return [], []
 

@@ -14,8 +14,6 @@ action logs, not only in its own (R12144: count:board read only the daemon's own
     figures a recheck card carries so its worker judges instead of counting (Kayenta-style: same metric, same
     method, counted by the program).
 R12144-5 (guardrail metrics) is meant to reuse Families.count."""
-import glob
-import json
 import os
 import re
 from datetime import datetime
@@ -113,54 +111,6 @@ def served_board_records(board_dir, since_t=None):
     if boardclient._serves(board_dir):
         return board_records(board_dir, since_t)
     return boardclient.call(board_dir, 'board_records', since_t)
-
-
-def models_run(items, since_t=0):
-    """R17239: the models the instances of a board ran on since `since_t` -> {model id: when the last of them started},
-    from its cards' `runs` (Board.ran). Not a model: `<synthetic>`, the name a runtime gives a turn that failed
-    before a model answered, and a name without a version number (an alias), which a card may ask for and the runtime
-    then reports by its id. `x-1[1m]` is x-1 with another context size."""
-    return _last_by_model(((r.get('model'), r.get('t')) for it in (items or {}).values() for r in it.get('runs') or ()),
-                          since_t)
-
-
-def _last_by_model(runs, since_t=0):
-    out = {}
-    for model, t in runs:
-        m, t = re.sub(r'\[[^\]]*\]$', '', str(model or '').strip()), t or 0
-        if t >= since_t and re.search(r'\d', m) and not m.startswith('<'):
-            out[m] = max(t, out.get(m, 0))
-    return out
-
-
-def turn_models(family_dir):
-    """R17235: models_run of a family from the saved results of its instances' turns (resident.py:
-    `_runtime/<runtime>/<instance>/turn-N.result.json`), a failed turn left out. For the runs before 2026-12-12, when
-    the cards began to name the model (R14213). Reads thousands of small files: once per family, then kept."""
-    runs = []
-    for p in glob.iglob(os.path.join(glob.escape(family_dir), '_runtime', '*', '*', 'turn-*.result.json')):
-        try:
-            with open(p, encoding='utf-8') as fh:
-                r = json.load(fh)
-        except (OSError, ValueError):
-            continue
-        if isinstance(r, dict) and r.get('ok'):
-            runs.append((r.get('model'), r.get('ended_t')))
-    return _last_by_model(runs)
-
-
-def peer_models(family_dir, since_t=0):
-    """-> ({family: models_run} of the families beside this one, [those whose board service did not answer])."""
-    from . import boardclient
-    got, unread = {}, []
-    for name, d in family_dirs(family_dir)[1:]:
-        if not os.path.isdir(os.path.join(d, '_board')):
-            continue
-        try:
-            got[name] = dict(boardclient.call(os.path.join(d, '_board'), 'models', since_t))
-        except Exception:       # not running, or of a version without the call: asked again next time
-            unread.append(name)
-    return got, unread
 
 
 class Families:

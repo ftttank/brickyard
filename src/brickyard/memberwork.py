@@ -1229,7 +1229,6 @@ OWNER_EXTRA = {
     'resolve_restarts_keyed': lambda b, proc, started_t, pairs: resolve_restarts_keyed(b, proc, started_t, pairs),
     'give_back': lambda b, item_id, holder: give_back(b, item_id, holder),
     'board_records': lambda b, since_t=None: _board_records(b, since_t),
-    'models': lambda b, since_t=0: _models(b, since_t),      # R17239: what the plan that keeps the shared rules asks
 }
 
 
@@ -1288,12 +1287,6 @@ def _board_records(b, since_t=None):
     """R14985: famcount.board_records of this board (count: gates count the own board with its archive)."""
     from .famcount import board_records
     return board_records(b.root, since_t)
-
-
-def _models(b, since_t=0):
-    """R17239: famcount.models_run of this board."""
-    from .famcount import models_run
-    return models_run(b.fold(), since_t)
 
 
 def _drop_alive(b, instance):
@@ -1383,7 +1376,7 @@ MEMBER_CALLS = frozenset({VERSION_PATH, '/api/member/watch', MACHINE_PATH})
 # `check_restarts` may resolve a wait: not here.
 READ_PATHS = frozenset(('/api/member/items', '/api/member/list', '/api/member/guard'))
 READ_METHODS = frozenset(('alive', 'fold', 'view', 'select', 'last_seq', 'exists', 'scan', 'guard',
-                          'archived_events', 'board_records', 'models'))
+                          'archived_events', 'board_records'))
 
 
 def only_reads(path, body):

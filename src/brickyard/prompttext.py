@@ -17,7 +17,7 @@ The text file: anything before the first section is for whoever edits it, then o
 
     [brickyard cause gate] {i} has no cause on record{if hint} ({hint}){end}, so ...
 
-  class   what kind of text it is (promptclass.py): called up by a new model unless all of it is `interface`
+  class   what kind of text it is (promptclass.py), for the review of it
   watch   the code it depends on, as in a RULE.md; `#<symbol>` is that symbol of the program file itself. At least
           the function that gives the text. A change there calls the text up for review (control/memreview.py)
   body    after the first blank line, as it is written: line breaks are line breaks (so a paragraph is one long

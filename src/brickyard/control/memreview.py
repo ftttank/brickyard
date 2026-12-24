@@ -23,15 +23,8 @@ a program prompt too (`#<symbol>` is its own function). As for a knowledge entry
 change of it counts only when the changed lines touch a name the prompt mentions, or the symbol its watch names. The prompt is then in the next review with what moved and its `stale_if`. Only the repositories' HEADs of
 the last pass are kept (state 'mem_heads'), and what waits for a review ('mem_moved').
 
-R17239 (R17209-7): a model runs that has not run before (look_models, model_new): neither text nor code changed, but
-what a prompt makes up for may be gone. The models are those the boards' `ran` events name in the last MODEL_DAYS days
-(runs from before there were such events: the saved turn results, famcount.turn_models, R17235):
-this family's own for its own rules, every family's for the shared rules and the program's prompts. Every rule and
-program prompt then goes into the next review but those whose `class:` (promptclass.py) is `interface` alone; what
-the review asks is by class (section). The models already gone through are kept (state 'models'); with none kept yet
-every model in use is new, so the first pass goes through the stock. After it, a model only the saved turn results
-name is taken as gone through (R17735, _take_old): it is asked about, but calls nothing up. The goal, the preferences
-and the configs are never called up by a model.
+A model that never ran before calls nothing up (R19327): what it does well or badly shows only once it has worked for
+a while, and then the user starts Reflect or names the prompt.
 
 Who decides (the review's text, section): rules by misfiring, duplication and whether there is a clear moment that
 calls on them; a misfiring or duplicate rule (or sentence of one) is deleted by the reviewer without asking
@@ -210,7 +203,7 @@ def take_as_seen(st, sigs):
     text files, word for word under new names. -> the units taken as seen."""
     mine = {n: s for n, s in sigs.items() if is_program(n)}
     if mine and st.get('mem_program') == 2:     # only their folder changed: what waits for a review goes on waiting
-        for k in ('mem_seen', 'mem_moved', 'mem_model'):
+        for k in ('mem_seen', 'mem_moved'):
             if isinstance(st.get(k), dict):
                 st[k] = {_new_name(n): v for n, v in st[k].items()}
         st['mem_program'] = FORM
@@ -295,82 +288,6 @@ def _changed(repos, base, heads):
     return changed
 
 
-MODEL_DAYS = 30         # a model is in use when an instance started on it in the last MODEL_DAYS days
-MODELS_EVERY = 3600.0   # the other families' boards are asked which models they ran at most this often
-PEERS_WAIT = 6 * 3600.0     # a family that never answered holds the shared rules' first review back this long
-
-
-def look_models(family, repo_map, items, now, st):
-    """Bring state 'models' up to date: `use` {'own': this family's models in use, 'all': every family's (only where
-    the shared rules are kept)}, `unread` the families whose board did not answer (what they last said stays).
-    No 'all' while a family has not answered yet, for PEERS_WAIT at most: after an update the board services come up
-    one by one, and each family heard later would call the same rules up again for its models.
-    -> the models not gone through yet, as one string for knowstale.gate_key ('' for none)."""
-    from ..famcount import family_dirs, models_run, peer_models, turn_models
-    since = now - MODEL_DAYS * 86400
-    m = st.setdefault('models', {})
-    # R17235: the runs before the cards named their model, read once per family (`turns`: {family: turn_models})
-    turns = m.setdefault('turns', {})
-    dirs = family_dirs(family)
-    for n, d in dirs if engine_repo(repo_map) else dirs[:1]:
-        if n not in turns:
-            turns[n] = turn_models(d)
-    runs, old = models_run(items, since), {x for x, t in turns[dirs[0][0]].items() if t >= since}
-    own = {*runs, *old}
-    m['use'] = {'own': sorted(own)}
-    _take_old(m, 'own', old - set(runs))
-    if engine_repo(repo_map):
-        if now - float(m.get('t') or 0) >= MODELS_EVERY:
-            got, m['unread'] = peer_models(family, since)
-            m['peers'] = {**{n: p for n, p in (m.get('peers') or {}).items() if n in m['unread']}, **got}
-            m['t'] = now
-        if now - m.setdefault('asked', now) >= PEERS_WAIT or all(n in m['peers'] for n in m['unread']):
-            m['use']['all'] = sorted({*own, *(x for p in (*m['peers'].values(), *turns.values())
-                                              for x, t in p.items() if t >= since)})
-            # a family that never answered may have run it on a card: its models stay new
-            old = {x for n, p in turns.items() if n in m['peers'] or n not in m['unread'] for x, t in p.items()}
-            _take_old(m, 'all', old - {*runs, *(x for p in m['peers'].values() for x in p)})
-    return ''.join(f'|{k}:{x}' for k, new in sorted(_new_models(st).items()) for x in new)
-
-
-def _take_old(m, k, old):
-    """R17735 (the user's choice): the models in use that only the saved turn results name ran before the last pass,
-    so they are no new model: taken as gone through, and only listed as in use. Not before the first pass (no `seen`
-    yet): that one goes through the stock for every model in use."""
-    seen = m.get('seen') or {}
-    if seen.get(k):
-        seen[k] = sorted({*seen[k], *(old & set(m['use'][k]))})
-
-
-def _new_models(st):
-    m = st.get('models') or {}
-    return {k: [x for x in use if x not in ((m.get('seen') or {}).get(k) or ())]
-            for k, use in (m.get('use') or {}).items()}
-
-
-def model_new(deps, st):
-    """-> {unit: what its row says of the new models} of the rules and program prompts a model not seen before calls
-    up, with those still waiting for a review (state 'mem_model': {unit: the new models})."""
-    def scope(n):
-        return 'own' if n.startswith('skills/') else 'all'
-    ask = {n for n, d in deps.items() if promptclass.needs_review(d.classes)}
-    waiting = st['mem_model'] = {n: w for n, w in (st.get('mem_model') or {}).items() if n in ask}
-    new, m = _new_models(st), st.get('models') or {}
-    for n in ask:
-        if new.get(scope(n)):
-            waiting[n] = sorted({*waiting.get(n, ()), *new[scope(n)]})
-    for k, xs in new.items():
-        if xs:
-            seen = m.setdefault('seen', {})
-            seen[k] = sorted({*(seen.get(k) or ()), *xs})
-
-    def say(n):
-        use = ', '.join((m.get('use') or {}).get(scope(n)) or ()) or 'none'
-        unread = ', '.join(m.get('unread') or ()) if scope(n) == 'all' else ''
-        return TEXT('model-new', new=", ".join(waiting[n]), days=MODEL_DAYS, use=use, unread=unread)
-    return {n: say(n) for n in waiting}
-
-
 def listing(family, repo_map):
     """-> [(unit, watch values or None, text, its class in words)] of everything the review goes through besides
     knowledge/ (`ab plan prompts`)."""
@@ -413,25 +330,22 @@ def fingerprint(family, repo_map):
     return h.hexdigest()[:16]
 
 
-def rows(names, lines, family, repo_map, written, moved, deps, models=None):
+def rows(names, lines, family, repo_map, written, moved, deps):
     """-> [(listed name, row text)] of the review's memory part, one row per file (the goal/direction lines of
     task_plan.md go under one row, each quoted). written: those whose text changed; moved {unit: why}, deps:
-    code_moved; models {unit: which}: model_new."""
-    fs, models = files(family, repo_map), models or {}
+    code_moved."""
+    fs = files(family, repo_map)
 
     def why(n):
         d = deps.get(n)
         out = '; '.join(([TEXT('why')] if n in written else [])
                         + ([TEXT('why.code', moved=moved[n])
-                            if n not in written else TEXT('why.code-too', moved=moved[n])] if n in moved else [])
-                        + ([TEXT('why.model', models=models[n])] if n in models else []))
+                            if n not in written else TEXT('why.code-too', moved=moved[n])] if n in moved else []))
         if d and d.watch is None:
             out += TEXT('why.no-watch')
         if d and d.classes:
             out += TEXT('why.class', classes=promptclass.words(d.classes))
-        elif d and is_program(n):
-            out += TEXT('why.class-not-said') if n in models else ''
-        elif d:
+        elif d and not is_program(n):
             out += TEXT('why.no-class')
         return out + (TEXT('why.stale-if', stale_if=d.stale_if) if d and d.stale_if else '')
     out = []

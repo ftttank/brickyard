@@ -804,8 +804,7 @@ class KnowledgeStaleTests(Base):
 
     def test_the_words_of_a_program_file_in_its_text_file(self):
         """R17242 (R17209-2): each section of a `<file>.prompts.md` goes into the review when its words change, when the
-        function that gives it or other code it names changes a name it mentions, and, unless it only says how the
-        program is used, when a new model runs. The move there from the program calls up nothing."""
+        function that gives it or other code it names changes a name it mentions. The move there from the program calls up nothing."""
         from brickyard.control import knowstale, memreview
         T = 'prompts/brickyard/msg.prompts.md'
         msg = 'def refuse(i, claim_it):\n    return TEXT("no", i=i)\n'
@@ -831,12 +830,6 @@ class KnowledgeStaleTests(Base):
             t += self.DAY + 60
             self.put(path, new, 'R7: x')
             self.assertEqual(listed(t), [T + '#no'], path)
-        self.ran(t + 20, 'claude-a-5')
-        t += self.DAY + 60
-        from unittest import mock
-        from brickyard import famcount
-        with mock.patch.object(famcount, 'peer_models', lambda d, since: ({}, [])):
-            self.assertEqual(listed(t), [T + '#no'])
         # the state of a daemon that knew them among the code: the new names are taken as seen, a changed rule is not
         st = {'mem_program': True, 'mem_seen': {'src/brickyard/msg.py#refuse': 'a', 'actionrules/jit/x': 'b'}}
         sigs = {T + '#no': 'c', 'actionrules/jit/x': 'd'}
@@ -845,10 +838,10 @@ class KnowledgeStaleTests(Base):
         self.assertEqual(memreview.take_as_seen(st, {T + '#later': 'e'}), set())
         # R18242: that of one that knew them as text files next to the program: only the names change, nothing is listed
         old = 'src/brickyard/msg.prompts.md#no'
-        st = {'mem_program': 2, 'mem_seen': {old: 'a', 'actionrules/jit/x': 'b'}, 'mem_model': {old: ['m']}}
+        st = {'mem_program': 2, 'mem_seen': {old: 'a', 'actionrules/jit/x': 'b'}, 'mem_moved': {old: 'w'}}
         self.assertEqual(memreview.take_as_seen(st, {T + '#no': 'a', 'actionrules/jit/x': 'b'}), set())
         self.assertEqual(st, {'mem_program': memreview.FORM, 'mem_seen': {T + '#no': 'a', 'actionrules/jit/x': 'b'},
-                              'mem_model': {T + '#no': ['m']}})
+                              'mem_moved': {T + '#no': 'w'}})
 
     def ran(self, t, model, inst='abcdef12-3456'):
         """A card an instance on `model` worked."""
@@ -858,79 +851,40 @@ class KnowledgeStaleTests(Base):
         b.ran(i, inst, model, 'medium')
         b.done(i, inst, 'done')
 
-    def test_a_new_model_calls_up_the_prompts_by_class(self):
-        """R17239 (R17209-7): the models in use are all new at the first pass; after that only one not seen before
-        calls the rules up again, though nothing else moved; a rule that only says how the program is used is not
-        listed, one without a class is; `<synthetic>` is no model; the shared rules count every family's models."""
-        from unittest import mock
-        from brickyard import famcount
+    def test_a_new_model_calls_up_no_review(self):
+        """R19327 (R19196): a model that never ran before says nothing yet of which words it can do without: the rules
+        and the program's prompts are not listed for it, whatever their class; what the removed moment kept in the
+        state goes."""
+        import json
 
         def rule(top, name, cls):
             p = os.path.join(top, 'jit', name, 'RULE.md')
             os.makedirs(os.path.dirname(p))
             self.write(p, f'---\nbrief: x\nwatch: none (a test)\n{cls}---\nDo {name}.\n')
             return p
+        shared = os.path.join(self.code, 'prompts', 'brickyard', 'actionrules')
         own = os.path.join(self.f.dir, 'skills')
-        rule(own, 'how', 'class: interface\n')
-        rule(own, 'slip', 'class: habit\n')
-        rule(own, 'mix', 'class:\n  - wish: never push\n  - interface: the rest\n')
-        bare = rule(own, 'bare', '')
+        slip = rule(own, 'slip', 'class: habit\n')
+        rule(own, 'bare', '')
+        rule(shared, 'bar', 'class: habit\n')
         pol = {'plan_knowledge_every': 10}
         self.ran(T0 - 60, 'claude-a-5')
-
-        def open_review():
-            got = [r for r in self.reviews() if r['state'] == 'open']
-            self.assertEqual(len(got), 1)
-            return got[0]
-
-        def listed(body):
-            from brickyard.control import knowstale
-            return knowstale.listed_entries(body)
-
-        def close(at):
-            rid, b = open_review()['id'], self.f.at(at)
-            b.claim(rid, 'scripts', 'w1')
-            b.done(rid, 'w1', 'done')
-            return at + self.DAY
-        self.assertIn('review posted', self.run_(T0, **pol))            # the stock, for the model in use now
-        body = open_review()['body']
-        self.assertEqual(listed(body), ['skills/jit/bare', 'skills/jit/mix', 'skills/jit/slip'])
-        self.assertIn('a model runs that did not run before: claude-a-5 (in use in the last 30 days: claude-a-5); '
-                      'class: habit', body)
-        self.assertIn('class: wish (never push), interface (the rest)', body)
-        self.assertIn('it has no `class:` line: add one', body)
-        self.assertIn('delete it only when none would', body)
-        self.assertIn('whether to make it a check in the program', body)
-        t = close(T0 + 60)
-        self.write(bare, self.read(bare).replace('watch:', 'class: interface\nwatch:'))     # labelling is no new text
+        self.write(os.path.join(self.f.dir, '_board', pu.STATE_FILE), json.dumps({'knowledge': {
+            'models': {'seen': {'own': ['claude-a-5'], 'all': ['claude-a-5']}}, 'mem_model': {}}}))
+        self.assertNotIn('review', self.run_(T0, **pol))
+        t = T0 + self.DAY
         self.assertNotIn('review', self.run_(t, **pol))
-        self.ran(t + 10, '<synthetic>', 'w7')
-        self.assertEqual(self.run_(t + 20, **pol), 'same')
-        self.ran(t + 30, 'claude-b-6', 'w8')
-        self.assertIn('review posted', self.run_(t + 40, **pol))
-        body = open_review()['body']
-        self.assertEqual(listed(body), ['skills/jit/mix', 'skills/jit/slip'])
-        self.assertIn('claude-b-6 (in use in the last 30 days: claude-a-5, claude-b-6)', body)
-        t = close(t + 60)
-        self.assertNotIn('review', self.run_(t, **pol))
-        # the family that keeps the shared rules: another family's model calls those up, not this family's own
-        shared = os.path.join(self.code, 'prompts', 'brickyard', 'actionrules')
-        rule(shared, 'bar', 'class: habit\n')
-        with mock.patch.object(famcount, 'peer_models', lambda d, since: ({'b': {'claude-a-5': t}}, ['c'])):
-            self.assertIn('review posted', self.run_(t + 20, **pol))
-            body = open_review()['body']
-            self.assertIn('- memory: actionrules/jit/bar: a rule every family shares, written or changed', body)
-            self.assertNotIn('a model runs that did not run before:', body)         # c is waited for
-            t = close(t + 40)
-            self.assertIn('review posted', self.run_(t, **pol))                     # ... but not for ever
-        body = open_review()['body']
-        self.assertIn('not known for c, whose board did not answer', body)
-        t = close(t + 40)
-        with mock.patch.object(famcount, 'peer_models', lambda d, since: ({'b': {'claude-c-7': t}}, [])):
-            self.assertIn('review posted', self.run_(t, **pol))
-        body = open_review()['body']
-        self.assertEqual(listed(body), ['actionrules/jit/bar'])
-        self.assertIn('claude-c-7 (in use', body)
+        self.ran(t + 10, 'claude-b-6', 'w8')
+        self.assertEqual(self.run_(t + 30, **pol), 'same')              # nothing it reads moved
+        self.assertEqual(self.reviews(), [])
+        self.assertFalse({'models', 'mem_model'} & set(self.state()['knowledge']))
+        self.write(slip, self.read(slip).replace('Do slip', 'Do slip now'))         # its text: as ever
+        self.assertIn('review posted', self.run_(t + 60, **pol))
+        body = self.reviews()[0]['body']
+        from brickyard.control import knowstale
+        self.assertEqual(knowstale.listed_entries(body), ['skills/jit/slip'])
+        self.assertIn('class: habit', body)
+        self.assertNotIn('a model', body)
 
     def test_lint_names_a_family_rule_without_watch(self):
         from brickyard.control import memreview

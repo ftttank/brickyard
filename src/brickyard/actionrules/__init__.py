@@ -35,8 +35,7 @@ One folder per topic (R1250), `<kind>/<topic>/RULE.md`, holds everything about i
                          its own text did not change (control/memreview.py). Without the line nothing is checked: the
                          tests refuse that for the package's skills, `ab plan lint` warns of it for a family's own
                 class    (every skill, R17239) `interface`, `wish` or `habit`, or one `- <class>: <which part>` line per
-                         class of a mixed text (promptclass.py): what the review asks of the skill when a model runs
-                         that has not run before. Without the line all of it is reviewed then; the tests and
+                         class of a mixed text (promptclass.py): what the review may change in it. The tests and
                          `ab plan lint` as for `watch`
                 playbook (a product Just-in-time skill only, R18887) the Playbook it belongs to: given only in a
                          family that has that Playbook's button (`applies`; a default-off one its policy

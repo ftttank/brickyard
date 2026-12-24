@@ -1,4 +1,4 @@
-"""R17239 (R17209-7): what kind of text a prompt is, so a review called up by a new model knows what to ask of it.
+"""R17239: what kind of text a prompt is, so a review (control/memreview.py) knows what it may change in it.
 
 A prompt's front matter (a RULE.md; any text file that holds prompts uses the same line) says it in `class:`:
 
@@ -7,9 +7,9 @@ A prompt's front matter (a RULE.md; any text file that holds prompts uses the sa
       - wish: "Never push on your own initiative"
       - interface: the rest
 
-    interface   how the program is used: commands, what it does by itself. A new model changes nothing about it
-    wish        what the user requires. A new model may need fewer words for it; the meaning stays
-    habit       a mistake models make, and what to do instead. Of no use once no model in use makes it
+    interface   how the program is used: commands, what it does by itself. Checked against the code
+    wish        what the user requires. The words may change, the meaning stays
+    habit       a mistake models make, and what to do instead. Whether they still make it shows only in the cards done
 
 No `class:` line: the text counts as still to be reviewed (needs_review), never as `interface`."""
 from .prompttext import texts
@@ -44,7 +44,7 @@ def read(value):
 
 
 def needs_review(classes):
-    """Is a text of these classes (parse's) gone through when a new model runs? All but a pure `interface` one."""
+    """Do these classes (parse's) leave more to judge than how the program is used? All but a pure `interface` one."""
     return not classes or any(c != 'interface' for c, _ in classes)
 
 
