@@ -98,12 +98,6 @@ watch: [#Board.claim]
 
 {card} is {state}{holder}, expected {expect}
 
-@@ claim.yours
-class: interface
-watch: [#Board.claim]
-
-{card} already claimed by you
-
 @@ claim.host-run
 class: interface
 watch: [#Board.claim]

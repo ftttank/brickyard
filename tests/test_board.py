@@ -1101,6 +1101,18 @@ class BoardTests(unittest.TestCase):
         with self.assertRaises(Conflict):
             b.claim(rid, 'scripts', 'b')
 
+    def test_a_second_claim_by_the_holder_succeeds_and_writes_nothing(self):   # R19343-2
+        b = Board(self.dir, clock=Clock())
+        rid = b.post('request', 'scripts', 'female', 't')['id']
+        first = b.claim(rid, 'scripts', 'a')
+        n = len(b.events())
+        self.assertEqual(b.claim(rid, 'scripts', 'a'), first)
+        self.assertEqual(b.claim(rid, 'scripts', 'a', expect='claimed'), first)
+        self.assertEqual(len(b.events()), n)
+        b.claim(rid, 'scripts', 'b', expect='claimed')      # taken over: the first holder is refused like anyone
+        with self.assertRaises(Conflict):
+            b.claim(rid, 'scripts', 'a')
+
 
 class QuestionOwnerTests(unittest.TestCase):
     """R4031: board.question_owner, the one 'whose question is this' every answer route uses."""

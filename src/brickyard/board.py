@@ -195,6 +195,10 @@ def _refuse_handed_off(items, instance, item_id):
             raise Conflict(TEXT('handed-off', card=item_id, instance=instance, notice=o["id"]))
 
 
+class _AlreadyHeld(Exception):
+    """Board.claim's check to Board.claim: the instance holds the card already, nothing to write."""
+
+
 class Board:
     """`shared` (R16669; the board service's boards, memberwork._board and boardview.open_board): events() parses
     each log line once per process and fold() replays an unchanged log once for all callers. What they return is
@@ -920,18 +924,19 @@ class Board:
 
     def claim(self, item_id, by, instance, lease_s=DEFAULT_LEASE_S, expect='open', extra=None):
         """`extra`: more fields for the claim event (gittrack.at_claim: git_base). R4440: no estimate any more
-        (`eta_s` / the `eta` op of older events are read past): every claim counts as eta.DEFAULT_ETA_S."""
+        (`eta_s` / the `eta` op of older events are read past): every claim counts as eta.DEFAULT_ETA_S.
+        R19343-2: a claim of a card this very instance already holds succeeds and writes nothing: it is the same
+        request sent again after its reply was lost (RemoteBoard._ask). -> the claim event that stands."""
         def check(items):
             it = _get(items, item_id)
             if it['kind'] not in CLAIMABLE:
                 raise BoardError(TEXT('claim.kind', card=item_id, kind=it["kind"], kinds="/".join(sorted(CLAIMABLE))))
             if it['to'] not in (by, BROADCAST):
                 raise BoardError(TEXT('claim.to', card=item_id, to=it["to"], by=by))
-            if it['state'] != expect:
+            held = it['state'] == 'claimed' and (it['by'], it['instance']) == (by, instance)
+            if it['state'] != expect and not held:
                 holder = TEXT('claim.holder', by=it["by"], instance=it["instance"]) if it['state'] == 'claimed' else ''
                 raise Conflict(TEXT('claim.state', card=item_id, state=it["state"], holder=holder, expect=expect))
-            if expect == 'claimed' and it['instance'] == instance:
-                raise Conflict(TEXT('claim.yours', card=item_id))
             if host_member(it):
                 # R16744: only the instance this machine starts for that member, with their rights (hostrun)
                 if (extra or {}).get('host_run') != host_member(it):
@@ -940,9 +945,15 @@ class Board:
                 # R9168: each member runs their own cards on their own quota; nothing on this machine takes one
                 raise Conflict(TEXT('claim.member', card=item_id, member=it["assignee"]))
             _refuse_handed_off(items, instance, item_id)
+            if held:
+                raise _AlreadyHeld
         ev = dict(extra or {})
         ev.update({'op': 'claim', 'id': item_id, 'by': by, 'instance': instance, 'lease_s': lease_s})
-        return self.append(ev, check)
+        try:
+            return self.append(ev, check)
+        except _AlreadyHeld:
+            return dict(next(e for e in reversed(self.events())
+                             if e['op'] == 'claim' and e['id'] == item_id and e['instance'] == instance))
 
     def _owner_op(self, op, item_id, instance, extra=None, force=False):
         def check(items):

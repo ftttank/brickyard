@@ -1168,6 +1168,43 @@ class PortTests(unittest.TestCase):
         with self.assertRaises(NotImplementedError):
             port.grant('R1', 'daemon')
 
+    def test_a_claim_whose_reply_was_lost_is_still_ours(self):
+        """R19343-2: the board service wrote the claim and went away before it answered; the port asks again: the
+        daemon starts the instance it claimed for, and another instance is still refused."""
+        from brickyard import members, memberwork, remote
+        with tempfile.TemporaryDirectory() as fdir:
+            with open(os.path.join(fdir, 'task_plan.md'), 'w', encoding='utf-8') as fh:
+                fh.write(SPEC)
+            write_policy(fdir, dict({'scale_by_backlog': True}, **ExecutorBase.policy))
+            board = Board(os.path.join(fdir, '_board'))
+            rid = board.post('request', 'scripts', 'user', 'x')['id']
+            claims = []
+
+            def call(cfg, path, body=None):
+                try:
+                    got = memberwork.handle(path, fdir, members.OWNER, dict(body or {}, api=memberwork.API_VERSION))
+                except (memberwork.MemberApiError, Conflict) as e:
+                    raise RemoteError(str(e), 3) from None
+                if path == '/api/member/claim':
+                    claims.append(body['instance'])
+                    if len(claims) == 1:
+                        raise RemoteError('connection closed before the reply', 5)
+                return got
+            port = RemoteBoard({'url': 'http://127.0.0.1:1', 'family': 'fam', 'token': 't', 'member': members.OWNER,
+                                'fdir': fdir}, clock=time.time)
+            with unittest.mock.patch.object(remote, 'call', call), \
+                    unittest.mock.patch('brickyard.daemon.boardport.inproc', lambda: False), \
+                    unittest.mock.patch.object(RemoteBoard, '_find_service', lambda *a: None):
+                acts = tick(fdir, FakeRuntime(), port=port)
+                self.assertEqual(len(claims), 2, acts)
+                self.assertEqual(claims[0], claims[1])
+                with self.assertRaises(Conflict):
+                    port.claim(rid, 'scripts', 'w2')
+            it = board.fold()[rid]
+            self.assertEqual((it['state'], it['instance']), ('claimed', claims[0]))
+            self.assertEqual([r['id'] for r in Registry(fdir).active()], [claims[0]])     # it runs
+            self.assertEqual(sum(e['op'] == 'claim' for e in board.events()), 1)                # written once
+
     def test_local_board_is_todays_board(self):
         with tempfile.TemporaryDirectory() as d:
             b = LocalBoard(os.path.join(d, '_board'), clock=lambda: T0)
