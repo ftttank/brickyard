@@ -838,6 +838,22 @@ class MergeTrainTest(unittest.TestCase):
         commit(q, 'notes.md', 'words\n')
         self.assertEqual(why(0, 1), 'core src/core.py')
 
+    def test_this_repos_core_files_exist_and_wait_for_the_full_suite(self):
+        """R19220: a core file renamed or moved must be renamed in pyproject.toml too, or its next change would land
+        without the full suite; a module beside them and the model list (adapter.json) do not wait."""
+        root = os.path.dirname(HERE)
+        info = {'path': root, 'base': 'master', 'test': ['pytest', '-q']}
+
+        def why(f):
+            return mergequeue.full_before(info, {'gone': [], 'files_changed': [f], 'untested': [], 'big': False,
+                                                 'files': ['tests/test_a.py'], 'test_files': ['tests/test_a.py'] * 9})
+        core = mergequeue.merge_config(root)['core']
+        self.assertTrue(core)
+        self.assertEqual([f for f in core if not os.path.isfile(os.path.join(root, f))], [])
+        self.assertEqual([why(f) for f in core], ['core ' + f for f in core])
+        for f in ('src/brickyard/daemon/core_cloud.py', 'adapters/claude_code/adapter.json'):
+            self.assertIsNone(why(f), f)
+
     def test_a_card_into_a_plans_branch_never_waits_for_the_full_suite(self):
         """R19224: a plan's branch is not live: a core change and one of half the test files land in it on their quick
         stage; the plan into base waits once, and what passed on the same content is not run again there."""
