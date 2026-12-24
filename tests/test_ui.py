@@ -386,8 +386,7 @@ class ChangeStreamTest(ServerBase):
         t.start()
 
         def upto(n):
-            end = time.time() + 5
-            while len(out) < n and time.time() < end:
+            while len(out) < n and t.is_alive():
                 time.sleep(0.01)
             return out[:n]
         upto(2)
@@ -396,7 +395,7 @@ class ChangeStreamTest(ServerBase):
         push.bump(None)
         upto(5)
         push.close()
-        t.join(5)
+        t.join()
         self.assertEqual(out[1:], [{'summary': {'needs_you': 0, 'power': None}}, {'changed': True}, {'changed': True},
                                    {'summary': {'needs_you': 1, 'power': None}}, {'restart': True}])
         self.assertEqual(self.c.get('/api/summary')[0], 404)            # the timed read it replaced is gone
@@ -445,7 +444,7 @@ class ChangeStreamTest(ServerBase):
         from brickyard.ui import server
         app = os.path.join(server.STATIC, 'app.js')
         r = subprocess.run(['node', '-e', PUSH_JS, app], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                           encoding='utf-8', timeout=60)
+                           encoding='utf-8')
         self.assertEqual(r.returncode, 0, r.stderr)
         got = json.loads(r.stdout)
         self.assertEqual(got['waits'], [1000, 2000, 4000, 8000, 16000, 32000, 60000, 60000])

@@ -15,7 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from brickyard.ui import server, window
 
 BROWSER = window.find_app_browser()
-WAIT_S = 40
+HTML_CHECK = b'}, 10000);'      # index.html looks this many ms after its start whether all of the html came
 
 
 def remove_profile(d):
@@ -38,6 +38,12 @@ def load(cut, times=1, half=False):
     """Open the page while the first `times` requests for `cut` are cut off (`half`: after half of the body).
     -> the paths asked for, in order, until the page's app has read the state and `cut` was served whole."""
     seen, served = [], []
+    with open(os.path.join(server.STATIC, server.STATIC_FILES['/']), 'rb') as f:
+        html = f.read()
+    if html.count(HTML_CHECK) != 1:
+        raise AssertionError('index.html: HTML_CHECK is not there once')
+    if cut != '/':      # else, on a slow machine, that look loads the page again in the tests that count the loads
+        html = html.replace(HTML_CHECK, b'}, 3600000);')
 
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a):
@@ -48,7 +54,9 @@ def load(cut, times=1, half=False):
             seen.append(p)
             name = server.STATIC_FILES.get(p)
             data = b'{}'
-            if name:
+            if p == '/':
+                data = html
+            elif name:
                 with open(os.path.join(server.STATIC, name), 'rb') as fh:
                     data = fh.read()
             drop = p == cut and seen.count(p) <= times
@@ -87,8 +95,12 @@ def load(cut, times=1, half=False):
                           f'--user-data-dir={d}', f'http://127.0.0.1:{srv.server_address[1]}/'], env=env,
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
-        end = time.time() + WAIT_S
-        while time.time() < end and not ('/api/state' in served and cut in served):
+        # no deadline: a loaded machine makes any too short; a page that never comes back is stopped by the train's
+        # limit per test
+        while not ('/api/state' in served and cut in served):
+            if p.poll() is not None:
+                raise AssertionError(f'the browser ended (exit code {p.returncode}) before the page started: '
+                                     + json.dumps(seen))
             time.sleep(0.1)
     finally:
         p.kill()
@@ -96,36 +108,32 @@ def load(cut, times=1, half=False):
         srv.shutdown()
         srv.server_close()
         remove_profile(d)
-    return seen, '/api/state' in served and cut in served
+    return seen
 
 
 @unittest.skipUnless(BROWSER, 'no Chromium browser installed')
 class PageRetryTest(unittest.TestCase):
-    def check(self, cut, **kw):
-        seen, ok = load(cut, **kw)
-        self.assertTrue(ok, f'the page never started: {json.dumps(seen)}')
-        return seen
-
+    # load() returns only once the page has started
     def test_app_js_cut_off_twice(self):
-        self.check('/app.js', times=2)
+        load('/app.js', times=2)
 
     def test_app_js_cut_off_half_way(self):
-        self.check('/app.js', half=True)
+        load('/app.js', half=True)
 
     def test_app_does_not_start_without_an_earlier_script(self):
         # else it would use up the drafts the page saved before it reloaded itself, and lose them at the next load
-        seen = self.check('/idiomorph.js')
+        seen = load('/idiomorph.js')
         self.assertEqual(seen.count('/'), 2, seen)
         self.assertGreater(seen.index('/api/state'), len(seen) - 1 - seen[::-1].index('/'), seen)
 
     def test_html_cut_off_half_way(self):
-        self.check('/', half=True)
+        load('/', half=True)
 
     def test_style_sheet_comes_without_a_reload(self):
-        self.assertEqual(self.check('/app.css').count('/'), 1)
+        self.assertEqual(load('/app.css').count('/'), 1)
 
     def test_nothing_is_retried_when_all_arrives(self):
-        seen = self.check('/app.js', times=0)
+        seen = load('/app.js', times=0)
         self.assertEqual((seen.count('/'), seen.count('/app.js')), (1, 1), seen)
 
 

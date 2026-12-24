@@ -1384,7 +1384,7 @@ class OwnerExecutorTests(ExecutorBase):
         self.assertFalse(lis.wait(0.0))
         self.now += 60.0
         tick(self.fam, self.rt, now=self.now, gated=True)
-        self.assertTrue(lis.wait(5.0))
+        self.assertTrue(lis.wait(None))
 
     def test_owner_wait_ends_when_rung_due_or_the_keeper_says_so(self):
         from brickyard import wakeup

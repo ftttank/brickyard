@@ -54,7 +54,7 @@ def test_family_gone_and_watch(tmp_path):
     t = launcher.watch_family(str(fam), stopped.set, every=0.01)
     assert t is not None and not stopped.wait(0.1)
     (fam / '_board' / 'board.jsonl').unlink()
-    assert stopped.wait(30)                                     # the folder deleted: the child is told to stop
+    assert stopped.wait()                                       # the folder deleted: the child is told to stop
     assert launcher.watch_family(str(tmp_path / 'none'), stopped.set) is None
 
 
