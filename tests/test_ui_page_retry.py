@@ -2,6 +2,7 @@
 itself (the script in index.html's head). A real browser against a small server that cuts one request off."""
 import json
 import os
+import shutil
 import socket
 import struct
 import subprocess
@@ -15,6 +16,22 @@ from brickyard.ui import server, window
 
 BROWSER = window.find_app_browser()
 WAIT_S = 40
+
+
+def remove_profile(d):
+    """Delete the closed browser's profile. A browser that still runs on it holds `lockfile` open (Windows): that
+    fails at once. The closed browser's child processes hold other files a moment longer: tried again until they exit."""
+    while os.path.exists(d):
+        try:
+            os.unlink(os.path.join(d, 'lockfile'))
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            if getattr(e, 'winerror', None) == 32:      # ERROR_SHARING_VIOLATION
+                raise AssertionError(f'the browser the test started still runs, on {d}') from e
+        shutil.rmtree(d, ignore_errors=True)
+        if os.path.exists(d):
+            time.sleep(0.1)
 
 
 def load(cut, times=1, half=False):
@@ -63,19 +80,22 @@ def load(cut, times=1, half=False):
     srv.daemon_threads = True
     srv.handle_error = lambda *a: None
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
-        p = subprocess.Popen([BROWSER, '--headless=new', '--disable-gpu', '--no-first-run', '--remote-debugging-port=0',
-                              f'--user-data-dir={d}', f'http://127.0.0.1:{srv.server_address[1]}/'],
-                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        try:
-            end = time.time() + WAIT_S
-            while time.time() < end and not ('/api/state' in served and cut in served):
-                time.sleep(0.1)
-        finally:
-            p.kill()
-            p.wait(10)
-            srv.shutdown()
-            srv.server_close()
+    d = tempfile.mkdtemp()
+    # with __COMPAT_LAYER set Edge starts itself again and exits, so `p` would not be the browser (R19434)
+    env = {k: v for k, v in os.environ.items() if k.upper() != '__COMPAT_LAYER'}
+    p = subprocess.Popen([BROWSER, '--headless=new', '--disable-gpu', '--no-first-run', '--remote-debugging-port=0',
+                          f'--user-data-dir={d}', f'http://127.0.0.1:{srv.server_address[1]}/'], env=env,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        end = time.time() + WAIT_S
+        while time.time() < end and not ('/api/state' in served and cut in served):
+            time.sleep(0.1)
+    finally:
+        p.kill()
+        p.wait()
+        srv.shutdown()
+        srv.server_close()
+        remove_profile(d)
     return seen, '/api/state' in served and cut in served
 
 
@@ -107,6 +127,17 @@ class PageRetryTest(unittest.TestCase):
     def test_nothing_is_retried_when_all_arrives(self):
         seen = self.check('/app.js', times=0)
         self.assertEqual((seen.count('/'), seen.count('/app.js')), (1, 1), seen)
+
+
+class RemoveProfileTest(unittest.TestCase):
+    @unittest.skipUnless(os.name == 'nt', 'the lock is a held file only on Windows')
+    def test_a_browser_still_running_fails(self):
+        d = tempfile.mkdtemp()
+        with open(os.path.join(d, 'lockfile'), 'w'):
+            with self.assertRaisesRegex(AssertionError, 'still runs'):
+                remove_profile(d)
+        remove_profile(d)
+        self.assertFalse(os.path.exists(d))
 
 
 if __name__ == '__main__':
