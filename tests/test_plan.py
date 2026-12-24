@@ -538,3 +538,18 @@ def test_autoresearch_playbook_body_runs_the_audit_without_its_paid_step(tmp_pat
     assert parts == sorted(parts)
     assert 'changes no code' not in body
     assert 'ab note <pending id> --text "' in body       # `ab note` refuses the text without --text
+
+
+def test_autoresearch_playbook_reviews_the_whole_paper_before_it_says_ready(tmp_path):
+    """R8264: a project with only finishing left was called ready to submit from the audit alone. The whole-paper
+    review stands between the checkup and the proposal, a reused audit does not skip it, and the hand-in names it."""
+    fam = tmp_path / 'somefam'
+    fam.mkdir()
+    body = pl.manual_body(str(fam), 'autoresearch')
+    steps = [body.index(f'\nStep {n}, ') for n in ('2', '3', '3b', '4', '5')]
+    assert steps == sorted(steps)
+    audit, review, track = body[steps[0]:steps[1]], body[steps[2]:steps[3]], body[body.index('\n2. Track:'):]
+    assert 'Step 3b' in audit and 'Step 3b' in track
+    assert 'Only this review may say a paper is ready to submit' in review
+    assert 'ready to submit' not in body.replace(review, '')      # no other step gives that verdict
+    assert 'waits for the whole-paper review' in review and 'waits for the whole-paper review' in track
