@@ -171,7 +171,8 @@ hands over to it after its first tick. Each time the merge queue lands branches 
 daemon fast-forwards the run copy to it in the same train (no network: it fetches from the local path) and
 reinstalls only when `pyproject.toml` changed; the daemon and console notice their loaded files changed and
 restart themselves. A change of `prompts/` alone is live at once, with no restart. **Merged is live.** A run copy with local changes or commits of its own is not moved: the
-daemon posts a notice instead. If the run copy cannot start, the running daemon stays up and says so; without
+daemon posts a notice instead. The old daemon has already ended when the new code starts: if that fails, the
+watchdog (when installed) tries again; without
 `[release]` everything runs from the checkout that started it.
 
 ## Board format
@@ -183,7 +184,8 @@ daemon posts a notice instead. If the run copy cannot start, the running daemon 
 ```
 A `done` event carries the result as `fields` (the JSON handed in with `--fields-file`); older events may
 carry a `result` string instead.
-`board.md` is a regenerated view. State is always recomputed from the log.
+`board.md` is a regenerated view. State is computed from the events: cards closed long ago are
+folded into `snapshot.json` (their events move to `archive/`), the rest is read from the log.
 
 ## Tests
 ```

@@ -20,7 +20,7 @@ instance only as a card the daemon starts it for.
 ## Decide, in this order (first match wins)
 | # | The new instruction… | Do | Why |
 |---|---|---|---|
-| 1 | is tiny: a short answer or a few minutes of work, no conflict with your current files | finish the current step, then do it; resume the current card | starting an instance costs a 50-100k-token warm-up |
+| 1 | is tiny: a short answer or a few minutes of work, no conflict with your current files | finish the current step, then do it; resume the current card | a fresh instance has to load its context first, which costs more than a tiny job |
 | 2 | touches the files you are editing, or needs your current card's result | **enqueue**: `ab post --to <your workload> --title … --body … --after <current item>` | parallel edits conflict; doing it early means rework |
 | 3 | is anything else: another workload's work, or your own workload's but on disjoint resources | **post a self-contained card** (`ab post --to <workload> …`) and keep working; the daemon starts a fresh instance for it (in its own worktree) when the cap allows, otherwise it stays queued and the dashboard shows it as waiting | independent, so parallelism pays; bounded concurrency |
 

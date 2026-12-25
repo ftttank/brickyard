@@ -668,7 +668,8 @@ recheck, it is tied to no change.
 - **Resident instances across a daemon restart**: nothing is kept in the daemon's memory. The registry
   record holds the supervisor's `port`, `supervisor_pid` and `child_pid` (and the handle their creation
   times), so a restarted daemon simply talks to the same ports again: no second start, the turn in flight
-  (if any) is observed normally. Every tick asks each idle resident instance's supervisor for `/health`;
+  (if any) is observed normally. An idle resident instance's supervisor is asked for `/health` after a turn end or
+  a control change, and at least hourly (a process that ends is seen at once);
   if the supervisor is gone or its agent process has exited, the instance is marked `failed` ("resident
   process gone: …") and whatever is left of it is stopped. From there the existing rules apply: reconcile
   sees one live instance fewer and proposes a start (in policy → a fresh instance, with the hand-off brief
@@ -714,7 +715,7 @@ here is this machine's run setting.
 | `auto_restart` | true | Approval | The daemon restarts the console / itself when their code changed; off: it asks. A notice says which process and which commits (R397). |
 | `rotate_at_tokens` | 150000 | Rotation | Context tokens at which an instance is rotated, whatever its window. Rotation happens between turns; also the in-turn hand-off reminder (`AB_ROTATE_TOKENS`). |
 | `rotate_attempts` | 2 | Rotation | Rotation turns without a hand-off before the successor starts from the plan alone. |
-| `interval` | `1h` | Timing | Safety-net tick of the daemon (at least 1h): every step runs this often; between them a tick runs only when something happened (a board change, a turn end, an instance process ending, a commit, a due moment). Read when `daemon run` starts. |
+| `interval` | `1h` | Timing | Safety-net wake of the daemon (at least 1h): a self-check and the steps due by then; between them a tick runs only when something happened (a board change, a turn end, an instance process ending, a commit, a due moment). Read when `daemon run` starts. |
 | `poke_poll` | `0.5s` | Timing | On: the daemon is woken between ticks the moment something happens (a local socket); this period is used only if that socket can not be opened. 0 or empty = off (it then just ticks every interval). Read when `daemon run` starts. |
 | `watchdog_stale` | `30m` | Timing | The watchdog restarts a daemon stuck in one step for this long. A daemon whose process is gone is restarted at once; a long step under this only shows in the console (R10370-1). |
 | `wait_deadline_default` | empty | Timing | Default deadline of a `merges:` wait; empty = none. |
@@ -770,11 +771,9 @@ upkeep, one-off analyses), 1 script workload (a bot), on one subscription plan.
               "options": {"mode": "resident", "ports": "47200-47299"}}
 }
 ```
-- `max_total` 6: one warm instance per AI workload (5) + 1 for a backlog burst. The script workload never
-  counts (not AI). Idle instances make no model calls between turns, while a cold start costs a
-  ≈100k-token warm-up (§4), so keeping each workload's instance warm is cheaper than pausing it; the cap
-  is there to stop runaway scale-ups, not to ration warm instances. Your own interactive session counts
-  too. With resident instances a warm instance does hold memory: 6 residents ≈ 1.5–4.5 GB (see below).
+- `max_total` 6: a stop on runaway scale-ups. An instance lives for one card, so a high cap costs nothing
+  while the queue is empty. Your own interactive session counts too. Running instances hold memory:
+  6 residents ≈ 1.5–4.5 GB (see below).
 - `max_concurrent_turns` 3: turns, not warm instances, are what spend money and plan quota. Three
   parallel turns keep half the workloads moving while bounding burn rate to ~3x a single session, which
   leaves headroom in a 5-hour plan window for your own session; the rest queue (usually for minutes).
@@ -890,8 +889,8 @@ waits for an answer nobody can give. Graceful stop = close stdin (the CLI ends w
   1.5–4.5 GB. Per-turn mode holds nothing between turns but pays process start-up, MCP start-up and
   session-start hooks on every turn. Token cost is the same either way: every turn sends the conversation.
 - **Open an instance in a terminal.** One conversation must not be driven by two processes. Stop the
-  resident first: set the workload's Desired to `paused` in the spec (the daemon flushes / hands off, then
-  stops it), or `python -m brickyard.resident stop --port <port>` for a quick look (the daemon then marks
+  resident first: set the workload's Desired to `paused` in the spec (the daemon stops it without a
+  hand-off; its cards go back to the queue), or `python -m brickyard.resident stop --port <port>` for a quick look (the daemon then marks
   it failed and, if the spec still says running, starts a replacement). Then
   `cd <workdir> && claude --resume <instance id>` (the instance id is the session id). The port, pids and
   workdir are in `python -m brickyard.daemon … status` / the console's sessions column.

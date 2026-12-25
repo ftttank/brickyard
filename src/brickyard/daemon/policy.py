@@ -188,8 +188,8 @@ POLICY_PANEL = {
                                                      'reminder (`AB_ROTATE_TOKENS`).'),
     'rotate_attempts': _p('Rotation', 'int', 'Rotation turns without a hand-off before the successor starts from '
                           'the plan alone.', min=1),
-    'interval': _p('Timing', 'duration', 'Safety-net tick of the daemon (at least 1h): every step runs this often; '
-                   'between them a tick runs only when something happened (a board change, a turn end, an instance '
+    'interval': _p('Timing', 'duration', 'Safety-net wake of the daemon (at least 1h): a self-check and the steps '
+                   'due by then; between them a tick runs only when something happened (a board change, a turn end, an instance '
                    'process ending, a commit, a due moment).', applies='restart'),
     'poke_poll': _p('Timing', 'duration', 'On: the daemon is woken between ticks the moment something happens (a '
                     'local socket); this period is used only if that socket can not be opened. 0 or empty = off '

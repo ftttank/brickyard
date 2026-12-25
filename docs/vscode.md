@@ -150,8 +150,8 @@ you to send it, so the extension cannot start a turn. The daemon's turns still r
 Open Conversation works in three steps.
 
 1. When the instance still runs, the extension asks the daemon to stop it and waits until the registry says it
-   stopped, since two processes must not drive one conversation. The daemon lets the current turn finish, and an
-   instance that holds tasks writes a hand-off first. Only the daemon can stop an instance. When no daemon runs
+   stopped, since two processes must not drive one conversation. The daemon lets the current turn finish; tasks
+   the instance still holds go back to the queue, with no hand-off. Only the daemon can stop an instance. When no daemon runs
    (terminated, exited without Terminate, never ticked, or only ran single `tick`s), the extension says so and
    offers Start Daemon, which then leaves paused workloads paused. When the wait times out or you cancel it, the
    extension shows the instance's state; run Open Conversation again once the daemon has ended it.
