@@ -40,7 +40,7 @@ They describe our use; no controlled comparison with another setup has been run.
 - **Effectively unbounded context.** No single context has to hold the project. Long work is split into
   cards, each starting fresh with only what it needs; a card that outgrows its window is handed to a fresh
   instance. What one card learns reaches later ones through its result and through knowledge entries
-  anchored to code, which expire when that code changes. The limit is what earlier cards wrote down: this
+  anchored to code, which are flagged for review when a change to that code touches a name they mention. The limit is what earlier cards wrote down: this
   is external memory, not a solved long-term memory.
   *Measured:* over 3,011 workers on this project, the peak context of a worker has a median of 53k tokens, and
   90% stay within 132k; the 6 longest interactive sessions on the same machine peaked at 851k to 967k (Fig. 4).
@@ -115,8 +115,8 @@ Running real agents (Claude Code) takes the steps in the Chinese section "试用
   file and the console binds to `127.0.0.1`. Others can join as members (`src/brickyard/members.py`): the
   owner turns on Cooperate, which publishes the console through Tailscale Funnel; each member uses a
   per-person token and gets code from the host's git service (`gitserve.py`). This puts the console on
-  the public internet while Cooperate is on. The member side is unfinished (no hooks or policy for a
-  member's agent, no `ab wait` over the API); answers and quota are still the owner's alone.
+  the public internet while Cooperate is on. A member's cards run on the member's own machine, login and
+  quota; no real second machine has been in use yet.
 - **Claude Code is the only agent backend in daily use.** `adapters/claude_code` is the one that is
   exercised; `adapters/codex` (Codex CLI) and `adapters/acp` (any agent CLI that speaks the Agent Client
   Protocol, Gemini CLI by default) drive other vendors' own CLIs; `adapters/deepseek` runs Claude Code itself
@@ -155,8 +155,8 @@ Exit codes: 0 ok, 2 usage/identity, 3 conflict (lost CAS), 4 not found/not allow
 The installed commands `ab` (short name) and `brickyard` are the same CLI.
 
 ## Developing brickyard while it runs your boards
-The maintainer works in a development repo and publishes this repo from it by hand (`ab publish`, family names
-and the license replaced on the way). The machine does not run the development checkout: it runs a separate
+The maintainer works in a development checkout whose `origin` is this repo; merged work goes up with `ab publish`,
+or by itself while Cooperate is on. The machine does not run the development checkout: it runs a separate
 *run copy*, a local clone of the development repo with its own venv (`pip install -e`), named in
 `~/.config/brickyard/config.toml`:
 ```
@@ -260,9 +260,9 @@ supervisor 或 claude 进程死了，实例记为 failed，再按原规则补一
 所有计划共用这一个文件：顶层对所有计划生效，`families.<计划文件夹名>` 里写只给某个计划的设置。计划文件夹里不再有自己的 policy.json（R4805），有也不读。
 | 键 | `init-policy` 模板 | 7 个 workload 的建议值 | 含义 |
 |---|---|---|---|
-| `max_total` | 2 | 6 | 整个家族同时存在的实例 |
-| `max_concurrent_turns` | 2 | 3 | 同时在跑的回合（花额度的是回合） |
-| `usd_per_day` | 10 | 30 | 失控刹车；订阅下这个数是估算 |
+| `max_total` | 6 | 6 | 整个家族同时存在的实例 |
+| `max_concurrent_turns` | 6 | 3 | 同时在跑的回合（花额度的是回合） |
+| `usd_per_day` | 不写（没有上限） | 30 | 失控刹车，要自己加上；订阅下这个数是估算 |
 | `require_approval` | spend_over_budget, over_cap, irreversible, direction, install | 同左 | 这些动作永远先问你 |
 | `rotate_at_tokens` / `autostart_handoff` | 150000 / true | 150000 / true | 上下文到 15 万 token 提醒交接，交接后自动起新实例（不看模型窗口多大） |
 
@@ -275,7 +275,7 @@ python -m brickyard.daemon --family-dir <project>/.planning/<family> status     
 
 ### 7. 卸载 / 回滚
 1. 停守护进程（Ctrl-C），executor 约 10 分钟后自己退出。各实例的 claude 进程不随它们退出：先把 spec 里各 workload 的 Desired 改成 `paused`
-   再跑一次 `tick`（会先交接再停），或逐个 `python -m brickyard.resident stop --port <端口>`（端口见 `status`）。
+   再跑一次 `tick`（当即停，不交接：手里的卡退回队列，由新实例从头做），或逐个 `python -m brickyard.resident stop --port <端口>`（端口见 `status`）。
 2. 不用删 hook 或规则文件：实例的 hook 只加在它自己的进程上，`~/.claude` 和项目的 settings、`CLAUDE.md` 都没被改过。
 3. 把 `<family>/_board` 改名（hook 立刻全部静默）；`_runtime/`、`decisions.jsonl` 留作记录。
 项目文件和计划文件本身不会被这些步骤改动。

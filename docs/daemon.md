@@ -71,8 +71,8 @@ python -m brickyard.daemon --family-dir F uninstall-watchdog
   without admin rights, only the repeating one, which also runs after a reboot once the user is logged on).
   Each run (one at a time, `_runtime/watchdog.lock`): the daemon is down when nobody holds `run.lock` (a
   process, or its launcher, that is alive without the lock is given 65s: a restart between two children), or
-  stuck when the step its run loop is in (`_runtime/daemon_step.json`) has run longer than `watchdog_stale` (30m,
-  at least 3 intervals; R10370-1 — a slow tick alone no longer counts); a stuck one is killed with
+  stuck when the step its run loop is in (`_runtime/daemon_step.json`) has run longer than `watchdog_stale` (30m;
+  R10370-1 — a slow tick alone no longer counts); a stuck one is killed with
   its launcher (pid and creation time must match `daemon.json`), then it is started from `daemon.json`. A console
   whose process is gone is started from `console.json`, unless its launcher still runs (it is restarting). Any restart: a line in `_runtime/logs/watchdog.log`, an action in `actions.jsonl`, a notice to
   the user on the board ("看门狗：… 停了，已重新启动", or "… 停了，重启失败") and a Windows notification.
@@ -716,7 +716,7 @@ here is this machine's run setting.
 | `rotate_attempts` | 2 | Rotation | Rotation turns without a hand-off before the successor starts from the plan alone. |
 | `interval` | `1h` | Timing | Safety-net tick of the daemon (at least 1h): every step runs this often; between them a tick runs only when something happened (a board change, a turn end, an instance process ending, a commit, a due moment). Read when `daemon run` starts. |
 | `poke_poll` | `0.5s` | Timing | On: the daemon is woken between ticks the moment something happens (a local socket); this period is used only if that socket can not be opened. 0 or empty = off (it then just ticks every interval). Read when `daemon run` starts. |
-| `watchdog_stale` | `30m` | Timing | The watchdog restarts a daemon stuck in one step for this long. At least 3 intervals. A daemon whose process is gone is restarted at once; a long step under this only shows in the console (R10370-1). |
+| `watchdog_stale` | `30m` | Timing | The watchdog restarts a daemon stuck in one step for this long. A daemon whose process is gone is restarted at once; a long step under this only shows in the console (R10370-1). |
 | `wait_deadline_default` | empty | Timing | Default deadline of a `merges:` wait; empty = none. |
 | `eta_default` | `10m` | Timing | Expected time of an item claimed without an estimate. |
 | `eta_overrun` | 2.0 | Timing | Past this many times its estimate a claimed item is slow or stuck. |
@@ -830,7 +830,8 @@ daemon / console ──HTTP 127.0.0.1:<port>──► supervisor (python -m bric
 - Files per instance: `resident.spec.json`, `resident.json`, `supervisor.log` (turn start/end, child exit,
   stop), `child.err.txt`, `turn-N.prompt.md`, `turn-N.jsonl` (raw stdout of turn N), `turn-N.result.json`.
 - Output the child produces outside a turn (e.g. it reacts to background work) is logged; if it closes a
-  turn of its own, its cost is added to the next reported turn (`unsolicited_usd`), so spend is not lost. `/health` says when the last such output came
+  turn of its own, its cost is added to the next reported turn (`unsolicited_usd`); an instance that ends first
+  has it billed by the daemon at its end (`unreported.json`, spend row `own`; R19758), so spend is not lost. `/health` says when the last such output came
   (`unsolicited_t`, `unsolicited_turns`, `unsolicited_busy`); the daemon keeps it as the instance's `bg`.
 - Each tick the daemon writes every instance record's `status` (`registry.instance_status`, R8254): `working`
   (a turn of ours runs, or starting / rotating), `background` (no turn of ours, but its own background jobs:
@@ -967,7 +968,8 @@ commands the briefs use (the brickyard shim).
 ## Open risks / not covered
 - **Cost figures are estimates.** `total_cost_usd` is the product's list-price estimate; on a
   subscription it is notional. Per-turn spend is only known when the turn ends, so parallel turns can
-  overshoot the daily budget by up to `max_concurrent_turns` turns (bounded per turn by `--max-budget-usd`).
+  overshoot the daily budget by up to `max_concurrent_turns` turns (each bounded by `--max-budget-usd` in `per_turn` mode only;
+  the default `resident` mode has no per-turn bound).
 - **Plan usage** relies on `rate_limit_event` carrying `utilization`; if the product stops sending it,
   the header just stops showing it (the value ages out).
 - **Hooks in headless instances.** User-level hooks still run in `claude -p`. (The interactive rotation hook

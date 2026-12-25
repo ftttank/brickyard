@@ -252,6 +252,14 @@ class SupervisorTests(ResidentBase):
         h = self.rt.send(h, 'next', self.wd, {})
         t = self.settle(h)
         self.assertEqual((t['cost_usd'], t['unsolicited_usd']), (0.75, 0.5))   # the background turn is billed
+        self.assertEqual(self.rt.unreported_usd(h), 0.0)
+
+    def test_cost_of_a_last_turn_of_its_own_can_still_be_read_after_the_stop(self):
+        h = self.start(brief='BG work')     # R19758
+        wait_until(lambda: self.rt.health(h)['unsolicited_turns'] == 1)
+        self.assertEqual(self.rt.unreported_usd(h), 0.5)
+        self.rt.stop(h)
+        self.assertEqual(self.rt.unreported_usd(h), 0.5)
 
     def test_the_end_of_a_turn_of_its_own_rings_the_daemon(self):
         """R17952: rotation waits for the agent's background command; the turn it runs when that ends is sent by

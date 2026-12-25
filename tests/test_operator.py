@@ -266,6 +266,19 @@ class BackgroundTests(OperatorBase):
         self.assertEqual(succ['env'].get('AB_ACCOUNT'), 'b')
         self.assertEqual((self.rec(a)['state'], self.rec(a)['successor']), ('stopped', succ['instance']))
 
+    def test_own_turn_cost_is_billed_when_the_instance_ends(self):   # R19758: no next turn of ours carries it
+        a = self.started_idle(keep_claim=True)
+        before, spent = self.rec(a).get('cost_usd') or 0, len(self.reg().data['spend'])
+        self.rt.unreported_usd = lambda handle: 0.5
+        self.board.done(self.held, a, 'ok')
+        self.tick()
+        self.assertEqual(self.rec(a)['state'], 'stopped')
+        self.assertEqual(self.rec(a)['cost_usd'], before + 0.5)
+        new = self.reg().data['spend'][spent:]
+        self.assertEqual([(s['instance'], s['usd']) for s in new], [(a, 0.5)])
+        self.tick()
+        self.assertEqual(self.rec(a)['cost_usd'], before + 0.5)      # once
+
     def test_own_turn_ok_clears_nothing_held(self):   # R9960: an own turn that went fine holds nothing
         a = self.started_idle(keep_claim=True)
         self.own_turn_refused(a, self.now + 3600)

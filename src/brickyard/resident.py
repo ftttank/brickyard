@@ -230,6 +230,9 @@ def request(port, method, path, body=None, timeout=5.0, host=HOST):
 
 
 # ====================================================================== supervisor
+CARRY_FILE = 'unreported.json'
+
+
 class Supervisor:
     def __init__(self, spec):
         self.spec = spec
@@ -246,6 +249,8 @@ class Supervisor:
         self.results = collections.OrderedDict()
         self.state = {}
         self.carry_usd = 0.0
+        if os.path.exists(self.path(CARRY_FILE)):   # an earlier supervisor's: billed when that one ended
+            self.save_carry()
         self.bg_t = None      # R7702: newest output outside a turn we started (the agent woke itself)
         self.bg_turns = 0     # ... and how many such turns it closed
         self.bg_last = None   # R9960: the result of the newest such turn (ok, error, plan usage, session)
@@ -413,6 +418,7 @@ class Supervisor:
                 tele = {'error': repr(e)}
             if tele.get('cost_usd'):
                 self.carry_usd += float(tele['cost_usd'])
+                self.save_carry()
             if self.empty_result(ev, tele):
                 # R12552: an agent CLI may print one such result per failed background agent (a task notification:
                 # success, num_turns 0, no cost); it ran no turn, so it neither counts nor replaces bg_last
@@ -488,6 +494,14 @@ class Supervisor:
             raise Gone(f'could not write to the agent: {e}') from None
         return n
 
+    def save_carry(self):
+        """R19758: the cost of the agent's own turns no reported turn has billed yet, on disk: the host reads it when
+        it ends the instance (unreported_usd), also when this process is gone."""
+        try:
+            _atomic_json(self.path(CARRY_FILE), {'usd': round(self.carry_usd, 6)})
+        except OSError:
+            pass
+
     def end_turn(self, error=None):
         """Close the turn in flight (caller holds the lock)."""
         n = self.turn
@@ -503,6 +517,7 @@ class Supervisor:
             tele['cost_usd'] = round((tele.get('cost_usd') or 0.0) + self.carry_usd, 6)
             tele['unsolicited_usd'] = round(self.carry_usd, 6)
             self.carry_usd = 0.0
+            self.save_carry()
         tele.update(turn=n, started_t=self.turn_started, ended_t=_now())
         self.results[n] = tele
         while len(self.results) > KEEP_RESULTS:
@@ -1017,6 +1032,11 @@ class ResidentRuntime(Runtime):
         if h.get('port') or h.get('pid'):
             return {'ended': True, 'ok': False, 'error': f'resident process gone before turn {n} ended'}
         return {}
+
+    def unreported_usd(self, handle):
+        """R19758: what the agent's own turns after its last reported turn cost (0.0 when there were none)."""
+        d = self._dir(handle)
+        return float(((_read_json(os.path.join(d, CARRY_FILE)) if d else None) or {}).get('usd') or 0.0)
 
     def _dir(self, handle):
         h = self._locate(handle)

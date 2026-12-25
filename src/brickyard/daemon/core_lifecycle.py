@@ -308,6 +308,7 @@ class LifecycleSteps:
     def finish(self, rec, state, why):
         if not self.dry and self.holds_process(rec):
             self.rt.stop(rec['handle'])
+        self.bill_own_turns(rec)
         rec.update(state=state, stopped_t=self.now, stop_reason=why)
         self.log('stop' if state == 'stopped' else 'failed', workload=rec['workload'], instance=rec['id'], reason=why)
         self.drop_worktree(rec)
@@ -320,6 +321,20 @@ class LifecycleSteps:
         # tick step raising after observe both skip that save, and the next health check then read `active` with
         # no process and recorded it failed "resident process gone" (R15183). Registry.save is a no-op in dry run.
         self.reg.save()
+
+    def bill_own_turns(self, rec):
+        """R19758: turns the agent ran by itself are billed with the next turn we send; an instance that ends first
+        (a queued `ab done` closed its card) has no next turn, and their cost was in no total."""
+        if self.dry or (rec.get('turn') or {}).get('running'):   # a turn in flight reports it itself
+            return
+        try:
+            usd = getattr(self.rt, 'unreported_usd', lambda _h: 0.0)(rec['handle'])
+        except Exception:       # bookkeeping: never keeps an instance from ending
+            return
+        if usd:
+            rec['cost_usd'] = round((rec.get('cost_usd') or 0) + usd, 6)
+            self.reg.add_spend(rec['id'], 'own', usd, self.now)
+            self.log('own_turns_cost', workload=rec['workload'], instance=rec['id'], cost_usd=usd)
 
     def clear_pointers(self, rec):
         """R1169: remove the pln registry/pointer files the instance armed (only ones naming its plan)."""

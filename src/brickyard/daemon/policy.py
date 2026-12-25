@@ -195,7 +195,7 @@ POLICY_PANEL = {
                     'local socket); this period is used only if that socket can not be opened. 0 or empty = off '
                     '(it then just ticks every interval).', nullable=True, applies='restart'),
     'watchdog_stale': _p('Timing', 'duration', 'The watchdog restarts a daemon stuck in one step for this long.',
-                         doc='At least 3 intervals. A daemon whose process is gone is restarted at once; a long step '
+                         doc='A daemon whose process is gone is restarted at once; a long step '
                              'under this only shows in the console (R10370-1).'),
     'wait_deadline_default': _p('Timing', 'duration', 'Default deadline of a `merges:` wait; empty = none.',
                                 nullable=True),
