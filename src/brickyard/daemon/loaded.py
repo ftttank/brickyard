@@ -12,7 +12,9 @@ ancestor of the HEAD it started from:
 Every answer is True / False / None (cannot tell: no git, unknown sha, reflog too short). R12137: for a card the
 sha asked about is the commit its branch landed as (the merge record's `landed`), see card_loaded; on None the
 board keeps the wait and the console lists it as "cannot tell"; only a wait with no commit and no merge record
-falls back to comparing the wait's time with the process start.
+falls back to comparing the wait's time with the process start. R19678: a commit landed in a repo the process does
+not run (another Code repo, e.g. a card that also changed a settings file) is no ancestor of anything it runs: once
+landed there, the wait is met by a start after it was posted (other_repo_landed).
 """
 import os
 import posixpath
@@ -242,10 +244,30 @@ def commit_loaded(commit, rec, repo=None, run=None, pkg=PKG_DIR, repos=()):
     heads = start_heads(rec, repo, run, pkg)
     if not heads:
         return None
-    verdicts = [_ancestor(s, heads, list(repos) + [repo], run) for s in shas]
+    return _every([_ancestor(s, heads, list(repos) + [repo], run) for s in shas])
+
+
+def _every(verdicts):
+    """-> False when one is False, else None when one can't be told, else True."""
     if any(v is False for v in verdicts):
         return False
     return None if None in verdicts else True
+
+
+def _holds(repo, obj, run):
+    """-> True / False: `repo` has `obj` (`<sha>^{commit}` or `<rev>:<path>`: git exits 128 when it is missing);
+    None when git did not answer (worktrees.git gives 1 on a timeout)."""
+    rc, _ = run(['-C', repo, 'cat-file', '-e', obj])
+    return True if rc == 0 else False if rc == 128 else None
+
+
+def _not_run(repo, heads, run, pkg):
+    """R19678: the process that runs `heads` does not run `repo`: a readable repo with none of those commits and no
+    copy of the package (a clone or mirror of the process's own code that lacks its HEAD stays "can't tell")."""
+    if not current_head(repo, run):
+        return False
+    own = f'HEAD:src/{os.path.basename(os.path.abspath(pkg))}/__init__.py'
+    return all(_holds(repo, o, run) is False for o in [f'{h}^{{commit}}' for h in heads] + [own])
 
 
 def restart_target(it):
@@ -275,16 +297,45 @@ def card_repos(it):
     return [x for x in [(it.get('merge') or {}).get('repo')] + list((it.get('commits') or {}).keys()) if x]
 
 
+def other_repo_landed(it, rec, repo=None, run=None, pkg=PKG_DIR):
+    """R19678: the change of card `it` was made in a repo the process of `rec` does not run (_not_run), so ancestry
+    can't answer (commit_loaded: None). -> True: it is landed there (by its merge record; a commit without one: on
+    that repo's checked-out branch); False: not on that branch yet; None: no such repo, or a sha none has."""
+    run = run or _git
+    kind, shas = restart_target(it)
+    repo = repo or repo_root(run=run)
+    heads = start_heads(rec, repo, run, pkg) if rec else []
+    if kind not in ('landed', 'nolanded', 'commit') or not heads:
+        return None
+    repos = list(dict.fromkeys(card_repos(it)))
+    others = [r for r in repos if _not_run(r, heads, run, pkg)]
+    if kind == 'nolanded':          # merged by its record: no sha needed
+        return True if (it.get('merge') or {}).get('repo') in others else None
+    verdicts = []
+    for s in shas:
+        home = next((r for r in others if _holds(r, f'{s}^{{commit}}', run)), None)
+        if home is None:
+            verdicts.append(_ancestor(s, heads, repos + [repo], run))
+        else:
+            verdicts.append(kind == 'landed' or _ancestor(s, ['HEAD'], [home], run))
+    return _every(verdicts)
+
+
 def card_loaded(it, rec, repo=None, run=None, pkg=PKG_DIR):
     """R12137: -> True / False / None (can't tell): the process of `rec` runs the change of card `it` (see
     restart_target). None only for 'nolanded' / 'commit' cards git can't place, and for a card with nothing to
-    check (None kind)."""
+    check (None kind). R19678: landed in a repo the process does not run: True once it started after the wait."""
     kind, shas = restart_target(it)
     if kind is None or not rec:
         return None
     if kind == 'dropped':
         return False
     v = commit_loaded(' '.join(shas), rec, repo=repo, run=run, pkg=pkg, repos=card_repos(it)) if shas else None
+    if v is None and kind != 'pending':
+        there, start = other_repo_landed(it, rec, repo=repo, run=run, pkg=pkg), started(rec)
+        t = (it.get('waiting') or {}).get('t')
+        if there is not None:
+            return False if not there else start >= t if start and t else None
     if kind in ('landed', 'commit'):
         return v
     if kind == 'pending':

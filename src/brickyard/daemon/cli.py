@@ -126,9 +126,10 @@ def mark_live(fdir, proc, started_t=None):
         b = owner_port(fdir)
         if b.exists():
             from .loaded import card_loaded, current_head
-            rec = {'head': current_head()}         # the code this process just loaded (R331: by commit)
+            start = _now() if started_t is None else started_t
+            rec = {'head': current_head(), 'started_t': start}     # the code this process just loaded (R331: by commit)
             # R12137: by the commit the card landed as (its merge record), plain ancestry
-            n = b.resolve_restarts(proc, _now() if started_t is None else started_t,
+            n = b.resolve_restarts(proc, start,
                                    loaded=lambda it: card_loaded(it, rec) if rec['head'] else None)
             if n:
                 print(f'{proc}: {n} item(s) waiting on this restart are live now', flush=True)

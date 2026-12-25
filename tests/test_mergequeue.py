@@ -2384,6 +2384,26 @@ class DaemonMergeQueueTest(Base):
         self.assertIn('no landed commit', w2['unknown'])
         self.assertIn('cannot tell', wait_short(snap, self.board.fold()[r2]))
 
+    def test_wait_of_a_card_landed_in_another_repo_is_listed_merged(self):
+        """R19678: a commit landed in a repo the daemon does not run is on its base there, not "cannot tell"."""
+        import time
+        a, wt = self.started()
+        self.now = time.time()
+        other = os.path.join(self.tmp.name, 'other')
+        git('init', '-q', '-b', 'master', other)
+        y = commit(other, 'y.txt', 'y\n')
+        want = {}
+        for landed in (y, 'c' * 40):
+            r = self.board.post('request', 'scripts', 'user', 'x')['id']
+            self.board.claim(r, 'scripts', a)
+            merge = {'repo': other, 'base': 'master', 'branch': 'scripts/x', 'shas': [landed]}
+            self.board.wait(r, a, ['restart:daemon'], 'merged\n怎么验证: x', commit=landed[:9], extra={'merge': merge})
+            self.board.mark_merge(r, 'merged', landed=landed)
+            want[landed] = r
+        self.tick_obj().wait_commits()
+        st = mergequeue.load_wait_state(self.fam)
+        self.assertEqual((st['merged'], list(st['unknown'])), ({want[y]: [y[:12]]}, [want['c' * 40]]))
+
     def test_card_taken_up_again_after_its_wait_does_not_fail_the_plan(self):
         """R16997: a card released from its wait and claimed again keeps its merge record and waits on nothing
         (waiting None): it is left out, and the other waiting cards are still judged."""

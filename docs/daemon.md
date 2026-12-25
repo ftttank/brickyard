@@ -475,7 +475,9 @@ default next to the repo; `name`, default `<repo>-wt-{short}`; `branch`, default
   crashed instance left go too). R12137: a `restart:*` wait is not judged by content. The card's merge record
   carries the commit its branch landed as (`landed`, R12135; a card still waiting is marked too), and the wait is
   met when that commit is an ancestor of the HEAD the process started from (plain `git merge-base
-  --is-ancestor`); a wait with no merge record (a commit outside a worktree) by the shas it names. A card whose
+  --is-ancestor`); a wait with no merge record (a commit outside a worktree) by the shas it names. A commit in a
+  repo the process does not run (R19678: another Code repo) is met once it has landed there and the process
+  started after the wait was posted. A card whose
   branch was given up (merge record `dropped`) goes back to `open` with a note (`wait_dropped_released`); one
   nothing exact can be said about (merged before `landed` was recorded, or a sha no repo has) keeps waiting and
   is listed as `unknown` in `_runtime/wait_commits.json`; the console shows it in red as "cannot tell"

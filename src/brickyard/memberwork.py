@@ -1255,10 +1255,11 @@ def _owner_scan(b, n=0, seq=0, snap_seq=None, fold=True):
 
 def restart_key(it):
     """R14002 / R14985: a restart verdict is about one card's wait as it stood when judged: its id and what the
-    wait is checked by (loaded.restart_target). A wait re-pointed since has another key and keeps waiting."""
+    wait is checked by (loaded.restart_target; R19678: and its time). A wait re-pointed or posted again since has
+    another key and keeps waiting."""
     from .daemon import loaded
     kind, shas = loaded.restart_target(it)
-    return [it['id'], kind, list(shas)]
+    return [it['id'], kind, list(shas), (it.get('waiting') or {}).get('t')]
 
 
 def resolve_restarts_keyed(b, proc, started_t, pairs):

@@ -1185,21 +1185,21 @@ class WaitingTests(unittest.TestCase):
         self.assertEqual(logged, [('wait_deadlines_released', {'n': 1})])
 
     # ---------------------------------------------------------------- R331: by commit, not by wait time
-    def _repo(self):
+    def _repo(self, name='repo'):
         """A git repo with commits A then B; -> (repo, shaA, shaB)."""
         import subprocess
-        repo = os.path.join(self.tmp.name, 'repo')
+        repo = os.path.join(self.tmp.name, name)
         os.makedirs(repo)
         def g(*args):
             return subprocess.run(['git', '-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t'] + list(args),
                                   capture_output=True, text=True, check=True, stdin=subprocess.DEVNULL).stdout.strip()
         g('init', '-q')
         shas = []
-        for name in ('a', 'b'):
-            with open(os.path.join(repo, name), 'w') as fh:
-                fh.write(name)
-            g('add', name)
-            g('commit', '-q', '-m', name)
+        for f in ('a', 'b'):
+            with open(os.path.join(repo, f), 'w') as fh:
+                fh.write(f)
+            g('add', f)
+            g('commit', '-q', '-m', f'{f} {name}')
             shas.append(g('rev-parse', 'HEAD'))
         return repo, shas[0], shas[1]
 
@@ -1276,6 +1276,60 @@ class WaitingTests(unittest.TestCase):
         it = self.b.fold()[r3]
         self.assertEqual(it['state'], 'open')
         self.assertIn('已放弃合并', it['notes'][-1]['text'])
+
+    def test_restart_wait_of_a_card_landed_in_another_repo_meets_by_a_start_after_the_wait(self):
+        """R19678: the card's commit landed in a repo the daemon does not run, so no restart
+        ever made it an ancestor and the wait hung for days. Landed + started after the wait meets it."""
+        from brickyard.daemon.loaded import card_loaded
+        repo, a, b = self._repo()
+        other, x, y = self._repo('expert')
+        rid = self.user_item()
+        merge = {'repo': other, 'base': 'master', 'branch': 'wl/x', 'shas': [y]}
+        self.b.wait(rid, 'i1', ['restart:daemon'], 'done\n' + V, commit=y[:7], extra={'merge': merge})
+        t = self.b.fold()[rid]['waiting']['t']
+
+        def met(start):
+            return self.b.resolve_restarts('daemon', start, loaded=lambda it: card_loaded(
+                it, {'head': b, 'ctime': start}, repo))
+        self.assertEqual(met(t + 60), 0)                      # its branch has not landed yet
+        self.b.mark_merge(rid, 'merged', landed=y)
+        it = self.b.fold()[rid]
+        self.assertIs(card_loaded(it, {'head': b, 'ctime': t - 60}, repo), False)
+        self.assertIsNone(card_loaded(it, {'head': b}, repo))                       # start not known
+        self.assertEqual(met(t - 60), 0)                      # started before the wait
+        self.assertEqual(met(t + 60), 1)
+        self.assertEqual(self.b.fold()[rid]['state'], 'done')
+
+    def test_what_counts_as_another_repo(self):
+        """R19678: only a repo that shares no commit with the process and holds no copy of its package; brickyard's
+        own code stays judged by ancestry, and a sha nobody has stays "can't tell"."""
+        import subprocess
+        from brickyard.daemon.loaded import card_loaded, other_repo_landed
+        repo, a, b = self._repo()
+        other, x, y = self._repo('expert')
+        rec = {'head': a, 'ctime': 200}
+
+        def card(state='merged', commit=None, commits=None, **merge):
+            return {'waiting': {'commit': commit, 't': 100}, 'commits': commits or {},
+                    'merge': dict(merge, state=state) if merge else None}
+        self.assertIs(card_loaded(card(repo=repo, landed=b), rec, repo), False)     # the process's own repo, older code
+        self.assertIsNone(card_loaded(card(repo=other, landed='c' * 40), rec, repo))         # a sha it does not have
+        self.assertIsNone(card_loaded(card(repo=other + '-gone', landed=y), rec, repo))      # no such repo
+        self.assertIs(card_loaded(card(repo=other, commit='c' * 7), rec, repo), True)        # merged, no landed sha
+        own = {other: [y]}                                    # no merge record: on the branch checked out there?
+        self.assertIs(card_loaded(card(commit=y[:9], commits=own), rec, repo), True)
+        self.assertIs(card_loaded(card(commit=f'{y[:9]} {a[:9]}', commits=own), rec, repo), True)
+        self.assertIs(card_loaded(card(commit=f'{y[:9]} {b[:9]}', commits=own), rec, repo), False)    # b not loaded
+        g = lambda *z: subprocess.run(['git', '-C', other, '-c', 'user.name=t', '-c', 'user.email=t@t', *z],
+                                      capture_output=True, text=True, check=True)
+        g('checkout', '-q', x)
+        self.assertIs(card_loaded(card(commit=y[:9], commits=own), rec, repo), False)        # not landed there yet
+        os.makedirs(os.path.join(other, 'src', 'brickyard'))  # a mirror of the process's code: never by time
+        open(os.path.join(other, 'src', 'brickyard', '__init__.py'), 'w').close()
+        g('add', '.')
+        g('commit', '-q', '-m', 'package')
+        self.assertIsNone(other_repo_landed(card(repo=other, landed=y), rec, repo))
+        self.assertIsNone(card_loaded(card(repo=other, landed=y), rec, repo))
 
     def test_head_at_reads_the_branch_reflog(self):
         from brickyard.daemon.loaded import commit_loaded, head_at

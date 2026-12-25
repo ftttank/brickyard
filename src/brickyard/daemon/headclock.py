@@ -168,6 +168,8 @@ def plan_wait_commits(t):
             continue
         on = loaded.commit_loaded(' '.join(shas), {'head': base}, repo=repo, run=t.git,
                                   repos=loaded.card_repos(it)) if shas else None
+        if on is None:      # R19678: landed in a repo the processes do not run: on its base there
+            on = loaded.other_repo_landed(it, {'head': base}, repo=repo, run=t.git)
         if on is True:
             merged[it['id']] = [s[:12] for s in shas]
         elif kind == 'pending':
@@ -205,11 +207,12 @@ def _procs():
 
 def _verdict_key(it):
     """R14002: a verdict is about one card's wait as it stood when planned: its id and what the wait is checked by
-    (loaded.restart_target: the commit it names / its branch landed as). A wait re-pointed before apply has
-    another key, so apply finds no verdict for it and it keeps waiting until the next plan."""
+    (loaded.restart_target: the commit it names / its branch landed as), and when it was posted (R19678: a commit of
+    another repo is judged by that time). A wait re-pointed or posted again before apply has another key, so apply
+    finds no verdict for it and it keeps waiting until the next plan."""
     from . import loaded
     kind, shas = loaded.restart_target(it)
-    return (it['id'], kind, tuple(shas))
+    return (it['id'], kind, tuple(shas), (it.get('waiting') or {}).get('t'))
 
 
 def _judge(t, proc, rec, key, items, base_loaded):
