@@ -538,6 +538,7 @@ def test_autoresearch_playbook_body_runs_the_audit_without_its_paid_step(tmp_pat
     assert parts == sorted(parts)
     assert 'changes no code' not in body
     assert 'ab note <pending id> --text "' in body       # `ab note` refuses the text without --text
+    assert 'ab list --state done --type manual:autoresearch`' in body    # a plain `ab list` prints no type
 
 
 def test_autoresearch_playbook_reviews_the_whole_paper_before_it_says_ready(tmp_path):

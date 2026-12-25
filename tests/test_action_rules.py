@@ -579,6 +579,10 @@ class FamilyScope(unittest.TestCase):
                     'ab show R12', 'git commit -m "R1: done ab"'):
             self.assertIsNone(re.search(arg, cmd), cmd)
 
+    def test_the_autoresearch_reminder_names_the_card_that_started_the_round(self):
+        # R19649: the round reads the card(s) in its text first; the reminder is what an instance starts it from
+        self.assertIn('autoresearch --text "<this card\'s id>"`', ar.RULES["autoresearch-launch"]["body"])
+
     def test_each_trigger_needs_one_paragraph_per_line(self):
         # R6087: `each: trigger` gives the paragraph of the matched line only; the counts must agree
         two = 'trigger:\n  - PreToolUse Bash command \\bdeploy\\b\n  - PreToolUse Bash command \\bship\\b\n'
