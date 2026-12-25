@@ -137,7 +137,7 @@ def card_create(cfg, iid, run=None, plan=None):
         pushed = f'refs/remotes/origin/{branch}'
         args = ['worktree', 'add', '--no-track', '-b', branch, path,
                 f'origin/{branch}' if _has(repo, pushed, run) else info['base']]
-    rc, out = run(['-C', repo] + args)
+    rc, out = add(repo, path, args[2:], run)
     if rc != 0:
         raise RuntimeError(f'git worktree add {path} failed: {out[-300:]}')
     return info
@@ -172,13 +172,52 @@ def git(args, cwd=None, timeout=60, env=None):
     return p.returncode, (p.stdout + p.stderr).strip()
 
 
+TREE_TIMEOUT = 300      # R19654-4: seconds for `worktree add` / `remove`: 20,000+ files take over 60 on a busy machine
+INITIALIZING = 'initializing'   # the lock reason git gives a worktree while `worktree add` still fills it
+
+
+def add(repo, path, args, run=git):
+    """R19654-4: `git worktree add <args>`, which makes `path`. -> (returncode, output). When it fails (a git killed
+    at the timeout leaves the folder, locked as INITIALIZING, and the new branch), what this call made is taken back:
+    only a folder that was not there before, and the branch of `-b` only when it was not."""
+    branch = args[args.index('-b') + 1] if '-b' in args else None
+    new_path = not os.path.lexists(path)
+    new_branch = bool(branch) and not _has(repo, f'refs/heads/{branch}', run)
+    rc, out = run(['-C', repo, 'worktree', 'add'] + list(args), timeout=TREE_TIMEOUT)
+    if rc != 0 and new_path:
+        # twice --force: git removes a locked worktree only so
+        run(['-C', repo, 'worktree', 'remove', '--force', '--force', path], timeout=TREE_TIMEOUT)
+        if is_shell(path):
+            try:
+                _rm_tree(path)
+            except OSError as e:
+                out += f' (its folder stays: {e})'
+        run(['-C', repo, 'worktree', 'prune'])
+        if new_branch and _has(repo, f'refs/heads/{branch}', run):
+            run(['-C', repo, 'branch', '-D', branch])
+    return rc, out
+
+
+def drop_empty_dir(cfg):
+    """R19654-4: delete the workload's own worktree folder (`dir` in policy.json, not the repo's parent) once nothing
+    is in it; `git worktree add` makes it again. -> True when it was deleted."""
+    same = lambda a, b: os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(b))
+    if same(cfg['dir'], os.path.dirname(cfg['repo'])):
+        return False
+    try:
+        os.rmdir(cfg['dir'])        # refuses a folder with anything in it
+        return True
+    except OSError:
+        return False
+
+
 def create(cfg, inst, wl, run=git, start=None):
     """-> worktree info dict. Raises RuntimeError when git refuses. `start` (R16438): the commit the branch starts
     from instead of base (a repair card: the failed branch's tip), kept in the info."""
     short = inst.replace('-', '')[:8]
     path = os.path.join(cfg['dir'], cfg['name'].format(short=short, workload=wl))
     branch = cfg['branch'].format(short=short, workload=wl)
-    rc, out = run(['-C', cfg['repo'], 'worktree', 'add', '-b', branch, path, start or cfg['base']])
+    rc, out = add(cfg['repo'], path, ['-b', branch, path, start or cfg['base']], run)
     if rc != 0:
         raise RuntimeError(f'git worktree add {path} failed: {out[-300:]}')
     info = {'path': _posix(path), 'branch': branch, 'base': cfg['base'], 'repo': _posix(cfg['repo'])}

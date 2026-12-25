@@ -296,7 +296,7 @@ def candidates(fdir, pol, run=worktrees.git):
             continue
         p = worktrees._posix(os.path.join(cfg['dir'], f'{os.path.basename(cfg["repo"])}-rewind-{key}'))
         if not os.path.isdir(p):
-            rc, o = run(['-C', cfg['repo'], 'worktree', 'add', p, e['branch']])
+            rc, o = worktrees.add(cfg['repo'], p, [p, e['branch']], run)
             if rc != 0:
                 update(fdir, key, state='failed', message=f'git worktree add 失败：{o[-200:]}')
                 continue

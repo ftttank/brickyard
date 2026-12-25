@@ -447,6 +447,9 @@ class MergeSteps:
                     continue
                 ok, msg = mergequeue.drop_branch(repo, br, run=self.git)
                 self.log('orphan_worktree', repo=repo, branch=br, path=path, ok=ok, reason=msg)
+            for wl, cfg in pats:        # R19654-4: also the workload's own worktree folder, once it is empty
+                if worktrees.drop_empty_dir(cfg):
+                    self.log('worktree_dir_removed', to=wl, path=cfg['dir'])
 
     def merge_round_open(self):
         """R837 (policy merge_cadence): -> True when a train may start now. One train per round at most: the next

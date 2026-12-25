@@ -137,7 +137,7 @@ class PlanSteps:
         """The worktree the train rebases and tests the plan's branch in, made anew each time (nothing lands in the
         branch while its own train runs). -> info, or None when git refuses."""
         self._plan_tree_gone(info['repo'], info['path'])
-        rc, out = self.git(['-C', info['repo'], 'worktree', 'add', info['path'], info['branch']])
+        rc, out = worktrees.add(info['repo'], info['path'], [info['path'], info['branch']], self.git)
         if rc == 0:
             return info
         self.log('plan_error', plan=info['plan'], branch=info['branch'], error=out[-300:])

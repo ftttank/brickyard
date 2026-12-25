@@ -644,6 +644,24 @@ class DaemonMergeLandingTest(Base):
         self.assertFalse(os.path.isdir(path))
         self.assertEqual(git('-C', self.repo, 'branch', '--list', 'scripts/0123abcd'), '')
 
+    def test_orphan_worktree_locked_by_a_killed_add_goes_another_lock_stays(self):
+        """R19654-4: git removes a locked worktree only with --force twice."""
+        half, held = self.orphan('66666666'), self.orphan('77777777')
+        git('-C', self.repo, 'worktree', 'lock', '--reason', 'initializing', half)
+        git('-C', self.repo, 'worktree', 'lock', '--reason', 'mine', held)
+        self.stale_tick(1300)
+        self.assertFalse(os.path.isdir(half))
+        self.assertEqual(git('-C', self.repo, 'branch', '--list', 'scripts/66666666'), '')
+        self.assertTrue(os.path.isdir(held))
+
+    def test_empty_own_worktree_folder_goes(self):
+        own = os.path.join(self.tmp.name, 'own-wt')
+        os.makedirs(own)
+        self.write_policy(**self.policy, repos={'scripts': [self.repo]},
+                          worktrees={'scripts': {'repo': self.repo, 'dir': own}})
+        self.assertIn('worktree_dir_removed', self.kinds(self.stale_tick(1300)))
+        self.assertFalse(os.path.isdir(own))
+
     def test_orphan_worktree_with_work_young_or_named_otherwise_stays(self):
         dirty = self.orphan('11111111')
         with open(os.path.join(dirty, 'new.txt'), 'w', encoding='utf-8') as fh:

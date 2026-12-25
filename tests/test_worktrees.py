@@ -81,6 +81,45 @@ class ReleaseTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):            # same name again: git refuses
             worktrees.create(self.cfg, 'abcdef12-9999', 'w')
 
+    def killed_add(self, args, timeout=60, **kw):
+        """`git worktree add` killed at its timeout: the folder and the branch are there, locked by git."""
+        rc, out = worktrees.git(args, timeout=timeout, **kw)
+        if args[2:4] == ['worktree', 'add']:
+            self.assertGreater(timeout, 60)
+            path = next(a for a in args if 'repo-wt-' in a)
+            git('-C', self.repo, 'worktree', 'lock', '--reason', worktrees.INITIALIZING, path)
+            return 1, 'timed out'
+        return rc, out
+
+    def test_a_killed_add_takes_back_what_it_made(self):
+        """R19654-4: 14 half-made worktrees stayed locked after `worktree add` ran out of time."""
+        with self.assertRaises(RuntimeError):
+            worktrees.create(self.cfg, 'abcdef99-3456', 'w', run=self.killed_add)
+        self.assertFalse(os.path.exists(self.info['path'].replace('abcdef12', 'abcdef99')))
+        self.assertNotIn('abcdef99', git('-C', self.repo, 'worktree', 'list'))
+        self.assertEqual(git('-C', self.repo, 'branch', '--list', 'w/abcdef99'), '')
+
+    def test_a_refused_add_leaves_what_was_there(self):
+        with self.assertRaises(RuntimeError):
+            worktrees.create(self.cfg, 'abcdef12-9999', 'w')
+        self.assertTrue(os.path.isfile(os.path.join(self.info['path'], 'a.txt')))
+        self.assertNotEqual(git('-C', self.repo, 'branch', '--list', 'w/abcdef12'), '')
+        git('-C', self.repo, 'branch', 'w/abcdef77')         # the branch was there, the folder not
+        with self.assertRaises(RuntimeError):
+            worktrees.create(self.cfg, 'abcdef77-9999', 'w')
+        self.assertNotEqual(git('-C', self.repo, 'branch', '--list', 'w/abcdef77'), '')
+
+    def test_empty_own_folder_goes_and_only_that(self):
+        self.assertFalse(worktrees.drop_empty_dir(self.cfg))             # the repo's parent: never
+        own = os.path.join(self.tmp.name, 'own-wt')
+        cfg = worktrees.config({}, {'worktrees': {'w': {'repo': self.repo, 'dir': own}}}, 'w')
+        info = worktrees.create(cfg, 'abcdef55-3456', 'w')
+        self.assertFalse(worktrees.drop_empty_dir(cfg))                  # a worktree in it
+        self.assertTrue(worktrees.release(info)[0])
+        self.assertTrue(worktrees.drop_empty_dir(cfg))
+        self.assertFalse(os.path.exists(own))
+        self.assertTrue(os.path.isdir(worktrees.create(cfg, 'abcdef56-3456', 'w')['path']))     # made again
+
     def test_clean_and_merged_is_removed(self):
         ok, msg = worktrees.release(self.info)
         self.assertTrue(ok, msg)

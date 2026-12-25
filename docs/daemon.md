@@ -371,7 +371,9 @@ default next to the repo; `name`, default `<repo>-wt-{short}`; `branch`, default
   extra dir, git rights there (status, diff, log, show, add, commit, `rebase <base>`, `branch --show-current`;
   Claude adapter), env `AB_WORKTREE`, `AB_WORKTREE_BRANCH`, `AB_WORKTREE_BASE`, `AB_WORKTREE_REPO`,
   `AB_REPOS` = the worktree (instead of the main checkout, for per-task commit tracking), and a paragraph in
-  its brief. If git refuses, the instance is not started (logged `failed`, notice to the user).
+  its brief. If git refuses, the instance is not started (logged `failed`, notice to the user). `worktree add` has
+  300 s (`worktrees.add`, R19654-4); what a failed or timed-out one left (folder, lock, new branch) is removed at once.
+  The 10-minute sweep (`_orphan_worktrees`) also removes one still locked as `initializing`, and an empty `dir`.
 - **Not authorized** (R3556/R3578; the item's `modify`, `board.may_modify`): when the item an instance starts
   for says `modify: no` (the user did not authorize changing what the family maintains), the daemon makes no
   worktree: the instance reads the repo in the main checkout, its record has `unauthorized: <item>` and no

@@ -1660,9 +1660,10 @@ def only_recorded(repo, base, branch, known, run=worktrees.git):
 
 def drop_branch(repo, branch, run=worktrees.git, dirty_ok=False):
     """Remove `branch`'s worktree (if any; uncommitted tracked changes keep it unless `dirty_ok`: its cards are
-    merged, R11095-4) and the branch. -> (ok, message)."""
+    merged, R11095-4) and the branch. -> (ok, message). R19654-4: one still locked by a `worktree add` that was
+    killed (worktrees.INITIALIZING) goes too; a lock with any other reason is someone's and keeps it."""
     rc, out = run(['-C', repo, 'worktree', 'list', '--porcelain'])
-    path = None
+    path, half = None, False
     if rc == 0:
         cur = None
         for line in out.splitlines():
@@ -1670,16 +1671,24 @@ def drop_branch(repo, branch, run=worktrees.git, dirty_ok=False):
                 cur = line[9:]
             elif line.strip() == f'branch refs/heads/{branch}':
                 path = cur
+            elif line.strip() == f'locked {worktrees.INITIALIZING}' and path and cur == path:
+                half = True
     if path:
         if os.path.isdir(path) and not dirty_ok:
             rc, out = run(['-C', path, 'status', '--porcelain', '--untracked-files=no'])
             if rc == 0 and out.strip():
                 return False, f'kept {path}: {len(out.strip().splitlines())} uncommitted change(s) on {branch}'
-        rc, out = run(['-C', repo, 'worktree', 'remove', '--force', path])
+        force = ['--force', '--force'] if half else ['--force']      # git: a locked one takes two
+        rc, out = run(['-C', repo, 'worktree', 'remove', *force, path], timeout=worktrees.TREE_TIMEOUT)
         if rc != 0:
             run(['-C', repo, 'worktree', 'prune'])
             if os.path.isdir(os.path.join(path, '.git')) or os.path.isfile(os.path.join(path, '.git')):
                 return False, f'kept {path}: git worktree remove failed: {out[-200:]}'
+            if half and worktrees.is_shell(path):    # no record names it: nothing would come back for the rest
+                try:
+                    worktrees._rm_tree(path)
+                except OSError as e:
+                    return False, f'kept {path}: could not delete the leftover folder: {e}'
     rc, out = run(['-C', repo, 'branch', '-D', branch])
     if rc != 0:
         return False, f'branch {branch} not deleted: {out[-200:]}'
