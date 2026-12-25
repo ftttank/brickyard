@@ -1642,6 +1642,13 @@ def branches(repo, run=worktrees.git):
     return set(out.split()) if rc == 0 else None
 
 
+def tip_recorded(repo, branch, known, run=worktrees.git):
+    """R19654-3: -> True when `branch`'s last commit is one of `known` (the shas its merged cards handed in): nobody
+    committed on it since, and a branch lands whole, so all of it is in base whoever made the commits below."""
+    rc, out = run(['-C', repo, 'rev-parse', '--verify', '--quiet', f'refs/heads/{branch}'])
+    return rc == 0 and any(_same(out.strip(), k) for k in known)
+
+
 def only_recorded(repo, base, branch, known, run=worktrees.git):
     """-> True when every commit of base..branch is one of `known` (the shas recorded by cards that gave the
     branch up): deleting it loses nobody's other work. Compared by sha, nothing else."""

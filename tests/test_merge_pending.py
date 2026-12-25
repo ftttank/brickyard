@@ -543,6 +543,40 @@ class DaemonMergeLandingTest(Base):
         self.assertIn('stale_branch', self.kinds(acts))
         self.assertEqual(git('-C', self.repo, 'branch', '--list', 'stale'), '')
 
+    def on_a_sibling(self, branch):
+        """A side card whose branch has a sibling card's commit below its own (merged in before it began); base then
+        got both and changed the same lines again: neither every commit recorded nor content_in. -> (id, folder)"""
+        side = os.path.join(self.tmp.name, branch)
+        git('-C', self.repo, 'worktree', 'add', '-q', '-b', branch, side, 'master')
+        commit(side, f'{branch}-sib.txt', 'sibling\n', msg='R1: a sibling card')
+        rid = self.board.post('request', 'scripts', 'user', 'change c', modify=True)['id']
+        self.board.claim(rid, 'scripts', 'gone1')
+        sha = commit(side, f'{branch}.txt', 'c\n', msg=f'{rid}: change c')
+        self.board.done(rid, 'gone1', 'changed c', extra={'merge': {
+            'repo': self.repo, 'base': 'master', 'branch': branch, 'path': side, 'shas': [sha]}})
+        commit(self.repo, f'{branch}-sib.txt', 'changed again\n', msg='both landed, then a later card')
+        from brickyard.daemon import mergequeue, worktrees
+        self.assertFalse(mergequeue.only_recorded(self.repo, 'master', branch, [sha]))
+        self.assertFalse(worktrees.content_in(self.repo, 'master', branch))
+        return rid, side
+
+    def test_merged_cards_branch_goes_with_a_siblings_commit_below_its_own(self):
+        """R19654-3: the tip is the commit the merged card handed in, so the whole branch landed. Not when somebody
+        committed on it since, nor when the card was dropped (the sibling's commit landed with nobody then)."""
+        gone, d1 = self.on_a_sibling('gone')
+        more, d2 = self.on_a_sibling('more')
+        dropped, d3 = self.on_a_sibling('dropped')
+        commit(d2, 'e.txt', 'more\n', msg='work nobody recorded')
+        head = git('-C', self.repo, 'rev-parse', 'master')
+        for rid in (gone, more):
+            self.board.mark_merge(rid, 'merged', landed=head)
+        self.board.drop_merge(dropped, 'given up by hand', 'user', 'user')
+        acts = self.stale_tick(1300)
+        self.assertIn('stale_branch', self.kinds(acts))
+        self.assertEqual([os.path.isdir(d) for d in (d1, d2, d3)], [False, True, True])
+        self.assertEqual([bool(git('-C', self.repo, 'branch', '--list', b)) for b in ('gone', 'more', 'dropped')],
+                         [False, True, True])
+
     def test_other_content_under_its_id_does_not_count_but_a_dropped_card_turns_merged(self):
         """R11095-4: no item-id or patch-id rule: a commit that names the card but changes other things leaves it
         awaiting; a dropped card is judged by the same rule and turns merged once its content lands."""

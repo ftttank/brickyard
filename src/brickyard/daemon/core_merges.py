@@ -357,17 +357,18 @@ class MergeSteps:
 
     def _stale_branches(self):
         """A dropped or merged card's branch that still exists, with no live / merging / held instance on it and no
-        awaiting card recording it, is deleted with its worktree when its content is in base (content_in; when all
-        those cards are merged, uncommitted changes a crashed instance left go with it), or when every commit of
-        it beyond base is one those cards recorded (a dropped card's branch: worktree with tracked changes kept).
-        R12137: when every card recording it is merged with the commit it landed as (merge record `landed`), that
-        record decides, not its content: deleted when every commit beyond base is one those cards recorded (a branch
-        the train rebased has none; one merge recovery found landed still has the pre-rebase ones). Before, a branch
-        whose lines base changed again after it landed was kept for good (content_in's accepted miss)."""
+        awaiting card recording it, is deleted with its worktree:
+        - all those cards merged: when its tip is a commit they recorded (R19654-3: a branch lands whole, so what is
+          below the tip landed with it, a sibling card's commit merged in included; whatever base did to those lines
+          since, R12137), or its content is in base (content_in: the train rebased it, so its tip is on no record;
+          a plan's card has its plan's commits below its own, R16253). Uncommitted changes a crashed instance left
+          go with it.
+        - one of them dropped: when its content is in base, or every commit of it beyond base is one those cards
+          recorded (worktree with tracked changes kept)."""
         items = self.board.fold()
         live = {(it.get('merge') or {}).get('branch') for it in items.values()
                 if merge_tracked(it) and (it.get('merge') or {}).get('state') in ('pending', 'failed')}
-        known, cand, merged, by_record = {}, {}, {}, {}
+        known, cand, merged = {}, {}, {}
         for it in items.values():
             m = it.get('merge') or {}
             if it.get('state') != 'done' or m.get('state') not in ('merged', 'dropped'):
@@ -380,7 +381,6 @@ class MergeSteps:
                 known.setdefault(key, []).extend(h.get('shas') or [])
                 cand.setdefault(key, h.get('base') or 'HEAD')
                 merged[key] = merged.get(key, True) and m['state'] == 'merged'
-                by_record[key] = by_record.get(key, True) and m['state'] == 'merged' and bool(m.get('landed'))
         heads = {}
         for (repo, br), base in cand.items():
             if repo not in heads:
@@ -391,17 +391,12 @@ class MergeSteps:
             if any(r['state'] not in TERMINAL or r.get('merging') or (r.get('cancelled') or {}).get('hold')
                    or self.kept_running(r) for r in recs):     # R18386-2: not while its kept processes run
                 continue
-            recorded = lambda: mergequeue.only_recorded(repo, base, br, known[(repo, br)], run=self.git)
-            if by_record[(repo, br)]:            # R12137: landed by the record
-                # R16253: a plan's card also has its plan's commits below its own: then by content
-                if not recorded() and worktrees.content_in(repo, base, br, run=self.git) is not True:
-                    continue
-                landed = True
-            else:                                # merged before R12137 / another way, or dropped: by content
-                landed = worktrees.content_in(repo, base, br, run=self.git) is True
-                if not landed and not recorded():
-                    continue
-            ok, msg = mergequeue.drop_branch(repo, br, run=self.git, dirty_ok=landed and merged[(repo, br)])
+            shas, all_merged = known[(repo, br)], merged[(repo, br)]
+            landed = (all_merged and mergequeue.tip_recorded(repo, br, shas, run=self.git)) \
+                or worktrees.content_in(repo, base, br, run=self.git) is True
+            if not landed and (all_merged or not mergequeue.only_recorded(repo, base, br, shas, run=self.git)):
+                continue
+            ok, msg = mergequeue.drop_branch(repo, br, run=self.git, dirty_ok=landed and all_merged)
             if ok:
                 for r in recs:
                     # R15942 (R15920 A): drop_branch only sees worktrees git lists; an empty shell a Windows
