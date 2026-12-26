@@ -21,7 +21,7 @@ TEXT = texts(__file__)
 
 # R18795: a launch error that says the program (or a file it needs) is not there: the same start fails the same way
 # until someone fixes it, so the workload's starts pause on the first one (StartSteps.pause_starts)
-MISSING_EXE = ('[WinError 2]', '[WinError 3]', '[Errno 2]', 'CLI not found')
+MISSING_EXE = ('[WinError 2]', '[WinError 3]', '[Errno 2]', 'CLI not found', 'executable not found')
 
 
 def missing_exe(e):

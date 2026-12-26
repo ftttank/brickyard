@@ -3818,6 +3818,18 @@ class StartPauseTests(Base):
         self.assertEqual(rt.tries, 1)
         self.assertIn('scripts', self.reg().data['start_paused'])
 
+    def test_runtime_error_of_no_executable_anywhere_pauses(self):
+        """R19791: the adapter's own error when it finds no CLI at all (its real text and type, no OS error in it)."""
+        import runtime_claude
+        rt = FailingStart(runtime_claude.ClaudeExeNotFound(f'{runtime_claude.EXE_NOT_FOUND} (was C:/old/claude.exe)'))
+        for _ in range(3):
+            self.tick(rt=rt)
+            self.new_proposal_ids()
+        self.assertEqual(rt.tries, 1)
+        self.assertEqual(len(self.notices()), 1)
+        self.assertIn('scripts', self.reg().data['start_paused'])
+        self.assertEqual(self.board.fold()[self.item]['state'], 'open')
+
     def test_transient_error_does_not_pause(self):
         rt = FailingStart(RuntimeError('resident process did not report a port within 30s'))
         self.tick(rt=rt)
