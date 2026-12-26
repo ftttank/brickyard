@@ -10,6 +10,17 @@ commits behind a section.
 
 <!-- ab publish adds the newest section below this line -->
 
+### 2026-12-25 (GitHub `a6f35f0` → `0cc45f6`; 9 commits, 31 files, +612 / −142 lines)
+- test_boardport's executor-loop tests judge by what woke the loop, not by the clock (`e545f8fa`)
+- a merge that ends (or a HEAD that moves) while a tick runs is the next tick's event, not recorded as seen (`500b501e`)
+- autoresearch reviews the whole paper, as a reviewer would, before it may call it ready to submit (`89f2bf61`)
+- autoresearch finds its earlier cards by --type (ab list prints no type); its reminder names the card that started the round; it watches the Audit playbook it points to (`9c711937`)
+- a merged card's old branch goes when its tip is the commit the card handed in, a sibling card's commit below it or not (`90556424`)
+- take back a worktree add that failed, drop half-made locked worktrees and an empty worktree folder (R19654-4) (`6fda0620`)
+- a restart wait of a card landed in a repo the process does not run is met by a start after the wait, once landed there (was: cannot tell, forever) (`3abf3d22`)
+- bill the cost of an instance's own last turns when it ends (was in no total); README/docs: init-policy values, pause without hand-off, member side, knowledge review, publishing, watchdog limit, per-turn cap (`48592ff4`)
+- README/docs say what the code does now: board state, health checks, instances per card, pause, safety-net wake, restart (`0cc45f65`)
+
 ### 2026-12-24 (GitHub `7863424` → `ce15dc3`; 34 commits, 72 files, +2000 / −2019 lines)
 - the refusal of a result that points to a note no longer says the console hides notes (a card's thread shows them) (`72c8d4d9`)
 - the Codex start line no longer repeats what every brief says (nobody reads replies, talk only through the board) (`c0bd2047`)
