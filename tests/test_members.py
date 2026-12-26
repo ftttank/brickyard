@@ -367,8 +367,10 @@ class RemoteConsoleTest(ServerBase):
         builds = []
         real = boardview.FamilyViews.build_state
         self.srv.families.state = mock.Mock(side_effect=AssertionError('the owner state is not built for a member'))
-        with mock.patch.object(boardview.FamilyViews, 'build_state',
-                               lambda s, m, took=None: (builds.append(m), real(s, m, took))[1]):
+        # R19808: no real time decides it: under a loaded suite two polls can be more than the 5 s max age apart
+        with mock.patch.object(boardview, 'STATE_MAX_AGE', 3600), \
+                mock.patch.object(boardview.FamilyViews, 'build_state',
+                                  lambda s, m, took=None: (builds.append(m), real(s, m, took))[1]):
             self._cut_checks(sib, builds)
 
     def _cut_checks(self, sib, builds):

@@ -907,6 +907,9 @@ class ServerTest(ServerBase):
 
     def test_state_etag_and_304(self):   # R1220: the page's poll costs nothing while the state is the same
         from brickyard.ui import server
+        old = server.STATE_MAX_AGE
+        self.addCleanup(lambda: setattr(server, 'STATE_MAX_AGE', old))
+        server.STATE_MAX_AGE = 3600      # R19808: a loaded machine may take more than the 5 s between two polls
         code, tag, st = self._state()
         self.assertEqual(code, 200)
         self.assertRegex(tag, r'^"[0-9a-f]{40}"$')
@@ -920,8 +923,6 @@ class ServerTest(ServerBase):
         self.assertEqual(self._state()[0], 200)                        # no etag (forced refresh, curl): rebuilt
         self.assertEqual(builds, [1])
         self.assertEqual(self._state('"stale"')[:2], (200, tag))       # another etag: the full state
-        old = server.STATE_MAX_AGE
-        self.addCleanup(lambda: setattr(server, 'STATE_MAX_AGE', old))
         new = self.c.post('/api/submit', {'text': '@scripts a new task'})[1]['id']   # R14211: no busy-board floor:
         # the page reads only when told the files changed, and gets that change at once
         code, tag2, st = self._state(tag)
@@ -951,7 +952,9 @@ class ServerTest(ServerBase):
                      'svc-snap', 'svc-tasks', 'svc-waiting'):                   # the board service's build
             self.assertIn(name, parts)
             self.assertGreaterEqual(float(parts[name]), 0.0)
-        self.assertEqual(self._timing(tag)[1], 'cached;dur=0.0')      # answered from the cache: nothing built
+        from brickyard.ui import server
+        with mock.patch.object(server, 'STATE_MAX_AGE', 3600):         # R19808: however slow the machine is
+            self.assertEqual(self._timing(tag)[1], 'cached;dur=0.0')  # answered from the cache: nothing built
 
     def test_state_has_no_clock_numbers(self):
         # R1236: the state carries timestamps only; "x ago" / "x left" are counted by the page (app.js tick()).
