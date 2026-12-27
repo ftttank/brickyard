@@ -44,7 +44,7 @@ watch: [#Watch.report]
 class: interface
 watch: [#Watch.report]
 
-{proc} 在新版 {bad} 上一直出错，这台电脑已换回 {good}，继续干活。别的电脑不受影响。
+{proc} 在新版 {bad} 上一直出错，这台电脑已换回 {good}，继续干活。只有这台电脑换回，别的电脑各自判断。
 
 已自动发出修复卡 {item}。修复合并之前，这台电脑一直用旧版，这段时间合并的其他改动在它上面也不会生效；合并后它会自己再试新版。
 
@@ -64,7 +64,7 @@ watch: [#Watch.report]
 class: interface
 watch: [#Watch.report, #Watch.settle]
 
-{proc} 在新版 {bad} 上一直出错，这台电脑已换回 {good}。{if still}换回之后它仍然出错，多半不是新版的问题。{end}{if no still}这台电脑以前因为同一个毛病退回过一次，上次的修复没有修好。{end}为免反复花额度，没有自动发修复卡。你回答之前，它一直用旧版。
+{proc} 在新版 {bad} 上一直出错，这台电脑已换回 {good}。{if still}换回之后它仍然出错，多半不是新版的问题。{end}{if no still}这台电脑以前因为同一个毛病退回过，现在它又出现了，说明还没有解决。{end}为免反复花额度，没有自动发修复卡。你回答之前，它一直用旧版。
 
 新版上报的错（末尾部分）：
 
@@ -83,13 +83,13 @@ watch: [#Watch.report, #Watch.settle]
 class: interface
 watch: [#Watch.report]
 
-派一张卡再修
+派一张卡去修
 
 @@ ask.repair.why
 class: interface
 watch: [#Watch.report]
 
-让实例重新查原因；修复合并后这台电脑再试新版
+让实例查原因；修复合并后这台电脑再试新版
 
 @@ ask.retry
 class: interface
