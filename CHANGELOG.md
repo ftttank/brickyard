@@ -10,6 +10,11 @@ commits behind a section.
 
 <!-- ab publish adds the newest section below this line -->
 
+### 2026-12-27 (GitHub `1b77635` → `6bce3f5`; 3 commits, 8 files, +32 / −14 lines)
+- a start that finds no agent executable anywhere pauses the workload's starts (missing_exe knows 'executable not found') (`e0532f82`)
+- tests that assert a cached state hold its max age open, so a loaded machine cannot expire it between two polls (`40f16e58`)
+- a new test is committed only for a complete flow, an important part's contract or a fault that set off a rollback; other reproductions are deleted before the commit (R19888-5) (`6bce3f55`)
+
 ### 2026-12-25 (GitHub `a6f35f0` → `0cc45f6`; 9 commits, 31 files, +612 / −142 lines)
 - test_boardport's executor-loop tests judge by what woke the loop, not by the clock (`e545f8fa`)
 - a merge that ends (or a HEAD that moves) while a tick runs is the next tick's event, not recorded as seen (`500b501e`)
