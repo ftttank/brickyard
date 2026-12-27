@@ -85,6 +85,6 @@ python tools/memory_bench/score.py ask       --questions Q.jsonl --out prompts.j
 python tools/memory_bench/score.py calibrate --questions Q.jsonl --out answers.jsonl
 python tools/memory_bench/score.py judge     --questions Q.jsonl --answers A.jsonl --out J.jsonl
 python tools/memory_bench/score.py tally     --questions Q.jsonl --prompts J.jsonl --verdicts V.jsonl
-python tools/memory_bench/pools.py export    --plan <plan> --repo <repo> --pool <checked> --take <ids> --out tasks.json --know-out <dir>
+python tools/memory_bench/pools.py export    --repo <repo> --pool <checked> --take <ids> --out tasks.json
 ```
 Read the board copy with `AB_BOARD_TRANSPORT=inproc`, so that `ab` reads the copy itself and starts no board service.

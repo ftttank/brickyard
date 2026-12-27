@@ -110,3 +110,18 @@ def test_sign_test_is_exact():
 def test_calibration_has_one_answer_of_each_verdict():
     got = score.calibration(QS)
     assert [(a['q'], a['cond']) for a in got] == [(q['id'], c) for q in QS for c in ('right', 'wrong', 'unknown')]
+
+
+def test_old_tests_import_the_old_code_not_the_sessions(tmp_path, monkeypatch):
+    for where, value in (('today', 1), ('old', 2)):
+        (tmp_path / where / 'src').mkdir(parents=True)
+        (tmp_path / where / 'src' / 'bench_probe.py').write_text(f'VALUE = {value}\n', encoding='utf-8')
+    monkeypatch.setenv('PYTHONPATH', str(tmp_path / 'today' / 'src'))
+    monkeypatch.setenv('AB_ANYTHING', 'x')
+    tests = tmp_path / 'old' / 'tests'
+    tests.mkdir()
+    (tests / 'test_probe.py').write_text(
+        'import os\nimport bench_probe\n\n\ndef test_old():\n    assert bench_probe.VALUE == 2\n\n\n'
+        'def test_no_session():\n    assert "AB_ANYTHING" not in os.environ\n', encoding='utf-8')
+    assert pools.run_tests(str(tmp_path / 'old'), ['tests/test_probe.py']) == {
+        'tests/test_probe.py::test_old': 'passed', 'tests/test_probe.py::test_no_session': 'passed'}

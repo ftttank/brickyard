@@ -5,8 +5,8 @@
     python tools/memory_bench/pools.py tasks     --plan <plan folder> --repo <code repo> --out <file.jsonl>
     python tools/memory_bench/pools.py check     --repo <code repo> --pool <tasks.jsonl> --work <dir> --out <file.jsonl> [--take <id,..>]
 
-    python tools/memory_bench/pools.py export    --plan <plan folder> --repo <code repo> --pool <checked.jsonl>
-                                                 --take <id,id,...> --out <tasks.json> [--know-out <dir>]
+    python tools/memory_bench/pools.py export    --repo <code repo> --pool <checked.jsonl> --take <id,id,...>
+                                                 --out <tasks.json>
 
 The rules (README.md, "Drawing") are fixed here so that nobody picks by hand: both pools come out in a seeded
 random order, and are then walked from the top. Neither looks at whether a knowledge entry covers a decision.
@@ -213,12 +213,19 @@ def unpack(repo, commit, dest):
         tar.extractall(dest, filter='data')
 
 
+def test_env(root):
+    """The environment the old code's tests run in: its own src first and nothing of the session that runs this. A
+    worker's PYTHONPATH points at today's brickyard, which a test file that sets no path would import instead."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith(('AB_', 'CLAUDE', 'PYTHON'))}
+    return {**env, 'PYTHONPATH': os.path.join(root, 'src'), 'PYTHONUTF8': '1'}
+
+
 def run_tests(root, files, timeout=1500):
     """{node id: passed | failed | skipped} of whole test files, four at a time (the merge queue's file takes many
     minutes in one process)."""
     xml = os.path.join(root, 'junit.xml')
     subprocess.run([sys.executable, '-m', 'pytest', '-q', '-p', 'no:cacheprovider', '-n', '4', f'--junitxml={xml}', *files],
-                   cwd=root, capture_output=True, timeout=timeout)
+                   cwd=root, env=test_env(root), capture_output=True, timeout=timeout)
     out = {}
     if not os.path.exists(xml):
         return out
@@ -270,40 +277,35 @@ def write(path, items):
             f.write(json.dumps(i, ensure_ascii=False) + '\n')
 
 
-def export(plan, repo, pool, take, out, know_out=None):
-    """The chosen tasks as steps in the format of tools/replay_bench (R19901); with know_out also <know_out>/<id>/,
-    the entries as they were when the task was first claimed (`board --knowledge` takes that folder)."""
+def export(repo, pool, take, out):
+    """The chosen tasks as the `knowledge` list of tools/replay_bench's task data (R19901). `knowledge_commit`: the
+    entries as they were when the task was first claimed. `suite` (what the start code already fails) is not in it:
+    replay_bench's select_tasks.suite measures that on the machine that runs."""
     have, tasks_ = {c['id']: c for c in pool}, []
     for i in take:
         c = have[i]
         if c['out']:
             raise SystemExit(f"{i} is out: {c['out']}")
-        title, _, body = c['text'].partition('\n')
         changed = git(repo, 'diff', '--name-only', '--diff-filter=AM', c['start'], c['commit'], '--', 'tests/').split()
-        tasks_.append({'id': i, 'title': title, 'body': body, 'start': c['start'], 'ref': c['commit'],
-                       'test_files': changed, 'fail_to_pass': c['accept'], 'pass_to_pass': c['keep'], 'interface': [],
-                       'knowledge': c['knowledge'], 'used': c['used'], 'not_graded': c['unfair_tests']})
-        if know_out:
-            dest = os.path.join(know_out, i)
-            os.makedirs(dest)
-            data = git(os.path.join(plan, '.brickyard'), 'archive', f"{c['knowledge']}:knowledge", text=False)
-            with tarfile.open(fileobj=io.BytesIO(data)) as tar:
-                tar.extractall(dest, filter='data')
+        tasks_.append({'id': i, 'title': c['text'].split('\n')[0], 'text': c['text'], 'start': c['start'],
+                       'ref': c['commit'], 'test_files': changed, 'fail_to_pass': c['accept'],
+                       'pass_to_pass': c['keep'], 'interface': '', 'knowledge_commit': c['knowledge'],
+                       'used': c['used'], 'not_graded': c['unfair_tests']})
     with open(out, 'w', encoding='utf-8', newline='\n') as f:
-        json.dump({'knowledge_tasks': tasks_}, f, ensure_ascii=False, indent=1)
+        json.dump({'knowledge': tasks_}, f, ensure_ascii=False, indent=1)
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('what', choices=('said', 'questions', 'tasks', 'check', 'export'))
-    for name in ('plan', 'repo', 'pool', 'work', 'take', 'know-out'):
+    for name in ('plan', 'repo', 'pool', 'work', 'take'):
         ap.add_argument('--' + name)
     ap.add_argument('--out', required=True)
     ap.add_argument('--jobs', type=int, default=3)
     a = ap.parse_args(argv)
     if a.what == 'export':
         with open(a.pool, encoding='utf-8') as f:
-            return export(a.plan, a.repo, list(map(json.loads, f)), a.take.split(','), a.out, a.know_out)
+            return export(a.repo, list(map(json.loads, f)), a.take.split(','), a.out)
     if a.what in ('said', 'questions'):
         out = said(a.plan) if a.what == 'said' else questions(a.plan)
     elif a.what == 'tasks':
@@ -318,8 +320,8 @@ def main(argv=None):
         with concurrent.futures.ThreadPoolExecutor(a.jobs) as ex:
             for c in ex.map(lambda c: check(a.repo, c, a.work), [c for c in pool if c['id'] not in done]):
                 done[c['id']] = c
-                write(a.out, [done[c['id']] for c in pool if c['id'] in done])
-        out = [done[c['id']] for c in pool if c['id'] in done]
+                write(a.out, sorted(done.values(), key=lambda c: order('t:' + c['id'])))
+        out = sorted(done.values(), key=lambda c: order('t:' + c['id']))
     write(a.out, out)
     tally = {}
     for c in out:
