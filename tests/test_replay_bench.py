@@ -224,3 +224,11 @@ def test_no_run_starts_on_a_full_machine():
     if os.name == 'nt':
         m = common.machine(0.2)
         assert 0 <= m['cpu'] <= 100 and m['free_gb'] > 0
+
+
+def test_who_works_right_now_is_read_as_the_registry_writes_it(tmp_path):
+    from brickyard.daemon.registry import Registry
+    reg = Registry(str(tmp_path))
+    for i, state, busy in (('a', 'active', True), ('b', 'active', False), ('c', 'stopped', True)):
+        reg.instances[i] = {'id': i, 'state': state, 'turn': {'running': busy}}
+    assert [r['id'] for r in arms.working(reg.instances.values())] == ['a']

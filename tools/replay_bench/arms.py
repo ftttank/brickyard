@@ -293,7 +293,7 @@ class Board(Arm):
         while len(landed) < len(roots) and time.time() < deadline:
             time.sleep(self.POLL_S)
             self.limit_check()
-            live = [r for r in self.instances() if r.get('state') == 'live' and (r.get('turn') or {}).get('running')]
+            live = working(self.instances())
             self.stats['max_parallel'] = max(self.stats['max_parallel'], len(live))
             if kill_t and time.time() >= kill_t and live:
                 kill_t = None
@@ -343,6 +343,12 @@ def end_left(folder):
     for r in ((common.read_json(os.path.join(rt, 'instances.json')) or {}).get('instances') or {}).values():
         n += sum([common.end_tree(m) for m in worker_marks(r)])
     return n
+
+
+def working(recs):
+    """The workers in a turn right now: what a kill picks from and `max_parallel` counts."""
+    from brickyard.daemon.registry import TERMINAL
+    return [r for r in recs if r.get('state') not in TERMINAL and (r.get('turn') or {}).get('running')]
 
 
 def worker_marks(rec):
