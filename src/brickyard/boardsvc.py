@@ -381,6 +381,8 @@ def _code_keeper(rec, srv, flag):
 
 def main(argv=None):
     from . import launcher
+    from .detach import adopt_log
+    adopt_log()     # started detached: its output goes to boardsvc.log
     argv = list(sys.argv[1:] if argv is None else argv)
     p = argparse.ArgumentParser(prog='python -m brickyard.boardsvc', description='the board service (R14782)')
     p.add_argument('--family-dir', required=True, help='the home family (the one its console serves)')
@@ -393,7 +395,7 @@ def main(argv=None):
                                   launcher_lock(fdir), name='board service launcher',
                                   gone=lambda: launcher.family_gone(fdir),
                                   guard=launcher.host_guard(f'board service ({os.path.basename(fdir)})'))
-    if launcher.renew('brickyard.boardsvc', argv):
+    if launcher.renew('brickyard.boardsvc', argv, log_path(fdir)):
         return launcher.NOT_CODE
     try:
         srv = make_server(fdir, '127.0.0.1', a.port)

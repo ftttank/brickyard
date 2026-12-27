@@ -56,7 +56,7 @@ python -m brickyard.daemon --family-dir F install-watchdog    # an install: only
 python -m brickyard.daemon --family-dir F uninstall-watchdog
 ```
 - **Detached start.** `start` (and the watchdog's restarts) creates the process -- a launcher, R10306-4 -- with
-  `detach.spawn`; a launcher starts its children as plain child processes, which share its log and its detachment. On Windows that is WMI `Win32_Process.Create` through
+  `detach.spawn`; a launcher starts its children as plain child processes, which it hands its log's handles (pythonw.exe does not inherit them) and which share its detachment. On Windows that is WMI `Win32_Process.Create` through
   PowerShell: the parent is `WmiPrvSE.exe`, so the process is in no job of the caller and survives the caller,
   its app and its console; its window is hidden (`ShowWindow=SW_HIDE`), so it has a hidden console that git,
   claude and python inherit (no flashing windows, R88). WMI cannot redirect output and its
@@ -541,7 +541,7 @@ The daemon replaces itself after the user approves, so nobody has to restart it 
   and a repair card. Until that card has merged (or closed) the copy does not move forward. The same fault a second
   time, or a good version that fails too: only a question to the user. Not covered: a wrong display or judgement that
   fails nothing, a machine whose first version has done no job yet, and records the old version cannot read (only the
-  program goes back). A launcher started before this existed is replaced by its child (`launcher.renew`).
+  program goes back). A launcher started before this existed is replaced by its child (`launcher.renew`), on the program's own log when that child has no output (under pythonw.exe).
 - Resident instances are not restarted: the new child reaches them on the ports in the registry (see
   "Resident instances across a daemon restart" below).
 - A daemon started before this code existed has no record and never asks: restart that one by hand once.

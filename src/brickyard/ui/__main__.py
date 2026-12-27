@@ -190,7 +190,8 @@ def main(argv=None):
                                   gone=lambda: launcher.family_gone(fdir),
                                   guard=launcher.host_guard(f'console ({os.path.basename(fdir)})'))
     kept = [x for x in argv if not _is_flag(x, '--detach', *_OPEN_FLAGS)]
-    if launcher.renew('brickyard.ui', kept):
+    from ..daemon.console import log_path
+    if launcher.renew('brickyard.ui', kept, log_path(fdir)):
         return launcher.NOT_CODE
     rt, why = (None, 'attach disabled (--no-attach)') if a.no_attach else load_runtime_for(fdir, a.runtime, a.runtime_opt)
     if why:

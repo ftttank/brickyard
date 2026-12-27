@@ -227,10 +227,15 @@ def test_a_child_of_an_old_launcher_gets_a_new_one(copy, monkeypatch, tmp_path):
         else:
             monkeypatch.setenv(launcher.COPY_ENV, copy_env)
         launcher.child_of()
-        return launcher.renew('brickyard.daemon', ['run'], spawn=lambda argv, log, **k: started.append(argv) or (1, 'x'))
-    assert child(None) is True and started[0][1:] == ['-m', 'brickyard.daemon', 'run']
+        return launcher.renew('brickyard.daemon', ['run'], str(tmp_path / 'own.log'),
+                              spawn=lambda argv, log, **k: started.append(argv + [os.path.basename(log)]) or (1, 'x'))
+    assert child(None) is True and started[0][1:] == ['-m', 'brickyard.daemon', 'run', 'log']
     assert child('') is False and child(f'abc|{copy.stable}') is False and len(started) == 1
     assert launcher.COPY == {'sha': 'abc', 'path': copy.stable}
+    monkeypatch.setattr('brickyard.detach.stdout_path', lambda: None)
+    assert child(None) is False and len(started) == 1       # its output is a terminal
+    monkeypatch.setattr(sys, 'stdout', None)                # under pythonw the old launcher passed it no output
+    assert child(None) is True and started[1][-1] == 'own.log'
 
 
 def test_a_real_daemon_leaves_a_broken_version_and_comes_back_with_the_repair(tmp_path, monkeypatch):

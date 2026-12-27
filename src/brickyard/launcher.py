@@ -138,13 +138,14 @@ def host_guard(name):
     return rollback.Guard(t['path'], name, python=t['python']) if t and rollback.is_copy(t['path']) else None
 
 
-def renew(module, args, spawn=None, command=None):
+def renew(module, args, log, spawn=None, command=None):
     """R19954: a child whose launcher is from before rollbacks starts a new launcher in its place, detached and on the
     same log, and exits (NOT_CODE); the new one waits for the old one's lock. Only with a run copy (or `command`, a
     member's: memberhome.renew), and never for a launcher somebody watches in a terminal (its output is no file).
+    `log`: the program's own, for a child with no output at all (an old launcher under pythonw passed it none).
     -> True: exit now."""
     from . import detach
-    log = detach.stdout_path()
+    log = detach.stdout_path() or (log if sys.stdout is None else None)
     if not OLD or not log or command is None and host_guard('') is None:
         return False
     argv, env, cwd = command or module_command(module, args)
@@ -172,15 +173,29 @@ def flush():
             pass
 
 
-def supervise(command, lock_path=None, call=subprocess.call, out=print, name='launcher', lock_wait=LOCK_WAIT,
+def _call(argv, env, cwd):
+    """Run a child; its output goes to the end of this launcher's log when it has one. The handles are passed, not left
+    to be inherited: pythonw.exe does not inherit them, so its child had no output and a crash left no error text. The
+    same handles, not the file opened anew: launcher and child then write on from one position (moved to the end first:
+    a log just adopted stands at its start)."""
+    from . import detach
+    std = {}
+    if detach.stdout_path():
+        os.lseek(1, 0, os.SEEK_END)
+        std = {'stdout': 1, 'stderr': 1 if sys.stderr is None else 2}
+    return subprocess.call(argv, env=env, cwd=cwd, **std)
+
+
+def supervise(command, lock_path=None, call=None, out=print, name='launcher', lock_wait=LOCK_WAIT,
               gone=None, guard=None):
     """Run children until one exits with something other than RESTART. -> that exit code (BUSY when another
     launcher holds `lock_path`, 0 on Ctrl-C). `command(n)` -> (argv, env, cwd) of child number n (0, 1, ...): worked
     out again for every child, so it starts the newest code; ENV is added to env here. `gone()` (R18800) -> True:
     what the children serve is gone; no child is started again (-> 0). `guard` (R19954, rollback.Guard): judges a
     child that crashed, and puts the copy it runs from back on its last good version."""
-    if call is subprocess.call:     # a real launcher process (tests of this function pass their own call)
+    if call is None:        # a real launcher process (tests of this function pass their own call)
         note_for_tests(os.getpid())
+        call = _call
     held = None
     if lock_path:
         os.makedirs(os.path.dirname(lock_path), exist_ok=True)

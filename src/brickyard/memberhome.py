@@ -799,7 +799,7 @@ def executor_argv(config_path, extra=()):
     return ['executor', '--member', config_path, *extra]
 
 
-def supervise(cfg, argv, call=subprocess.call, out=print):
+def supervise(cfg, argv, call=None, out=print):
     """R14574 (the runner's launcher, R10306-1): pull the clone and start `python -m brickyard.daemon <argv>` (the
     executor) as a child on the clone's brickyard (PYTHONPATH=<clone>/src; else on this copy), cwd home (a brickyard
     folder in the member's current directory would come before PYTHONPATH), one launcher per home
@@ -839,7 +839,7 @@ def renew(cfg, argv):
     if not root or os.path.normcase(os.path.abspath(root)) != os.path.normcase(PKG_ROOT):
         return False
     env = dict(os.environ, PYTHONPATH=os.pathsep.join(p for p in (root, os.environ.get('PYTHONPATH')) if p))
-    return launcher.renew('brickyard.daemon', argv,
+    return launcher.renew('brickyard.daemon', argv, os.path.join(cfg['home'], 'executor.log'),
                           command=([sys.executable, '-m', 'brickyard.daemon', *argv], env, cfg['home']))
 
 

@@ -181,7 +181,8 @@ def cmd_run(a, fdir):
     under = launcher.child_of()                 # the launcher's pid, None when this process is not its child
     if under is None and not (a.once or a.cmd == 'tick' or a.dry_run):
         return launch(fdir, getattr(a, 'raw_argv', None) or sys.argv[1:])
-    if launcher.renew('brickyard.daemon', getattr(a, 'raw_argv', None) or sys.argv[1:]):
+    if launcher.renew('brickyard.daemon', getattr(a, 'raw_argv', None) or sys.argv[1:],
+                      selfrestart.default_log(fdir)):
         return launcher.NOT_CODE
     from . import goodversion, watchdog      # noqa: F401 - R19954: a version whose watchdog does not load is a bad one
     pol = load_policy(fdir)
@@ -576,7 +577,8 @@ def cmd_executor(a, fdir):
             return launcher.supervise(lambda n: launcher.module_command('brickyard.daemon', raw),
                                       ownerexec.launcher_lock(fdir), name='owner executor launcher',
                                       guard=launcher.host_guard(f'owner executor ({os.path.basename(fdir)})'))
-        if launcher.renew('brickyard.daemon', getattr(a, 'raw_argv', None) or sys.argv[1:]):
+        if launcher.renew('brickyard.daemon', getattr(a, 'raw_argv', None) or sys.argv[1:],
+                          ownerexec.log_path(fdir)):
             return launcher.NOT_CODE
     if not (a.once or a.dry_run):
         _own_prompts()
