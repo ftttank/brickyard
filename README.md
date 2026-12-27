@@ -60,7 +60,25 @@ They describe our use; no controlled comparison with another setup has been run.
   placed in one long session (95% interval 65% to 73%; 347 task threads with no parallel work, all projects).
   No same-task comparison against a real long-session setup has been run. Cost per turn was higher when more
   ran at once: a median of $0.43 with 1 to 2 turns running, $0.71 with 6 or more (task difficulty not
-  controlled).
+  controlled; turns a worker ran by itself, woken by its own background job, are not counted).
+
+**How it does in daily use.** *Counted on 2026-12-27 from this project's own board, run logs and git. There is no
+comparison group: these numbers say how our use went, not that it went better than with another setup.*
+
+| What | Result | How it is counted |
+|---|---|---|
+| Rework after merge | 33 of 298 cards (11%) | Cards whose program or prompt change landed 2026-12-08 to 12-18. Reworked: within 7 days a later card repaired a fault or omission of that change. |
+| Finished unattended | 160 of 184 cards (87%) | Cards the user had allowed to make changes, posted 2026-11-25 to 12-25. Unattended: done with no question to the user, permission or stop on the card or any card under it. |
+| Finished after an interruption | 100 of 101 (99%) | Times a worker was cut off while holding a card, 2026-11-21 to 12-26: 62 usage limit, 24 process died, 7 network, 8 model unavailable. The other one was cancelled by the user. |
+| ... and picked up again without the user | 79 of 101 (78%) | After a process death only 7 of 24: on 2026-12-07 the user had to press Stop 16 times before another worker could take the card. |
+
+How far to trust them:
+- *Rework:* an automatic rule (a later fix touched the same lines) flagged 115 cards, but reading them confirmed only
+  31, so the figure comes from reading every candidate. The readers were two AI passes, not a person: the second,
+  not shown the first, found 26 (9%); counting every borderline case gives 13% to 14%. Repairs after 7 days are missed.
+- *Unattended:* of 30 such cards read by hand, 2 had left a step or a part undone. A follow-up the user sent as a new
+  card is not counted as stepping in, nor is anything done outside the board.
+- *Not measured:* whether the user was satisfied with a result, and how much work was redone after an interruption.
 
 ## 3. Why feasible
 Anthropic's C-compiler run [7] (~16 parallel containers, ~2 weeks, ~2,000 cold-start sessions) already
