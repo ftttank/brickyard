@@ -8,8 +8,11 @@ watch: [#Watch.repair]
 修复：电脑 {name} 在新版 {bad} 上出错，已自动退回 {good}
 
 @@ repair.body
-class: interface
-watch: [#Watch.repair, #Watch.settle, brickyard:src/brickyard/rollback.py#failed]
+class:
+  - wish: step 3 (the reproduction of a fault that set off a rollback stays, R19888)
+  - habit: step 1, reproduce first and do not guess
+  - interface: the rest
+watch: [#Watch.repair, #Watch.settle, #Watch._values, brickyard:src/brickyard/rollback.py#failed, brickyard:src/brickyard/precheck.py#always_tests]
 
 电脑 {name} 上的 {proc} 在 brickyard 新版 {bad} 上一直出错，已自动退回上一个好版本 {good}，正用旧版干活。这张卡的修复合并之后，它才会再试新版。
 
@@ -19,7 +22,7 @@ watch: [#Watch.repair, #Watch.settle, brickyard:src/brickyard/rollback.py#failed
 {error}
 ```
 
-两个版本之间的提交，毛病多半在其中：
+两个版本之间的提交（最多列最近 40 个），毛病多半在其中：
 
 ```
 {commits}
@@ -28,7 +31,7 @@ watch: [#Watch.repair, #Watch.settle, brickyard:src/brickyard/rollback.py#failed
 怎么做：
 1. 从最新的代码开始改，不要从旧版改。先照这台电脑的情况把毛病重现出来；重现不出来就写明试过什么，不要猜着改。
 2. 改正那个毛病，或者撤掉引起它的提交。如果查明不是代码的问题，就不改代码，写明原因后交卷；交卷后那台电脑会再试一次最新版。
-3. 重现毛病的那条测试要留下（引起过自动退回的毛病，测试一律留下），并确认同一处以前留下的这类测试仍然通过，免得修好这台又弄坏另一台。
+3. 重现毛病的那条测试要留下，标上 `@pytest.mark.always`，写上这张卡的号。合并队列每次都跑带这个标记的测试，以前留下的也在内，免得修好这台又弄坏另一台。
 4. 修复放在这张卡自己的提交里，不要拆成子卡：那台电脑看的是这张卡有没有合并。
 
 @@ notice.title
@@ -110,7 +113,7 @@ watch: [#Watch.tick_failed]
 class: interface
 watch: [#Watch.tick_failed]
 
-已连续 {n} 轮整轮出错。这个版本以前正常干过活，或者没有更早的好版本可换，所以没有自动退回。程序还在运行，会继续重试。
+已连续 {n} 轮整轮出错。这个版本以前正常干过活，或者没有能换回的好版本，所以没有自动退回。程序还在运行，会继续重试。
 
 报的错（末尾部分）：
 
