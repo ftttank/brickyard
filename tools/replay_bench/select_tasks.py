@@ -235,6 +235,14 @@ def skeleton(path, text):
     return re.sub(r'\s+', '', re.sub(r"'(\\.|[^'\\\n])*'|\"(\\.|[^\"\\\n])*\"", "''", text))
 
 
+def _writable(func, path, exc):
+    try:
+        os.chmod(path, 0o700)                                # git's object files are read-only
+        func(path)
+    except OSError:
+        pass
+
+
 class Ref:
     """ref.git: a bare repository of its own with the trunk and the reference branches, and checkouts made from it."""
 
@@ -305,10 +313,15 @@ class Ref:
         return d
 
     def drop(self, d):
-        """Removes a checkout this program made (only below its own wt/ folder)."""
+        """Removes a checkout this program made (only below its own wt/ folder). What a process a test left behind
+        still holds open stays on disk: a leftover folder, never a reason to stop."""
         assert os.path.dirname(d) == f'{self.scratch}/wt'
         for p in (d, d + '.home'):
-            shutil.rmtree(p, onexc=lambda f, x, e: (os.chmod(x, 0o700), f(x)) if os.path.exists(x) else None)
+            for _ in range(5):
+                shutil.rmtree(p, onexc=_writable)
+                if not os.path.exists(p):
+                    break
+                time.sleep(1)
 
 
 def generated(ref, sha):
@@ -370,6 +383,7 @@ def run_tests(scratch, tree, args, workers=2, timeout=TIMEOUT):
         if os.name == 'nt':                                  # the run's own tree of processes, by the pid started here
             subprocess.run(['taskkill', '/T', '/F', '/PID', str(p.pid)], capture_output=True)
         p.kill()
+        p.wait()
         return {'nodes': {}, 'src': [], 'seconds': timeout, 'timeout': True}
     nodes, src, finished = {}, set(), False
     rank = {'skipped': 1, 'passed': 0, 'failed': 2}
