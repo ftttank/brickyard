@@ -319,7 +319,9 @@ class Tick(WaitSteps, LifecycleSteps, StartSteps, HandoverSteps, WakeSteps, Cons
             return
         if not removed and self.pol.get('merge_queue') and 'not merged' in msg:
             return    # the merge queue lands it (R373), then removes the worktree
-        if not removed:
+        # R20016: nothing for the user to merge or discard when its card goes back by itself: the next instance takes
+        # the worktree over
+        if not removed and not any(self.auto_back(rec, i) for i in self.items.values()):
             self.kept_notice(rec, msg)
 
     def patch_dir(self):

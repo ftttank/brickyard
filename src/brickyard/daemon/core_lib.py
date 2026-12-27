@@ -74,6 +74,7 @@ def note_parts(tick, step, parts):
 
 ACTUATED_KINDS = ('start', 'scale', 'pause', 'stale')   # R13913: `unblock` is notify (backlog scale takes it)
 MAX_FAILS = 3
+MAX_AUTO_BACK = 2              # R20016: a card goes back by itself from this many dead instances; then the user decides
 MAX_HEALTH_MISSES = 3          # ticks a resident process may not answer (while its pid lives) before it counts as gone
 RESIDENT_KEYS = ('port', 'supervisor_pid', 'child_pid')   # copied from a resident handle into the record
 RELEASE_RETRIES = 5            # R5430: tries again at a worktree whose removal Windows stopped (folder in use) ...

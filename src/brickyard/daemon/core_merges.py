@@ -533,6 +533,8 @@ class MergeSteps:
             return None
         if state != 'ready':
             return None
+        if rec.get('gave_back'):
+            return None    # R20016: it died mid-work: its commits land only with the instance that takes them over
         # R16438: the failed branch a repair card works on goes again once that card hands it in, not while it waits
         # on a question or went back to the queue (nor when it was cancelled, unless the user said merge anyway)
         pre = self.items.get(rec.get('preclaimed') or '') or {}

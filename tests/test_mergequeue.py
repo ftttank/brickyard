@@ -1340,6 +1340,84 @@ class DaemonMergeQueueTest(Base):
         with open(os.path.join(self.repo, 'a.txt'), encoding='utf-8') as fh:
             self.assertEqual(fh.read(), 'master side\nbranch side\n')
 
+    def die(self, inst):
+        """Its process is killed mid-turn: no result, and the runtime sees nothing of it running."""
+        dead = self.__dict__.setdefault('dead', set())
+        dead.add(inst)
+        self.rt.health = lambda h: ({'ok': False, 'process': False, 'error': 'resident process gone'}
+                                    if h['instance'] in dead else {'ok': True, 'process': True})
+        self.rt.turns[inst].update(running=False, tele={'ended': True, 'ok': False,
+                                                        'error': 'resident process gone before turn 1 ended'})
+
+    @pytest.mark.always
+    def test_a_dead_workers_card_goes_back_and_the_next_one_finishes_it(self):
+        """R20016 (R20015=A): the whole way without the user: killed mid-work, back in the queue, a new instance in
+        the same worktree with the commit and the uncommitted change, landed once. The third death waits."""
+        cid = self.board.post('request', 'scripts', 'user', 'the task')['id']
+        self.tick()
+        a = self.rt.started()[-1]['instance']
+        wt = self.inst(a)['worktree']['path']
+        commit(wt, 'half.txt', 'half\n')
+        write(os.path.join(wt, 'loose.txt'), 'loose\n')
+        self.die(a)
+        acts = self.acts(4)
+        self.assertIn('stale_given_back', self.kinds(acts))
+        self.assertNotIn('merge_start', self.kinds(acts))                  # half-done work never lands by itself
+        b = self.board.fold()[cid]['instance']
+        self.assertNotEqual(b, a)
+        self.assertEqual(self.inst(b)['worktree']['path'], wt)
+        self.assertEqual(self.inst(a)['worktree_to'], b)
+        self.assertTrue(os.path.isfile(os.path.join(wt, 'loose.txt')))
+        self.assertIn(wt.replace('\\', '/'), self.board.fold()[cid]['notes'][-1]['text'])
+        self.assertEqual([i['title'] for i in self.board.fold().values() if i['to'] == 'user'], [])
+        self.assertNotIn(f'stale:{cid}', self.reg().data['held'])
+
+        self.die(b)
+        self.acts(4)
+        c = self.board.fold()[cid]['instance']
+        self.assertNotIn(c, (a, b))
+        self.assertEqual(self.inst(c)['worktree']['path'], wt)
+        self.die(c)
+        self.acts(4)
+        self.assertEqual(self.board.fold()[cid]['instance'], c)            # two came back by themselves: the user now
+        held = {k: v['reason'] for k, v in self.reg().data['held'].items() if k.startswith(f'stale:{cid}')}   # stale:R1#3
+        self.assertIn('already lost 2', ''.join(held.values()))
+        from brickyard.control.reconcile import decide
+        decide(self.fam, next(iter(held)), 'approve', by='user', now=self.now)
+        self.acts(3)
+        d = self.board.fold()[cid]['instance']
+        self.assertNotIn(d, (a, b, c))
+        self.assertEqual(self.inst(d)['worktree']['path'], wt)
+        git('-C', wt, 'add', 'loose.txt')
+        git('-C', wt, 'commit', '-q', '-m', 'the rest')
+        self.board.done(cid, d, 'made')
+        self.rt.finish(d)
+        self.assertIn('merged', self.kinds(self.acts(4)))
+        files = git('-C', self.repo, 'ls-tree', '--name-only', 'master').split()
+        self.assertTrue({'half.txt', 'loose.txt'} <= set(files), files)
+
+    def test_a_worker_not_confirmed_dead_keeps_its_card_for_the_user(self):
+        """R20016: the runtime cannot say, or still sees a process of it: the card is held as before (R13913)."""
+        for n, now_says in enumerate(({'ok': None, 'process': True}, None)):
+            cid = self.board.post('request', 'scripts', 'user', f'task {n}')['id']
+            self.tick()
+            a = self.board.fold()[cid]['instance']
+            self.die(a)
+            real, seen = self.rt.health, []
+
+            def health(h, says=now_says, real=real, seen=seen):
+                seen.append(1)
+                if len(seen) == 1:
+                    return real(h)               # as its turn ends: gone
+                if says is None:
+                    raise OSError('no answer')
+                return says
+            self.rt.health = health
+            self.acts(2)
+            self.assertEqual(self.board.fold()[cid]['instance'], a)
+            self.assertIn(f'stale:{cid}', self.reg().data['held'])
+            self.board.cancel(cid, 'user')
+
     def lose_merge(self, a, tip0):
         """The daemon restarted itself while a's merge thread ran: `merging` left behind, its process gone."""
         reg = self.reg()

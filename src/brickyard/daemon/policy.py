@@ -30,7 +30,8 @@ CLASS_OF_KIND = {
     'pause': 'pause',                        # fewer instances: reversible, saves money
     # R13913: one card per instance, so no idle instance is free to point at another card. `unblock` (a ready card
     # nobody claimed) is a backlog card a fresh instance takes: nothing to actuate. `stale` (its holder looks gone)
-    # puts the card back in the queue once the user approves taking it over.
+    # puts the card back in the queue once the user approves taking it over (R20016: by itself when the holder is an
+    # instance of the daemon whose process is gone, core_starts.auto_back).
     'stale': 'takeover',
     'unblock': 'notify',
     'unread': 'notify',                      # nothing to actuate: stays with the user

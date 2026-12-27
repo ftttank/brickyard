@@ -15,8 +15,9 @@ from ..accounts import CLI_DEFAULT_MODEL
 from ..prompttext import texts
 from . import briefs, goodversion, mergequeue, worktrees
 from .policy import CLASS_OF_KIND, read_policy_raw
-from .registry import plan_limit_current, runtime_dir
-from .core_lib import (ACTUATED_KINDS, DEFAULT_ACCOUNT, MODEL_BLOCK_S, RESIDENT_KEYS, _posix, plan_dir_for)
+from .registry import TERMINAL, plan_limit_current, runtime_dir
+from .core_lib import (ACTUATED_KINDS, DEFAULT_ACCOUNT, MAX_AUTO_BACK, MODEL_BLOCK_S, RESIDENT_KEYS, _posix,
+                       plan_dir_for)
 
 TEXT = texts(__file__)
 
@@ -487,9 +488,11 @@ class StartSteps:
             why = 'its start launched nothing'
         elif a.get('stalled_t'):
             why = 'a later refill launched nothing'
-        elif any(r.get('proposal') == p['id'] and r['state'] == 'failed' for r in self.reg.data['instances'].values()):
+        elif any(r.get('proposal') == p['id'] and r['state'] == 'failed' and not r.get('gave_back')
+                 for r in self.reg.data['instances'].values()):   # R20016: given back = wanted again (MAX_AUTO_BACK)
             why = 'an instance it started failed (no respawn loop)'
         else:
+            a.pop('skipped', None)
             return True
         if a.get('skipped') != why:   # shown on the dashboard next to the approved proposal
             a['skipped'] = why
@@ -649,10 +652,12 @@ class StartSteps:
         free to take it over (an idle one still holds its own card), and the holder itself cannot be woken (it is
         the one that looks gone, R13880). So the card goes back to the queue and a fresh instance takes it like any
         ready card (backlog scale), and only once the user approved: a holder that went quiet may come back.
+        R20016 (user's answer R20015): not asked when the holder cannot come back, an instance this daemon started
+        whose process is confirmed gone (auto_back), at most MAX_AUTO_BACK times per card.
         - the card is open again (its lease ran out) or finished: nothing to do.
         - its holder is still live (a daemon instance whose status went stale, or one ending): approved and the
           instance is the daemon's -> stop it (stop_paused puts its cards back); else held with what to do.
-        - its holder is not live: approved -> give_back; else held for the user."""
+        - its holder is not live: approved or auto_back -> give_back; else held for the user."""
         wl, iid = p['workload'], p['subject']
         it = self.items.get(iid) or {}
         if it.get('state') != 'claimed':
@@ -672,27 +677,86 @@ class StartSteps:
                                   'not started by the daemon: release the card in that session or end it'),
                       p['summary'], wl)
             return
+        rec = self.reg.instances.get(holder)
         if not by_user:
-            self.hold(p['id'], f'takeover: holder {holder} looks gone; approve to put {iid} back in the queue '
-                               f'(a fresh instance takes it)', p['summary'], wl)
+            if not (rec and self.auto_back(rec, it)):
+                n = self.times_back(iid)
+                self.hold(p['id'], f'takeover: holder {holder} looks gone; approve to put {iid} back in the queue '
+                                   f'(a fresh instance takes it)'
+                                   + (f'; it already lost {n} instances' if n >= MAX_AUTO_BACK else ''),
+                          p['summary'], wl)
+                return
+            self.approve(p, f'in policy: the process of {holder} is gone, {iid} goes back to the queue')
+        if self.dry:
             return
-        if self.give_back(iid):
+        if self.give_back(iid, by_user):
             self.mark(p['id'], 'stale', [])
 
-    def give_back(self, iid):
-        """R11199 (R11148 fix A), R13913: the user approved taking over card `iid` whose holder looks gone. The card
-        goes back to open, so the next tick starts a fresh instance that claims it like any ready card. Only while
-        its holder is not live (a live daemon instance is stopped instead, do_stale). -> True when it was given
-        back."""
-        it = self.items.get(iid) or {}
+    def times_back(self, iid):
+        """R20016: -> how many instances card `iid` was given back from (their records' `gave_back`)."""
+        return sum(iid in (r.get('gave_back') or ()) for r in self.reg.instances.values())
+
+    def auto_back(self, rec, it):
+        """R20016 (R20015=A): may card `it` go back to the queue without the user? Yes when its holder `rec`, an
+        instance the daemon started, ended because its process was gone (`proc_gone`, observe) and the runtime says
+        now that nothing of it runs (it cannot answer: not confirmed, the user decides). Not a card parked with
+        `ab wait` (nobody has to hold it), and at most MAX_AUTO_BACK times per card: one that keeps ending its
+        instances waits for the user."""
+        if (rec['state'] not in TERMINAL or not rec.get('proc_gone') or it.get('state') != 'claimed'
+                or it.get('instance') != rec['id'] or it.get('waiting') or self.times_back(it['id']) >= MAX_AUTO_BACK
+                or {'stale', CLASS_OF_KIND['stale']} & set(self.pol['require_approval'])):
+            return False
+        try:
+            if self.rt.alive(rec['handle']):
+                return False
+            h = getattr(self.rt, 'health', lambda _h: None)(rec['handle'])
+        except Exception:
+            return False
+        return not (h and (h.get('ok') or h.get('process')))
+
+    def give_back(self, iid, by_user=True):
+        """R11199 (R11148 fix A), R13913: card `iid`, whose holder looks gone, goes back to open (the user approved
+        it, or R20016 auto_back), so the next tick starts a fresh instance that claims it like any ready card. Only
+        while its holder is not live (a live daemon instance is stopped instead, do_stale). R20016: a holder of this
+        registry gets the card in `gave_back`: the next instance takes its worktree over with what it left there
+        (left_work), and the merge queue does not land that half-done branch (merge_candidate). The record and the
+        note come first: the owner executor may claim the card the moment it is open. -> True when given back."""
+        it = self.board.fold().get(iid) or {}
         holder = it.get('instance')
-        if it.get('state') != 'claimed' or holder in {i for s in self.live.values() for i in s}:
+        if it.get('state') != 'claimed' or holder in {i for s in self.live.values() for i in s} \
+                or holder != (self.items.get(iid) or {}).get('instance'):
             return False
+        rec = self.reg.instances.get(holder)
+        if rec:
+            rec['gave_back'] = [i for i in rec.get('gave_back') or () if i != iid] + [iid]
+            self.save()
+        text = (TEXT('given-back', holder=holder, now=iso(self.now)) if by_user
+                else TEXT('given-back.gone', holder=holder, now=iso(self.now)))
+        wt = (rec or {}).get('worktree')
+        if wt and not rec.get('worktree_released') and not rec.get('worktree_to'):
+            text += '\n' + TEXT('given-back.worktree', path=_posix(wt['path']), branch=wt['branch'])
+        self.board.note(iid, text, instance=AUTO)
         if not self.board.give_back(iid, holder):     # R14985: memberwork.give_back (the board service's)
+            if rec:
+                rec['gave_back'] = [i for i in rec['gave_back'] if i != iid]
             return False
-        self.board.note(iid, TEXT('given-back', holder=holder, now=iso(self.now)), instance=AUTO)
-        self.log('stale_given_back', id=iid, instance=holder, reason='approved stale: holder not live')     # not-prompt: the log
+        self.log('stale_given_back', id=iid, instance=holder,
+                 reason='approved stale: holder not live' if by_user else 'holder process gone')     # not-prompt: the log
         return True
+
+    def left_work(self, wl):
+        """R20016: -> (item, ended rec) when the oldest ready item was given back from an instance that ended
+        (give_back) and whose worktree is still there: the new instance takes that worktree over, with the commits
+        and uncommitted changes in it, as merge_fix does for a failed merge. The newest such instance. Else None."""
+        it = min(self.ready(wl), key=lambda i: i['seq'], default=None)
+        if not it or not may_modify(it):
+            return None
+        recs = [r for r in self.reg.instances.values()
+                if it['id'] in (r.get('gave_back') or ()) and r['workload'] == wl and r['state'] in TERMINAL
+                and not r.get('worktree_released') and not r.get('worktree_to') and not r.get('merging')
+                and os.path.isdir((r.get('worktree') or {}).get('path') or '')]
+        return (it, max(recs, key=lambda r: r.get('stopped_t') or 0)) if recs else None
+
     # ------------------------------------------------------------ actuation primitives
     def idlest(self, recs):
         return min(recs, key=lambda r: (r['turn'].get('ended_t') or r.get('started_t') or 0, r['id']))
@@ -792,9 +856,12 @@ class StartSteps:
             self.no_item(wl)
             return None
         fix = self.merge_fix(wl) if will_pre and pred is None and self.pol.get('merge_queue') else None
-        src = pred or (fix[1] if fix else None)    # whose worktree it takes over (R769: a failed merge's owner)
+        # R20016: the oldest ready card came back from a dead instance: its worktree, with what that one left there
+        left = self.left_work(wl) if will_pre and pred is None and not fix and not self.member_exec else None
+        took = fix or left
+        src = pred or (took[1] if took else None)    # whose worktree it takes over (R769: a failed merge's owner)
         # R3556: an item the user did not authorize (`modify: no`) gets no worktree
-        ro = None if fix else self.unauthorized_start(wl, pred, will_pre)
+        ro = None if took else self.unauthorized_start(wl, pred, will_pre)
         # R14569: on a member's executor a fresh instance's worktree is its card's (ab/<id>): made once it is claimed
         per_card = self.member_exec and src is None
         fork = self.repair_next(wl) if will_pre and src is None and not ro and not per_card else None     # R16438
@@ -809,7 +876,7 @@ class StartSteps:
         if will_pre:
             # R3556: an instance takes an item of its own kind only (with a worktree: one that may modify)
             # R16244: a worktree on a plan's branch takes a card of that plan only (plan_pick)
-            pre = self.preclaim(wl, inst, env, plan_dir, only=(fix or fork)[0]['id'] if fix or fork else None,
+            pre = self.preclaim(wl, inst, env, plan_dir, only=(took or fork)[0]['id'] if took or fork else None,
                                 modify=not ro,
                                 plan=self.plan_pick(wt))
             if ro and not pre and pred is None:   # the unauthorized item went to someone else: start as any other
@@ -822,8 +889,8 @@ class StartSteps:
                         return None
                     env = self.env_for(wl, inst, plan_dir, wt, predecessor)
                 pre = self.preclaim(wl, inst, env, plan_dir, plan=self.plan_pick(wt))
-            if fix and not pre:     # someone else got the [merge] item: give the worktree back, take a new one
-                fix[1].pop('worktree_to', None)
+            if took and not pre:     # someone else got the item: give the worktree back, take a new one
+                took[1].pop('worktree_to', None)
                 src = None
                 try:
                     wt = self.new_worktree(wl, inst, plan=self.start_plan(wl))
@@ -836,6 +903,9 @@ class StartSteps:
             elif fix:
                 worktrees.enable_rerere(wt['repo'], run=self.git)
                 self.log('worktree_adopted', workload=wl, instance=inst, owner=src['id'], item=fix[0]['id'],
+                         branch=wt.get('branch'))
+            elif left and wt:
+                self.log('worktree_adopted', workload=wl, instance=inst, owner=src['id'], item=left[0]['id'],
                          branch=wt.get('branch'))
             elif fork and wt and pre:
                 worktrees.enable_rerere(wt['repo'], run=self.git)

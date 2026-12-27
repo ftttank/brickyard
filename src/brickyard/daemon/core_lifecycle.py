@@ -57,13 +57,14 @@ class LifecycleSteps:
     def ended_while_down(self, rec):
         """First tick of a `run` (R464): a turn whose process is gone without a result was not a failed turn: it
         ended with the process tree it ran in (2026-11-18: a desktop agent app update took the daemon and #9/#15 with it)
-        while no daemon ran. -> True when recorded as stopped. Its claims follow the usual rules (lease lapses)."""
+        while no daemon ran. -> True when recorded as stopped. R20016: its card goes back by itself (auto_back)."""
         tele = self.rt.telemetry(rec['handle']) or {}
         if tele.get('ok', True) is not False or tele.get('result'):
             return False             # it finished (well or with its own error) while the daemon was away: ordinary path
         if self.dry:
             return True
         rec['turn'].update(running=False, ended_t=self.now)
+        rec['proc_gone'] = True
         self.finish(rec, 'stopped', f'{ended_with_host()}; turn {rec["turn"].get("n")} had no result'
                     + (f' ({tele["error"]})' if tele.get('error') else ''))
         return True
@@ -95,6 +96,7 @@ class LifecycleSteps:
         if rec['state'] == 'stopping':   # asked to stop (pause, `daemon stop`): its process ending is the stop
             self.stop_paused(rec, rec.get('stop_reason') or why)
             return
+        rec['proc_gone'] = True      # R20016: its card goes back to the queue by itself (core_starts.auto_back)
         if self.startup and h.get('ok') is False:   # gone while no daemon ran (R464): not a crash of its own
             self.finish(rec, 'stopped', f'{ended_with_host()}; {why}')
             return
@@ -246,6 +248,12 @@ class LifecycleSteps:
         if not ok and tele.get('effort_unavailable') and self.effort_refused(rec):   # R4221
             return
         self.record_runs(rec)    # R14213: the cards it worked this turn (and the model its CLI reported)
+        if not ok:      # R20016: did the turn end because the process died? (auto_back asks again before it acts)
+            try:
+                h = getattr(self.rt, 'health', lambda _h: None)(rec['handle'])
+            except Exception:
+                h = None
+            rec['proc_gone'] = bool(h and h.get('ok') is False)
         if t['n'] == 1 and not ok and not tele.get('session'):
             self.finish(rec, 'failed', f'first turn failed: {rec["last_error"]}')
             return
