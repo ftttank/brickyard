@@ -39,7 +39,7 @@ What differs is the way of working only: the brief and hooks brickyard gives its
 | pass (first) | steps that pass at the first hand-in / all steps. Not handed in in time = not passed |
 | pass (final) | the same after the rework round |
 | rework | bounces + rework rounds, per step |
-| cost | USD at list price: per session the **last** `result` event of its `turn-N.jsonl` files (`total_cost_usd`; it is cumulative and includes sub-agents through `modelUsage`), summed over all sessions of the run, merge repairs and rework included. Work after a session's last result (a killed process) is priced from its messages with `meter.PRICES` and reported apart as `usd_estimated` |
+| cost | USD at list price: per session the **last** `result` event of its `turn-N.jsonl` files (`total_cost_usd`; it is cumulative and includes sub-agents through `modelUsage`), summed over all sessions of the run, merge repairs and rework included. A process started again with `--resume` counts from zero (measured: what it spent before the kill is not in its results), so each process of a session is added. Work after a process's last result (it was killed) is priced from its messages with `meter.PRICES` and reported apart as `usd_estimated` |
 | tokens | the four token kinds of `modelUsage`, same scope |
 | wall time | first hand-over to last first-time hand-in landed; grading time is not in it, gate time is |
 | questions | questions to a person; each means the arm would have waited |

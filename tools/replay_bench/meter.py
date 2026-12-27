@@ -9,6 +9,9 @@ KINDS = ('inputTokens', 'outputTokens', 'cacheReadInputTokens', 'cacheCreationIn
 # result of 2026-12-27 ($0.9845 from its token counts).
 PRICES = {'claude-opus-5-6': (4, 20, 0.2, 5, 8)}
 
+# written by session.py as the first line of each process it starts for a session
+PROCESS = {'type': 'bench', 'subtype': 'process'}
+
 
 def events(path):
     try:
@@ -42,18 +45,29 @@ def _msg_usd(model, u):
 
 def session(d):
     """One session's folder -> {usd, usd_estimated, tokens, models, limit, five_hour}. `usd`: the last result's
-    cumulative figure; `usd_estimated`: the messages after it, priced here (output is what the stream shows, so low)."""
+    cumulative figure, added over the session's processes (PROCESS); `usd_estimated`: the messages after a process's
+    last result, priced here (output is what the stream shows, so low)."""
     out = {'usd': 0.0, 'usd_estimated': 0.0, 'tokens': dict.fromkeys(KINDS, 0), 'models': [], 'limit': None,
            'five_hour': None}
+    before = (0.0, dict.fromkeys(KINDS, 0))      # what the session's earlier processes reported
+    fresh = False                                # no result of this process yet
     after, models = {}, set()
     for f in turn_files(d):
         for o in events(f):
             t = o.get('type')
-            if t == 'result':
-                if isinstance(o.get('total_cost_usd'), (int, float)) and o['total_cost_usd'] >= out['usd']:
-                    out['usd'] = float(o['total_cost_usd'])
+            if o == PROCESS:
+                out['usd_estimated'] += sum(after.values())
+                before, after, fresh = (out['usd'], out['tokens']), {}, True
+            elif t == 'result':
+                if isinstance(o.get('total_cost_usd'), (int, float)):
+                    usd = float(o['total_cost_usd'])
+                    new = o.get('model_usage_since_last_result')
+                    if fresh and new and usd - sum(m.get('costUSD') or 0 for m in new.values()) > 0.001:
+                        before = (0.0, dict.fromkeys(KINDS, 0))      # this total holds the earlier ones already
+                    fresh = False
                     mu = o.get('modelUsage') or {}
-                    out['tokens'] = {k: sum(int(m.get(k) or 0) for m in mu.values()) for k in KINDS}
+                    out['usd'] = before[0] + usd
+                    out['tokens'] = {k: before[1][k] + sum(int(m.get(k) or 0) for m in mu.values()) for k in KINDS}
                     after = {}
             elif t == 'assistant':
                 m = o.get('message') or {}
@@ -69,7 +83,7 @@ def session(d):
                     out['five_hour'] = {'pct': u * 100 if u <= 1 else u, 'resets_t': w.get('resetsAt')}
                 if i.get('status') == 'rejected':
                     out['limit'] = {'type': i.get('rateLimitType'), 'resets_t': i.get('resetsAt')}
-    out['usd_estimated'] = round(sum(after.values()), 6)
+    out['usd_estimated'] = round(out['usd_estimated'] + sum(after.values()), 6)
     out['models'] = sorted(models)
     return out
 

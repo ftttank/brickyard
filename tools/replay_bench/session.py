@@ -11,6 +11,7 @@ import time
 import uuid
 
 import common
+import meter
 import trial_runtime
 
 QUIET_S = 20.0     # after the last background agent ended, the session gets this long to wake itself up
@@ -35,6 +36,7 @@ class Session:
                                      stdout=subprocess.PIPE, stderr=self.err, **kw)
         self.mark = common.proc_mark(self.proc.pid)
         self.q = queue.Queue()
+        self.q.put(json.dumps(meter.PROCESS))      # first line of this process's log: the CLI's totals start again here
         threading.Thread(target=self._read, args=(self.proc, self.q), daemon=True).start()
         return self
 

@@ -45,6 +45,21 @@ def test_cost_is_the_last_cumulative_result_plus_what_a_kill_cut_off(tmp_path):
     assert meter.total([d, d])['usd'] == 5.0
 
 
+def test_a_process_started_again_after_a_kill_adds_to_what_the_first_spent(tmp_path):
+    d = str(tmp_path / 's')
+    log(d, 1, meter.PROCESS, said('a', 50_000), result(1.0, outputTokens=50_000))
+    log(d, 2, said('b', 50_000))                                                       # killed: $1 with no result
+    log(d, 3, meter.PROCESS, said('c', 1), dict(result(0.5, outputTokens=7), model_usage_since_last_result={
+        M: {'costUSD': 0.5}}))
+    s = meter.session(d)
+    assert (s['usd'], s['usd_estimated'], s['tokens']['outputTokens']) == (1.5, 1.0, 50_007)
+    # a CLI that does carry the conversation's earlier total over says so: more than this process spent
+    log(d, 3, meter.PROCESS, said('c', 1), dict(result(1.5, outputTokens=50_007), model_usage_since_last_result={
+        M: {'costUSD': 0.5}}))
+    s = meter.session(d)
+    assert (s['usd'], s['tokens']['outputTokens']) == (1.5, 50_007)
+
+
 def test_a_refusal_by_the_usage_limit_is_seen_and_the_overage_flag_is_not_one(tmp_path):
     ev = {'type': 'rate_limit_event', 'rate_limit_info': {
         'status': 'allowed', 'overageStatus': 'rejected', 'rateLimitType': 'five_hour',
