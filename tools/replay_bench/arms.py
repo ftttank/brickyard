@@ -19,8 +19,6 @@ import grade
 import meter
 import session
 
-LEAD_LIMIT = 'lead'
-
 
 class Arm:
     def __init__(self, folder, repo, suite, env, workers):
@@ -60,7 +58,9 @@ class Plain(Arm):
     def new_session(self):
         s = session.Session(os.path.join(self.dir, 'sessions', f's{len(self.sessions) + 1:02d}'), self.repo, self.mcp)
         self.sessions.append(s)
-        return s.start()
+        s.start()
+        common.note_proc(self.dir, s.proc.pid)
+        return s
 
     def poll(self):
         self.limit_check()
@@ -134,6 +134,7 @@ class Lead(Plain):
                     old.proc = None
                     self.stats['restarts'] += 1
                     old.start(resume=True)
+                    common.note_proc(self.dir, old.proc.pid)
                     text = '刚才会话中断了，请看一下现状，接着把任务做完。'
             t = self.through_gate(deadline, before)
         except TimeoutError:
@@ -175,7 +176,6 @@ class Board(Arm):
         self.fam = os.path.join(self.dir, 'plans', 'rb')
         self.card = {}                # step id -> its newest card
         self.last = None              # the newest card: the next chain step quotes it, as the user would
-        self.daemon = None
 
     # ---------- setup ----------
     def trial_env(self):
@@ -212,8 +212,7 @@ class Board(Arm):
             fh.write('[user]\nlanguage = "item"\n')
         os.makedirs(self.fam)
         os.makedirs(os.path.join(d, 'wt'))
-        for k in (self.fam,):
-            self._own_git(k)
+        self._own_git(self.fam)
         self.user('init', str(self.workers))
         home = os.path.join(self.fam, '.brickyard')
         os.makedirs(os.path.join(home, 'knowledge'))
@@ -232,7 +231,7 @@ class Board(Arm):
         kw = {'creationflags': 0x00000200 | 0x08000000} if os.name == 'nt' else {'start_new_session': True}
         p = subprocess.Popen([sys.executable, '-m', 'brickyard.daemon', '--family-dir', self.fam, 'run'], cwd=self.pin,
                              env=self.trial_env(), stdin=subprocess.DEVNULL, stdout=log, stderr=log, **kw)
-        self.daemon = common.proc_mark(p.pid)
+        common.note_proc(d, p.pid)
         end = time.time() + 180
         while not self.read('boardsvc.json'):
             if time.time() > end or p.poll() is not None:
@@ -299,10 +298,7 @@ class Board(Arm):
             if kill_t and time.time() >= kill_t and live:
                 kill_t = None
                 for r in sorted(live, key=lambda r: r['id'])[:(len(live) + 1) // 2]:
-                    h = r.get('handle') or {}
-                    marks = [{'pid': h.get(f'{w}_pid'), 'ctime': h.get(f'{w}_ctime'), 'exe': h.get(f'{w}_exe')}
-                             for w in ('supervisor', 'child')]
-                    self.stats['kills'] += int(any([common.end_tree(m) for m in marks]))
+                    self.stats['kills'] += int(any([common.end_tree(m) for m in worker_marks(r)]))
             items = {it['id']: it for it in self.user('state')}
             for it in items.values():
                 if it['to'] == 'user' and it['kind'] in ('request', 'incident') and it['state'] == 'open':
@@ -332,16 +328,27 @@ class Board(Arm):
         return True
 
     def stop(self):
-        """The daemon first (it would start new ones), then its service and executor, then the workers left."""
-        common.end_tree(self.daemon)
-        for name in ('daemon.json', 'boardsvc.json', 'ownerexec.json'):
-            rec = self.read(name) or {}
-            common.end_tree(rec.get('launcher'))
-            common.end_tree(rec)
-        for r in self.instances():
-            h = r.get('handle') or {}
-            for w in ('supervisor', 'child'):
-                common.end_tree({'pid': h.get(f'{w}_pid'), 'ctime': h.get(f'{w}_ctime'), 'exe': h.get(f'{w}_exe')})
+        end_left(self.dir)
+
+
+def end_left(folder):
+    """End what a run started and still runs, from its records alone, so also after a bench that was cut off: the
+    daemon first (it would start new workers), its service and executor, the workers left, plain sessions."""
+    marks = list(common.read_json(os.path.join(folder, 'procs.json')) or [])
+    rt = os.path.join(folder, 'plans', 'rb', '_runtime')
+    for name in ('daemon.json', 'boardsvc.json', 'ownerexec.json'):
+        rec = common.read_json(os.path.join(rt, name)) or {}
+        marks += [rec.get('launcher'), rec]
+    n = sum([common.end_tree(m) for m in marks])
+    for r in ((common.read_json(os.path.join(rt, 'instances.json')) or {}).get('instances') or {}).values():
+        n += sum([common.end_tree(m) for m in worker_marks(r)])
+    return n
+
+
+def worker_marks(rec):
+    h = rec.get('handle') or {}
+    return [{'pid': h.get(f'{w}_pid'), 'ctime': h.get(f'{w}_ctime'), 'exe': h.get(f'{w}_exe')}
+            for w in ('supervisor', 'child')]
 
 
 ARMS = {'board': Board, 'lead': Lead, 'fresh': Fresh}

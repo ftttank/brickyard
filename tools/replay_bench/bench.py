@@ -204,10 +204,18 @@ def set_aside(run_id, reason=None, detail=''):
     n = 1
     while os.path.exists(f'{d}.void-{n}'):
         n += 1
+    arms.end_left(d)
     rec = record(run_id) or {'id': run_id}
     rec.update(state='void', void=reason or 'bench', void_detail=detail or 'cut off before its end')
     common.write_json(os.path.join(d, 'run.json'), rec)
-    os.rename(d, f'{d}.void-{n}')
+    for left in range(30, -1, -1):          # Windows: the folder is free a moment after its last process ended
+        try:
+            os.rename(d, f'{d}.void-{n}')
+            break
+        except PermissionError:
+            if not left:
+                raise
+            time.sleep(1)
     return n
 
 

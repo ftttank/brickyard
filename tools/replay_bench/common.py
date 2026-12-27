@@ -148,6 +148,12 @@ def proc_mark(pid):
     return {'pid': pid, 'ctime': proc_ctime(pid), 'exe': proc_exe(pid)}
 
 
+def note_proc(folder, pid):
+    """Remember a process a run started, so that arms.end_left finds it even when this bench is gone."""
+    p = os.path.join(folder, 'procs.json')
+    write_json(p, (read_json(p) or []) + [proc_mark(pid)])
+
+
 def end_tree(rec):
     """End the process tree of a process this bench started: same pid, creation time and program. -> ended?"""
     from brickyard.procs import same_process

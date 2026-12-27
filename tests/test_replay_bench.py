@@ -2,6 +2,7 @@
 model: the sessions run a scripted child."""
 import json
 import os
+import subprocess
 import sys
 import time
 
@@ -144,6 +145,21 @@ def test_a_card_is_landed_only_with_its_children_and_merges():
     assert not ok({'R1': it('R1', merge={'state': 'pending'})}, 'R1')
     assert not ok({'R1': it('R1'), 'R2': it('R2', parent='R1', state='claimed')}, 'R1')
     assert ok({'R1': it('R1'), 'R2': it('R2', parent='R1', state='open', to='user')}, 'R1')
+
+
+def test_a_run_that_was_cut_off_ends_its_own_processes_only(tmp_path):
+    kids = [subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(900)']) for _ in range(2)]
+    try:
+        common.note_proc(str(tmp_path), kids[0].pid)
+        reused = dict(common.proc_mark(kids[1].pid), ctime=1.0)        # a pid some other program has by now
+        common.write_json(str(tmp_path / 'procs.json'), common.read_json(str(tmp_path / 'procs.json')) + [reused])
+        assert arms.end_left(str(tmp_path)) == 1
+        kids[0].wait()
+        assert kids[1].poll() is None
+    finally:
+        for k in kids:
+            k.kill()
+            k.wait()
 
 
 def test_experiments_give_every_run_its_own_name_and_every_arm_the_same_steps():
