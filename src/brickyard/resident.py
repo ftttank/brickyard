@@ -108,9 +108,10 @@ def _atomic_json(path, obj):
 TURN_POKE_FILE = 'turn_poke'   # R2856: in AB_RUNTIME_DIR; a turn ended or a resident process stopped
 
 
-def write_turn_poke(path):
+def write_turn_poke(path, names=None):
     """Advance the turn-end token (a fresh time_ns string) so a sleeping daemon ticks early: a turn slot
-    or instance slot just freed (R2856). Best effort: the daemon's fixed interval covers a lost write."""
+    or instance slot just freed (R2856). Best effort: the daemon's fixed interval covers a lost write.
+    `names` (R19938): the wake port files to ring, default everyone's."""
     if not path:
         return
     try:
@@ -121,7 +122,8 @@ def write_turn_poke(path):
     except OSError:
         pass
     from . import wakeup
-    wakeup.ring(os.path.dirname(path))   # R14207: the daemon sleeps until rung, it no longer polls the file
+    # R14207: the daemon sleeps until rung, it no longer polls the file
+    wakeup.ring(os.path.dirname(path), names or wakeup.EVERYONE)
 
 
 def read_turn_poke(path):

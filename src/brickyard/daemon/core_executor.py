@@ -59,7 +59,6 @@ from .boardport import HEARTBEAT_S, wire
 from .core_lib import plan_dir_for
 from .policy import read_policy_raw
 from .registry import runtime_dir
-from ..resident import TURN_POKE_FILE, read_turn_poke
 
 TEXT = texts(__file__)
 
@@ -83,7 +82,7 @@ class ExecutorSteps:
         self.timed('board', self.refresh_board)
         if self.gated:      # R15611: the owner executor's run loop: each step by its triggers (clocks.EXECUTOR_*)
             seq0 = self.board_seq()
-            turn0 = read_turn_poke(os.path.join(runtime_dir(self.family_dir), TURN_POKE_FILE))
+            turn0 = self.turn0
             head0 = clocks.head_mark(self.family_dir, self.items)
             self.fired = clocks.fired(self.family_dir, self.now, seq0, turn0, head0, clocks.SWEEP_S,
                                       slot=clocks.EXECUTOR)

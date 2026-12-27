@@ -246,6 +246,11 @@ class Registry:
             atomic_write(self.path, out)
         self.base_text = ours
 
+    def saved(self):
+        """R19938: -> {id: record} as this object last read or saved them (not its unsaved changes)."""
+        data = _parse(self.base_text)
+        return (data.get('instances') or {}) if isinstance(data, dict) else {}
+
     def log(self, entry):
         if self.dry_run:
             return

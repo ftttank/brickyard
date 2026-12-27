@@ -98,7 +98,7 @@ class Tick(WaitSteps, LifecycleSteps, StartSteps, HandoverSteps, WakeSteps, Cons
         self.part_text = {}                      # R16336: step -> its long parts (core_lib.note_parts), same line
         self.dry = dry_run
         self.pol = policy or load_policy(self.family_dir)
-        self.reg = Registry(self.family_dir, dry_run)
+        self.read_registry()
         # R14519: the board port: a member executor's host API (boardport.RemoteBoard, given with executor=True);
         # R14985: the owner's daemon's is the family's board service with the owner token (boardport.owner_port,
         # kept between ticks: each tick reads only what changed), never the _board files themselves.
@@ -139,6 +139,12 @@ class Tick(WaitSteps, LifecycleSteps, StartSteps, HandoverSteps, WakeSteps, Cons
         self._others = None                      # R3143: sibling families' registries, read on first use
 
     # ------------------------------------------------------------ helpers
+    def read_registry(self):
+        """R19938: the turn token is read before the registry: an instance the owner executor ends (saved, then the
+        token advanced: ended_wakes) after this read is the next tick's turn event, not one this tick has seen."""
+        self.turn0 = read_turn_poke(os.path.join(runtime_dir(self.family_dir), TURN_POKE_FILE))
+        self.reg = Registry(self.family_dir, self.dry)
+
     def log(self, what, **kw):
         e = action(self.now, what, self.dry, **kw)
         self.actions.append(e)
@@ -525,7 +531,7 @@ class Tick(WaitSteps, LifecycleSteps, StartSteps, HandoverSteps, WakeSteps, Cons
         SERVICE_DOWN.pop(self.family_dir, None)
         if self.gated:
             seq0 = self.board_seq()
-            turn0 = read_turn_poke(os.path.join(runtime_dir(self.family_dir), TURN_POKE_FILE))
+            turn0 = self.turn0
             head0 = clocks.head_mark(self.family_dir, self.items)
             self.fired = clocks.fired(self.family_dir, self.now, seq0, turn0, head0,
                                       max(self.pol['interval'] or 0, clocks.SWEEP_S))
@@ -653,6 +659,26 @@ def slowest(phases, n=4, parts=None):
                      for k, v in top if v >= 0.05)
 
 
+def settled(instances):
+    """R19938: -> {id: what the daemon's steps judge it by} of the instances that are not at work now (ended, or idle
+    after a turn): merge_candidate's conditions on the record, and the turn whose denials are read."""
+    return {i: (r.get('state'), (r.get('turn') or {}).get('n'), bool((r.get('cancelled') or {}).get('hold')),
+                bool(r.get('worktree_released')), r.get('worktree_to'))
+            for i, r in instances.items() if r.get('state') not in ('starting', 'rotating', 'stopping')
+            and not (r.get('turn') or {}).get('running')}
+
+
+def ended_wakes(family_dir, before, after):
+    """R19938: the owner executor's tick saved an instance as ended or idle: a turn event for the daemon. The turn end
+    itself rang both at once (the supervisor's turn_poke), and the daemon's tick for it may have read the registry
+    before this save: the instance's branch was not ready to merge yet, and on a quiet board nothing else woke it.
+    Only such a change rings, not every save: the daemon rings the executor after each of its ticks, so the two would
+    wake each other for ever. The executor is not rung (the daemon's tick does that)."""
+    if any(before.get(i) != s for i, s in after.items()):
+        from .. import wakeup
+        write_turn_poke(os.path.join(runtime_dir(family_dir), TURN_POKE_FILE), (wakeup.PORT_FILE,))
+
+
 def tick(family_dir, runtime, now=None, dry_run=False, policy=None, lock_timeout=5.0, startup=False, gated=False,
          port=None, executor=False):
     """Run one tick. -> list of action dicts. Raises Busy if another tick holds the lock.
@@ -685,8 +711,14 @@ def tick(family_dir, runtime, now=None, dry_run=False, policy=None, lock_timeout
                     held.enter_context(work_lock(family_dir, lock_timeout))
             if startup and not executor:
                 _retire_manual_note(family_dir)
-            t.reg = Registry(family_dir, dry_run)
-            return t.run()
+            t.read_registry()
+            if not executor or t.member_exec:       # a member's machine runs no daemon to wake
+                return t.run()
+            before = settled(t.reg.saved())
+            try:
+                return t.run()
+            finally:        # also when a later step failed: what was saved is there to act on
+                ended_wakes(family_dir, before, settled(t.reg.saved()))
     except LockTimeout:
         raise Busy(f'another tick of the same half is running for {family_dir}') from None
 

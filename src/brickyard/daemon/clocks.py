@@ -10,7 +10,8 @@ only when one of its triggers fired since the last tick of this process:
            from a file under _board
   turn     a resident turn ended (R17952: one the agent ran by itself too) or an instance stopped (the
            supervisors' turn_poke; an instance process or a
-           kept process (`ab proc add --keep`, a proc: wait) that exits writes it too, procwatch.py)
+           kept process (`ab proc add --keep`, a proc: wait) that exits writes it too, procwatch.py; R19938: so does
+           the owner executor once it saved an instance as ended or idle, core.ended_wakes)
   control  a file the console or the operator writes for the daemon changed (decisions, the policy file, the
            instance registry, rewinds, the Cooperate switch, the plan file)
   head     a family code repo's HEAD moved (a merge landed, a direct commit), a merge train ended, the cloud push
@@ -67,8 +68,8 @@ when nothing they work on changed since their last run; the period is only how o
 console) is not gated: every step runs, as before.
 
 Each tick compares the markers below with those kept in this process (STATE); a daemon restart starts with a full
-tick. board, turn and head are kept as read at the start of the tick (R19594: a train that ends while a tick runs is
-the next tick's event); control as it is after the tick, which writes some of those files itself (instances.json).
+tick. board, turn (R19938: before the registry) and head are kept as read at the start of the tick (R19594: a train
+that ends while a tick runs is the next tick's event); control as it is after the tick, which writes some of those files itself (instances.json).
 `wake_token(fdir)` is what the run loop reads between ticks besides the board and turn pokes, each time it is woken
 (R14207: wakeup.py; it no longer reads them on a timer)."""
 import hashlib
