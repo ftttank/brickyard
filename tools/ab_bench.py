@@ -39,8 +39,7 @@ command stops the run (a fast refusal is no measurement). Only the first post an
               changed since (items), settle and the alive/ marks, each timed; --load N threads keep asking `ab show`
               meanwhile, as workers do. The copy has no alive/ marks unless --marks N writes some.
 
-Tests never assert these times (knowledge: timing-tests-under-full-suite); tests/test_ab_bench.py only checks that
-a round runs.
+Tests never assert these times (knowledge: timing-tests-under-full-suite).
 """
 import argparse
 import json

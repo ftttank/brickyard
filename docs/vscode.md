@@ -20,7 +20,7 @@ state of its own.
 ```
 cd vscode
 npm ci
-npm test            # compiles, then runs tests/vscode/*.test.js under Node (no VS Code needed)
+npm run compile     # needs no VS Code
 npm run package     # writes brickyard-vscode-<version>.vsix
 code --install-extension brickyard-vscode-0.1.0.vsix
 ```

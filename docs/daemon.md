@@ -415,7 +415,8 @@ default next to the repo; `name`, default `<repo>-wt-{short}`; `branch`, default
   in one tick (same repo and base as the oldest) go together: `rebase <base>` in the first worktree,
   `rebase <previous tip>` in each next one, so the last worktree holds them all. **One test round** (R19301, the
   user in R19282: one round from hand-in to live; `mergequeue.one_round`) runs there: the related tests, i.e. what
-  `ab precheck` names on that worktree against base (GUARDS, the test files of every file the stack changes), the
+  `ab precheck` names on that worktree against base (every test marked `pytest.mark.always`: the complete flows and the
+  faults that once set off an automatic rollback, R19888-4; the test files of every file the stack changes), the
   files of the tests each branch last failed in the queue (`<git-dir>/ab-merge-failed.json`, written when a branch is
   handed back) and `tests/test_commit_privacy.py`. Instead of them, not after them, the **full suite** (R19224,
   `mergequeue.full_reason`) when the whole stack's change picks half the test files or more (`QUICK_SHARE`), touches a
@@ -455,8 +456,8 @@ default next to the repo; `name`, default `<repo>-wt-{short}`; `branch`, default
   `quick_runs` (1: the related tests) and `probe_runs` (failed tests only: base, bisection). A
   rebase that stops on conflicts only in files the repo makes from its own code (R7221: `[tool.brickyard.regenerate]`
   in the repo's pyproject.toml maps a path to the command that writes it, `"{python}"` = the daemon's Python;
-  here `tests/data/brief_baseline.txt`) deletes them, runs that command, stages the result and goes on; the
-  full suite still compares against them. Any other file in conflict, or a command that writes nothing: a
+  here `docs/daemon.md`) deletes them (not one with `keep = true`), runs that command, stages the result and goes on.
+  Any other file in conflict, or a command that writes nothing: a
   conflict (`rebase --abort`, conflicting files listed; a branch that still conflicts with the landing
   stack is `requeued` to the next round instead), a test failure
   (failed test names and the output's tail) or a refused merge becomes a request item (`[merge] …`; to the

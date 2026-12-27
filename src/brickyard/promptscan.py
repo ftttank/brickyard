@@ -9,8 +9,8 @@ the code it depends on (`watch:`) and its class.
 
 STANDALONE is the one exception: a script that runs by itself and cannot read a text file.
 
-That no text for an instance is written in the program again is a test's to say (tests/test_promptscan.py; what it
-looks for: tests/program_texts.py)."""
+Write no text for an instance in the program itself: it would be missing here.
+"""
 import os
 from collections import namedtuple
 

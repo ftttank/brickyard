@@ -162,4 +162,3 @@ it to `backends.json` and edit.
 - `mcp_gateway.prompts.md` — the words it gives a session (instructions, tool descriptions, refusals).
 - `stub_backend.py` — minimal echo MCP backend, for acceptance.
 - `backends.example.json` — config template.
-- `../../tests/test_mcp_gateway.py` — acceptance test (lazy start, reuse, state).

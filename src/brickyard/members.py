@@ -1438,13 +1438,6 @@ def shared_key(local_name):
     return SHARED_PREFIX + local_name
 
 
-def shared_local(key):
-    """-> the local family name a shared-board key belongs to, or None when `key` is not one."""
-    if isinstance(key, str) and key.startswith(SHARED_PREFIX) and len(key) > len(SHARED_PREFIX):
-        return key[len(SHARED_PREFIX):]
-    return None
-
-
 def shared_board(fdir):
     """-> {'family' (on the host), 'url', 'name' (member name)} while family `fdir` is a member of a shared board
     (joined and its token stored), else None. No token in it: it goes to the page."""

@@ -119,11 +119,6 @@ def join(fdir, timeout=30.0):
     return True
 
 
-def forget(fdir):
-    with _LOCK:
-        _JOBS.pop(_key(fdir), None)
-
-
 def apply(t, name, plan):
     """Write one finished plan in the dispatch tick `t`."""
     if plan.get('error'):

@@ -156,7 +156,7 @@ def limit_names(out):
 def run_tests(cmd, cwd, timeout=TEST_TIMEOUT, env=None, limit=TEST_LIMIT):
     """-> (returncode, output). The suite runs with the daemon's environment minus AB_* (it must not act on
     the board or repos the daemon runs with) and with the worktree's own src first on PYTHONPATH. `env`: added
-    on top (R12974: guard_env, the privacy scan's plan folder and base for tests/test_push_guard_commits.py).
+    on top (R12974: guard_env, the privacy scan's plan folder and base for tests/test_commit_privacy.py).
     R15025: a pytest command runs each test under `limit` seconds (with_limit); `timeout` stays the whole run's."""
     import subprocess
     from ..winproc import quiet_kw
@@ -436,17 +436,17 @@ def _is_test_file(t):
 
 def one_round(infos, stack, tests, timeout, sel, full):
     """R19301 (the user, R19282): the train's ONE test round, on the top of the stack: the full suite (`full`), else the
-    related tests (`sel`, selection(): GUARDS, the test files of every file the stack changes, those each branch last
-    failed) plus NEVER_SKIP. No other round before or after it. R13200: what passed on exactly this content already
-    (precheck.passed_on_this_state: the instance's own run, base unmoved) is left out. -> suite()'s dict; nothing left to
-    run: ok with `ran` False."""
+    related tests (`sel`, selection(): the tests marked `always`, the test files of every file the stack changes, those
+    each branch last failed) plus NEVER_SKIP. No other round before or after it. R13200: what passed on exactly this
+    content already (precheck.passed_on_this_state: the instance's own run, base unmoved) is left out. -> suite()'s dict;
+    nothing left to run: ok with `ran` False."""
     from .. import precheck as pc
     info = infos[stack[-1]]
     if sel is None or 'pytest' not in str(test_cmd(info)):
         return suite(info, info['path'], tests, timeout)
     every = [f for f in sel['test_files'] if _is_test_file(f)]
     want = every if full else list(dict.fromkeys(
-        sel['guards'] + [f for f in sel['files'] if _is_test_file(f)] + [f for f in NEVER_SKIP if f in every]))
+        sel['always'] + [f for f in sel['files'] if _is_test_file(f)] + [f for f in NEVER_SKIP if f in every]))
     try:
         files, nodes = pc.passed_on_this_state(info['path'])
     except OSError:
@@ -1026,7 +1026,7 @@ def guard_check(run, info, rng):
     return push_scan(run, info['repo'], rng, g.get('forbid') or (), pats, g.get('allow') or ())
 
 
-# R12974: the same scan as an ordinary test (tests/test_push_guard_commits.py), so a branch whose commits hold a
+# R12974: the same scan as an ordinary test (tests/test_commit_privacy.py), so a branch whose commits hold a
 # forbidden word fails the merge train like any failing test (bisected, sent back to its card) instead of landing
 # on base and stopping every push after it. The suite learns the plan folder and base from these variables: the
 # train sets them (guard_env, core_merges), a worker's own run gets them from its AB_FAMILY_DIR /

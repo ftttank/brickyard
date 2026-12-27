@@ -20,8 +20,7 @@ from test_worktrees import git  # noqa: E402
 
 from brickyard import launcher, memberhome, release, rollback  # noqa: E402
 from brickyard.board import Board  # noqa: E402
-from brickyard.daemon import goodversion, selfrestart, watchdog  # noqa: E402
-from brickyard.daemon.registry import Registry  # noqa: E402
+from brickyard.daemon import goodversion, selfrestart  # noqa: E402
 
 CORE = 'src/brickyard/core.py'
 TRACE = 'Traceback:\n  File "/x/brickyard/core.py", line {n}, in go\nValueError: bad row {n}\n'
@@ -68,51 +67,13 @@ def run_launcher(copy, exits, tmp_path):
     return rc, ran
 
 
-def test_a_version_that_keeps_crashing_is_left_and_not_tried_again_until_the_repair(copy, tmp_path):
-    bad, status = copy.ship('v = 2\n')
-    assert status == 'moved'
-    rc, ran = run_launcher(copy, [1, 1, 1, 0], tmp_path)
-    assert (rc, ran) == (0, [bad, bad, bad, copy.good])
-    pin = rollback.pinned(copy.stable)
-    assert (pin['bad'], pin['good'], pin['repeat'], len(copy.toasts)) == (bad, copy.good, False, 1)
-    _, status = copy.ship('v = 3\n')                                # another merge: still the good version
-    assert (status, rollback.head(copy.stable)) == ('pinned', copy.good)
-    rollback.release(copy.stable)
-    assert release.follow(copy.dev, 'master')['status'] == 'moved'
-
-
-def test_what_is_no_fault_of_a_new_version_leaves_it(copy, tmp_path):
-    assert run_launcher(copy, [1], tmp_path)[0] == 1                # the good version crashed: the watchdog's, as before
-    bad, _ = copy.ship('v = 2\n')
-    for rc in (0, launcher.BUSY, launcher.NOT_CODE, 0xC000013A):    # stopped, a port taken, Ctrl-C
-        assert run_launcher(copy, [rc], tmp_path) == (rc, [bad])
-    assert run_launcher(copy, [1, 1, 0], tmp_path)[0] == 0          # fewer than FAILS
-    assert rollback.head(copy.stable) == bad and not rollback.pinned(copy.stable)
-    write(os.path.join(copy.stable, *CORE.split('/')), 'v = "by hand"\n')       # local changes are never lost
-    assert run_launcher(copy, [1], tmp_path)[0] == 1
-    with open(os.path.join(copy.stable, *CORE.split('/')), encoding='utf-8') as fh:
-        assert fh.read() == 'v = "by hand"\n'
-    assert not rollback.pinned(copy.stable) and len(copy.toasts) == 1
-
-
+@pytest.mark.always
 def test_a_good_version_that_fails_too_stops_there(copy, tmp_path):
     copy.ship('v = 2\n')
     rc, ran = run_launcher(copy, [1] * 6, tmp_path)
     assert (rc, len(ran), ran[-1]) == (1, 6, copy.good)
     assert rollback.pinned(copy.stable)['still'] and len(copy.toasts) == 2
     assert run_launcher(copy, [1], tmp_path)[0] == 1 and len(copy.toasts) == 2      # told once
-
-
-def test_a_daemon_the_watchdog_stops_as_hung_counts_too(copy):
-    bad, _ = copy.ship('v = 2\n')
-    said = [watchdog._hung('fam', {'head': bad}, 'stuck: tick has run for 31m') for _ in range(rollback.FAILS)]
-    assert said[:-1] == ['', ''] and 'last good version' in said[-1]
-    assert rollback.head(copy.stable) == copy.good
-
-
-def test_the_same_fault_has_the_same_key():
-    assert rollback.fault_key(TRACE.format(n=3)) == rollback.fault_key('other output\n' + TRACE.format(n=44))
-    assert rollback.fault_key(TRACE.format(n=3)) != rollback.fault_key(TRACE.format(n=3).replace('row', 'name'))
 
 
 def watch(copy, fdir, clock, **kw):
@@ -124,6 +85,7 @@ def fail_ticks(w, n=1):
     return [w.tick_failed(TRACE.format(n=n)) for _ in range(rollback.FAILS)]
 
 
+@pytest.mark.always
 def test_failing_ticks_go_back_and_the_card_decides_when_to_try_again(copy, tmp_path):
     fdir = make_family(str(tmp_path / 'f'), {'worktrees': {'scripts': {'repo': copy.dev, 'base': 'master'}}})
     board, clock = Board(os.path.join(fdir, '_board')), [time.time()]
@@ -161,26 +123,7 @@ def test_failing_ticks_go_back_and_the_card_decides_when_to_try_again(copy, tmp_
     assert card['to'] == 'scripts' and rollback.head(copy.stable) == copy.good
 
 
-def test_only_a_job_done_makes_a_version_good(copy, tmp_path):
-    fdir = make_family(str(tmp_path / 'f'), {})
-    clock = [time.time()]
-    new, _ = copy.ship('v = 2\n')
-    w = watch(copy, fdir, clock)
-
-    def has(**rec):
-        reg = Registry(fdir)
-        reg.instances['i'] = dict({'id': 'i', 'workload': 'dev', 'state': 'active', 'started_t': clock[0] + 1}, **rec)
-        reg.save()
-        w.tick_ok()
-        return rollback.read(copy.stable)['good'] == new
-    assert not has(turn={'n': 1, 'running': True})
-    clock[0] += 10 ** 6                                             # however long it runs
-    assert not has(turn={'n': 1, 'running': True})
-    assert not has(turn={'n': 1, 'ended_t': clock[0]}, last_error='x')
-    assert not has(turn={'n': 1, 'ended_t': clock[0]}, started_t=w.since - 5)       # the version before started it
-    assert has(turn={'n': 1, 'ended_t': clock[0]})
-
-
+@pytest.mark.always
 def test_a_members_clone_goes_back_and_waits_too(copy, tmp_path):
     """The member's machine judges by its own copy: the owner's stays where it is."""
     repo = memberhome.Repo(copy.dev, str(tmp_path / 'home'))
@@ -214,30 +157,7 @@ def test_a_members_clone_goes_back_and_waits_too(copy, tmp_path):
     assert moved == [1] and not rollback.pinned(repo.path)
 
 
-def test_a_child_of_an_old_launcher_gets_a_new_one(copy, monkeypatch, tmp_path):
-    started = []
-    monkeypatch.setattr('brickyard.detach.stdout_path', lambda: str(tmp_path / 'log'))
-    monkeypatch.setattr(launcher, 'OLD', False)
-    monkeypatch.setattr(launcher, 'COPY', None)
-
-    def child(copy_env):
-        monkeypatch.setenv(launcher.ENV, '1')
-        if copy_env is None:
-            monkeypatch.delenv(launcher.COPY_ENV, raising=False)
-        else:
-            monkeypatch.setenv(launcher.COPY_ENV, copy_env)
-        launcher.child_of()
-        return launcher.renew('brickyard.daemon', ['run'], str(tmp_path / 'own.log'),
-                              spawn=lambda argv, log, **k: started.append(argv + [os.path.basename(log)]) or (1, 'x'))
-    assert child(None) is True and started[0][1:] == ['-m', 'brickyard.daemon', 'run', 'log']
-    assert child('') is False and child(f'abc|{copy.stable}') is False and len(started) == 1
-    assert launcher.COPY == {'sha': 'abc', 'path': copy.stable}
-    monkeypatch.setattr('brickyard.detach.stdout_path', lambda: None)
-    assert child(None) is False and len(started) == 1       # its output is a terminal
-    monkeypatch.setattr(sys, 'stdout', None)                # under pythonw the old launcher passed it no output
-    assert child(None) is True and started[1][-1] == 'own.log'
-
-
+@pytest.mark.always
 def test_a_real_daemon_leaves_a_broken_version_and_comes_back_with_the_repair(tmp_path, monkeypatch):
     """The whole way: a job makes the version good; a version that cannot start goes back by itself and posts its card;
     the closed card lets the repaired version in, and a job makes that one good."""

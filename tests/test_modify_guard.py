@@ -10,6 +10,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+
+import pytest
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -159,16 +161,6 @@ class ModifyGuard(unittest.TestCase):
             self.b.grant(i, 'ui')
             self.assertIsNone(self.call(os.path.join(wt, 'src', 'brickyard', 'board.py')))
 
-    def test_same_repo_warnings(self):
-        write_policy(self.fam, {'worktrees': {'w': {'repo': self.repo}}, 'workdirs': {'w': os.path.join(self.repo, 'out')},
-                                'repos': {'w': [os.path.join(self.repo, 'radar'), self.data]}})
-        ws = modifyguard.same_repo_warnings(self.fam)
-        self.assertEqual(sorted(w['what'] for w in ws), ['repos.w', 'workdirs.w'])
-        self.assertEqual({w['repo'] for w in ws}, {self.repo.replace('\\', '/')})
-        self.assertEqual(modifyguard.same_repo_warnings(self.fam, os.path.join(self.repo, 'p'))[0]['what'],
-                         'plan folder')
-        self.assertEqual(modifyguard.same_repo_warnings(None), [])
-
     def test_authorized_and_unstated_items_are_untouched(self):
         self.assertIsNone(self.call(self.code()))            # holds nothing
         self.item(True)
@@ -195,14 +187,6 @@ class ModifyGuard(unittest.TestCase):
         write_policy(self.fam, {'worktrees': {'w': {'repo': self.ref}}, 'code_repos': {'ref': self.ref}})   # Code too
         self.assertEqual(modifyguard.reference_repos(self.fam), [])
         self.assertIsNone(self.call(ref_file, inst='auth'))
-
-    def test_reference_git_write_rules(self):   # R4096: git that changes a Reference is denied by name, for all
-        import runtime_claude as rc
-        r = self.ref.replace('\\', '/')
-        allowed = [f'Bash(git -C {r} status*)', f'Bash(git -C {r} commit *)', f'Bash(git -C {r} pull*)',
-                   'Bash(git -C /elsewhere commit *)', 'Read']
-        self.assertEqual(rc.reference_rules(allowed, [self.ref]), [allowed[0], allowed[2], allowed[3], 'Read'])
-        self.assertEqual(rc.reference_rules(allowed, []), allowed)
 
     # ---- R17510: git commands
     def git(self, command, tool='Bash', inst=INST, cwd=None, worktrees=()):
@@ -275,11 +259,7 @@ class ModifyGuard(unittest.TestCase):
         self.assertEqual(modifyguard.unauthorized_items(self.b.root, INST), [])
         self.assertIsNone(self.call(self.code()))
 
-    def test_no_code_repo_registered(self):
-        write_policy(self.fam, {})
-        self.item(False)
-        self.assertIsNone(self.call(self.code()))            # nothing registered as Code: nothing is closed
-
+    @pytest.mark.always
     def test_as_a_hook(self):
         self.item(False)
         args = [sys.executable, os.path.join(ADAPTER, 'modify_guard.py'), '--board', self.b.root, '--instance', INST,

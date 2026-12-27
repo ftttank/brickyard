@@ -1,4 +1,4 @@
-"""Codex Runtime adapter (EXPERIMENTAL, ported from PR #1 in R1574; tested only against tests/fake_codex.py): OpenAI's
+"""Codex Runtime adapter (EXPERIMENTAL, ported from PR #1 in R1574; tested only against a scripted CLI): OpenAI's
 Codex CLI as a headless brickyard agent, one `codex exec` process per turn.
 
 Permissions: approval_policy is always "never" and the default sandbox is workspace-write without network. The

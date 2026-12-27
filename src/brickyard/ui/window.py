@@ -2,8 +2,8 @@
 shows the page with no tabs and no address bar, in its own taskbar entry. Edge comes with every Windows 10/11, so
 nothing is installed. No such browser: the default browser opens the page instead.
 
-Only Edge's install path is probed; other Chromium browsers are found on PATH (`test_core_has_no_vendor_names`
-bans some vendor words anywhere in the package source, so no other vendor's install path is spelled out here).
+Only Edge's install path is probed; other Chromium browsers are found on PATH (no
+other vendor's name or install path is spelled out in the package source).
 """
 import os
 import shutil

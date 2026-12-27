@@ -25,11 +25,11 @@ watch: [#check]
 
 precheck {repo} against {base}: {n} changed file(s)
 
-@@ check.guards
+@@ check.always
 class: interface
-watch: [#check, #GUARDS]
+watch: [#check, #always_tests]
 
-  related tests, not run here (R19301): the merge train runs them once before this is live. guards: {names}
+  related tests, not run here (R19301): the merge train runs them once before this is live. always run (complete flows, faults that set off a rollback): {names}
 
 @@ check.privacy-plan
 class: interface

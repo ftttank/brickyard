@@ -19,11 +19,6 @@ def recheck_line(text):
     return ''
 
 
-def has_recheck_line(text):
-    """R2735: True when `text` has a 复查:/recheck: line that does not opt out."""
-    return bool(recheck_line(text))
-
-
 def recheck_set(f):
     """R9109-3: does the round with fields `f` name a recheck (its `recheck` field, not an opt-out)?"""
     v = ' '.join(str((f or {}).get('recheck') or '').split())

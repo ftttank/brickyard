@@ -9,32 +9,24 @@ It runs no tests (R19301, the user in R19282: one test round from hand-in to liv
 
 plan() also picks the related tests; `ab precheck` only prints their names, and the merge train runs the same
 selection for its whole stack (mergequeue.one_round):
-  - GUARDS: the tests that scan the whole repo (vendor names in core and ui, no detached-process flag, and R19032-2:
-    no text for an instance written in the program, none read at import): a change anywhere can break them;
+  - always (R19888-4): every test marked `pytest.mark.always`: the complete flows, and the faults that once set off an
+    automatic rollback (always_tests), whatever changed; the mark is the only list of them;
   - the test files for what changed against the base (merge-base of HEAD and --base, plus uncommitted and
     untracked files): tests/test_<stem>.py, and every test file that imports the module or names the file;
-    a <file>.prompts.md (prompttext.py) is taken as its <file>.py, with tests/test_promptscan.py;
-    an actionrules/<kind>/<topic>/RULE.md: the tests that name that rule, and those that read its words without
-    naming it (RULE_TESTS);
+    a <file>.prompts.md (prompttext.py) is taken as its <file>.py;
   - R9754-3: the files of the tests the merge queue last saw fail on this branch (merge_failed()).
 Exit 1 when anything fails, 2 when the repo or base cannot be read, else 0."""
-import fnmatch
+import ast
 import os
 import re
 import shutil
 import subprocess
 import sys
 
-from .promptscope import RULES_DIR
 from .prompttext import EXT, program_rel, texts
 from .winproc import quiet_kw
 
 TEXT = texts(__file__)
-GUARDS = ('tests/test_board.py::BoardTests::test_core_has_no_vendor_names',
-          'tests/test_ui.py::MiscTest::test_ui_has_no_vendor_names',
-          'tests/test_console_ux.py::NoWindowTest::test_no_detached_process_anywhere',
-          'tests/test_promptscan.py::NotInTheProgram::test_no_text_for_an_instance_is_written_in_the_program',
-          'tests/test_promptscan.py::ReadWhenUsed::test_no_text_is_taken_at_import')
 
 
 def _git(repo, *args):
@@ -102,43 +94,35 @@ def _module_patterns(rel):
 SPLIT_FACADES = ('src/brickyard/ui/views.py',     # R3058: split into views_*.py, re-exported by views.py
                  'src/brickyard/daemon/core.py')  # R11632: Tick's steps split into core_*.py mixins
 
-# R19460: the test files that read a shared rule's words without naming the rule, by `<kind>/<topic>`. `*`: they go over
-# every rule (its front matter, the Reflect card's list of each `stale_if`) or compare the whole start brief (R2551).
-# The rest check sentences of a message made from the rule. Found by garbling every rule's words and running the suite;
-# a test of that sort added in another file is added here, else the merge train does not run it for such a change.
-RULE_TESTS = (
-    ('*', ('tests/test_action_rules.py', 'tests/test_briefs.py', 'tests/test_handoff.py', 'tests/test_promptscan.py',
-           'tests/test_ui_power.py')),
-    ('principle/*', ('tests/test_board.py', 'tests/test_daemon.py', 'tests/test_eta.py', 'tests/test_mergequeue.py',
-                     'tests/test_resident.py', 'tests/test_userprefs.py', 'tests/test_worktrees.py')),
-    ('jit/daemon-*', ('tests/test_daemon.py',)),
-    ('jit/hook-plan-guard', ('tests/test_plan_write_guard.py',)),
-    ('jit/plan', ('tests/test_plan_write_guard.py',)),
-    ('jit/ask', ('tests/test_ask_dep_hint.py',)),
-    ('jit/knowledge', ('tests/test_knowledge_home.py', 'tests/test_knowledge_rules_hook.py', 'tests/test_plan.py')),
-    ('jit/value-knowledge', ('tests/test_board.py', 'tests/test_plan.py')),
-    ('playbooks/audit', ('tests/test_plan.py',)),
-    ('playbooks/reflect', ('tests/test_board.py',)),
-)
+def _is_always(node):
+    return any(isinstance(d, ast.Attribute) and d.attr == 'always' for d in node.decorator_list)
 
 
-def _rule_tests(key, tests):
-    """The test files for the shared rule `key` (`<kind>/<topic>`): RULE_TESTS, and those that name it by its path or
-    take its text by its topic. The file name alone says nothing: every rule's is RULE.md (R19460)."""
-    topic = re.escape(key.rsplit('/', 1)[-1])
-    named = re.compile(rf"(?<![\w-]){re.escape(key)}(?![\w-])|(?<![\w-]){topic}/RULE\.md"
-                       rf"|(?:\bRULES\[|\b(?:text|render|posted)\()['\"]{topic}['\"]")
-    listed = {t for pat, files in RULE_TESTS if fnmatch.fnmatchcase(key, pat) for t in files}
-    return {t for t, src in tests.items() if t in listed or named.search(src)}
+def always_tests(tests):
+    """R19888-4: the pytest ids of the tests marked `@pytest.mark.always` in `tests` (_test_files), each function or a
+    whole class: they run in every train's round, whatever changed."""
+    out = []
+    for f, src in tests.items():
+        if 'mark.always' not in src:
+            continue
+        try:
+            body = ast.parse(src).body
+        except SyntaxError:
+            continue          # pytest names the broken file: a changed test file is picked itself
+        for node in body:
+            if isinstance(node, (ast.FunctionDef, ast.ClassDef)) and _is_always(node):
+                out.append(f'{f}::{node.name}')
+            elif isinstance(node, ast.ClassDef):
+                out += [f'{f}::{node.name}::{m.name}' for m in node.body
+                        if isinstance(m, ast.FunctionDef) and _is_always(m)]
+    return out
 
 
 def tests_for(rel, tests):
     """The test files (repo-relative) that cover the changed file `rel`."""
     name = rel.rsplit('/', 1)[-1]
-    if rel.startswith(RULES_DIR + '/') and name == 'RULE.md':
-        return _rule_tests(rel[len(RULES_DIR) + 1:-len('/RULE.md')], tests)
-    if name.endswith(EXT):      # R17242: the words of a program file: what covers that file, and the checks of the form
-        return tests_for(program_rel(rel) + '.py', tests) | {t for t in tests if t == 'tests/test_promptscan.py'}
+    if name.endswith(EXT):      # R17242: the words of a program file: what covers that file
+        return tests_for(program_rel(rel) + '.py', tests)
     if rel.startswith('tests/'):
         if name.startswith('test_') and rel in tests:
             return {rel}
@@ -179,7 +163,7 @@ def node_check(repo, js_files):
 
 
 def plan(repo, base):
-    """-> dict(files, js, tests, guards, failed, test_files: all of them) or None when the base cannot be resolved.
+    """-> dict(files, js, tests, always, failed, test_files: all of them) or None when the base cannot be resolved.
     R19224: also `gone` (gone_files), `untested` (changed files no test covers). `failed` (R9754-3): the
     test files of the tests the merge queue last saw fail on this worktree's branch (merge_failed()), so the
     instance fixing a `[merge] … 全量测试没过` card is told exactly those, not the full suite."""
@@ -194,9 +178,9 @@ def plan(repo, base):
         untested += [] if hit else [f]
     failed = sorted({n.split('::', 1)[0] for n in merge_failed(repo)} & set(tests) - picked)
     picked |= set(failed)
-    guards = [g for g in GUARDS if g.split('::', 1)[0] in tests and g.split('::', 1)[0] not in picked]
+    always = [t for t in always_tests(tests) if t.split('::', 1)[0] not in picked]
     return {'files': files, 'js': [f for f in files if f.endswith('.js')], 'tests': sorted(picked),
-            'guards': guards, 'failed': failed, 'test_files': sorted(tests),
+            'always': always, 'failed': failed, 'test_files': sorted(tests),
             'gone': gone_files(repo, base), 'untested': untested}
 
 
@@ -412,7 +396,7 @@ def check(repo, base, list_only=False, env=None):
     if pl is None:
         return 2, [TEXT('check.no-base', base=base, repo=repo)]
     out = [TEXT('check.head', repo=repo, base=base, n=len(pl["files"])),
-           TEXT('check.guards', names=', '.join(g.rsplit('::', 1)[-1] for g in pl['guards']) or '-'),
+           TEXT('check.always', names=', '.join(g.rsplit('::', 1)[-1] for g in pl['always']) or '-'),
            TEXT('check.privacy-plan', base=base),
            TEXT('check.tests', tests=' '.join(pl['tests']) or '-'),
            TEXT('check.failed-last', tests=' '.join(pl['failed']) or '-'),

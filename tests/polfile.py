@@ -48,7 +48,3 @@ def write_policy(family_dir, raw):
     return p
 
 
-def read_policy(family_dir):
-    """The family's section of the test's policy file ({} when none)."""
-    p = global_policy_path()
-    return ((_read(p).get('families') or {}).get(family_name(family_dir)) or {}) if p else {}

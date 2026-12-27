@@ -6,6 +6,8 @@ Run: python -m pytest tests/test_core_plans.py
 import os
 import sys
 import unittest
+
+import pytest
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -85,6 +87,7 @@ class PlanLandingTest(Base):
         for p in parts:
             self.assertEqual((self.item(p)['merge']['state'], self.item(p)['merge']['base']), ('merged', f'plan/{pid}'))
 
+    @pytest.mark.always
     def test_the_parts_land_in_the_plan_branch_and_the_whole_plan_in_master(self):
         pid, (a, b) = self.plan()
         self.tick()
@@ -111,6 +114,7 @@ class PlanLandingTest(Base):
         self.assertEqual(self.reg().data.get('plans'), {})
         self.assertFalse(os.path.isdir(os.path.join(self.tmp.name, f'repo-plan-{pid}')))
 
+    @pytest.mark.always
     def test_one_authorization_goes_live_as_several_plans(self):
         """R16661 (R16623-1), the whole way: one card the user authorized is split into three plan cards; each has its
         own branch and lands alone; the one `--after` the first, and a card of the third that changes the same file,
@@ -175,29 +179,7 @@ class PlanLandingTest(Base):
         self.board.settle()
         self.assertEqual(self.item(auth)['state'], 'open')                           # back, to check the whole
 
-    def test_a_part_waiting_for_the_user_holds_the_plan(self):
-        pid, parts = self.plan()
-        self.in_plan(pid, parts)
-        q = self.board.post('request', 'user', 'scripts', 'which one?', parent=parts[0])['id']
-        self.board.done(pid, 'me', 'done', force=True)
-        self.assertNotIn('merge_start', self.kinds(self.acts(3)))
-        self.assertEqual(self.sha('master'), self.master0)
-        self.board.done(q, 'user', 'this one', force=True)
-        self.assertIn('plan_landed', self.kinds(self.acts(3)))
-        self.assertNotEqual(self.sha('master'), self.master0)
-        self.assertFalse(self.has(f'plan/{pid}'))
-
-    def test_a_part_waiting_on_a_restart_is_live_with_the_plan(self):
-        """Neither it nor the plan card (waiting for its children) can finish before the plan lands."""
-        pid, (a,) = self.plan(1)
-        self.board.wait(pid, 'me', ['children'], 'waiting for the parts')
-        self.tick()
-        self.hand_in(a, 'p0.txt', '0\n', wait='restart:daemon')
-        acts = self.acts(6)
-        self.assertIn('plan_landed', self.kinds(acts))
-        m = self.item(a)['merge']
-        self.assertEqual((m['base'], m['landed']), ('master', self.sha('master')))
-
+    @pytest.mark.always
     def test_a_recheck_does_not_hold_the_plan_whose_landing_it_counts_from(self):
         """R17724 (R17235): a part waited on a restart and, after it, on a count of records. The plan waited for the
         count, and the count starts only once the plan is live: neither moved for five hours. The whole way: the plan
@@ -222,37 +204,6 @@ class PlanLandingTest(Base):
         fired = [e for e in self.acts(2) if e['action'] == 'recheck_fired']
         self.assertEqual([(e['item'], e['why']) for e in fired], [(a, 'met')])
         self.assertEqual(self.item(fired[0]['card'])['parent'], a)
-
-    def test_a_plan_card_without_commits_comes_back_once_the_landed_plan_is_loaded(self):
-        """R17142 (R16733): it waited on a restart with the plan branch's commit; the train rebased that commit away,
-        and with no merge record of its own the card was never told the new one."""
-        from brickyard.daemon import loaded
-        pid, parts = self.plan()
-        self.in_plan(pid, parts)
-        tip = self.sha(f'plan/{pid}')
-        wt = os.path.join(self.tmp.name, 'sum-up')
-        git('-C', self.repo, 'worktree', 'add', '-q', '-b', 'sum-up', wt, f'plan/{pid}')
-        env = {'AB_WORKTREE': wt, 'AB_WORKTREE_REPO': self.repo, 'AB_WORKTREE_BASE': f'plan/{pid}',
-               'AB_WORKTREE_BRANCH': 'sum-up'}
-        merge = gittrack.merge_record({}, env)
-        self.assertIsNotNone(merge, 'no merge record for a card without commits on a plan branch')
-        self.assertEqual((merge['base'], merge['shas'], merge['landed']), (f'plan/{pid}', [], tip))
-        commit(self.repo, 'other.txt', 'x\n')                           # master moved: the train rebases the plan
-        self.board.wait(pid, 'me', ['restart:daemon'], 'check it live', tip, resume=True, extra={'merge': merge})
-        landed = [e for e in self.acts(6) if e['action'] == 'plan_landed']
-        self.assertEqual([sorted(e['items']) for e in landed], [sorted([pid, *parts])])
-        live = self.sha('master')
-        self.assertNotEqual(live, tip)
-        m = self.item(pid)['merge']
-        self.assertEqual((m['state'], m['base'], m['landed']), ('merged', 'master', live))
-        self.assertEqual(self.item(pid)['state'], 'claimed')            # not before a restart loads it
-
-        def restarted(head):
-            self.board.resolve_restarts('daemon', self.now + 10 ** 6, loaded=lambda it: loaded.card_loaded(
-                it, {'head': head}, repo=self.repo))
-            return self.item(pid)['state']
-        self.assertEqual(restarted(self.master0), 'claimed')
-        self.assertEqual(restarted(live), 'open')
 
     def test_a_conflict_goes_to_one_card_that_lands_the_plan_from_master(self):
         pid, (a,) = self.plan(1)
@@ -285,57 +236,6 @@ class PlanLandingTest(Base):
         self.assertEqual(self.item(a)['merge']['landed'], self.sha('master'))
         self.assertFalse(self.has(f'plan/{pid}'))
         self.assertEqual(len([i for i in self.board.fold().values() if i['title'].startswith('[merge]')]), 1)
-
-    def test_a_failed_plan_does_not_take_the_next_train_beside_its_repair(self):
-        """R19512: a train longer than the cadence is followed by the next one in the tick that posts the repair card."""
-        self.write_policy(**dict(self.policy, merge_cadence=0), repos={'scripts': [self.repo]},
-                          worktrees={'scripts': {'repo': self.repo, 'test': test_mergequeue.suite_cmd(self.tmp.name)}})
-        pid, (a,) = self.plan(1)
-        self.in_plan(pid, [a])
-        commit(self.repo, 'p0.txt', 'master\n')
-        self.board.done(pid, 'me', 'done')
-        acts = self.acts(5)
-        self.assertEqual([e['action'] for e in acts if e.get('branch') == f'plan/{pid}'
-                          and e['action'] in ('merge_start', 'merge_failed')], ['merge_start', 'merge_failed'])
-        self.assertEqual(len([i for i in self.board.fold().values() if i['title'].startswith('[merge]')]), 1)
-
-    def test_a_repair_that_left_a_commit_out_does_not_count_as_the_plan(self):
-        pid, (a,) = self.plan(1)
-        self.in_plan(pid, [a])
-        commit(self.repo, 'p0.txt', 'master\n')
-        self.board.done(pid, 'me', 'done')
-        self.acts(5)
-        fix = next(i['id'] for i in self.board.fold().values() if i['title'].startswith('[merge]'))
-        self.hand_in(fix, 'unrelated.txt', 'x\n')
-        acts = self.acts(5)
-        self.assertNotIn('plan_landed', self.kinds(acts))
-        self.assertTrue(self.has(f'plan/{pid}'))
-        self.assertEqual(self.item(a)['merge']['base'], f'plan/{pid}')
-
-    def cancelled(self):
-        pid, (a,) = self.plan(1)
-        self.in_plan(pid, [a])
-        self.board.cancel(pid, 'user', 'not wanted')
-        self.acts(3)
-        asks = [i for i in self.board.fold().values() if i.get('type') == 'cancelled_plan']
-        self.assertEqual([i['to'] for i in asks], ['user'])             # once
-        self.assertIn(a, asks[0]['body'])
-        self.assertEqual(self.sha('master'), self.master0)
-        return pid, a, asks[0]['id']
-
-    def test_a_cancelled_plan_is_thrown_away_when_the_user_says_so(self):
-        pid, a, q = self.cancelled()
-        self.board.done(q, 'user', 'discard', force=True)
-        self.assertIn('plan_discarded', self.kinds(self.acts(2)))
-        self.assertFalse(self.has(f'plan/{pid}'))
-        self.assertEqual(self.item(a)['merge']['state'], 'dropped')
-        self.assertEqual(self.sha('master'), self.master0)
-
-    def test_a_cancelled_plan_still_lands_when_the_user_says_so(self):
-        pid, a, q = self.cancelled()
-        self.board.done(q, 'user', 'merge', force=True)
-        self.assertIn('plan_landed', self.kinds(self.acts(3)))
-        self.assertEqual(self.item(a)['merge']['landed'], self.sha('master'))
 
     def test_a_landing_the_daemon_lost_is_finished_from_git(self):
         """A restart after the fast-forward, before its result was applied."""

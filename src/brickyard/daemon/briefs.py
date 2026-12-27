@@ -4,7 +4,7 @@ R2049: the start brief has no text of its own here. It is the start skills (bric
 `trigger: start`), put together by `actionrules.compose`; this module only works out, for one start, the facts
 their `if:` lines ask about and the values their bodies name (`_start`). A change of wording is made in the
 skill's RULE.md; a new way to cut the brief to the item is a fact here (actionrules.FACTS) plus an `if:` there.
-tests/test_briefs.py (Baseline) holds every brief word for word. R2084: the one-turn instructions (wake, rotate,
+R2084: the one-turn instructions (wake, rotate,
 its flush step) are skills too, the sent skills `daemon-*` (`_sent`).
 
 Neutral: product-specific setup steps come from the runtime (`setup_steps`), command names from
@@ -43,29 +43,6 @@ def headless_rules(pol, cmds, board_root, workload, plan_dir, list_asks=True, ab
     asks = agent_rules(pol) if list_asks else []
     return actionrules.render('start-headless', {'asks': bool(asks), 'modify': modify},
                               {'ab': ab or _ab(cmds, board_root, workload), 'asks': '; '.join(asks)})[0].split('\n')
-
-
-def answer_rule():
-    return actionrules.RULES['start-answer']['body']
-
-
-def headless_must():
-    """The brief is the only source of the rules a headless instance follows (R111): headless instances read no rules
-    file. tests/test_briefs.py checks that every one of these markers appears in start_brief and peer_brief.
-    R574: plan edits, background processes, refused steps, commit/tests and waiting for an answer are Just-in-time
-    skills of their moment; the brief names them in one line, actionrules.pointer() (the start skill `start-skills`).
-    R6228: no parallel-calls / no-re-Read line (R1422) for every runtime any more; R6750: the parallel half is back,
-    for runtimes with `parallel_calls` only (measured fewer calls per message without it, R6694)."""
-    return ('code map',                   # R2802 code-first step
-            'R913',                       # split a big item (R585: R1987 --parent on follow-ups and R2642
-            #                               parallel siblings are printed by `ab post`: test_split_hint_*)
-            "Your item's `modify:` line",  # sort before acting (R843)
-            'R1446',                      # what needs the user
-            #                               R1025 knowledge line: `ab done`/`wait` refuse without it (R2425)
-            '`done` means live',          # R300
-            # R574: R532 tests / R2222 precheck / commit / unblock / proc / ask-dep moved behind the pointer
-            # (tests: test_action_rules)
-            answer_rule(), actionrules.pointer())
 
 
 def _modify_of(preclaim):

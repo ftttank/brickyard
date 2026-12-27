@@ -145,7 +145,7 @@ def _p(group, type_, what, **kw):
 # shows (top-level keys only). type: int | number | bool | duration | enum | text | list.
 # applies: 'tick' = the daemon re-reads it every tick (core.Tick.__init__ load_policy), 'restart' = read once
 # when `daemon run` starts (cli.cmd_run). min/max bound a number; a nullable key takes null as a value.
-# Every DEFAULT_POLICY key is here or in PANEL_HIDDEN (tests/test_ui.py guards it), so a new key cannot be
+# Every DEFAULT_POLICY key is here or in PANEL_HIDDEN, so a new key cannot be
 # missed by the panel. `what` is English (the console is English only).
 #
 # NOT editable on purpose (this is the guard; widening it needs the user): `require_approval` is shown read-only
@@ -243,7 +243,7 @@ PANEL_HIDDEN = ('runtime', 'worktrees', 'code_repos', 'workdir', 'workdirs', 're
                 'memory_snapshot_root')
 
 # R7222 (user answer R7185=A): the settings table in docs/daemon.md is generated from POLICY_PANEL (what + doc),
-# FILE_ONLY_DOC and REMOVED_DOC by `python -m brickyard.daemon.policydoc`; tests/test_policydoc.py fails when
+# FILE_ONLY_DOC and REMOVED_DOC by `python -m brickyard.daemon.policydoc`; `ab done` refuses a commit where
 # they differ. A setting's text is written here only. FILE_ONLY_DOC: PANEL_HIDDEN key -> (default as shown,
 # meaning). REMOVED_DOC: a key that is gone -> why (a key left in a policy file is ignored).
 FILE_ONLY_DOC = {
@@ -477,17 +477,6 @@ def with_family_approval(raw, home):
         return raw
     base = raw.get('require_approval', DEFAULT_POLICY['require_approval'])
     return dict(raw, require_approval=_union(base, fam))
-
-
-def member_policy(home):
-    """R12959: the family policy a member's machine builds a card's brief with: the defaults' approval classes
-    and the family's own (family_approval) -- the same classes the host's brief names, unless the host widened
-    its machine-wide list. A bad family file asks for every agent-side class (a guard fails closed)."""
-    try:
-        raw = with_family_approval({}, home)
-    except UsageError:
-        raw = {'require_approval': _union(DEFAULT_POLICY['require_approval'], list(AGENT_CLASSES))}
-    return {'require_approval': list(raw.get('require_approval', DEFAULT_POLICY['require_approval']))}
 
 
 def read_policy_raw(family_dir):

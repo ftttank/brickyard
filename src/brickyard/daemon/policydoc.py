@@ -5,7 +5,7 @@ optional `doc` the table adds), FILE_ONLY_DOC (keys the panel does not show) and
 The table sits between the two marker lines in docs/daemon.md; the rest of that file is written by hand.
 
     python -m brickyard.daemon.policydoc            # write the table into docs/daemon.md
-    python -m brickyard.daemon.policydoc --check    # exit 1 when docs/daemon.md differs (tests/test_policydoc.py)
+    python -m brickyard.daemon.policydoc --check    # exit 1 when docs/daemon.md differs
 """
 import argparse
 import json

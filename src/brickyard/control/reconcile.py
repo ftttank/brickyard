@@ -549,16 +549,6 @@ def _submit(p, doc, view, policy, now):
         slot['thread'].start()
 
 
-def background_wait(family_dir, timeout=None):
-    """Wait for the family's background worker (tests, shutdown). -> its last run ({} if none)."""
-    fam = os.path.normcase(paths(family_dir)['family'])
-    with _BG_LOCK:
-        th = (_BG.get(fam) or {}).get('thread')
-    if isinstance(th, threading.Thread):
-        th.join(timeout)
-    return dict((_BG.get(fam) or {}).get('last') or {})
-
-
 def reconcile(family_dir, now=None, policy=None, write=True, background=False, chores=True, render=True):
     """-> (proposals doc, analysis view, dashboard markdown). Writes proposals.json and dashboard.md.
     background (R10660, the daemon): proposals.json only when a proposal changed, the dashboard and plan upkeep in a

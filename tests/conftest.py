@@ -176,7 +176,6 @@ def pytest_runtest_teardown(item, nextitem):
 SERIAL_MODULES = {
     'test_resident.py',          # real supervisor + agent processes, ports 47200-47299 / 47600+, 15 s waits
     'test_daemon_restart.py',    # real `brickyard.daemon run` processes, run.lock takeover, timing
-    'test_procs.py',             # real child processes (sleep 60) found and killed by pid
 }
 SERIAL_TESTS = {
     'test_restart_a_real_console',   # test_console_ux.py: a real `brickyard.ui` process restarted
@@ -184,6 +183,8 @@ SERIAL_TESTS = {
 
 
 def pytest_configure(config):
+    config.addinivalue_line('markers', 'always: a complete flow or a fault that set off an automatic rollback; the merge train '
+                            'runs it whatever changed (precheck.always_tests, R19888-4)')
     config.addinivalue_line('markers', 'xdist_group(name): run in one pytest-xdist worker (--dist loadgroup)')
 
 

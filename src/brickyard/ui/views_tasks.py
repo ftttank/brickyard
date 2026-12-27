@@ -691,7 +691,7 @@ def eta_of(snap, it):
 def eta_card(snap, it):
     """R1236: eta_of for the console state, without the two numbers that move with the clock (elapsed_s,
     quiet_s): the page counts them itself from `claim_t` and `last_t`. Nothing in the state may be a
-    "seconds since / until now" (tests/test_ui.py test_state_has_no_clock_numbers)."""
+    "seconds since / until now"."""
     g = eta_of(snap, it)
     if g is None:
         return None

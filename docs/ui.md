@@ -283,12 +283,11 @@ set: the click authorizes it, R3556); while one is open it posts no second. `POS
   block `actions._image_ref` puts in a body ("Attached images"). No standing explanatory paragraph on a card or
   under a settings section: a card shows state, why it exists lives in knowledge/. Allowed: a short hover
   `title`, a one-line confirm consequence, a one-line hint inside a closed `<details>`, a `.warn` line shown
-  only while something is wrong now. Guard: test_ui_power `test_console_static_files_are_english_only` fails
-  on kana, CJK ideographs or fullwidth forms in app.js / index.html / app.css (not CJK punctuation, so the 「」
+  only while something is wrong now. No kana,
+  CJK ideographs or fullwidth forms in app.js / index.html / app.css (not CJK punctuation, so the 「」
   around card titles pass); nothing is exempt (R9109-4 removed `KN_LINE`). Board content the daemon writes into items stays in
   the user's language. No filler notes for a normal state; show counts. Check: grep
-  `[\x{4e00}-\x{9fff}]` in `src/brickyard/ui` (skip demo.py, router.py); tests test_ui, test_autorestart,
-  test_eta.
+  `[\x{4e00}-\x{9fff}]` in `src/brickyard/ui` (skip demo.py, router.py).
 - Redraws: a polled region is drawn with `morph(el, html)` / `rerender(el, html)` (idiomorph), never
   `el.innerHTML = …`, which drops selections, half-made clicks and focus (R1209, R1220). A node other code
   fills gets `data-keep`. IME: `render()` skips a non-forced redraw of a column only while a composition is
@@ -347,10 +346,6 @@ set: the click authorizes it, R3556); while one is open it posts no second. `POS
   every tick, `/api/reconcile` and the workload's "Reconcile now" stay.
 - Processes: only board-owned ones show (R1668). Hand-started: unseen; `ab proc add`: orphan once its owner
   ends; `ab proc add --keep`: never orphan, the daemon posts a card when it exits (R1688).
-- Frontend tests without a browser: `tests/test_task_filter_render.py` / `test_md_render.py` run the real
-  app.js under node with a stub DOM, sliced from `function esc(` to `document.addEventListener('click', async
-  e`. Any new top-level browser global in that slice breaks them until stubbed (R1449 `addEventListener`,
-  R1552 `location`).
 
 ## HTTP API
 All JSON. `GET /api/state` (everything), `/api/tasks`, `/api/waiting`, `/api/sessions`, `/api/workloads`,

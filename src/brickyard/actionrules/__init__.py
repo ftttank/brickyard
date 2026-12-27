@@ -116,8 +116,8 @@ share a name with a product skill nor be a sent skill (the sender, not the famil
 `applies(topic, family)` is the one place that decides whether a topic is for a family.
 
 The hook lines are read by the runtime's hook (the adapter's action_rules_hook.py), which also knows what
-the path classes mean on this machine. A new topic = a new folder (tests/test_action_rules.py checks each has
-all of it). `ab rules <topic>` prints the same text: the way to it for a runtime without hooks, and for an
+the path classes mean on this machine. A new topic = a new folder with
+all of it. `ab rules <topic>` prints the same text: the way to it for a runtime without hooks, and for an
 instance that wants it before the moment. Neutral: no product names here; the hooks live with the adapter.
 """
 import os
@@ -567,11 +567,6 @@ def scope(topic, family=None):
     """The topic's scope in words, for `ab rules`."""
     fams = rules_of(family)[topic]['families']
     return TEXT('scope.all') if fams is None else TEXT('scope.family', names=', '.join(fams))
-
-
-def by_hook(topic, family=None):
-    """Is the topic given by a runtime hook (else `ab post` prints it, on any runtime)?"""
-    return any(t[0] in HOOK_EVENTS for t in rules_of(family)[topic]['triggers'])
 
 
 def hook_triggers(family=None, scoped=False):
