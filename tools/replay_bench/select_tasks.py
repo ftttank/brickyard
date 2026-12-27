@@ -53,12 +53,16 @@ commit along one quote / parent line, from a card back to its thread's root, whe
 the last commit of the one before; one line per thread (the longest, ties by sha256 of its last card), at least 3
 cards, no thread used for a chain. Everything after that is as for chains.
 
-Independent tasks: cards on master (after the cut-over), one per thread, of no thread used for a chain or a line. Start S = among
-every 10th master commit, the one with the most cards that pass the cheap checks, have all their commits within the 200
-commits after S and cherry-pick on S (ties: the earlier). They are tested on S one after another until 16 pass; next is
-always the untested one sharing the fewest source files with those that passed, ties in trunk order (with several
-tests at a time: with those that had passed when it was started). In the order they passed they are I1..I16; the
-first 8 are the 8-task set. Under 16 with this S: the next best S, at most 3 tried.
+Independent tasks: one card per thread at most, no card of a thread used for a chain or a line. Start S = among every
+10th trunk commit, the one with the most threads that have a card passing the cheap checks, with all its commits within
+the 200 commits after S, that cherry-picks on S (ties: the earlier). Cards are tested on S one after another until 16
+pass: first those within the 200 commits, and when these run out the later ones; among the first, next is always the
+untested one sharing the fewest source files with those that passed, ties in trunk order (with several tests at a time:
+with those that had passed when it was started); the later ones likewise. A thread whose card failed may give its next
+card. In the order they passed they are I1..I16; the first 8 are the 8-task set. Under 16 with this S: the next best S,
+at most 3 tried; still under 16: fewer are written.
+(First version, changed on the count of candidates alone, before any independent task had passed: S only after the
+cut-over, no card later than 200 commits after S. Its best S had 15 candidates.)
 
 Isolation: every checkout is a clone under <family>/_scratch/rb/ without the real repository as a remote; tests run with
 an environment built from nothing (own HOME, TEMP, no AB_*, no PYTHONPATH but the plugin, a PATH without claude), in a
@@ -763,32 +767,39 @@ def log(*a):
 
 
 def independent(board, ref, family, cheap, used_roots, rejected, jobs):
-    order = [c for c in sorted(ref.commits, key=lambda c: ref.pos[ref.commits[c][0]])
-             if ref.pos[ref.commits[c][0]] >= ref.cut and c in board.posts and not cheap[c]
+    first, last = (lambda c: ref.pos[ref.commits[c][0]]), (lambda c: ref.pos[ref.commits[c][-1]])
+    order = [c for c in sorted(ref.commits, key=first) if c in board.posts and not cheap[c]
              and board.root(c) not in used_roots]
 
-    def fits(p):
-        s, out, roots = ref.trunk[p][0], [], set()
-        for c in order:
-            at = [ref.pos[h] for h in ref.commits[c]]
-            if at[0] > p and at[-1] <= p + WINDOW and board.root(c) not in roots and ref.pick(s, ref.commits[c], c, keep=False):
-                out.append(c)
-                roots.add(board.root(c))
-        return p, out
-    with ThreadPoolExecutor(8) as ex:
-        ranked = sorted(ex.map(fits, range(ref.cut, len(ref.trunk) - 1, GRID)), key=lambda x: (-len(x[1]), x[0]))
-    log('independent: best starts', [(ref.trunk[p][0][:8], len(o)) for p, o in ranked[:5]])
+    def clean(p, cards):
+        return [c for c in cards if ref.pick(ref.trunk[p][0], ref.commits[c], c, keep=False)]
+
+    def near(p):
+        cards = clean(p, [c for c in order if first(c) > p and last(c) <= p + WINDOW])
+        return p, cards, len({board.root(c) for c in cards})
+    with ThreadPoolExecutor(12) as ex:
+        ranked = sorted(ex.map(near, range(0, len(ref.trunk) - 1, GRID)), key=lambda x: (-x[2], x[0]))
+    log('independent: best starts', [(ref.trunk[p][0][:8], n) for p, _, n in ranked[:5]])
     best = None
-    for p, cards in ranked[:START_TRIES]:
+    for p, cards, _ in ranked[:START_TRIES]:
         s = ref.trunk[p][0]
-        start_code, why, taken, files, left = tree_text(ref, s, tests=True), Counter(), [], set(), list(cards)
+        later = clean(p, [c for c in order if first(c) > p and last(c) > p + WINDOW])
+        log('independent: start', s[:8], len(cards), 'near', len(later), 'later')
+        start_code, why, taken, files, tiers = tree_text(ref, s, tests=True), Counter(), [], set(), [cards, later]
+        n_all = len(cards) + len(later)
         with ThreadPoolExecutor(jobs) as ex:
             running = {}
-            while running or left and len(taken) < TASKS:
-                while left and len(running) < jobs and len(taken) + len(running) < TASKS:
+            while True:
+                while len(taken) + len(running) < TASKS and len(running) < jobs:
+                    held = {board.root(x['cards'][0]) for x in taken} | {board.root(c) for c in running.values()}
+                    left = next((t for t in ([c for c in tier if board.root(c) not in held] for tier in tiers) if t), None)
+                    if not left:
+                        break
                     c = min(left, key=lambda c: len(sources(ref, c) & files))        # min keeps trunk order on ties
-                    left.remove(c)
+                    tiers = [[x for x in tier if x != c] for tier in tiers]
                     running[ex.submit(step, board, ref, family, c, s, [], '', start_code)] = c
+                if not running:
+                    break
                 for f in wait(running, return_when=FIRST_COMPLETED).done:
                     c, (st, r) = running.pop(f), f.result()
                     log('independent', c, r or 'ok')
@@ -797,13 +808,13 @@ def independent(board, ref, family, cheap, used_roots, rejected, jobs):
                         taken.append(st)
                     else:
                         why[r] += 1
-        started = [c for c in cards if c not in left]
-        seen = set()
+        seen, left = set(), sum(map(len, tiers))
         for st in taken:
+            st['commits_after_start'] = last(st['cards'][0]) - p
             st['shared_files'] = sorted(sources(ref, st['cards'][0]) & seen)
             seen |= sources(ref, st['cards'][0])
         if best is None or len(taken) > len(best[1]):
-            best = (s, taken, why, len(started), len(left))
+            best = (s, taken, why, n_all - left, left)
         if len(taken) == TASKS:
             break
     s, taken, why, tried, spare = best
