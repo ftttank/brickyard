@@ -34,11 +34,29 @@ def did_a_job(instances, since):
                for r in instances)
 
 
-def starts_fail(instances, since):
-    """-> the last error when FAILS starts after `since` failed and none worked, else None."""
-    mine = [r for r in instances if (r.get('started_t') or 0) >= since]
-    bad = [r for r in mine if r.get('state') == 'failed' and (r.get('stop_reason') or '').startswith('start failed:')]
-    return bad[-1]['stop_reason'] if len(bad) >= rollback.FAILS and len(bad) == len(mine) else None
+def note_start(data, worked, why=None):
+    """core_starts made a start on the version this process runs: it worked, or it launched nothing, at whatever step.
+    Kept in the registry's `data` per version (R19950), so the daemon judges the owner executor's starts too."""
+    if launcher.COPY:
+        v = data.get('version_starts') or {}
+        if v.get('sha') != launcher.COPY['sha']:
+            v = {'sha': launcher.COPY['sha'], 'failed': 0, 'worked': False}
+        v.update({'worked': True} if worked else {'failed': v['failed'] + 1, 'why': str(why)[:500]})
+        data['version_starts'] = v
+
+
+def retry_start(data):
+    """-> True while a start that launched nothing is tried again: on a version on trial none of whose starts worked,
+    until FAILS of them have failed. Elsewhere it is not (core_starts.recheck: no respawn loop)."""
+    v, c = data.get('version_starts') or {}, launcher.COPY
+    return bool(c and v.get('sha') == c['sha'] and not v['worked'] and 0 < v['failed'] < rollback.FAILS
+                and rollback.on_trial(c['path'], c['sha']))
+
+
+def starts_fail(data, sha):
+    """-> the last error when FAILS starts on version `sha` failed and none worked, else None."""
+    v = data.get('version_starts') or {}
+    return v.get('why') if v.get('sha') == sha and not v['worked'] and v['failed'] >= rollback.FAILS else None
 
 
 class Watch:
@@ -113,8 +131,9 @@ class Watch:
             return False
         if self.good:
             return False
-        recs = list(Registry(self.fdir, dry_run=True).instances.values())
-        why = starts_fail(recs, self.since)
+        reg = Registry(self.fdir, dry_run=True)
+        recs = list(reg.instances.values())
+        why = starts_fail(reg.data, self.copy['sha'])
         if why and self._bad(why):
             return True
         self.good = self._confirm(recs)

@@ -12,7 +12,7 @@ from .. import board_repair, hostrun, knowledge as kn, members
 from ..membertext import posted_by
 from ..accounts import CLI_DEFAULT_MODEL
 from ..prompttext import texts
-from . import briefs, mergequeue, worktrees
+from . import briefs, goodversion, mergequeue, worktrees
 from .policy import CLASS_OF_KIND, read_policy_raw
 from .registry import plan_limit_current, runtime_dir
 from .core_lib import (ACTUATED_KINDS, DEFAULT_ACCOUNT, MODEL_BLOCK_S, RESIDENT_KEYS, _posix, plan_dir_for)
@@ -476,11 +476,13 @@ class StartSteps:
         per proposal id. A proposal keeps its id while its condition holds, and since R299/R368 a worker exits
         after one task, so skipping an already-actuated id left the family at one worker with a backlog
         waiting. `actuated` still guards against restarting an instance that failed (no respawn loop) and
-        a start that launched nothing."""
+        a start that launched nothing (but goodversion.retry_start: is it the new version's fault?)."""
         if p['kind'] not in ('start', 'scale'):
             return False
         a = self.reg.data['actuated'][p['id']]
         if not a.get('instances'):
+            if goodversion.retry_start(self.reg.data):
+                return True
             why = 'its start launched nothing'
         elif a.get('stalled_t'):
             why = 'a later refill launched nothing'
@@ -734,6 +736,7 @@ class StartSteps:
         self.log('failed', workload=wl, instance=inst, name=name, item=iid, step=step, where=where,
                  reason=f'start failed at {step}: {err}'[:300])
         self.no_start(wl, f'start failed at {step}: {err}'[:200])
+        goodversion.note_start(self.reg.data, False, f'start failed at {step} ({where}): {err}')
         self.save()
         seen = self.reg.data.setdefault('start_crash_notified', {}).setdefault(wl, [])
         key = f'{step}|{err}'
@@ -970,6 +973,7 @@ class StartSteps:
                 except Exception:
                     pass
             self.finish(rec, 'failed', f'start failed: {e}')
+            goodversion.note_start(self.reg.data, False, rec['stop_reason'])
             self.pause_starts(wl, rec, e)   # R18795: a missing executable pauses the workload's starts
             self.save()
             return None
@@ -983,6 +987,7 @@ class StartSteps:
         self.log('start', workload=wl, instance=inst, name=name, reason=reason, proposal=proposal,
                  predecessor=predecessor, cmd=handle.get('cmd'))
         self.clear_start_failures(wl, name)
+        goodversion.note_start(self.reg.data, True)
         from .. import promptpack       # R18242: a public clone: has its repository newer prompts? (not waited for)
         promptpack.look_upstream(say=lambda why: print(f'prompt pack: {why}', flush=True))
         self.save()
@@ -1024,6 +1029,7 @@ class StartSteps:
 
     def no_worktree(self, wl, inst, name, reason, e):
         self.log('failed', workload=wl, instance=inst, name=name, reason=f'start failed: {e}')
+        goodversion.note_start(self.reg.data, False, f'start failed: {e}')
         self.board.post('notice', 'user', 'daemon', f'{name} not started: no worktree'[:200],
                         f'Starting {name} ({reason}) needs its own git worktree (policy worktrees), and '
                         f'git refused: {e}')
