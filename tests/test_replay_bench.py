@@ -135,6 +135,7 @@ def test_verdicts_need_the_size_and_the_direction():
     assert bench.verdict([(9.5, 10)] * 6)[1] == 'none'                      # under 10%
     assert bench.verdict([(1, 10)] * 4 + [(11, 10)] * 2)[1] == 'none'       # 4 of 6
     assert bench.verdict([(20, 10)] * 7 + [(9, 10)])[1] == 'b'
+    assert bench.verdict([(20, 10)])[1] == 'none'                           # one batch: no direction to count
 
 
 def test_a_card_is_landed_only_with_its_children_and_merges():

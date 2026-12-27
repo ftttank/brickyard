@@ -87,6 +87,7 @@ python tools/replay_bench/bench.py plan  chains            # the runs of an expe
 python tools/replay_bench/bench.py run   chains [--max 1]  # makes the missing ones, one after another
 python tools/replay_bench/bench.py report chains
 python tools/replay_bench/bench.py one --arm board --tasks I1 --workers 1
+python tools/replay_bench/bench.py clean                   # after a bench was cut off: ends what its run still runs
 ```
 `one` makes a dry run. Experiments: `chains`, `parallel`, `scale16`, `kill`, `knowledge` (`bench.experiment`). Task data
 (`tasks.json`) holds card texts, so it lives in the plan folder and never in this public repository; runs live under

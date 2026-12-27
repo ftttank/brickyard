@@ -137,7 +137,7 @@ def execute(j, ref_repo, dry=False, kill_at=None, pin_sha=None):
     rec = {'id': j['id'], 'exp': j['exp'], 'arm': j['arm'], 'workers': j['workers'], 'rep': j['rep'], 'mode': j['mode'],
            'task': j['task'], 'dry': dry, 'state': 'running', 'model': common.MODEL, 'effort': common.EFFORT,
            'bench_commit': common.git(common.REPO, 'log', '-1', '--format=%H', '--', 'tools/replay_bench'),
-           'started_t': time.time(), 'kill_at': kill_at, 'knowledge_commit': j.get('knowledge_commit'), 'steps': [],
+           'bench': common.proc_mark(os.getpid()), 'started_t': time.time(), 'kill_at': kill_at, 'knowledge_commit': j.get('knowledge_commit'), 'steps': [],
            'hist_usd': round(sum(s.get('hist_usd') or 0 for s in j['steps']), 4)}
     path = os.path.join(folder, 'run.json')
     common.write_json(path, rec)
@@ -198,6 +198,21 @@ def execute(j, ref_repo, dry=False, kill_at=None, pin_sha=None):
     return rec
 
 
+def in_work(rec):
+    """Does the bench that began this run still run?"""
+    from brickyard.procs import same_process
+    m = rec.get('bench') or {}
+    return rec['state'] == 'running' and bool(m.get('ctime')) and bool(same_process(m['pid'], m['ctime'], m.get('exe')))
+
+
+def clean():
+    """End the processes of every run whose bench was cut off, and set the run aside. -> their ids."""
+    left = [r['id'] for r in records() if r['state'] == 'running' and not in_work(r)]
+    for i in left:
+        set_aside(i)
+    return left
+
+
 def set_aside(run_id, reason=None, detail=''):
     """A run that does not count keeps its folder under another name. -> how many there are now."""
     d = os.path.join(runs_dir(), run_id)
@@ -237,6 +252,9 @@ def make(j, ref_repo, dry=False, kill_at=None, pin_sha=None):
         old = record(j['id'])
         if old and old['state'] == 'done':
             return old
+        if old and in_work(old):
+            print(f'{j["id"]}: another bench is making it', flush=True)
+            return 1
         if old:
             set_aside(j['id'])           # a bench that was cut off: its half run does not count
         done = [r for r in records() if r['state'] == 'done' and not r['dry']]
@@ -274,6 +292,8 @@ def verdict(pairs, lower_is_better=True, need=None):
     if not pairs:
         return None, 'none'
     g = math.exp(st.mean(math.log(a / b) for a, b in pairs))
+    if len(pairs) < 5 and not need:
+        return g, 'none'                 # a batch, or too few tasks to speak of a direction
     need = need or {6: 5, 8: 7}.get(len(pairs), len(pairs))
     less = sum(a < b for a, b in pairs)
     more = sum(a > b for a, b in pairs)
@@ -326,6 +346,8 @@ def main(argv=None):
         if c == 'run':
             s.add_argument('--max', type=int, help='make at most this many runs now')
             s.add_argument('--pin', help='the brickyard commit the board arm runs (keep it for a whole experiment)')
+    s = sub.add_parser('clean', help='after a bench was cut off: end what its run still runs, set the run aside')
+    s.add_argument('--tasks-file')
     s = sub.add_parser('one', help='a dry run: not in any result')
     s.add_argument('--arm', choices=sorted(arms.ARMS), required=True)
     s.add_argument('--tasks', required=True, help='step ids of one chain, or independent tasks: C1.1,C1.2 | I1,I2')
@@ -343,6 +365,9 @@ def main(argv=None):
     os.environ.update(env)
     if a.cmd == 'report':
         print(report(a.experiment, records()))
+        return 0
+    if a.cmd == 'clean':
+        print('\n'.join(clean()) or 'nothing left over')
         return 0
     tasks = load_tasks()
     if a.cmd == 'one':
