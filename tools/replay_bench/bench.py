@@ -1,0 +1,377 @@
+"""Runs the experiments of README.md: `plan` | `run` | `report` <experiment>, `one` for a dry run.
+
+Exit codes: 0 done, 75 waiting for the 5-hour window (nothing is running), 1 a run stayed void three times."""
+import argparse
+import json
+import math
+import os
+import re
+import shutil
+import statistics as st
+import sys
+import time
+
+import arms
+import common
+import grade
+import meter
+
+FACTOR = {'board': 1.0, 'fresh': 1.0, 'lead': 2.0}      # cost against the original card, until an arm has own runs
+MAX_VOID = 3
+
+
+# ---------------------------------------------------------------- what to run
+def load_tasks(path=None):
+    d = common.read_json(path or common.tasks_path())
+    if not d:
+        raise SystemExit(f'no task data at {path or common.tasks_path()} (select_tasks.py makes it)')
+    return d
+
+
+def job(exp, arm, workers, rep, steps, base, mode, name, **kw):
+    """One run. `base`: {start, env, suite}; `mode`: chain (one after another) | batch (all at once)."""
+    kind = ''.join(f'-{k}' for k in ('kill', 'know') if kw.get({'kill': 'kill', 'know': 'knowledge_commit'}[k]))
+    return dict({'exp': exp, 'arm': arm, 'workers': workers, 'rep': rep, 'mode': mode, 'steps': steps, 'task': name,
+                 'start': base['start'], 'env': base.get('env') or {}, 'suite': base.get('suite') or {},
+                 'id': f'{exp}-{arm}{workers}{kind}-{name}-r{rep}'}, **kw)
+
+
+def experiment(name, tasks):
+    """-> the runs of one experiment, in the order they are made: arms take turns, so that no arm gets one time of
+    day."""
+    out = []
+    ind = tasks.get('independent') or {}
+    if name == 'chains':
+        for rep in (1, 2):
+            for n, c in enumerate(tasks['chains']):
+                order = ['board', 'lead', 'fresh']
+                k = (n + rep) % 3
+                for arm in order[k:] + order[:k]:
+                    out.append(job(name, arm, 1 if arm == 'fresh' else 4, rep, c['steps'], c, 'chain', c['id']))
+    elif name == 'parallel':
+        for rep in (1, 2):
+            order = [('board', 1), ('board', 4), ('board', 8), ('lead', 8)]
+            for arm, w in order if rep == 1 else order[::-1]:
+                out.append(job(name, arm, w, rep, ind['tasks'][:8], ind, 'batch', 'I8'))
+    elif name == 'scale16':
+        out.append(job(name, 'board', 16, 1, ind['tasks'][:16], ind, 'batch', 'I16'))
+    elif name == 'kill':
+        for arm in ('board', 'lead'):
+            out.append(job(name, arm, 8, 1, ind['tasks'][:8], ind, 'batch', 'I8', kill=True))
+    elif name == 'knowledge':
+        for rep in (1, 2):
+            for t in tasks['knowledge']:
+                for kc in (t['knowledge_commit'], None) if rep == 1 else (None, t['knowledge_commit']):
+                    out.append(job(name, 'board', 1, rep, [t], t, 'chain', t['id'], knowledge_commit=kc))
+    else:
+        raise SystemExit(f'unknown experiment {name}')
+    return out
+
+
+def runs_dir():
+    return os.path.join(common.root(), 'r')
+
+
+def record(run_id):
+    return common.read_json(os.path.join(runs_dir(), run_id, 'run.json'))
+
+
+def records():
+    d = runs_dir()
+    names = sorted(os.listdir(d)) if os.path.isdir(d) else []
+    return [r for r in (record(n) for n in names if '.void-' not in n) if r]
+
+
+def usd(r):
+    return r['cost']['usd'] + r['cost']['usd_estimated']
+
+
+def estimate(j, done):
+    """Measured runs of the same arm (cost against the original cards), else FACTOR."""
+    hist = sum(s.get('hist_usd') or 1.0 for s in j['steps'])
+    own = [usd(r) / r['hist_usd'] for r in done if r['arm'] == j['arm'] and r.get('hist_usd')]
+    return hist * (st.mean(own) if own else FACTOR[j['arm']])
+
+
+# ---------------------------------------------------------------- one run
+def step_text(s):
+    t = s['text'].strip()
+    if s.get('title') and s['title'].strip() not in t:
+        t = s['title'].strip() + '\n\n' + t
+    if s.get('interface'):
+        t += '\n\n验收测试会用到下面这些名字和文字，请照用：\n' + s['interface'].strip()
+    return t
+
+
+def rework_text(s, g):
+    return (f'验收没过（任务 {s["id"]}）。没过的验收测试：\n' + '\n'.join((g['failed'] + g['broke'])[:20])
+            + '\n请对照任务原文找出原因，修好并提交。\n\n任务原文：\n' + step_text(s))
+
+
+def knowledge_at(commit, dest):
+    """The knowledge entries as they were at `commit` of the plan's knowledge repository."""
+    repo = os.path.join(common.plan_dir(), '.brickyard')
+    os.makedirs(dest)
+    tar = dest + '.tar'
+    common.git(repo, 'archive', '--format=tar', '-o', tar, commit, 'knowledge')
+    shutil.unpack_archive(tar, dest, 'tar')
+    os.remove(tar)
+    return os.path.join(dest, 'knowledge')
+
+
+def forbidden(folder, pin):
+    """-> (folders no worker may name, what may stand there all the same)."""
+    code = os.path.dirname(common.REPO)
+    plans = os.path.dirname(common.plan_dir())
+    bad = [os.path.join(code, 'brickyard'), os.path.join(common.root(), 'ref.git'), common.root(), plans]
+    ok = [folder]
+    if pin:
+        ok.append(os.path.join(pin, 'adapters', 'claude_code', 'abx.py'))
+    return bad, ok
+
+
+def execute(j, ref_repo, dry=False, kill_at=None, pin_sha=None):
+    """Make one run in its own folder -> its record (also written to run.json). Raises Void."""
+    folder = os.path.join(runs_dir(), j['id'])
+    os.makedirs(folder)
+    rec = {'id': j['id'], 'exp': j['exp'], 'arm': j['arm'], 'workers': j['workers'], 'rep': j['rep'], 'mode': j['mode'],
+           'task': j['task'], 'dry': dry, 'state': 'running', 'model': common.MODEL, 'effort': common.EFFORT,
+           'bench_commit': common.git(common.REPO, 'log', '-1', '--format=%H', '--', 'tools/replay_bench'),
+           'started_t': time.time(), 'kill_at': kill_at, 'knowledge_commit': j.get('knowledge_commit'), 'steps': [],
+           'hist_usd': round(sum(s.get('hist_usd') or 0 for s in j['steps']), 4)}
+    path = os.path.join(folder, 'run.json')
+    common.write_json(path, rec)
+    repo = common.make_repo(ref_repo, j['start'], os.path.join(folder, 'repo'))
+    kw, pin = {}, None
+    if j['arm'] == 'board':
+        pin, rec['pin'] = common.pin_brickyard(pin_sha)
+        kw['pin'] = pin
+        if j.get('knowledge_commit'):
+            kw['knowledge'] = knowledge_at(j['knowledge_commit'], os.path.join(folder, 'k'))
+    arm = arms.ARMS[j['arm']](folder, repo, j['suite'], j['env'], j['workers'], **kw)
+    scratch = os.path.join(folder, 'grade')
+    os.makedirs(scratch)
+
+    def graded(s):
+        return grade.grade(repo, arm.rev(), ref_repo, s, j['env'], scratch)
+    try:
+        arm.start()
+        groups = [[s] for s in j['steps']] if j['mode'] == 'chain' else [j['steps']]
+        limit = common.STEP_LIMIT_S if j['mode'] == 'chain' else common.BATCH_LIMIT_S
+        wall = 0.0
+        for g in groups:
+            t0 = time.time()
+            landed = arm.hand([(s['id'], step_text(s)) for s in g], t0 + limit, kill_at)
+            wall += max(landed.values()) - t0 if len(landed) == len(g) else limit
+            first = {}
+            for s in g:
+                first[s['id']] = graded(s)
+                rec['steps'].append({'id': s['id'], 'landed_s': landed.get(s['id']) and landed[s['id']] - t0,
+                                     'first': dict(first[s['id']], **({} if s['id'] in landed else {'pass': False})),
+                                     'rework': 0})
+            for s, row in zip(g, rec['steps'][-len(g):]):
+                if not row['first']['pass']:
+                    row['rework'] = 1
+                    arm.hand([(s['id'], rework_text(s, row['first']))], time.time() + common.STEP_LIMIT_S)
+                    row['final'] = graded(s)
+                else:
+                    row['final'] = row['first']
+            rec['wall_s'] = wall
+            common.write_json(path, rec)
+        rec['stats'] = arm.stats
+    except common.Void:
+        raise
+    except Exception as e:
+        raise common.Void('bench', repr(e)[:500]) from e
+    finally:
+        arm.stop()
+    rec['cost'] = meter.total(arm.dirs())
+    if rec['cost']['limit']:
+        raise common.Void('limit', '', rec['cost']['limit'].get('resets_t'))
+    bad = meter.leaks(arm.dirs(), *forbidden(folder, pin))
+    if bad:
+        raise common.Void('leak', json.dumps(bad[:5], ensure_ascii=False))
+    if [m for m in rec['cost']['models'] if m != common.MODEL]:
+        raise common.Void('bench', f'another model ran: {rec["cost"]["models"]}')
+    rec.update(state='done', ended_t=time.time())
+    common.write_json(path, rec)
+    return rec
+
+
+def set_aside(run_id, reason=None, detail=''):
+    """A run that does not count keeps its folder under another name. -> how many there are now."""
+    d = os.path.join(runs_dir(), run_id)
+    n = 1
+    while os.path.exists(f'{d}.void-{n}'):
+        n += 1
+    rec = record(run_id) or {'id': run_id}
+    rec.update(state='void', void=reason or 'bench', void_detail=detail or 'cut off before its end')
+    common.write_json(os.path.join(d, 'run.json'), rec)
+    os.rename(d, f'{d}.void-{n}')
+    return n
+
+
+def voids(run_id):
+    d = runs_dir()
+    return len([n for n in os.listdir(d) if n.startswith(run_id + '.void-')]) if os.path.isdir(d) else 0
+
+
+def half_wall(j, done):
+    w = [r['wall_s'] for r in done if r['exp'] == 'parallel' and (r['arm'], r['workers']) == (j['arm'], j['workers'])]
+    if not w:
+        raise SystemExit(f'{j["id"]}: the kill moment is half the wall time of the `parallel` runs; make those first')
+    return st.median(w) / 2
+
+
+def make(j, ref_repo, dry=False, kill_at=None, pin_sha=None):
+    """One run, made again after a void. -> its record, or an exit code."""
+    while True:
+        old = record(j['id'])
+        if old and old['state'] == 'done':
+            return old
+        if old:
+            set_aside(j['id'])           # a bench that was cut off: its half run does not count
+        done = [r for r in records() if r['state'] == 'done' and not r['dry']]
+        last = max(records(), key=lambda r: r.get('ended_t') or 0, default={})
+        blocked = common.usage_block(estimate(j, done), (last.get('cost') or {}).get('five_hour'))
+        if blocked:
+            print(f'{j["id"]}: waiting, the 5-hour window is at {blocked[0]:.0f}%, resets_t={blocked[1]}', flush=True)
+            return common.EXIT_LIMIT
+        print(f'{time.strftime("%H:%M:%S")} {j["id"]}: start', flush=True)
+        try:
+            r = execute(j, ref_repo, dry, kill_at or (half_wall(j, done) if j.get('kill') else None), pin_sha)
+            print(f'{time.strftime("%H:%M:%S")} {line(r)}', flush=True)
+            return r
+        except common.Void as e:
+            n = set_aside(j['id'], e.reason, e.detail)
+            print(f'{j["id"]}: void ({e})', flush=True)
+            if e.reason == 'limit':
+                return common.EXIT_LIMIT
+            if n >= MAX_VOID or dry:
+                return 1
+
+
+# ---------------------------------------------------------------- results
+def line(r):
+    s = r['steps']
+    return (f'{r["id"]}: pass {sum(x["first"]["pass"] for x in s)}/{len(s)} first, '
+            f'{sum(x["final"]["pass"] for x in s)}/{len(s)} final, ${usd(r):.2f}, {r["wall_s"] / 60:.1f} min, '
+            f'bounces {r["stats"]["bounces"]}, questions {r["stats"]["questions"]}, kills {r["stats"]["kills"]}, '
+            f'most at once {r["stats"]["max_parallel"]}')
+
+
+def verdict(pairs, lower_is_better=True, need=None):
+    """README "Verdicts": [(a, b)] per task -> (geometric mean of a/b, 'a' | 'b' | 'none')."""
+    pairs = [(a, b) for a, b in pairs if a > 0 and b > 0]
+    if not pairs:
+        return None, 'none'
+    g = math.exp(st.mean(math.log(a / b) for a, b in pairs))
+    need = need or {6: 5, 8: 7}.get(len(pairs), len(pairs))
+    less = sum(a < b for a, b in pairs)
+    more = sum(a > b for a, b in pairs)
+    if g < 1 / 1.1 and less >= need:
+        return g, 'a' if lower_is_better else 'b'
+    if g > 1.1 and more >= need:
+        return g, 'b' if lower_is_better else 'a'
+    return g, 'none'
+
+
+def report(exp, recs):
+    recs = [r for r in recs if r['exp'] == exp and r['state'] == 'done' and not r['dry']]
+    out = [line(r) for r in recs]
+    groups = {}
+    for r in recs:
+        groups.setdefault((r['arm'], r['workers'], bool(r.get('knowledge_commit'))), {}).setdefault(r['task'], []).append(r)
+
+    def per_task(g, f):
+        return {t: st.mean(f(r) for r in rs) for t, rs in g.items()}
+    keys = sorted(groups)
+    first = {k: st.mean([x['first']['pass'] for rs in groups[k].values() for r in rs for x in r['steps']]) for k in keys}
+    for k in keys:
+        out.append(f'{k}: {sum(map(len, groups[k].values()))} runs, first pass {first[k]:.0%}, '
+                   f'cost per run ${st.mean(usd(r) for rs in groups[k].values() for r in rs):.2f}, '
+                   f'wall {st.mean(r["wall_s"] for rs in groups[k].values() for r in rs) / 60:.1f} min')
+    for n, a in enumerate(keys):
+        for b in keys[n + 1:]:
+            for what, f in (('cost', usd), ('wall', lambda r: r['wall_s'])):
+                pa, pb = per_task(groups[a], f), per_task(groups[b], f)
+                both = sorted(set(pa) & set(pb))
+                g, who = verdict([(pa[t], pb[t]) for t in both])
+                if g is None:
+                    continue
+                win = {'a': a, 'b': b}.get(who)
+                worse = win and first[win] < first[b if who == 'a' else a] - 0.10
+                out.append(f'{what}: {a} / {b} = {g:.2f} over {len(both)} tasks -> '
+                           + (f'{win} wins' if win and not worse else f'{win} is lower but worse' if win
+                              else 'no difference visible' if len(both) > 1 else 'one batch: see the raw numbers'))
+    return '\n'.join(out) or 'no finished run'
+
+
+# ---------------------------------------------------------------- command line
+def main(argv=None):
+    p = argparse.ArgumentParser(prog='bench.py')
+    sub = p.add_subparsers(dest='cmd', required=True)
+    for c in ('plan', 'run', 'report'):
+        s = sub.add_parser(c)
+        s.add_argument('experiment')
+        s.add_argument('--tasks-file')
+        if c == 'run':
+            s.add_argument('--max', type=int, help='make at most this many runs now')
+            s.add_argument('--pin', help='the brickyard commit the board arm runs (keep it for a whole experiment)')
+    s = sub.add_parser('one', help='a dry run: not in any result')
+    s.add_argument('--arm', choices=sorted(arms.ARMS), required=True)
+    s.add_argument('--tasks', required=True, help='step ids of one chain, or independent tasks: C1.1,C1.2 | I1,I2')
+    s.add_argument('--workers', type=int, default=1)
+    s.add_argument('--rep', type=int, default=1)
+    s.add_argument('--kill-at', type=float, help='seconds after the hand-over')
+    s.add_argument('--tasks-file')
+    s.add_argument('--pin')
+    a = p.parse_args(argv)
+    sys.stdout.reconfigure(encoding='utf-8')
+    # the arms' sessions inherit this process's environment: keep only what is the bench's own
+    keep = {'RB_PLAN_DIR': common.plan_dir(), 'RB_TASKS': os.path.abspath(a.tasks_file or common.tasks_path())}
+    env = common.clean_env(keep)
+    os.environ.clear()
+    os.environ.update(env)
+    if a.cmd == 'report':
+        print(report(a.experiment, records()))
+        return 0
+    tasks = load_tasks()
+    if a.cmd == 'one':
+        ids = a.tasks.split(',')
+        chain = next((c for c in tasks['chains'] if ids[0] in [s['id'] for s in c['steps']]), None)
+        base = chain or tasks['independent']
+        pool = {s['id']: s for s in (chain['steps'] if chain else base['tasks'])}
+        j = job('dry', a.arm, a.workers, a.rep, [pool[i] for i in ids], base, 'chain' if chain else 'batch',
+                re.sub(r'[^A-Za-z0-9.]+', '_', a.tasks), kill=bool(a.kill_at))
+        r = make(j, tasks['ref_repo'], True, a.kill_at, a.pin)
+        return r if isinstance(r, int) else 0
+    todo = experiment(a.experiment, tasks)
+    if a.cmd == 'plan':
+        done = [r for r in records() if r['state'] == 'done' and not r['dry']]
+        rest = 0.0
+        for j in todo:
+            r = record(j['id'])
+            e = estimate(j, done)
+            fin = r and r['state'] == 'done'
+            rest += 0 if fin else e
+            print(line(r) if fin else f'{j["id"]}: to do, about ${e:.2f}' + (f', {voids(j["id"])} void' if voids(j['id'])
+                                                                              else ''))
+        print(f'{len(todo)} runs, left about ${rest:.0f} = {rest / common.USD_PER_WINDOW:.1f} five-hour windows')
+        return 0
+    n = 0
+    for j in todo:
+        r = record(j['id'])
+        if r and r['state'] == 'done':
+            continue
+        if a.max is not None and n >= a.max:
+            break
+        r = make(j, tasks['ref_repo'], pin_sha=a.pin)
+        if isinstance(r, int):
+            return r
+        n += 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

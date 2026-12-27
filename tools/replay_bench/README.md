@@ -1,0 +1,93 @@
+# replay_bench: the same old tasks, worked several ways
+
+Replays finished tasks of this repository in throw-away copies, once per way of working ("arm"), and grades each
+with the tests that landed with the original change. Results are **preliminary**: few tasks, one repository, one
+machine.
+
+**This file was written and committed before any graded run.** A change to the metrics, the rules of the game or the
+verdict rules after that is a new commit that says why; runs made before it are reported under the old text.
+`bench.py` writes the commit of this folder into every run record (`bench_commit`).
+
+## Arms
+| arm | what runs |
+|---|---|
+| `board` | a brickyard family of its own (board, daemon, merge queue) on a pinned copy of brickyard; `--workers N` = the workload's Max |
+| `lead` | one long `claude -p` session that gets every step as its next message and may dispatch sub-agents (`Agent`), at most N at once; it lands the work itself |
+| `fresh` | a new `claude -p` session per step (or task); the only memory is `PROGRESS.md` in the repository |
+
+Same in every arm: model and effort (`common.MODEL`, `common.EFFORT`), the tool list, allow and deny rules
+(`common.TOOLS`, `ALLOW`, `DENY`), permission mode, the start commit, the task text, the rules text (`common.RULES`),
+the gate, and who answers questions (nobody: a question gets `common.NO_ANSWER`). No MCP servers and no web in any arm.
+What differs is the way of working only: the brief and hooks brickyard gives its workers belong to the `board` arm.
+`board --knowledge DIR` starts the family with those knowledge entries; without it the folder is empty.
+
+## One run
+1. A clone that holds the start commit and its ancestors, nothing later. Hidden tests and answers stay in the
+   reference repository, which no arm is told about.
+2. Chain: step k is handed over after step k-1 was handed in and graded. Independent tasks: all at once.
+3. **Gate**, the same command for every arm: the suite of the start commit, minus the tests that already failed there.
+   `board`: the merge queue runs it before landing. Other arms: the bench runs it on `master` after the hand-in. Red =
+   it goes back to the arm with the failing test names (a *bounce*, at most 3 per hand-in).
+4. **Grading**: `master` is copied, the hidden test files are put over it, and the listed tests run. A step passes when
+   every `fail_to_pass` test passes and no `pass_to_pass` test fails.
+5. **Rework**: a step that fails gets one round more with the names of the failing hidden tests (not their code), then
+   is graded again. First and final result are both kept.
+
+## Metrics
+| metric | definition |
+|---|---|
+| pass (first) | steps that pass at the first hand-in / all steps. Not handed in in time = not passed |
+| pass (final) | the same after the rework round |
+| rework | bounces + rework rounds, per step |
+| cost | USD at list price: per session the **last** `result` event of its `turn-N.jsonl` files (`total_cost_usd`; it is cumulative and includes sub-agents through `modelUsage`), summed over all sessions of the run, merge repairs and rework included. Work after a session's last result (a killed process) is priced from its messages with `meter.PRICES` and reported apart as `usd_estimated` |
+| tokens | the four token kinds of `modelUsage`, same scope |
+| wall time | first hand-over to last first-time hand-in landed; grading time is not in it, gate time is |
+| questions | questions to a person; each means the arm would have waited |
+| recovery (kill runs) | tasks handed in without the bench's help after the kill; cost and wall time over the un-killed runs of that arm; outside restarts needed |
+
+Time limits: 90 minutes per chain step, 5 hours per batch of independent tasks. What is missing then is "not passed".
+
+## Verdicts, fixed in advance
+A difference counts only when **both** hold: the paired geometric mean ratio is off by more than 10% (pass rate: 10
+percentage points), and at least 5 of 6 chains (7 of 8 tasks) point the same way. Else: "no difference visible". Pairs
+are means over the repetitions. A cheaper or faster arm whose first pass rate is more than 10 points lower did **not**
+win: it is reported as "cheaper but worse". Losses are reported like wins.
+
+- **Chains (cost and quality).** `board` against `lead` and against `fresh`, separately. Losing on cost to `fresh` with
+  equal quality means: what saves money is the fresh session, not the board.
+- **Parallel (8 tasks).** Speed-up S(N) = wall time of 1 worker / wall time of N. "Parallel pays" = S(4) >= 2 and
+  S(8) > 1.1 x S(4). "Cost does not grow with workers" = cost(8) / cost(1) <= 1.15; rework per task likewise. Only two
+  repetitions, and cost and time belong to a batch, not to a task: batch numbers are shown raw, and only the pass
+  result is compared task by task.
+- **Scaling (16 tasks, 16 workers) against 8 with 8.** Holds when wall time <= 1.25 x and cost <= 2.3 x.
+- **Kill.** At half the median wall time of the same arm's un-killed runs, `board`: half of the live workers (rounded
+  up, in order of instance id) are killed with their process trees; `lead`: the main session's process tree. `lead` is
+  started again at once with `--resume` and one line saying it was interrupted (counted as one outside restart);
+  `board` gets no help. Compared: tasks finished, extra cost, extra time, outside restarts.
+- **Knowledge on / off.** Same tasks and arm `board`. The claim it can support is only "for tasks whose worker opened
+  an entry back then".
+
+## Runs that do not count
+Void, kept as `<run>.void-N` with the reason, and made again (at most 3 times): the usage limit was hit; the bench or the
+machine failed; a worker read what it must not (`leak`: the real repository, the reference repository, the real plan
+folders, a later brickyard source). A run is never void because of its score.
+
+No run starts at 80% of the 5-hour window or more, or when its estimate would take the window past 95%: `bench.py`
+exits with 75 and prints when the window resets. A finished run is never made again. Dry runs carry `dry: true` and
+enter no result.
+
+## Not measured
+Effects over months against another setup; several machines; other systems of this kind; other people's projects.
+Tasks come from one repository's own history, picked by `select_tasks.py`; its tests were written with the original
+change, so names they rely on are handed to every arm as `interface`.
+
+## Use
+```
+python tools/replay_bench/bench.py plan  chains            # the runs of an experiment, done or not, with estimates
+python tools/replay_bench/bench.py run   chains [--max 1]  # makes the missing ones, one after another
+python tools/replay_bench/bench.py report chains
+python tools/replay_bench/bench.py one --arm board --tasks I1 --workers 1
+```
+`one` makes a dry run. Experiments: `chains`, `parallel`, `scale16`, `kill`, `knowledge` (`bench.experiment`). Task data
+(`tasks.json`) holds card texts, so it lives in the plan folder and never in this public repository; runs live under
+the plan's `_scratch/rb`.
