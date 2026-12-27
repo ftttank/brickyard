@@ -348,6 +348,8 @@ class BoardTests(unittest.TestCase):
     def test_wrong_addressee_cannot_claim(self):
         _, rid = ab(self.dir, 'female', 'f1', 'post', '--to', 'scripts', '--title', 't')
         self.assertEqual(ab(self.dir, 'male', 'm1', 'claim', rid)[0], 4)
+        Board(self.dir).assign(rid, 'bob', 'x')     # a member's card: only that member's runner takes it, on their quota
+        self.assertEqual(ab(self.dir, 'scripts', 's1', 'claim', rid)[0], 3)
 
     def test_lease_expiry_returns_item_after_crash(self):
         t0 = 1_000_000

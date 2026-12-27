@@ -751,6 +751,16 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(self.master(), own)                                     # base untouched
         self.assertEqual(git('-C', self.repo, 'status', '--porcelain'), '')    # no merge left half done
 
+    def test_join_train_failing_suite_leaves_base(self):
+        """What comes back from the cloud lands only when the suite passes on the join."""
+        own = commit(self.repo, 'd.txt', 'd\n')
+        self.theirs('FAIL', 'x\n')
+        self.step(self.pusher())
+        res = mergequeue.join_train({'repo': self.repo, 'base': 'master', 'branch': 'cloud', 'test': ['x']},
+                                    tests=Suite())
+        self.assertEqual((res['status'], res['sync']['status']), ('tests_failed', 'join_tests_failed'), res)
+        self.assertEqual(self.master(), own)
+
     def test_push_scan_blocks_new_commits_with_a_forbidden_word_and_pushes_clean_ones(self):
         """R11349: only the commits the remote lacks are scanned (content, path, message, author: words only); a hit pushes nothing
         (push = blocked, hits name commit, file and word); a clean range is pushed as before."""
