@@ -1,6 +1,7 @@
 """Runs the experiments of README.md: `plan` | `run` | `report` <experiment>, `one` for a dry run.
 
-Exit codes: 0 done, 75 waiting for the 5-hour window or for room on the machine (nothing is running), 1 a run stayed void three times."""
+Exit codes: 0 done, 75 waiting for the 5-hour window or for room on the machine (nothing is running), 76 the experiment would cost more than `--cap`, 1 a run stayed void three
+times."""
 import argparse
 import json
 import math
@@ -18,6 +19,9 @@ import meter
 
 FACTOR = {'board': 1.0, 'fresh': 1.0, 'lead': 2.0}      # cost against the original card, until an arm has own runs
 MAX_VOID = 3
+EXIT_CAP = 76
+WAIT_STEP_S, WAIT_MAX_S = 600, 12 * 3600        # `run --wait`: looks again this often, gives up after this long
+refused_until = 0.0                             # the usage limit refused a run: none starts before this
 
 
 # ---------------------------------------------------------------- what to run
@@ -252,8 +256,25 @@ def half_wall(j, done):
     return st.median(w) / 2
 
 
+def projected(todo, recs):
+    """What the experiment costs in the end: its finished runs, and the estimate of the others."""
+    done = {r['id']: r for r in recs if r['state'] == 'done'}
+    return sum(usd(done[j['id']]) if j['id'] in done else estimate(j, list(done.values())) for j in todo)
+
+
+def make_waiting(j, *a, **kw):
+    """`make`, tried again while it only waits for the window or the machine, WAIT_MAX_S at most."""
+    end = time.time() + WAIT_MAX_S
+    while True:
+        r = make(j, *a, **kw)
+        if r != common.EXIT_LIMIT or max(time.time() + WAIT_STEP_S, refused_until) > end:
+            return r
+        time.sleep(WAIT_STEP_S)
+
+
 def make(j, ref_repo, dry=False, kill_at=None, pin_sha=None):
     """One run, made again after a void. -> its record, or an exit code."""
+    global refused_until
     while True:
         old = record(j['id'])
         if old and old['state'] == 'done':
@@ -268,6 +289,9 @@ def make(j, ref_repo, dry=False, kill_at=None, pin_sha=None):
         made = [r for r in records() if r['state'] == 'done']
         done = [r for r in made if not r['dry']]
         last = max(records(), key=lambda r: r.get('ended_t') or 0, default={})
+        if time.time() < refused_until:
+            print(f'{j["id"]}: waiting, the usage limit refused the last run, resets_t={refused_until}', flush=True)
+            return common.EXIT_LIMIT
         blocked = common.usage_block(estimate(j, made), (last.get('cost') or {}).get('five_hour'))
         if blocked:
             print(f'{j["id"]}: waiting, the 5-hour window is at {blocked[0]:.0f}%, resets_t={blocked[1]}', flush=True)
@@ -284,7 +308,8 @@ def make(j, ref_repo, dry=False, kill_at=None, pin_sha=None):
         except common.Void as e:
             n = set_aside(j['id'], e.reason, e.detail)
             print(f'{j["id"]}: void ({e})', flush=True)
-            if e.reason == 'limit':
+            if e.reason == 'limit' and n < MAX_VOID:
+                refused_until = float(e.resets_t or time.time() + WAIT_STEP_S)
                 return common.EXIT_LIMIT
             if n >= MAX_VOID or dry:
                 return 1
@@ -360,6 +385,8 @@ def main(argv=None):
         if c == 'run':
             s.add_argument('--max', type=int, help='make at most this many runs now')
             s.add_argument('--pin', help='the brickyard commit the board arm runs (keep it for a whole experiment)')
+            s.add_argument('--wait', action='store_true', help='wait for the window or the machine instead of exit 75')
+            s.add_argument('--cap', type=float, help='USD: stop (76) before a run once the experiment is heading past it')
     s = sub.add_parser('clean', help='after a bench was cut off: end what its run still runs, set the run aside')
     s.add_argument('--tasks-file')
     s = sub.add_parser('one', help='a dry run: not in any result')
@@ -413,7 +440,11 @@ def main(argv=None):
             continue
         if a.max is not None and n >= a.max:
             break
-        r = make(j, tasks['ref_repo'], pin_sha=a.pin)
+        whole = projected(todo, records())
+        if a.cap and whole > a.cap:
+            print(f'stopped: the experiment is heading for ${whole:.0f}, over the cap of ${a.cap:.0f}', flush=True)
+            return EXIT_CAP
+        r = (make_waiting if a.wait else make)(j, tasks['ref_repo'], pin_sha=a.pin)
         if isinstance(r, int):
             return r
         n += 1

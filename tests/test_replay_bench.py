@@ -252,3 +252,16 @@ def test_who_works_right_now_is_read_as_the_registry_writes_it(tmp_path):
     for i, state, busy in (('a', 'active', True), ('b', 'active', False), ('c', 'stopped', True)):
         reg.instances[i] = {'id': i, 'state': state, 'turn': {'running': busy}}
     assert [r['id'] for r in arms.working(reg.instances.values())] == ['a']
+
+
+def test_an_unattended_run_waits_for_the_window_and_stops_at_the_cap(monkeypatch):
+    slept, answers = [], [75, 75, {'id': 'x'}]
+    monkeypatch.setattr(bench, 'make', lambda *a, **kw: answers.pop(0))
+    monkeypatch.setattr(bench.time, 'sleep', slept.append)
+    assert bench.make_waiting({'id': 'x'}) == {'id': 'x'} and len(slept) == 2
+    answers[:] = [75]
+    monkeypatch.setattr(bench, 'refused_until', time.time() + 3 * 86400)      # a weekly limit: not worth staying for
+    assert bench.make_waiting({'id': 'x'}) == 75 and len(slept) == 2
+    todo = [{'id': i, 'arm': 'fresh', 'steps': [{'hist_usd': 2.0}]} for i in 'ab']
+    ran = {'id': 'a', 'arm': 'fresh', 'state': 'done', 'hist_usd': 2.0, 'cost': {'usd': 5.0, 'usd_estimated': 1.0}}
+    assert bench.projected(todo, [ran]) == 12.0

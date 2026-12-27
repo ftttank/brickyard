@@ -84,6 +84,9 @@ memory at the start and the end are in each record; a run whose end shows a full
 results, and its wall time is reported with that remark. A finished run is never made again. Dry runs carry `dry: true` and
 enter no result.
 
+`run --wait` stays and tries again every 10 minutes instead of exiting with 75 (12 hours at most). `run --cap USD` exits
+with 76 before a run once finished runs plus the estimate of the rest pass that sum. Neither touches a metric or a verdict.
+
 ## Not measured
 Effects over months against another setup; several machines; other systems of this kind; other people's projects.
 Tasks come from one repository's own history, picked by `select_tasks.py`; its tests were written with the original
@@ -92,7 +95,7 @@ change, so names they rely on are handed to every arm as `interface`.
 ## Use
 ```
 python tools/replay_bench/bench.py plan  chains            # the runs of an experiment, done or not, with estimates
-python tools/replay_bench/bench.py run   chains [--max 1]  # makes the missing ones, one after another
+python tools/replay_bench/bench.py run   chains [--max 1] [--wait] [--cap 230]  # makes the missing ones, one after another
 python tools/replay_bench/bench.py report chains
 python tools/replay_bench/bench.py one --arm board --tasks I1 --workers 1
 python tools/replay_bench/bench.py clean                   # after a bench was cut off: ends what its run still runs
