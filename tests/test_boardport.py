@@ -1766,7 +1766,7 @@ class OwnerExecutorTests(ExecutorBase):
         from brickyard.daemon import cli, ownerexec
         got = {}
 
-        def supervise(command, lock_path=None, name=''):
+        def supervise(command, lock_path=None, name='', guard=None):
             got.update(argv=command(0)[0], lock=lock_path)
             return 0
         with unittest.mock.patch.object(launcher, 'supervise', supervise), \

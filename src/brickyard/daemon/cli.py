@@ -8,6 +8,7 @@ import json
 import os
 import sys
 import time
+import traceback
 
 from ..board import BoardError, read_poke
 from ..boardclient import ServiceError
@@ -158,6 +159,7 @@ def launch(fdir, raw_argv, call=None):
         return argv, env, cwd
     kw = {'call': call} if call else {}
     return launcher.supervise(command, launcher_lock(fdir), name='daemon launcher',
+                              guard=launcher.host_guard(f'daemon ({os.path.basename(fdir)})'),
                               out=lambda m: print(f'{iso(_now())} {m}', flush=True), **kw)
 
 
@@ -179,6 +181,9 @@ def cmd_run(a, fdir):
     under = launcher.child_of()                 # the launcher's pid, None when this process is not its child
     if under is None and not (a.once or a.cmd == 'tick' or a.dry_run):
         return launch(fdir, getattr(a, 'raw_argv', None) or sys.argv[1:])
+    if launcher.renew('brickyard.daemon', getattr(a, 'raw_argv', None) or sys.argv[1:]):
+        return launcher.NOT_CODE
+    from . import goodversion, watchdog      # noqa: F401 - R19954: a version whose watchdog does not load is a bad one
     pol = load_policy(fdir)
     rt = make_runtime(a, pol)
     if a.once or a.cmd == 'tick':
@@ -244,6 +249,7 @@ def cmd_run(a, fdir):
     first = True
     turn_poke = os.path.join(runtime_dir(fdir), TURN_POKE_FILE)
     chained = False
+    version = None if a.dry_run else goodversion.Watch(fdir, f'daemon ({os.path.basename(fdir)})')     # R19954
     if not a.dry_run:
         install_spechooks(fdir, log)
         progress.enable(fdir)     # R10370-1: each step's name and start, for the watchdog and the console
@@ -270,6 +276,8 @@ def cmd_run(a, fdir):
                 n_acts = len(acts)
                 for e in acts:
                     print(f'{iso(e["t"])} ' + fmt_action(e), flush=True)
+                if version is not None and version.tick_ok():
+                    return launcher.BACK
             except Busy as e:
                 print(f'daemon: {e}', file=sys.stderr, flush=True)
                 if not a.dry_run:     # R14783: the owner executor's tick holds the lock: try again shortly,
@@ -278,6 +286,8 @@ def cmd_run(a, fdir):
             except Exception as e:   # keep running: one bad tick must not stop the family
                 Registry(fdir).log({'t': _now(), 'ts': iso(_now()), 'action': 'tick_error', 'error': repr(e)})
                 print(f'daemon: tick failed: {e!r}', file=sys.stderr, flush=True)
+                if version is not None and version.tick_failed(traceback.format_exc()):
+                    return launcher.BACK
             took = time.monotonic() - t0
             if took > SLOW_TICK:   # R3138: slow ticks delay dispatch; leave a trace in daemon.out.txt
                 # R3342: which steps took the time; R16336: and the long parts of those steps
@@ -295,7 +305,8 @@ def cmd_run(a, fdir):
             base = (trains, clocks.wake_base(fdir, heads)) if not a.dry_run else trains
             if listener is not None:
                 listener.add([runtime_dir(fdir)])    # R14987 self-check: its port file back if it was removed
-            chained = _between_ticks(interval, board_tok, poke_poll, turn_poke, pre, chained,
+            chained = _between_ticks(version.retry_in(interval) if version is not None else interval,
+                                     board_tok, poke_poll, turn_poke, pre, chained,
                                      token=wake, token_base=base, due=lambda: _due_in(fdir, since),
                                      idle=lambda s: _idle(fdir, s),
                                      listener=listener)
@@ -540,13 +551,15 @@ def cmd_executor(a, fdir):
             cfg = memberhome.load_config(a.member)
             if under is None and not (a.once or a.dry_run):
                 return memberhome.supervise(cfg, getattr(a, 'raw_argv', None) or sys.argv[1:])
+            if memberhome.renew(cfg, getattr(a, 'raw_argv', None) or sys.argv[1:]):
+                return launcher.NOT_CODE
             home = memberhome.Home(cfg)
             fdir, a.remote, over = home.prepare(self_update=under is not None)
         except memberhome.Restart:
             return launcher.RESTART
         except (memberhome.MemberError, ValueError) as e:
             print(f'executor: {e}', file=sys.stderr)
-            return 2
+            return launcher.NOT_CODE if under is not None else 2    # R19954: the host, the token, the settings
         if home.restart_due():           # the start's pull brought new code
             return launcher.RESTART
     elif not (a.remote or a.owner):
@@ -561,7 +574,10 @@ def cmd_executor(a, fdir):
         if under is None:
             raw = list(getattr(a, 'raw_argv', None) or sys.argv[1:])
             return launcher.supervise(lambda n: launcher.module_command('brickyard.daemon', raw),
-                                      ownerexec.launcher_lock(fdir), name='owner executor launcher')
+                                      ownerexec.launcher_lock(fdir), name='owner executor launcher',
+                                      guard=launcher.host_guard(f'owner executor ({os.path.basename(fdir)})'))
+        if launcher.renew('brickyard.daemon', getattr(a, 'raw_argv', None) or sys.argv[1:]):
+            return launcher.NOT_CODE
     if not (a.once or a.dry_run):
         _own_prompts()
     pol = load_policy(fdir, over)
@@ -572,7 +588,7 @@ def cmd_executor(a, fdir):
             port = RemoteBoard(ownerexec.owner_config(fdir), clock=_now)
         except ValueError as e:
             print(f'executor: {e}', file=sys.stderr)
-            return 2
+            return launcher.NOT_CODE if under is not None else 2    # R19954: no board service yet
         if not (a.once or a.dry_run):
             rec = ownerexec.write_record(fdir, [sys.executable, '-m', 'brickyard.daemon']
                                          + list(getattr(a, 'raw_argv', None) or sys.argv[1:]), under or None)
@@ -599,6 +615,11 @@ def cmd_executor(a, fdir):
             listener = wakeup.Listener([runtime_dir(fdir)], name=wakeup.EXECUTOR_PORT_FILE)
         except OSError as e:
             print(f'executor: no wake socket ({e!r}); ticking every {EXEC_POLL_S:.0f}s instead', flush=True)
+    version = None      # R19954: a member's; the owner's executor is judged by the daemon (goodversion)
+    if home is not None and not (a.once or a.dry_run):
+        from . import goodversion
+        version = goodversion.Watch(fdir, f'executor ({os.path.basename(fdir)})', board=port, member=True,
+                                    name=cfg.get('name'), moved=lambda: home.move_on())
     if keeper is not None:      # R15724: each step and the idle wait into executor_step.json, for the console
         progress.enable(fdir, progress.EXECUTOR_FILE)
 
@@ -622,6 +643,9 @@ def cmd_executor(a, fdir):
         if home is None:
             return None
         home.after_tick(watch.error, every_s=memberhome.STATUS_EVERY_S)
+        if watch.error is None and version.tick_ok():
+            home.restarting = True
+            return launcher.BACK
         if home.should_restart(watch.error, watch.code):
             home.save_status()
             return launcher.RESTART
@@ -650,6 +674,9 @@ def cmd_executor(a, fdir):
                 _executor_ticked(fdir)
             if home is not None:
                 home.after_tick(err, every_s=memberhome.STATUS_EVERY_S)
+                if version is not None and err is None and version.tick_ok():
+                    home.restarting = True
+                    return launcher.BACK
                 if not a.once and home.should_restart(err, watch.code if watch else None):
                     home.save_status()
                     return launcher.RESTART

@@ -391,12 +391,15 @@ def main(argv=None):
     if under is None:
         return launcher.supervise(lambda n: launcher.module_command('brickyard.boardsvc', argv),
                                   launcher_lock(fdir), name='board service launcher',
-                                  gone=lambda: launcher.family_gone(fdir))
+                                  gone=lambda: launcher.family_gone(fdir),
+                                  guard=launcher.host_guard(f'board service ({os.path.basename(fdir)})'))
+    if launcher.renew('brickyard.boardsvc', argv):
+        return launcher.NOT_CODE
     try:
         srv = make_server(fdir, '127.0.0.1', a.port)
     except OSError as e:
         print(f'boardsvc: cannot bind 127.0.0.1:{a.port} ({e})', file=sys.stderr, flush=True)
-        return 1
+        return launcher.NOT_CODE
     host, port = srv.server_address[:2]
     global SERVING
     SERVING = True

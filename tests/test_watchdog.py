@@ -574,6 +574,8 @@ class MachineWatchdogTests(unittest.TestCase):
         seen = []
 
         class Repo:
+            path = "x"
+
             def __init__(self, *a):
                 pass
 

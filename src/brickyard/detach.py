@@ -20,6 +20,7 @@ without it; the result says which way it went. Elsewhere: Popen in a new session
 import base64
 import json
 import os
+import stat
 import subprocess
 import sys
 import tempfile
@@ -145,6 +146,30 @@ def spawn(argv, log, cwd=None, env=None, wmi=None, popen=None):
         except OSError as e:
             errs.append(str(e))
     raise OSError('; '.join(errs))
+
+
+def stdout_path():
+    """The regular file this process's stdout writes to, or None (a console, a pipe, unknown)."""
+    try:
+        fd = sys.stdout.fileno()
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        if os.name == 'nt':
+            import ctypes
+            import msvcrt
+            from ctypes import wintypes
+            k32 = ctypes.WinDLL('kernel32', use_last_error=True)
+            k32.GetFinalPathNameByHandleW.argtypes = (wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD)
+            buf = ctypes.create_unicode_buffer(1024)
+            n = k32.GetFinalPathNameByHandleW(msvcrt.get_osfhandle(fd), buf, 1024, 0)
+            if not n or n >= 1024:
+                return None
+            p = buf.value
+            return p[4:] if p.startswith('\\\\?\\') and not p.startswith('\\\\?\\UNC\\') else p
+        p = os.readlink(f'/proc/self/fd/{fd}')
+        return p if os.path.isabs(p) else None
+    except (OSError, ValueError, AttributeError, ImportError):
+        return None
 
 
 def adopt_log():

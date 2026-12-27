@@ -28,7 +28,7 @@ import os
 import subprocess
 import sys
 
-from . import confdir, promptpack
+from . import confdir, promptpack, rollback
 
 try:
     import tomllib
@@ -175,8 +175,8 @@ def pip_install(python, path):
 def follow(repo, base, run=_git, pip=pip_install, cfg_path=None, isfile=os.path.isfile):
     """A merge train just landed `base` of `repo`: move the run copy there when it follows that repo and branch.
     -> None when there is no run copy or it follows something else; else {'status', 'path', 'old', 'new', 'files',
-    'pip', 'output'}: status same | moved | one of PROBLEMS (nothing moved). Only local git: the fetch reads the
-    repo's directory."""
+    'pip', 'output'}: status same | moved | one of PROBLEMS (nothing moved) | pinned (nor here: R19954, it went back
+    from a bad version, rollback.py). Only local git: the fetch reads the repo's directory."""
     t = target(cfg_path, isfile)
     if not t or not os.path.exists(os.path.join(t['path'], '.git')):
         return None
@@ -197,6 +197,8 @@ def follow(repo, base, run=_git, pip=pip_install, cfg_path=None, isfile=os.path.
     if rc != 0 or not old:
         return dict(out, status='error', output=f'no HEAD: {old[-300:]}')
     out['old'] = old
+    if rollback.pinned(path):       # R19954: this machine went back to its good version until the repair has merged
+        return dict(out, status='pinned', new=old)
     track = f'refs/remotes/{src["remote"]}/{base}'
     rc, msg = run(['-C', path, 'fetch', '-q', src['remote'], f'+refs/heads/{base}:{track}'], timeout=FOLLOW_TIMEOUT)
     if rc != 0:

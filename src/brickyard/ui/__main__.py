@@ -187,7 +187,11 @@ def main(argv=None):
         def command(n):
             return launcher.module_command('brickyard.ui', argv if n == 0 else kept)
         return launcher.supervise(command, launcher_lock(fdir), name='console launcher',
-                                  gone=lambda: launcher.family_gone(fdir))
+                                  gone=lambda: launcher.family_gone(fdir),
+                                  guard=launcher.host_guard(f'console ({os.path.basename(fdir)})'))
+    kept = [x for x in argv if not _is_flag(x, '--detach', *_OPEN_FLAGS)]
+    if launcher.renew('brickyard.ui', kept):
+        return launcher.NOT_CODE
     rt, why = (None, 'attach disabled (--no-attach)') if a.no_attach else load_runtime_for(fdir, a.runtime, a.runtime_opt)
     if why:
         print(f'ui: {why}', file=sys.stderr)
@@ -203,7 +207,7 @@ def main(argv=None):
     except OSError as e:   # R7782: the port is taken (most often by the console already running): do not run twice
         print(f'ui: cannot bind {a.host}:{a.port} ({e}); another console (or program) holds it. '
               f'Not starting a second one.', file=sys.stderr, flush=True)
-        return 1
+        return launcher.NOT_CODE
     host, port = srv.server_address[:2]
     url = f'http://{"127.0.0.1" if host in ("0.0.0.0", "::") else host}:{port}/'
     print(f'brickyard console for {fdir}\n  {url}\n  runtime: {getattr(rt, "name", None) or "none (attach disabled)"}'

@@ -528,11 +528,20 @@ The daemon replaces itself after the user approves, so nobody has to restart it 
   launcher starts a new child -- the command worked out again, so it runs the configured run copy
   (`release.retarget`) -- only after the old one is gone, appending to the same log. Two daemons never overlap and
   there is no hand-over that can half-fail. Any other exit code ends the launcher too (a crash is the watchdog's,
-  or a container restart policy's). The launcher holds `_runtime/daemon.launcher.lock` for its whole life: a second
+  or a container restart policy's), except a crash on a version still on trial (next point). The launcher holds `_runtime/daemon.launcher.lock` for its whole life: a second
   `run` for the same family waits 10s for it, then exits 3. The console (`python -m brickyard.ui`) and a member's
   runner use the same launcher. `AB_DAEMON_TAKEOVER` is only left for a daemon from before launchers handing over
   to its first launcher. Each request is acted on once (`done` in `daemon_restart.json`); `daemon_restart` in the
   action log records it, and an agent that asked gets a notice.
+- **Back to the last good version (R19954, `src/brickyard/rollback.py`, `daemon/goodversion.py`).** Each machine keeps
+  the last version that did a real job on it (an instance it started ended a turn well; how long it ran does not
+  count) in `<run copy or member's clone>/.git/brickyard-versions.json`. A newer version is on trial until then. If one
+  of its processes crashes 3 times, hangs 3 times (watchdog), or 3 ticks in a row or 3 starts fail, the copy goes back to
+  the good version, every process of that machine restarts on it, and the user gets a Windows notification, a notice
+  and a repair card. Until that card has merged (or closed) the copy does not move forward. The same fault a second
+  time, or a good version that fails too: only a question to the user. Not covered: a wrong display or judgement that
+  fails nothing, a machine whose first version has done no job yet, and records the old version cannot read (only the
+  program goes back). A launcher started before this existed is replaced by its child (`launcher.renew`).
 - Resident instances are not restarted: the new child reaches them on the ports in the registry (see
   "Resident instances across a daemon restart" below).
 - A daemon started before this code existed has no record and never asks: restart that one by hand once.

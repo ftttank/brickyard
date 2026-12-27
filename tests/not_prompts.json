@@ -138,6 +138,8 @@
  "src/brickyard/daemon/power.py": "the user reads it (console, notice or a command they run)",
  "src/brickyard/daemon/proposer.py": "a log line, a commit subject or an error inside the program; nobody is told to act on it",
  "src/brickyard/daemon/selfrestart.py": "the user reads it (console, notice or a command they run)",
+ "src/brickyard/daemon/goodversion.py": "a log line, a commit subject or an error inside the program; nobody is told to act on it",
+ "src/brickyard/rollback.py": "the user reads it (console, notice or a command they run)",
  "src/brickyard/daemon/watchdog.py": "the user reads it (console, notice or a command they run)",
  "src/brickyard/daemon/worktrees.py#RETRYABLE": "a log line, a commit subject or an error inside the program; nobody is told to act on it",
  "src/brickyard/daemon/worktrees.py#card_create": "a log line, a commit subject or an error inside the program; nobody is told to act on it",

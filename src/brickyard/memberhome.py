@@ -47,7 +47,7 @@ import subprocess
 import threading
 import time
 
-from . import gitserve, members, memberwork, promptpack
+from . import gitserve, members, memberwork, promptpack, rollback
 from .prompttext import shell_words, texts
 from .winproc import quiet_kw
 
@@ -258,9 +258,12 @@ class Repo:
 
     def pull(self):
         """Fetch origin and move the clone's checkout to origin/<base> (fast-forward only; R11349: a checkout on
-        another branch, e.g. master after base became main, is switched to base first)."""
+        another branch, e.g. master after base became main, is switched to base first). R19954: a checkout that went
+        back to its good version (rollback.py) stays there until the repair has merged."""
         with self.lock:
             self._fetch()
+            if rollback.pinned(self.path):
+                return
             if git(['rev-parse', '--abbrev-ref', 'HEAD'], cwd=self.path) != self.base:
                 git(['checkout', '-q', '-B', self.base, '--track', f'origin/{self.base}'], cwd=self.path)
             git(['merge', '--ff-only', f'origin/{self.base}'], cwd=self.path)
@@ -477,6 +480,8 @@ class Home:
     def new_words(self, sha):
         """R18242: the host's code moved to `sha`: take its prompt pack now, cards in hand or not (once per sha).
         -> whether the program may move to it."""
+        if self.started_head and rollback.pinned(self.repo.path):
+            return False
         if not self.started_head:
             return True             # runs the member's own copy: its words come from there
         if self.words_for[0] != sha:
@@ -508,6 +513,11 @@ class Home:
             return False
         self.clear('update')
         return True
+
+    def move_on(self):
+        """R19954: the clone may leave its good version again (goodversion.Watch.settle): the next check_code pulls."""
+        self.checked_code, self.next_pull, self.words_for = None, 0.0, (None, False)
+        return 'at the next check'
 
     def restart_due(self):
         """-> True when the clone's HEAD has another program than this process runs and no instance runs. One that
@@ -812,10 +822,25 @@ def supervise(cfg, argv, call=subprocess.call, out=print):
         return [sys.executable, '-m', 'brickyard.daemon', *argv], env, cfg['home']
     watch_self(cfg, out)
     rc = launcher.supervise(command, os.path.join(cfg['home'], 'launcher.lock'), call=call, out=out,
-                            name='executor launcher')
+                            name='executor launcher', guard=rollback.Guard(
+                                repo.path, f'executor ({cfg["family"]})', runs=lambda: bool(repo.code_root())))
     if rc != launcher.BUSY:
         ended(cfg, rc, out)
     return rc
+
+
+def renew(cfg, argv):
+    """R19954: launcher.renew for a member's executor that runs from its clone. -> True: exit now."""
+    import sys
+    from . import launcher
+    if not launcher.OLD:
+        return False
+    root = Repo(cfg['repo'], cfg['home'], cfg['base']).code_root()
+    if not root or os.path.normcase(os.path.abspath(root)) != os.path.normcase(PKG_ROOT):
+        return False
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(p for p in (root, os.environ.get('PYTHONPATH')) if p))
+    return launcher.renew('brickyard.daemon', argv,
+                          command=([sys.executable, '-m', 'brickyard.daemon', *argv], env, cfg['home']))
 
 
 def watch_self(cfg, out=print):

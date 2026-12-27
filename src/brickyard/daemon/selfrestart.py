@@ -25,13 +25,13 @@ restart"). Ticks in progress are not interrupted: the check runs between ticks.
 """
 import json
 import os
-import stat
 import sys
 import time
 
 from .. import detach
 from ..board import CLAIMABLE, picked_option
 from ..control.common import atomic_write, now as _now, read_json
+from ..detach import stdout_path
 from ..procs import proc_ctime, proc_exe
 from .registry import runtime_dir
 
@@ -55,30 +55,6 @@ def state_path(family_dir):
 
 def default_log(family_dir):
     return os.path.join(runtime_dir(family_dir), 'logs', 'daemon.out.txt')
-
-
-def stdout_path():
-    """The regular file this process's stdout writes to, or None (a console, a pipe, unknown)."""
-    try:
-        fd = sys.stdout.fileno()
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            return None
-        if os.name == 'nt':
-            import ctypes
-            import msvcrt
-            from ctypes import wintypes
-            k32 = ctypes.WinDLL('kernel32', use_last_error=True)
-            k32.GetFinalPathNameByHandleW.argtypes = (wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD)
-            buf = ctypes.create_unicode_buffer(1024)
-            n = k32.GetFinalPathNameByHandleW(msvcrt.get_osfhandle(fd), buf, 1024, 0)
-            if not n or n >= 1024:
-                return None
-            p = buf.value
-            return p[4:] if p.startswith('\\\\?\\') and not p.startswith('\\\\?\\UNC\\') else p
-        p = os.readlink(f'/proc/self/fd/{fd}')
-        return p if os.path.isabs(p) else None
-    except (OSError, ValueError, AttributeError, ImportError):
-        return None
 
 
 def write_record(family_dir, args, pid=None, now=None, log=None, launcher=None):

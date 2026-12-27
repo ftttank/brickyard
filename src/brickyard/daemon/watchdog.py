@@ -18,7 +18,7 @@ tree); for 3.5 hours nothing ran and nothing noticed. Parts:
               and keeps every member executor on it up (its launcher, ensure_member). Host / member is a role per
               family, not a kind of machine: the same watchdog runs on every machine that Started something.
               An executor (a member's or the owner's) that crashes is restarted only by this (its launcher restarts it
-              only on new code, exit 75); after CRASH_LIMIT restarts in a row it is left down with the reason in
+              only on new code, exit 75, and on a version still on trial, rollback.py); after CRASH_LIMIT restarts in a row it is left down with the reason in
               the console (gate_down; a member's: its status.json problems; the owner's: one board notice).
   registering  the console's Start puts its family on the watch list and registers the task when missing
               (ensure_task: clicking Start is the approval, R10/R14469 Q9 a), Terminate takes it off (remove_task;
@@ -34,11 +34,12 @@ import subprocess
 import sys
 import time
 
-from .. import detach, launcher, release
+from .. import detach, launcher, release, rollback
 from .boardport import owner_port
 from ..control.common import iso, now as _now
 from ..lock import FileLock, LockTimeout
 from ..procs import ProcTable, pid_alive, same_process
+from ..rollback import toast
 from ..winproc import quiet_kw
 from . import console, progress, selfrestart
 from .policy import load_policy
@@ -122,6 +123,19 @@ def daemon_state(fdir, now=None, pol=None, held=None):
         st.update(ok=False, alive=True, why=f'stuck: {name} has run for {_fmt(cur["age"])} '
                                            f'(more than {_fmt(st["stuck_s"])})')
     return st
+
+
+def _hung(fdir, rec, why):
+    """R19954: the daemon of `rec` hung and was stopped: that counts against the version it ran as a crash does
+    (rollback.failed; the copy may go back to its good version before the daemon is started again). -> a note or ''."""
+    g = launcher.host_guard(f'daemon ({os.path.basename(fdir)})')
+    if g is None or not rec.get('head'):
+        return ''
+    try:
+        step = rollback.failed(g.root, rec['head'], g.proc, why, g.python)
+    except (OSError, LockTimeout) as e:
+        return f'version check failed: {e!r}; '
+    return 'went back to the last good version; ' if step == 'back' else ''
 
 
 def _fmt(s):
@@ -296,7 +310,7 @@ def ensure(fdir, now=None, first_argv=None, console_argv=None, handover_wait=HAN
                                     'message': f'daemon pid {rec["pid"]} ({why}) could not be stopped; nothing started'})
                         rec = None
                     else:
-                        pre = f'stopped pid {rec["pid"]}; '
+                        pre = f'stopped pid {rec["pid"]}; ' + (_hung(fdir, rec, why) if st['running'] else '')
                 if rec is not None:
                     ok, msg = start_daemon(fdir, rec, spawn=spawn)
                     out.append({'proc': 'daemon', 'action': 'start', 'ok': ok, 'why': why, 'message': pre + msg})
@@ -346,28 +360,6 @@ def ensure(fdir, now=None, first_argv=None, console_argv=None, handover_wait=HAN
             out.append({'proc': 'ownerexec', 'action': 'start', 'ok': False, 'why': 'its process is gone',
                         'message': f'starting the owner executor failed: {e}'})
     return out
-
-
-def toast(title, text):
-    """A Windows notification (best effort, no window). -> True when shown."""
-    if os.name != 'nt':
-        return False
-    esc = lambda s: s.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;').replace("'", "''")
-    ps = ("[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null;"
-          "[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null;"
-          "$x = New-Object Windows.Data.Xml.Dom.XmlDocument;"
-          f"$x.LoadXml('<toast><visual><binding template=\"ToastGeneric\"><text>{esc(title)}</text><text>{esc(text)}</text></binding></visual></toast>');"
-          "$t = [Windows.UI.Notifications.ToastNotification]::new($x);"
-          "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier("
-          "'{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe').Show($t)")
-    import base64
-    try:
-        r = subprocess.run(['powershell', '-NoProfile', '-NonInteractive', '-EncodedCommand',
-                            base64.b64encode(ps.encode('utf-16-le')).decode('ascii')],
-                           capture_output=True, timeout=30, stdin=subprocess.DEVNULL, **quiet_kw())
-        return r.returncode == 0
-    except (OSError, subprocess.SubprocessError):
-        return False
 
 
 def report(fdir, results, notify=True, board_post=True, toaster=toast, by='watchdog'):

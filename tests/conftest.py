@@ -53,6 +53,7 @@ os.environ['AB_RELEASE'] = 'off'         # R8698-2: nor its [release] run copy (
 os.environ['AB_FUNNEL_AUTO'] = 'off'     # R10169: no daemon tick turns the machine's real Tailscale Funnel on / off
 os.environ['AB_BOARDSVC'] = 'off'        # R14782: no daemon tick / watchdog starts a real board service process
 os.environ['AB_WATCHDOG_TASK'] = 'off'   # R14498: no member executor launcher registers the real scheduled task
+os.environ['AB_TOAST'] = 'off'           # R19954: no test shows a real Windows notification
 # R14784: the owner's `ab` goes through the board service; a test's board calls are answered in its own process
 # (boardclient: same calls, through JSON, memberwork.board_call), so a bare test board and AB_NOW still work. The
 # tests of the real service process (test_boardsvc) clear it for their `ab`.

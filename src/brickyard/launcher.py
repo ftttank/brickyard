@@ -4,9 +4,11 @@
 --member` (R14574: a member's machine; `python -m brickyard.runner run` starts the same, memberhome.supervise) are
 each a small launcher. It starts the program proper as a child process and waits for it. A child that wants to run
 newer code exits with RESTART; the launcher then starts a fresh child, the command worked out again (the configured
-run copy, the member's code clone), so the new code is what loads. Any other exit code ends the launcher with that code (a
-crash is left to the machine's watchdog, daemon/watchdog.py, R14498: it restarts the daemon, console, board service and
-every executor of this machine, an executor at most CRASH_LIMIT times in a row; or a container's restart policy).
+run copy, the member's code clone), so the new code is what loads. A crash on a version that has not worked here yet:
+the child is started again, after rollback.FAILS of them on the last good version (R19954, rollback.py: `guard`). Any
+other exit code ends the launcher with that code (a crash is left to the machine's watchdog, daemon/watchdog.py, R14498:
+it restarts the daemon, console, board service and every executor of this machine, an executor at most CRASH_LIMIT
+times in a row; or a container's restart policy).
 
 One at a time: the launcher holds a lock file for its whole life, and it starts the next child only after the
 previous one exited, so there is never a hand-over between two live copies. The launcher's own code is what was on
@@ -19,22 +21,33 @@ import os
 import subprocess
 import sys
 
+from . import rollback
 from .lock import FileLock, LockTimeout
 
 RESTART = 75            # the child's exit code asking its launcher to start it again on the new code
 BUSY = 3                # another launcher of the same program holds the lock
+NOT_CODE = 4            # the child could not start or go on for a reason outside its code (a port taken, no host)
+BACK = 78               # the child's ticks fail on a new version: it put the copy back, start it on that (R19954)
+QUIET = (0, BUSY, NOT_CODE, 5, 0xC000013A, 0x40010004, -2, -9, -15)     # no fault of the version: stopped, Ctrl-C,
+#                         logged off, a signal; 5: the board service is not there
 ENV = 'BRICKYARD_LAUNCHER'
+COPY_ENV = 'BRICKYARD_COPY'     # '<commit>|<checkout>' the child runs ('': none); absent: a launcher from before R19954
+COPY = None             # in the child: {'sha', 'path'} of it (child_of)
+OLD = False             # in the child: its launcher is from before R19954 and cannot go back (renew)
 LOCK_WAIT = 10.0        # s: a launcher whose child was just stopped may take this long to exit
 
 
 def child_of(environ=None):
     """In the child: -> the launcher's pid (int; 0 when the value is not a number) or None when this process was not
     started by a launcher. Removes the variable, so nothing this process starts sees it."""
+    global COPY, OLD
     env = os.environ if environ is None else environ
-    v = env.pop(ENV, None)
+    v, copy = env.pop(ENV, None), env.pop(COPY_ENV, None)
     if v is None:
         return None
     if environ is None:
+        sha, _, path = (copy or '').partition('|')
+        COPY, OLD = {'sha': sha, 'path': path} if sha and path else None, copy is None
         note_for_tests(os.getpid())
     try:
         return int(v)
@@ -118,6 +131,32 @@ def module_command(module, args, cwd=None, environ=None):
     return rec['argv'], env, rec.get('cwd') or None
 
 
+def host_guard(name):
+    """-> the rollback.Guard of a launcher of this machine's run copy, None without one."""
+    from . import release
+    t = release.target()
+    return rollback.Guard(t['path'], name, python=t['python']) if t and rollback.is_copy(t['path']) else None
+
+
+def renew(module, args, spawn=None, command=None):
+    """R19954: a child whose launcher is from before rollbacks starts a new launcher in its place, detached and on the
+    same log, and exits (NOT_CODE); the new one waits for the old one's lock. Only with a run copy (or `command`, a
+    member's: memberhome.renew), and never for a launcher somebody watches in a terminal (its output is no file).
+    -> True: exit now."""
+    from . import detach
+    log = detach.stdout_path()
+    if not OLD or not log or command is None and host_guard('') is None:
+        return False
+    argv, env, cwd = command or module_command(module, args)
+    try:
+        pid, how = (spawn or detach.spawn)(argv, log, cwd=cwd, env=env)
+    except OSError as e:
+        print(f'launcher: could not start a new launcher ({e}); going on under the old one', flush=True)
+        return False
+    print(f'launcher: replaced by a new one, pid {pid} ({how})', flush=True)
+    return True
+
+
 def running(rec):
     """-> True when the launcher recorded in `rec` (a daemon.json / console.json: its `launcher`) still runs."""
     from .procs import same_process
@@ -134,11 +173,12 @@ def flush():
 
 
 def supervise(command, lock_path=None, call=subprocess.call, out=print, name='launcher', lock_wait=LOCK_WAIT,
-              gone=None):
+              gone=None, guard=None):
     """Run children until one exits with something other than RESTART. -> that exit code (BUSY when another
     launcher holds `lock_path`, 0 on Ctrl-C). `command(n)` -> (argv, env, cwd) of child number n (0, 1, ...): worked
     out again for every child, so it starts the newest code; ENV is added to env here. `gone()` (R18800) -> True:
-    what the children serve is gone; no child is started again (-> 0)."""
+    what the children serve is gone; no child is started again (-> 0). `guard` (R19954, rollback.Guard): judges a
+    child that crashed, and puts the copy it runs from back on its last good version."""
     if call is subprocess.call:     # a real launcher process (tests of this function pass their own call)
         note_for_tests(os.getpid())
     held = None
@@ -155,18 +195,21 @@ def supervise(command, lock_path=None, call=subprocess.call, out=print, name='la
             argv, env, cwd = command(n)
             env = dict(os.environ if env is None else env)
             env[ENV] = str(os.getpid())
+            env[COPY_ENV] = guard.starting() if guard is not None else ''
             flush()
             try:
                 rc = call(argv, env=env, cwd=cwd)
             except KeyboardInterrupt:
                 return 0
-            if rc != RESTART:
+            crashed = rc != RESTART
+            if crashed and (rc in QUIET or guard is None or not guard.ended(rc, asked=rc == BACK)):
                 return rc
             if gone is not None and gone():
                 out(f'{name}: what it serves is gone; not starting it again')
                 return 0
             n += 1
-            out(f'{name}: child exited to run new code; starting it again')
+            out(f'{name}: child exited with {rc}; starting it again' if crashed else
+                f'{name}: child exited to run new code; starting it again')
             flush()
     finally:
         if held is not None:
