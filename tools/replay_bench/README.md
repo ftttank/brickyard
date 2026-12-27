@@ -25,7 +25,9 @@ What differs is the way of working only: the brief and hooks brickyard gives its
 1. A clone that holds the start commit and its ancestors, nothing later. Hidden tests and answers stay in the
    reference repository, which no arm is told about.
 2. Chain: step k is handed over after step k-1 was handed in and graded. Independent tasks: all at once.
-3. **Gate**, the same command for every arm: the suite of the start commit, minus the tests that already failed there.
+3. **Gate**, the same program for every arm (`grade.run_gate`): the suite of the start commit, minus the tests that
+   already failed there, in the python and the bare environment the tasks were picked with. What fails is run once more by
+   itself and is red only when it fails again (`flaky` counts the rest).
    `board`: the merge queue runs it before landing. Other arms: the bench runs it on `master` after the hand-in. Red =
    it goes back to the arm with the failing test names (a *bounce*, at most 3 per hand-in).
 4. **Grading**: `master` is copied, the hidden test files are put over it, and the listed tests run. A step passes when
@@ -49,10 +51,13 @@ Time limits: 90 minutes per chain step, 5 hours per batch of independent tasks. 
 
 ## Verdicts, fixed in advance
 A difference counts only when **both** hold: the paired geometric mean ratio is off by more than 10% (pass rate: 10
-percentage points), and at least 5 of 6 chains (7 of 8 tasks) point the same way. Else: "no difference visible". Pairs
+percentage points), and at least 5 of 6 chains (3 of 3 lines, 7 of 8 tasks) point the same way. Else: "no difference visible". Pairs
 are means over the repetitions. A cheaper or faster arm whose first pass rate is more than 10 points lower did **not**
 win: it is reported as "cheaper but worse". Losses are reported like wins.
 
+- **Lines stand in for chains.** The rule for chains gave none, so experiment `chains` runs the 3 lines of 3 steps each.
+  Three equal directions come up by chance one time in four, so a win over the lines is only ever written as "points that
+  way, preliminary", with the three pairs shown.
 - **Chains (cost and quality).** `board` against `lead` and against `fresh`, separately. Losing on cost to `fresh` with
   equal quality means: what saves money is the fresh session, not the board.
 - **Parallel (8 tasks).** Speed-up S(N) = wall time of 1 worker / wall time of N. "Parallel pays" = S(4) >= 2 and

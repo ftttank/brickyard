@@ -28,6 +28,11 @@ def load_tasks(path=None):
     return d
 
 
+def chains(tasks):
+    """The tasks whose steps follow one another: the lines where the rule for chains gave none (README "Verdicts")."""
+    return tasks.get('chains') or tasks.get('lines') or []
+
+
 def job(exp, arm, workers, rep, steps, base, mode, name, **kw):
     """One run. `base`: {start, env, suite}; `mode`: chain (one after another) | batch (all at once)."""
     kind = ''.join(f'-{k}' for k in ('kill', 'know') if kw.get({'kill': 'kill', 'know': 'knowledge_commit'}[k]))
@@ -43,7 +48,7 @@ def experiment(name, tasks):
     ind = tasks.get('independent') or {}
     if name == 'chains':
         for rep in (1, 2):
-            for n, c in enumerate(tasks['chains']):
+            for n, c in enumerate(chains(tasks)):
                 order = ['board', 'lead', 'fresh']
                 k = (n + rep) % 3
                 for arm in order[k:] + order[:k]:
@@ -153,7 +158,7 @@ def execute(j, ref_repo, dry=False, kill_at=None, pin_sha=None):
     os.makedirs(scratch)
 
     def graded(s):
-        return grade.grade(repo, arm.rev(), ref_repo, s, j['env'], scratch)
+        return grade.grade(repo, arm.rev(), ref_repo, s, scratch)
     try:
         arm.start()
         groups = [[s] for s in j['steps']] if j['mode'] == 'chain' else [j['steps']]
@@ -296,7 +301,7 @@ def verdict(pairs, lower_is_better=True, need=None):
     if not pairs:
         return None, 'none'
     g = math.exp(st.mean(math.log(a / b) for a, b in pairs))
-    if len(pairs) < 5 and not need:
+    if len(pairs) < 3 and not need:
         return g, 'none'                 # a batch, or too few tasks to speak of a direction
     need = need or {6: 5, 8: 7}.get(len(pairs), len(pairs))
     less = sum(a < b for a, b in pairs)
@@ -332,9 +337,10 @@ def report(exp, recs):
                 if g is None:
                     continue
                 win = {'a': a, 'b': b}.get(who)
+                few = ' (few tasks: points that way, preliminary)' if len(both) < 5 else ''
                 worse = win and first[win] < first[b if who == 'a' else a] - 0.10
                 out.append(f'{what}: {a} / {b} = {g:.2f} over {len(both)} tasks -> '
-                           + (f'{win} wins' if win and not worse else f'{win} is lower but worse' if win
+                           + (f'{win} wins{few}' if win and not worse else f'{win} is lower but worse{few}' if win
                               else 'no difference visible' if len(both) > 1 else 'one batch: see the raw numbers'))
     return '\n'.join(out) or 'no finished run'
 
@@ -354,7 +360,7 @@ def main(argv=None):
     s.add_argument('--tasks-file')
     s = sub.add_parser('one', help='a dry run: not in any result')
     s.add_argument('--arm', choices=sorted(arms.ARMS), required=True)
-    s.add_argument('--tasks', required=True, help='step ids of one chain, or independent tasks: C1.1,C1.2 | I1,I2')
+    s.add_argument('--tasks', required=True, help='step ids of one chain or line, or independent tasks: L1.1,L1.2 | I1,I2')
     s.add_argument('--workers', type=int, default=1)
     s.add_argument('--rep', type=int, default=1)
     s.add_argument('--kill-at', type=float, help='seconds after the hand-over')
@@ -376,7 +382,7 @@ def main(argv=None):
     tasks = load_tasks()
     if a.cmd == 'one':
         ids = a.tasks.split(',')
-        chain = next((c for c in tasks['chains'] if ids[0] in [s['id'] for s in c['steps']]), None)
+        chain = next((c for c in chains(tasks) if ids[0] in [s['id'] for s in c['steps']]), None)
         base = chain or tasks['independent']
         pool = {s['id']: s for s in (chain['steps'] if chain else base['tasks'])}
         j = job('dry', a.arm, a.workers, a.rep, [pool[i] for i in ids], base, 'chain' if chain else 'batch',

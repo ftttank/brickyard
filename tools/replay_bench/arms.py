@@ -23,7 +23,8 @@ import session
 class Arm:
     def __init__(self, folder, repo, suite, env, workers):
         self.dir, self.repo, self.suite, self.env, self.workers = folder, repo, suite, env or {}, workers
-        self.stats = {'bounces': 0, 'questions': 0, 'restarts': 0, 'kills': 0, 'max_parallel': 0, 'gate_red': []}
+        self.stats = {'bounces': 0, 'questions': 0, 'restarts': 0, 'kills': 0, 'max_parallel': 0, 'gate_red': [],
+                      'flaky': 0}
         self.mcp = os.path.join(folder, 'mcp.json')
         common.write_json(self.mcp, {'mcpServers': {}})
         self.kill_t = None
@@ -89,6 +90,7 @@ class Plain(Arm):
                 why = '验收关口：master 上没有看到你这次的提交，或还有没提交的改动。请提交到本地 master。'
             else:
                 g = grade.gate(self.repo, self.rev(), self.suite, self.env, self.dir)
+                self.stats['flaky'] += len(g['flaky'])
                 if g['ok']:
                     return time.time()
                 self.stats['gate_red'].append(g['failed'][:20])
@@ -207,7 +209,8 @@ class Board(Arm):
     def start(self):
         d = self.dir
         common.write_json(os.path.join(d, 'policy.json'), self.policy())
-        common.write_json(os.path.join(d, 'suite.json'), {'suite': self.suite, 'env': self.env})
+        common.write_json(os.path.join(d, 'suite.json'), {'suite': self.suite, 'env': self.env,
+                                                        'scratch': common.posix(common.root())})
         with open(os.path.join(d, 'user.toml'), 'w', encoding='utf-8') as fh:
             fh.write('[user]\nlanguage = "item"\n')
         os.makedirs(self.fam)
@@ -308,6 +311,10 @@ class Board(Arm):
                 if i not in landed and self.is_landed(items, c):
                     landed[i] = time.time()
         self.stats['bounces'] = len(self.actions('merge_failed'))
+        flaky = os.path.join(self.dir, 'suite.json.flaky')         # written by gate_run.py
+        if os.path.exists(flaky):
+            with open(flaky, encoding='utf-8') as fh:
+                self.stats['flaky'] = sum(len(json.loads(line)) for line in fh)
         return landed
 
     @staticmethod

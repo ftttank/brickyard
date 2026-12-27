@@ -123,11 +123,27 @@ def test_no_run_starts_near_the_end_of_the_window(monkeypatch):
     assert common.usage_block(1, {'pct': 81.0, 'resets_t': 900.0}, now) is None    # of a window that is over
 
 
-def test_the_gate_leaves_out_what_failed_at_the_start_and_node_ids_match_junit():
-    cmd = grade.gate_cmd({'cmd': ['-q', 'tests'], 'base_fail': ['tests/test_a.py::T::test_x']})
-    assert cmd[1:] == ['-m', 'pytest', '-q', 'tests', '--deselect', 'tests/test_a.py::T::test_x']
-    assert grade._key('tests/test_a.py::T::test_x[1]') == ('tests.test_a.T', 'test_x[1]')
-    assert grade._key('tests/test_a.py::test_y') == ('tests.test_a', 'test_y')
+def test_the_gate_leaves_out_what_failed_at_the_start():
+    cmd = grade.gate_cmd({'cmd': ['-q', 'tests'], 'base_fail': ['tests/test_a.py::T::test_x']}, 'py')
+    assert cmd == ['py'] + ['-m', 'pytest', '-q', 'tests', '--deselect', 'tests/test_a.py::T::test_x']
+    assert grade.failed_names('FAILED tests/a.py::t@serial - x\nERROR tests/b.py\nFAILED no') == [
+        'no', 'tests/a.py::t', 'tests/b.py']
+
+
+def test_the_gate_is_red_only_for_what_fails_twice(tmp_path, monkeypatch):
+    monkeypatch.setattr(grade.select_tasks, 'python_of', lambda scratch: sys.executable)
+    d = tmp_path / 'co'
+    (d / 'tests').mkdir(parents=True)
+    (d / 'tests' / 'test_a.py').write_text(
+        'import os\ndef test_flaky():\n    new = not os.path.exists("seen")\n    open("seen", "w").close()\n'
+        '    assert not new\ndef test_bad():\n    assert not os.path.exists("bad")\n')
+    suite = {'cmd': ['-q', '-p', 'no:cacheprovider', 'tests']}
+    g = grade.run_gate(str(d), suite, {}, str(tmp_path))
+    assert (g['ok'], g['failed'], g['flaky']) == (True, [], ['tests/test_a.py::test_flaky'])
+    (d / 'bad').write_text('')
+    g = grade.run_gate(str(d), suite, {}, str(tmp_path))
+    assert (g['ok'], g['failed'], g['flaky']) == (False, ['tests/test_a.py::test_bad'], [])
+    assert not os.listdir(tmp_path / 'gh')
 
 
 def test_verdicts_need_the_size_and_the_direction():
@@ -135,6 +151,8 @@ def test_verdicts_need_the_size_and_the_direction():
     assert bench.verdict([(9.5, 10)] * 6)[1] == 'none'                      # under 10%
     assert bench.verdict([(1, 10)] * 4 + [(11, 10)] * 2)[1] == 'none'       # 4 of 6
     assert bench.verdict([(20, 10)] * 7 + [(9, 10)])[1] == 'b'
+    assert bench.verdict([(8, 10)] * 3)[1] == 'a'                           # three lines: all of them
+    assert bench.verdict([(5, 10)] * 2 + [(11, 10)])[1] == 'none'
     assert bench.verdict([(20, 10)])[1] == 'none'                           # one batch: no direction to count
 
 
@@ -173,6 +191,8 @@ def test_experiments_give_every_run_its_own_name_and_every_arm_the_same_steps():
     assert {e: len(js) for e, js in n.items()} == {'chains': 36, 'parallel': 8, 'scale16': 1, 'kill': 2,
                                                    'knowledge': 32}
     ids = [j['id'] for js in n.values() for j in js]
+    lines = dict(tasks, chains=[], lines=tasks['chains'][:3])
+    assert len(bench.experiment('chains', lines)) == 18
     assert len(set(ids)) == len(ids)
     assert bench.step_text(dict(step, interface='f()')).startswith('t\n\ndo\n\n验收测试')
 
