@@ -199,6 +199,8 @@ def test_experiments_give_every_run_its_own_name_and_every_arm_the_same_steps():
     lines = dict(tasks, chains=[], lines=tasks['chains'][:3])
     assert len(bench.experiment('chains', lines)) == 18
     assert len(set(ids)) == len(ids)
+    recs = [{'id': f'chains-lead4-{t}-r1', 'exp': 'chains', 'state': 'done', 'dry': False} for t in ('C1', 'C1old')]
+    assert bench.split_records('chains', lines, recs) == (recs[:1], recs[1:])     # another text: never in one mean
     assert bench.step_text(dict(step, interface='f()')).startswith('t\n\ndo\n\n验收测试')
 
 

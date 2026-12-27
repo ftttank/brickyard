@@ -342,6 +342,13 @@ def verdict(pairs, lower_is_better=True, need=None):
     return g, 'none'
 
 
+def split_records(exp, tasks, recs):
+    """-> (the finished runs of the experiment as it is now, those of tasks it no longer holds: their text changed)."""
+    ids = {j['id'] for j in experiment(exp, tasks)}
+    recs = [r for r in recs if r['exp'] == exp and r['state'] == 'done' and not r['dry']]
+    return [r for r in recs if r['id'] in ids], [r for r in recs if r['id'] not in ids]
+
+
 def report(exp, recs):
     recs = [r for r in recs if r['exp'] == exp and r['state'] == 'done' and not r['dry']]
     out = [line(r) for r in recs]
@@ -404,13 +411,16 @@ def main(argv=None):
     env = common.clean_env(keep)
     os.environ.clear()
     os.environ.update(env)
-    if a.cmd == 'report':
-        print(report(a.experiment, records()))
-        return 0
     if a.cmd == 'clean':
         print('\n'.join(clean()) or 'nothing left over')
         return 0
     tasks = load_tasks()
+    if a.cmd == 'report':
+        now, old = split_records(a.experiment, tasks, records())
+        print(report(a.experiment, now))
+        if old:
+            print('\nmade with an earlier task text, compared with nothing above:\n' + '\n'.join(map(line, old)))
+        return 0
     if a.cmd == 'one':
         ids = a.tasks.split(',')
         chain = next((c for c in chains(tasks) if ids[0] in [s['id'] for s in c['steps']]), None)

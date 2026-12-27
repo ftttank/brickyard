@@ -87,6 +87,18 @@ enter no result.
 `run --wait` stays and tries again every 10 minutes instead of exiting with 75 (12 hours at most). `run --cap USD` exits
 with 76 before a run once finished runs plus the estimate of the rest pass that sum. Neither touches a metric or a verdict.
 
+## Changes after the first graded runs
+- **R19909, before any graded `board` run: missing names added to `interface` in 4 of the 9 line steps** (L1.1, L2.3,
+  L3.1, L3.3). `lead` and `fresh` had each done line L1 once, and both failed the same tests of L1.1 because these ask for
+  names no text gave (`Conn.took`, `svc-snap`). `select_tasks.interface` leaves a name out when the word stands anywhere
+  in the start code, even in a comment. All 9 steps were then read by one rule: a name, key, value or format that a hidden
+  test needs and that cannot be known from the text is added, for every arm; never a cause or a way to fix it. Steps whose
+  tests ask for behaviour only stay as they were, also L1.2 and L1.3, which both arms had failed at first hand-in.
+  The line is now `L1b` and all its runs are made anew; the two finished `L1` runs are shown apart by `report` and enter
+  no comparison. The additions were written by hand by someone who had seen those two runs. Metrics, grading and verdict
+  rules are unchanged. The first task data is kept as `tasks-first-text.json`.
+- **R20016, before any graded `board` run:** a merged card that waits only for a restart counts as landed.
+
 ## Not measured
 Effects over months against another setup; several machines; other systems of this kind; other people's projects.
 Tasks come from one repository's own history, picked by `select_tasks.py`; its tests were written with the original
