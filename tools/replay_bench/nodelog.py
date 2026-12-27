@@ -19,6 +19,9 @@ class _Log:
         if report.failed:
             _write({'collect_error': report.nodeid})
 
+    def pytest_sessionfinish(self, exitstatus):       # absent = the run was cut off: no result at all
+        _write({'finished': int(exitstatus)})
+
 
 def pytest_configure(config):
     if not hasattr(config, 'workerinput'):

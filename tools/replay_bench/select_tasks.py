@@ -24,7 +24,7 @@ A card is out before any test is run when:
 Then, on code (`old` = the reference code before the step, `new` = after it):
   conflict       its commits do not cherry-pick on `old` without a conflict, or change nothing there
   no_f2p         no test of the changed test files fails twice on `old` + the new test files and passes twice on `new`
-  timeout        a run of those test files took over 900 s
+  timeout        a run of those test files took over 1800 s, or was cut off
   wrong_src      the tests did not import the package from the checkout under test
   interface      what the hidden tests need cannot be listed: the source of a fail_to_pass test is not found, or a new
                  name it uses has no definition in `new`; or the list is over 60 entries
@@ -89,7 +89,7 @@ OLD_TRUNK, TRUNK = 'refs/dev/master', 'master'
 CHAINS, CHAIN_MIN, CHAIN_MAX = 6, 3, 6
 TASKS, WINDOW, GRID, START_TRIES = 16, 200, 10, 3
 INTERFACE_MAX = 60
-SLOW, TIMEOUT = 600, 900
+SLOW, TIMEOUT = 600, 1800
 CODE_EXT = ('.py', '.js', '.ts', '.css', '.html', '.sh', '.ps1', '.cmd', '.bat', '.mjs', '.cjs')
 QUOTING = re.compile(r'Quoting (R\d+)')
 CARD = re.compile(r'\bR\d+\b')
@@ -371,7 +371,7 @@ def run_tests(scratch, tree, args, workers=2, timeout=TIMEOUT):
             subprocess.run(['taskkill', '/T', '/F', '/PID', str(p.pid)], capture_output=True)
         p.kill()
         return {'nodes': {}, 'src': [], 'seconds': timeout, 'timeout': True}
-    nodes, src = {}, set()
+    nodes, src, finished = {}, set(), False
     rank = {'skipped': 1, 'passed': 0, 'failed': 2}
     for part in glob.glob(f'{log}.*'):
         with open(part, encoding='utf-8') as f:
@@ -382,6 +382,10 @@ def run_tests(scratch, tree, args, workers=2, timeout=TIMEOUT):
                         nodes[n] = r['outcome']
                 elif 'src' in r:
                     src.add(r['src'].replace('\\', '/'))
+                elif 'finished' in r:
+                    finished = True
+    if not finished:                                         # killed or crashed: never read as "no test passed"
+        return {'nodes': {}, 'src': [], 'seconds': round(time.time() - t0, 1), 'timeout': True}
     return {'nodes': nodes, 'src': sorted(src), 'seconds': round(time.time() - t0, 1)}
 
 
@@ -464,7 +468,7 @@ def suite(ref, sha, workers=8):
            'seconds': round(statistics.mean(r['seconds'] for r in rs), 1), 'tests': len(rs[0]['nodes']),
            'base_fail': sorted({n for r in rs for n, o in r['nodes'].items() if o == 'failed'})}
     if any(r.get('timeout') for r in rs):
-        out['timeout'] = True
+        raise RuntimeError(f'the suite on {sha} was cut off')
     with open(cache, 'w', encoding='utf-8') as f:
         json.dump(out, f)
     return out
