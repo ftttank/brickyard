@@ -73,7 +73,10 @@ machine failed; a worker read what it must not (`leak`: the real repository, the
 folders, a later brickyard source). A run is never void because of its score.
 
 No run starts at 80% of the 5-hour window or more, or when its estimate would take the window past 95%: `bench.py`
-exits with 75 and prints when the window resets. A finished run is never made again. Dry runs carry `dry: true` and
+exits with 75 and prints when the window resets. Nor does one start while other work takes more than half of the CPU
+or free memory is under 2 GB + 0.5 GB per worker (75 as well): wall times taken on a full machine say nothing. CPU and
+memory at the start and the end are in each record; a run whose end shows a full machine keeps its cost and pass
+results, and its wall time is reported with that remark. A finished run is never made again. Dry runs carry `dry: true` and
 enter no result.
 
 ## Not measured

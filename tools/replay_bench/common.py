@@ -196,3 +196,43 @@ def usage_block(est_usd, own=None, now=None):
     if pct >= USAGE_STOP or (pct > 0 and pct + 100.0 * est_usd / USD_PER_WINDOW > USAGE_CEIL):
         return pct, resets
     return None
+
+
+# ---------------------------------------------------------------- the machine: a wall time taken on a full one is none
+CPU_MAX = 50.0             # no run starts while other work takes more than this share of the CPU
+FREE_GB = (2.0, 0.5)       # nor with less free memory than this much, plus this much per worker
+
+
+def machine(secs=5.0):
+    """-> {cpu: % busy over `secs`, free_gb} ({} where it can not be read: only Windows is asked)."""
+    if os.name != 'nt':
+        return {}
+    import ctypes
+
+    class Mem(ctypes.Structure):
+        _fields_ = [('size', ctypes.c_ulong), ('load', ctypes.c_ulong)] + [
+            (n, ctypes.c_ulonglong) for n in ('total', 'avail', 'tpage', 'apage', 'tvirt', 'avirt', 'aext')]
+    k = ctypes.windll.kernel32
+
+    def times():
+        t = [ctypes.c_ulonglong() for _ in range(3)]
+        k.GetSystemTimes(*[ctypes.byref(x) for x in t])
+        idle, kernel, user = (x.value for x in t)
+        return idle, kernel + user           # kernel time holds the idle time
+    a = times()
+    time.sleep(secs)
+    b = times()
+    m = Mem(size=ctypes.sizeof(Mem))
+    k.GlobalMemoryStatusEx(ctypes.byref(m))
+    return {'cpu': round(100.0 * (1 - (b[0] - a[0]) / max(1, b[1] - a[1])), 1), 'free_gb': round(m.avail / 2**30, 2)}
+
+
+def machine_block(workers, now=None):
+    """-> why a run with `workers` at once may not start now, else None."""
+    m = now if now is not None else machine()
+    need = FREE_GB[0] + FREE_GB[1] * workers
+    if m and m['cpu'] > CPU_MAX:
+        return f'CPU {m["cpu"]:.0f}% busy (at most {CPU_MAX:.0f}%)'
+    if m and m['free_gb'] < need:
+        return f'{m["free_gb"]:.1f} GB free ({need:.1f} needed for {workers} workers)'
+    return None

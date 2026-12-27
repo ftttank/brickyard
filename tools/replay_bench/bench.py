@@ -1,6 +1,6 @@
 """Runs the experiments of README.md: `plan` | `run` | `report` <experiment>, `one` for a dry run.
 
-Exit codes: 0 done, 75 waiting for the 5-hour window (nothing is running), 1 a run stayed void three times."""
+Exit codes: 0 done, 75 waiting for the 5-hour window or for room on the machine (nothing is running), 1 a run stayed void three times."""
 import argparse
 import json
 import math
@@ -137,7 +137,7 @@ def execute(j, ref_repo, dry=False, kill_at=None, pin_sha=None):
     rec = {'id': j['id'], 'exp': j['exp'], 'arm': j['arm'], 'workers': j['workers'], 'rep': j['rep'], 'mode': j['mode'],
            'task': j['task'], 'dry': dry, 'state': 'running', 'model': common.MODEL, 'effort': common.EFFORT,
            'bench_commit': common.git(common.REPO, 'log', '-1', '--format=%H', '--', 'tools/replay_bench'),
-           'bench': common.proc_mark(os.getpid()), 'started_t': time.time(), 'kill_at': kill_at, 'knowledge_commit': j.get('knowledge_commit'), 'steps': [],
+           'bench': common.proc_mark(os.getpid()), 'machine_start': common.machine(), 'started_t': time.time(), 'kill_at': kill_at, 'knowledge_commit': j.get('knowledge_commit'), 'steps': [],
            'hist_usd': round(sum(s.get('hist_usd') or 0 for s in j['steps']), 4)}
     path = os.path.join(folder, 'run.json')
     common.write_json(path, rec)
@@ -193,7 +193,7 @@ def execute(j, ref_repo, dry=False, kill_at=None, pin_sha=None):
         raise common.Void('leak', json.dumps(bad[:5], ensure_ascii=False))
     if [m for m in rec['cost']['models'] if m != common.MODEL]:
         raise common.Void('bench', f'another model ran: {rec["cost"]["models"]}')
-    rec.update(state='done', ended_t=time.time())
+    rec.update(state='done', ended_t=time.time(), machine_end=common.machine())
     common.write_json(path, rec)
     return rec
 
@@ -262,6 +262,10 @@ def make(j, ref_repo, dry=False, kill_at=None, pin_sha=None):
         blocked = common.usage_block(estimate(j, done), (last.get('cost') or {}).get('five_hour'))
         if blocked:
             print(f'{j["id"]}: waiting, the 5-hour window is at {blocked[0]:.0f}%, resets_t={blocked[1]}', flush=True)
+            return common.EXIT_LIMIT
+        busy = common.machine_block(j['workers'])
+        if busy:
+            print(f'{j["id"]}: waiting, the machine has no room: {busy}', flush=True)
             return common.EXIT_LIMIT
         print(f'{time.strftime("%H:%M:%S")} {j["id"]}: start', flush=True)
         try:

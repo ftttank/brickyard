@@ -215,3 +215,12 @@ def test_a_session_waits_for_its_background_agents_and_reports_its_end(tmp_path,
                                                                           'turn-3.jsonl']
     finally:
         s.close()
+
+
+def test_no_run_starts_on_a_full_machine():
+    assert common.machine_block(1, {'cpu': 10.0, 'free_gb': 3.0}) is None
+    assert 'CPU' in common.machine_block(1, {'cpu': 90.0, 'free_gb': 30.0})
+    assert 'GB free' in common.machine_block(16, {'cpu': 10.0, 'free_gb': 9.0})
+    if os.name == 'nt':
+        m = common.machine(0.2)
+        assert 0 <= m['cpu'] <= 100 and m['free_gb'] > 0
