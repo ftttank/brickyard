@@ -92,10 +92,11 @@ def usd(r):
 
 
 def estimate(j, done):
-    """Measured runs of the same arm (cost against the original cards), else FACTOR."""
+    """What the arm's runs cost against the original cards, all of them together (`done`, dry runs too: they are the
+    first real figures; a small task alone overstates the share of the fixed part), else FACTOR."""
     hist = sum(s.get('hist_usd') or 1.0 for s in j['steps'])
-    own = [usd(r) / r['hist_usd'] for r in done if r['arm'] == j['arm'] and r.get('hist_usd')]
-    return hist * (st.mean(own) if own else FACTOR[j['arm']])
+    own = [r for r in done if r['arm'] == j['arm'] and r.get('hist_usd')]
+    return hist * (sum(map(usd, own)) / sum(r['hist_usd'] for r in own) if own else FACTOR[j['arm']])
 
 
 # ---------------------------------------------------------------- one run
@@ -262,9 +263,12 @@ def make(j, ref_repo, dry=False, kill_at=None, pin_sha=None):
             return 1
         if old:
             set_aside(j['id'])           # a bench that was cut off: its half run does not count
-        done = [r for r in records() if r['state'] == 'done' and not r['dry']]
+        if not j['suite'].get('cmd'):
+            raise SystemExit(f'{j["id"]}: its task has no `suite` (select_tasks.suite measures it): no gate, no run')
+        made = [r for r in records() if r['state'] == 'done']
+        done = [r for r in made if not r['dry']]
         last = max(records(), key=lambda r: r.get('ended_t') or 0, default={})
-        blocked = common.usage_block(estimate(j, done), (last.get('cost') or {}).get('five_hour'))
+        blocked = common.usage_block(estimate(j, made), (last.get('cost') or {}).get('five_hour'))
         if blocked:
             print(f'{j["id"]}: waiting, the 5-hour window is at {blocked[0]:.0f}%, resets_t={blocked[1]}', flush=True)
             return common.EXIT_LIMIT
@@ -391,7 +395,7 @@ def main(argv=None):
         return r if isinstance(r, int) else 0
     todo = experiment(a.experiment, tasks)
     if a.cmd == 'plan':
-        done = [r for r in records() if r['state'] == 'done' and not r['dry']]
+        done = [r for r in records() if r['state'] == 'done']
         rest = 0.0
         for j in todo:
             r = record(j['id'])
