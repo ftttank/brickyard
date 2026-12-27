@@ -90,7 +90,7 @@ watch: [#review_body, #listed_entries]
 
 @@ review
 class:
-  - wish: what stays and what goes (a sentence stays only when a later worker has a clear moment to call on it and nothing else says it; "History does not count"); a stable rule is best enforced in code or a test; a rule found wrong is corrected, not only named
+  - wish: what stays and what goes (a sentence stays only when a later worker has a clear moment to call on it and nothing else says it; "History does not count"); a stable rule is best enforced in code; a rule found wrong is corrected, not only named
   - habit: "sentence by sentence"; a sentence is fixed against the code as it is now; a number or conclusion is also checked against the result it cites and the other entries on the same quantity, "the later result holds"; re-measure or drop a number, "never keep it with a note like ..."; read the rules of shortening before the first rewrite; 'not kept "just in case"'; "a keep of a stale one names the file or function you compared it with"
   - interface: the rest (what called it up, the commands, the result's lines)
 watch: [#review_body, brickyard:src/brickyard/control/knowstale.py#unnamed_entries, brickyard:src/brickyard/promptscope.py]
@@ -103,7 +103,7 @@ Go through each entry sentence by sentence. A sentence stays only when a later w
 1) keep: every sentence passes; a stale one is stamped (`ab plan knowledge stamp "{fam}" knowledge/<file>`: a commit of its own records the check and ends the mark; the file does not change).
 2) rewrite: drop the sentences that do not pass, fix the wrong ones, merge it into the entry on the same point if there is one; then stamp it the same way. A measured number the change made out of date: re-measure and replace it, or drop it, never keep it with a note like "measured before the change". Before the first rewrite read `ab plan knowledge rules "{fam}"`: what shortening may not change (the scope and source of a number, the subject of a sentence).
 3) delete: nothing in it passes, or nobody will read it again: `git -C "{kh}" rm -q knowledge/<file>` (git log brings it back); not kept "just in case".
-A stable rule ("always/never do X") is best enforced in code or a test, or said in the worker rules / an area's docs/*.md: this card adds no rule, so keep it and name it in the result as a move candidate, with where it would go. A rule you find wrong on the way (skills/, actionrules/: the text or its trigger) is corrected, not only named.
+A stable rule ("always/never do X") is best enforced in code, or said in the worker rules / an area's docs/*.md: this card adds no rule, so keep it and name it in the result as a move candidate, with where it would go. A rule you find wrong on the way (skills/, actionrules/: the text or its trigger) is corrected, not only named.
 Run `ab plan lint "{fam}"`, then `ab plan knowledge commit "{fam}" -m "R<id>: review knowledge" knowledge/<files>`. In the result write one line per listed entry, its file name first: `<file>: keep | rewrite | delete — <reason>` (a delete says why; a keep of a stale one names the file or function you compared it with; a keep of an entry with numbers or conclusions also names the results or entries you compared them with). `ab done` refuses a result that leaves a listed entry out.
 
 @@ title
