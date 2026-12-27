@@ -44,7 +44,13 @@ trunk parent of its first commit: from the first step on, steps are added until 
 accepted (the first 6), else the count starts again after the failing step. Candidates are tried in the order of
 sha256(root id); the first 6 accepted are C1..C6. Fewer than 6: fewer are written, nothing is relaxed.
 
-Independent tasks: cards on master (after the cut-over), one per thread, of no thread used for a chain. Start S = among
+Lines: a second, separate set (`lines`, L1..L6), never mixed into `chains`. Added after the first `count` showed that
+only 1 of the 111 chain candidates has 3 cards with a commit, and before any test was run. Candidates = the cards with a
+commit along one quote / parent line, from a card back to its thread's root, where each card's first commit landed after
+the last commit of the one before; one line per thread (the longest, ties by sha256 of its last card), at least 3
+cards, no thread used for a chain. Everything after that is as for chains.
+
+Independent tasks: cards on master (after the cut-over), one per thread, of no thread used for a chain or a line. Start S = among
 every 10th master commit, the one with the most cards that pass the cheap checks, have all their commits within the 200
 commits after S and cherry-pick on S (ties: the earlier). All of them are tested on S. Order: first, in trunk order,
 those sharing no source file with one already taken; then by fewest shared source files, then trunk order. The first 16
@@ -71,7 +77,7 @@ import time
 import tomllib
 import uuid
 from collections import Counter, defaultdict
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CUTOVER = '228fb8d1'                       # master: "Development moves to this repository"
@@ -227,12 +233,13 @@ def skeleton(path, text):
 class Ref:
     """ref.git: a bare repository of its own with the trunk and the reference branches, and checkouts made from it."""
 
-    def __init__(self, scratch, source):
+    def __init__(self, scratch, source=None):
         self.scratch = scratch.replace('\\', '/')
         self.dir = f'{self.scratch}/ref.git'
         if not os.path.isdir(self.dir):
             sh(['git', 'init', '-q', '--bare', self.dir])
-        self.git('fetch', '-q', source, f'+{OLD_TRUNK}:refs/trunk/old', f'+{TRUNK}:refs/trunk/new')
+        if source:
+            self.git('fetch', '-q', source, f'+{OLD_TRUNK}:refs/trunk/old', f'+{TRUNK}:refs/trunk/new')
         self.trunk = []                                      # [(sha, card or None)] oldest first
         for rng in (['refs/trunk/old'], [f'{CUTOVER}..refs/trunk/new']):
             for line in self.git('log', '--reverse', '--first-parent', '--format=%H %s', *rng).splitlines():
@@ -240,8 +247,7 @@ class Ref:
                 m = re.match(r'(R\d+):', s)
                 self.trunk.append((h, m.group(1) if m else None))
         self.pos = {h: n for n, (h, _) in enumerate(self.trunk)}
-        self.cut = next(n for n, (h, _) in enumerate(self.trunk)
-                        if h == self.git('rev-list', '--reverse', f'{CUTOVER}..refs/trunk/new').split()[0])
+        self.cut = self.pos[self.git('rev-list', '--reverse', '--first-parent', f'{CUTOVER}..refs/trunk/new').split()[0]]
         self.commits, self._files = defaultdict(list), {}
         for h, c in self.trunk:
             if c and any(not f.startswith('knowledge/') for f in self.files(h)):
@@ -267,14 +273,17 @@ class Ref:
     def changed(self, old, new):
         return [x for x in self.git('diff', '--name-only', '--no-renames', old, new).splitlines() if x]
 
-    def pick(self, base, shas, label):
+    def pick(self, base, shas, label, keep=True):
         """Cherry-picks `shas` on `base` without a checkout -> the new commit, or None (conflict / nothing changed)."""
         cur, tree0 = base, self.git('rev-parse', f'{base}^{{tree}}')
         for h in shas:
             p = sh(['git', '-C', self.dir, 'merge-tree', '--write-tree', f'--merge-base={h}^', cur, h], check=False)
             if p.returncode:
                 return None
-            tree, when = p.stdout.split()[0], self.git('log', '-1', '--format=%at +0000', h)
+            tree = p.stdout.split()[0]
+            if not keep and len(shas) == 1:                  # only asked whether it applies
+                return tree if tree != tree0 else None
+            when = self.git('log', '-1', '--format=%at +0000', h)
             env = dict(os.environ, **{f'GIT_{r}_{k}': v for r in ('AUTHOR', 'COMMITTER') for k, v in
                                       (('NAME', 'ref'), ('EMAIL', 'ref@test.invalid'), ('DATE', when))})
             cur = self.git('commit-tree', tree, '-p', cur, '-m', label, env=env)
@@ -611,6 +620,17 @@ def cheap_reason(board, ref, card):
     return None
 
 
+_own = {}
+
+
+def _open(family, scratch):
+    _own.update(board=Board(family), ref=Ref(scratch))
+
+
+def _cheap(card):
+    return cheap_reason(_own['board'], _own['ref'], card)
+
+
 def sources(ref, card):
     return {f for h in ref.commits[card] for f in ref.files(h) if f.endswith(CODE_EXT) and not f.startswith('tests/')}
 
@@ -644,6 +664,28 @@ def chain_candidates(board, ref, family):
             by_root[board.root(c)].append(c)
     order = sorted(roots, key=lambda r: hashlib.sha256(r.encode()).hexdigest())
     return [(r, sorted(by_root[r], key=lambda c: ref.pos[ref.commits[c][0]])) for r in order]
+
+
+def line_candidates(board, ref, used_roots):
+    """-> ([(root, [cards])] in sha256(root) order, how many lines of 3 or more are out because they overlap)."""
+    best, overlap = {}, set()
+    for tip in ref.commits:
+        line, c, seen = [], tip, set()
+        while c and c not in seen:
+            seen.add(c)
+            if c in ref.commits and c in board.posts:
+                line.insert(0, c)
+            c = board.up.get(c)
+        if len(line) < CHAIN_MIN or board.root(tip) in used_roots:
+            continue
+        if any(ref.pos[ref.commits[a][-1]] >= ref.pos[ref.commits[b][0]] for a, b in zip(line, line[1:])):
+            overlap.add(board.root(tip))
+            continue
+        rank = (-len(line), hashlib.sha256(tip.encode()).hexdigest())
+        if rank < best.get(board.root(tip), (rank[0] + 1,))[:2]:
+            best[board.root(tip)] = (*rank, line)
+    order = sorted(best, key=lambda r: hashlib.sha256(r.encode()).hexdigest())
+    return [(r, best[r][2]) for r in order], len(overlap - set(best))
 
 
 def grow_chain(board, ref, family, cards, cheap):
@@ -685,7 +727,7 @@ def independent(board, ref, family, cheap, used_roots, rejected, jobs):
         s, out, roots = ref.trunk[p][0], [], set()
         for c in order:
             at = [ref.pos[h] for h in ref.commits[c]]
-            if at[0] > p and at[-1] <= p + WINDOW and board.root(c) not in roots and ref.pick(s, ref.commits[c], c):
+            if at[0] > p and at[-1] <= p + WINDOW and board.root(c) not in roots and ref.pick(s, ref.commits[c], c, keep=False):
                 out.append(c)
                 roots.add(board.root(c))
         return p, out
@@ -743,44 +785,55 @@ def main():
     scratch = f'{family}/_scratch/rb'
     os.makedirs(f'{scratch}/wt', exist_ok=True)
     ref, board = Ref(scratch, a.repo), Board(family)
-    with ThreadPoolExecutor(12) as ex:
-        cheap = dict(zip(ref.commits, ex.map(lambda c: cheap_reason(board, ref, c), list(ref.commits))))
+    with ProcessPoolExecutor(8, initializer=_open, initargs=(family, scratch)) as ex:      # parsing is CPU work
+        cheap = dict(zip(ref.commits, ex.map(_cheap, list(ref.commits), chunksize=8)))
     log('cards with commits', len(cheap), dict(Counter(v or 'ok' for v in cheap.values())))
     cands = chain_candidates(board, ref, family)
     log('chain candidates', len(cands), 'by steps', dict(sorted(Counter(len(c) for _, c in cands).items())))
     if a.what == 'count':
+        lines, overlap = line_candidates(board, ref, set())
+        log('line candidates', len(lines), 'by steps', dict(sorted(Counter(len(c) for _, c in lines).items())),
+            'overlapping', overlap)
         return
-    rejected, chains = Counter(), []
+    rejected = Counter()
 
-    def grow(rc):
-        got = grow_chain(board, ref, family, rc[1], cheap)
-        log('chain', rc[0], len(rc[1]), 'steps:', f'ok {len(got[1])}' if got[0] else got[1])
-        return rc[0], got
-    with ThreadPoolExecutor(a.jobs) as ex:
-        grown = list(ex.map(grow, cands))
-    for root, (start, res) in grown:
-        if start is None:
-            rejected[f'chain: {res[-1]}'] += 1
-        elif len(chains) >= CHAINS:
-            rejected['chain: passed, not needed'] += 1
-        else:
-            n = len(chains) + 1
-            chains.append({'id': f'C{n}', 'root': root, 'start': start, 'env': {},
-                           'steps': [{'id': f'C{n}.{k}', **s} for k, s in enumerate(res, 1)]})
-    s, tasks, more = independent(board, ref, family, cheap, {c['root'] for c in chains}, rejected, a.jobs)
-    for c in chains:
+    def grow_all(cands, kind, letter):
+        def grow(rc):
+            got = grow_chain(board, ref, family, rc[1], cheap)
+            log(kind, rc[0], len(rc[1]), 'steps:', f'ok {len(got[1])}' if got[0] else got[1])
+            return rc[0], got
+        with ThreadPoolExecutor(a.jobs) as ex:
+            grown = list(ex.map(grow, cands))
+        out = []
+        for root, (start, res) in grown:
+            if start is None:
+                rejected[f'{kind}: {res[-1]}'] += 1
+            elif len(out) >= CHAINS:
+                rejected[f'{kind}: passed, not needed'] += 1
+            else:
+                n = f'{letter}{len(out) + 1}'
+                out.append({'id': n, 'root': root, 'start': start, 'env': {},
+                            'steps': [{'id': f'{n}.{k}', **s} for k, s in enumerate(res, 1)]})
+        return out
+    chains = grow_all(cands, 'chain', 'C')
+    cands, overlap = line_candidates(board, ref, {c['root'] for c in chains})
+    rejected['line: overlapping'] = overlap
+    lines = grow_all(cands, 'line', 'L')
+    s, tasks, more = independent(board, ref, family, cheap, {c['root'] for c in chains + lines}, rejected, a.jobs)
+    for c in chains + lines:
         ref.git('update-ref', f'refs/heads/{c["id"]}', c['steps'][-1]['ref'])
     for t in tasks:
         ref.git('update-ref', f'refs/heads/{t["id"]}', t['ref'])
-    for x in chains:
+    for x in chains + lines:
         x['suite'] = suite(ref, x['start'])
         log('suite', x['id'], x['suite']['seconds'], len(x['suite']['base_fail']))
     out = {'rules_commit': a.rules_commit, 'ref_repo': ref.dir, 'python': python_of(scratch), 'chains': chains,
+           'lines': lines,
            'independent': {'start': s, 'env': {}, 'suite': suite(ref, s), 'tasks': tasks, **more},
            'rejected': dict(sorted(rejected.items())),
            'cards_with_commits': dict(Counter(v or 'ok' for v in cheap.values()))}
     write(f'{family}/outputs/replay-bench/tasks.json', out)
-    log('written', len(chains), 'chains', len(tasks), 'tasks', out['rejected'])
+    log('written', len(chains), 'chains', len(lines), 'lines', len(tasks), 'tasks', out['rejected'])
 
 
 if __name__ == '__main__':
