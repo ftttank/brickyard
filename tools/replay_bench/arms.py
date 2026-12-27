@@ -319,7 +319,9 @@ class Board(Arm):
 
     @staticmethod
     def is_landed(items, card):
-        """The card and every card under it is closed, and no branch of theirs waits for the merge queue."""
+        """The card and every card under it is closed, and no branch of theirs waits for the merge queue. A merged card
+        that waits only for a restart of the daemon or the console counts as closed: its work is on the trunk, and a
+        run restarts nothing (policy auto_restart False), so it would wait until the time limit."""
         todo, seen = [card], set()
         while todo:
             c = todo.pop()
@@ -327,7 +329,10 @@ class Board(Arm):
                 continue
             seen.add(c)
             it = items[c]
-            if it['state'] not in ('done', 'cancelled'):
+            on = (it.get('waiting') or {}).get('pending') or []
+            live_wait = (it['state'] == 'claimed' and on and all(p.startswith('restart:') for p in on)
+                         and (it.get('merge') or {}).get('state') == 'merged')
+            if it['state'] not in ('done', 'cancelled') and not live_wait:
                 return False
             if (it.get('merge') or {}).get('state') in ('pending', 'failed'):
                 return False

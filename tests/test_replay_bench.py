@@ -164,6 +164,11 @@ def test_a_card_is_landed_only_with_its_children_and_merges():
     assert not ok({'R1': it('R1', merge={'state': 'pending'})}, 'R1')
     assert not ok({'R1': it('R1'), 'R2': it('R2', parent='R1', state='claimed')}, 'R1')
     assert ok({'R1': it('R1'), 'R2': it('R2', parent='R1', state='open', to='user')}, 'R1')
+    parked = dict(state='claimed', waiting={'pending': ['restart:daemon']})
+    assert ok({'R1': it('R1', merge={'state': 'merged'}, **parked)}, 'R1')
+    assert not ok({'R1': it('R1', merge={'state': 'pending'}, **parked)}, 'R1')
+    assert not ok({'R1': it('R1', state='claimed', waiting={'pending': ['restart:daemon', 'child:R2']},
+                            merge={'state': 'merged'})}, 'R1')
 
 
 def test_a_run_that_was_cut_off_ends_its_own_processes_only(tmp_path):
