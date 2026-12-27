@@ -599,7 +599,10 @@ def interface(ref, old, new, verdict, known, start_code):
                     strings[s] = strings.get(s, False) or id(x) in in_assert
     out = []
     for n, strict in names.items():
-        if not n or n in words or n not in all_words and n not in all_code:
+        if n.startswith('--'):
+            if n in corpus or n not in all_code:
+                continue
+        elif not n or n in words or n not in all_words:       # whole words: `_timing` is not in `server_timing`
             continue
         d = definition(n, code)
         if d is None:

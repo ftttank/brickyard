@@ -26,7 +26,7 @@ class SelectTasks(unittest.TestCase):
         self.git('update-ref', 'refs/dev/master', self.base)
         self.two = self.commit('R2: two', {
             'pkg.py': 'def one():\n    return 1\n\n\ndef two(times=1):\n    return "two of them" * times\n',
-            'tests/test_pkg.py': self.file_of_tests('\n\ndef test_two():\n    assert pkg.two(times=1) == "two of them"\n')})
+            'tests/test_pkg.py': self.file_of_tests('\n\ndef wo(n):\n    return pkg.two(times=n)\n\n\ndef test_two():\n    assert wo(1) == "two of them"\n')})
         self.three = self.commit('R3: other two', {
             'pkg.py': 'def one():\n    return 1\n\n\ndef two(times=2):\n    return "2" * times\n'})
         for p in (mock.patch.object(st, 'CUTOVER', self.base),
