@@ -1,4 +1,5 @@
-"""pytest plugin (-p nodelog): one JSON line per test phase to $RB_NODELOG, plus where the package under test was
+"""pytest plugin (-p nodelog): one JSON line per test phase to $RB_NODELOG.<pid> (one file per
+process: appends of several processes to one file mix on Windows), plus where the package under test was
 imported from, so a caller can tell that the checkout's own src was tested and not an installed copy."""
 import json
 import os
@@ -6,7 +7,7 @@ import sys
 
 
 def _write(row):
-    with open(os.environ['RB_NODELOG'], 'a', encoding='utf-8') as f:
+    with open(f"{os.environ['RB_NODELOG']}.{os.getpid()}", 'a', encoding='utf-8') as f:
         f.write(json.dumps(row) + '\n')
 
 

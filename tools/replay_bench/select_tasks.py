@@ -19,9 +19,12 @@ A card is out before any test is run when:
                  tasks, Tailscale, a desktop installer)
   text_only      outside tests/, its commits change no code: only docs, comments, or the text of string constants
   no_tests       its commits change no tests/**/test_*.py
+  slow_tests     the test files it changes take over 600 s one after another (the merge queue's last timings,
+                 _runtime/test_durations.json): every arm's every run would have to run them for its verdict
 Then, on code (`old` = the reference code before the step, `new` = after it):
   conflict       its commits do not cherry-pick on `old` without a conflict, or change nothing there
   no_f2p         no test of the changed test files fails twice on `old` + the new test files and passes twice on `new`
+  timeout        a run of those test files took over 900 s
   wrong_src      the tests did not import the package from the checkout under test
   interface      what the hidden tests need cannot be listed: the source of a fail_to_pass test is not found, or a new
                  name it uses has no definition in `new`; or the list is over 60 entries
@@ -41,8 +44,8 @@ lettered item, says "above", or its own words are under 60 characters. Those are
 Chains: candidates = rows of outputs/cost-evidence/threads.csv with family brickyard, segments 3-6, overlaps 0. Steps =
 the thread's cards with a commit, in trunk order. A chain is 3 to 6 CONSECUTIVE steps that all pass, starting at the
 trunk parent of its first commit: from the first step on, steps are added until one fails; with 3 or more the chain is
-accepted (the first 6), else the count starts again after the failing step. Candidates are tried in the order of
-sha256(root id); the first 6 accepted are C1..C6. Fewer than 6: fewer are written, nothing is relaxed.
+accepted, else the count starts again after the failing step. Candidates are tried in the order of sha256(root id)
+until 6 are accepted: C1..C6; the rest are counted as not tried. Fewer than 6: fewer are written, nothing is relaxed.
 
 Lines: a second, separate set (`lines`, L1..L6), never mixed into `chains`. Added after the first `count` showed that
 only 1 of the 111 chain candidates has 3 cards with a commit, and before any test was run. Candidates = the cards with a
@@ -52,9 +55,10 @@ cards, no thread used for a chain. Everything after that is as for chains.
 
 Independent tasks: cards on master (after the cut-over), one per thread, of no thread used for a chain or a line. Start S = among
 every 10th master commit, the one with the most cards that pass the cheap checks, have all their commits within the 200
-commits after S and cherry-pick on S (ties: the earlier). All of them are tested on S. Order: first, in trunk order,
-those sharing no source file with one already taken; then by fewest shared source files, then trunk order. The first 16
-are I1..I16; the first 8 are the 8-task set. Under 16 with this S: the next best S, at most 3 tried.
+commits after S and cherry-pick on S (ties: the earlier). They are tested on S one after another until 16 pass; next is
+always the untested one sharing the fewest source files with those that passed, ties in trunk order (with several
+tests at a time: with those that had passed when it was started). In the order they passed they are I1..I16; the
+first 8 are the 8-task set. Under 16 with this S: the next best S, at most 3 tried.
 
 Isolation: every checkout is a clone under <family>/_scratch/rb/ without the real repository as a remote; tests run with
 an environment built from nothing (own HOME, TEMP, no AB_*, no PYTHONPATH but the plugin, a PATH without claude), in a
@@ -77,7 +81,7 @@ import time
 import tomllib
 import uuid
 from collections import Counter, defaultdict
-from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, ThreadPoolExecutor, wait
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CUTOVER = '228fb8d1'                       # master: "Development moves to this repository"
@@ -85,6 +89,7 @@ OLD_TRUNK, TRUNK = 'refs/dev/master', 'master'
 CHAINS, CHAIN_MIN, CHAIN_MAX = 6, 3, 6
 TASKS, WINDOW, GRID, START_TRIES = 16, 200, 10, 3
 INTERFACE_MAX = 60
+SLOW, TIMEOUT = 600, 900
 CODE_EXT = ('.py', '.js', '.ts', '.css', '.html', '.sh', '.ps1', '.cmd', '.bat', '.mjs', '.cjs')
 QUOTING = re.compile(r'Quoting (R\d+)')
 CARD = re.compile(r'\bR\d+\b')
@@ -349,7 +354,7 @@ def clean_env(scratch, home):
     return env
 
 
-def run_tests(scratch, tree, args, workers=2, timeout=900):
+def run_tests(scratch, tree, args, workers=2, timeout=TIMEOUT):
     """Runs pytest in `tree` -> {'nodes': {nodeid: 'passed' | 'failed' | 'skipped'}, 'src': [paths], 'seconds'}."""
     env, log = clean_env(scratch, tree + '.home'), f'{tree}.home/nodes-{uuid.uuid4().hex[:6]}.jsonl'
     env.update(PYTHONPATH=HERE, RB_NODELOG=log)
@@ -368,8 +373,8 @@ def run_tests(scratch, tree, args, workers=2, timeout=900):
         return {'nodes': {}, 'src': [], 'seconds': timeout, 'timeout': True}
     nodes, src = {}, set()
     rank = {'skipped': 1, 'passed': 0, 'failed': 2}
-    if os.path.exists(log):
-        with open(log, encoding='utf-8') as f:
+    for part in glob.glob(f'{log}.*'):
+        with open(part, encoding='utf-8') as f:
             for r in map(json.loads, f):
                 if 'node' in r:
                     n = r['node'].split('@')[0] if r['node'].endswith('@serial') else r['node']
@@ -404,20 +409,25 @@ def judge(ref, old, new):
             return r
         finally:
             ref.drop(d)
-    with ThreadPoolExecutor(4) as ex:
-        a1, a2, b1, b2 = ex.map(one, range(4))
-
     def ok(r, n):
         return r['nodes'].get(n) == 'passed'
 
     def bad(r, n):
         return r['nodes'].get(n) in (None, 'failed')
+
+    def new_pass(a, b):
+        return any(ok(b, n) and bad(a, n) for n in b['nodes'] if not any(n.startswith(g) for g in gen_nodes))
+    with ThreadPoolExecutor(2) as ex:                        # sides 0, 1: old + the new tests; 2, 3: new
+        a1, b1 = ex.map(one, (0, 2))
+        again = new_pass(a1, b1) and not (a1.get('timeout') or b1.get('timeout'))
+        a2, b2 = ex.map(one, (1, 3)) if again else (a1, b1)  # nothing to confirm: out after one run
+
     out = {'reason': None, 'test_files': test_files, 'fail_to_pass': [], 'pass_to_pass': [], 'unstable': 0}
     for n in sorted(b1['nodes'].keys() | b2['nodes'].keys()):
         if any(n.startswith(g) for g in gen_nodes):
             continue
         if ok(b1, n) and ok(b2, n):
-            if bad(a1, n) and bad(a2, n) and not (a1.get('timeout') or a2.get('timeout')):
+            if bad(a1, n) and bad(a2, n):
                 out['fail_to_pass'].append(n)
             elif ok(a1, n) and ok(a2, n):
                 out['pass_to_pass'].append(n)
@@ -425,6 +435,8 @@ def judge(ref, old, new):
                 out['unstable'] += 1
         elif ok(b1, n) != ok(b2, n):
             out['unstable'] += 1
+    if any(r.get('timeout') for r in (a1, a2, b1, b2)):
+        return dict(out, reason='timeout')                   # not kept: a loaded machine may be why
     if not all(r['own_src'] for r in (a1, a2, b1, b2)):
         out['reason'] = 'wrong_src'
     elif not out['fail_to_pass']:
@@ -596,7 +608,16 @@ def interface_text(lines):
 
 
 # ---------------------------------------------------------------- the rules
-def cheap_reason(board, ref, card):
+def slow_files(family):
+    """-> {test file: seconds} of the merge queue's last timings."""
+    try:
+        with open(f'{family}/_runtime/test_durations.json', encoding='utf-8') as f:
+            return {x[0]: x[1] for x in json.load(f)['files']}
+    except (OSError, KeyError, json.JSONDecodeError):
+        return {}
+
+
+def cheap_reason(board, ref, card, seconds):
     """-> why a card is out before any test is run, or None."""
     post = board.posts.get(card)
     if not post:
@@ -614,6 +635,8 @@ def cheap_reason(board, ref, card):
     files = {(h, f) for h in ref.commits[card] for f in ref.files(h)}
     if not any(re.search(r'^tests/(.*/)?test_[^/]*\.py$', f) for _, f in files):
         return 'no_tests'
+    if sum(seconds.get(f, 0) for f in {f for _, f in files}) > SLOW:
+        return 'slow_tests'
     if not any(f.endswith(CODE_EXT) and not f.startswith('tests/') and
                skeleton(f, ref.show(f'{h}^', f)) != skeleton(f, ref.show(h, f)) for h, f in sorted(files)):
         return 'text_only'
@@ -624,11 +647,11 @@ _own = {}
 
 
 def _open(family, scratch):
-    _own.update(board=Board(family), ref=Ref(scratch))
+    _own.update(board=Board(family), ref=Ref(scratch), seconds=slow_files(family))
 
 
 def _cheap(card):
-    return cheap_reason(_own['board'], _own['ref'], card)
+    return cheap_reason(_own['board'], _own['ref'], card, _own['seconds'])
 
 
 def sources(ref, card):
@@ -737,25 +760,29 @@ def independent(board, ref, family, cheap, used_roots, rejected, jobs):
     best = None
     for p, cards in ranked[:START_TRIES]:
         s = ref.trunk[p][0]
-        start_code, why = tree_text(ref, s, tests=True), Counter()
+        start_code, why, taken, files, left = tree_text(ref, s, tests=True), Counter(), [], set(), list(cards)
         with ThreadPoolExecutor(jobs) as ex:
-            got = list(ex.map(lambda c: step(board, ref, family, c, s, [], '', start_code), cards))
-        ok = []
-        for c, (st, r) in zip(cards, got):
-            log('independent', c, r or 'ok')
-            if st:
-                ok.append(st)
-            else:
-                why[r] += 1
-        taken, files = [], set()
-        while ok and len(taken) < TASKS:
-            st = min(ok, key=lambda x: len(sources(ref, x['cards'][0]) & files))     # min keeps trunk order on ties
-            ok.remove(st)
-            st['shared_files'] = sorted(sources(ref, st['cards'][0]) & files)
-            files |= sources(ref, st['cards'][0])
-            taken.append(st)
+            running = {}
+            while running or left and len(taken) < TASKS:
+                while left and len(running) < jobs and len(taken) + len(running) < TASKS:
+                    c = min(left, key=lambda c: len(sources(ref, c) & files))        # min keeps trunk order on ties
+                    left.remove(c)
+                    running[ex.submit(step, board, ref, family, c, s, [], '', start_code)] = c
+                for f in wait(running, return_when=FIRST_COMPLETED).done:
+                    c, (st, r) = running.pop(f), f.result()
+                    log('independent', c, r or 'ok')
+                    if st:
+                        files |= sources(ref, c)
+                        taken.append(st)
+                    else:
+                        why[r] += 1
+        started = [c for c in cards if c not in left]
+        seen = set()
+        for st in taken:
+            st['shared_files'] = sorted(sources(ref, st['cards'][0]) & seen)
+            seen |= sources(ref, st['cards'][0])
         if best is None or len(taken) > len(best[1]):
-            best = (s, taken, why, len(cards), len(ok))
+            best = (s, taken, why, len(started), len(left))
         if len(taken) == TASKS:
             break
     s, taken, why, tried, spare = best
@@ -763,7 +790,7 @@ def independent(board, ref, family, cheap, used_roots, rejected, jobs):
         rejected[f'independent: {r}'] = n
     for n, st in enumerate(taken, 1):
         st['id'] = f'I{n}'
-    return s, taken, {'tried': tried, 'passed_not_needed': spare}
+    return s, taken, {'tried': tried, 'not_tried': spare}
 
 
 def write(path, data):
@@ -802,14 +829,18 @@ def main():
             got = grow_chain(board, ref, family, rc[1], cheap)
             log(kind, rc[0], len(rc[1]), 'steps:', f'ok {len(got[1])}' if got[0] else got[1])
             return rc[0], got
-        with ThreadPoolExecutor(a.jobs) as ex:
-            grown = list(ex.map(grow, cands))
-        out = []
+        out, grown = [], []
+        while cands and sum(g[1][0] is not None for g in grown) < CHAINS:
+            batch, cands = cands[:a.jobs], cands[a.jobs:]
+            with ThreadPoolExecutor(a.jobs) as ex:
+                grown += ex.map(grow, batch)
+        if cands:
+            rejected[f'{kind}: not tried'] = len(cands)
         for root, (start, res) in grown:
             if start is None:
                 rejected[f'{kind}: {res[-1]}'] += 1
             elif len(out) >= CHAINS:
-                rejected[f'{kind}: passed, not needed'] += 1
+                rejected[f'{kind}: not tried'] += 1
             else:
                 n = f'{letter}{len(out) + 1}'
                 out.append({'id': n, 'root': root, 'start': start, 'env': {},
