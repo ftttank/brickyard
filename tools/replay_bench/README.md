@@ -98,6 +98,14 @@ with 76 before a run once finished runs plus the estimate of the rest pass that 
   no comparison. The additions were written by hand by someone who had seen those two runs. Metrics, grading and verdict
   rules are unchanged. The first task data is kept as `tasks-first-text.json`.
 - **R20016, before any graded `board` run:** a merged card that waits only for a restart counts as landed.
+- **R19912, before any `parallel` or `scale16` run: `interface` completed in 10 of the 16 independent tasks** (I1, I2, I4,
+  I6 to I11, I16). All 16 hidden tests were read against the text. The rule is wider than for the lines, because two line
+  steps had still failed on something no text said (L1.1, L3.3): besides names, keys and formats, a behaviour that a
+  hidden test asks for and that neither the text nor the start code tells is added as a requirement, for every arm. In I6
+  and I8 the user had decided it in another card; the text of I7 asks an open question, and the tests check one answer to
+  it. These three tasks are therefore more specified than they once were. No cause and no way to fix it is given, but in I8
+  what the unseen card R4438 looked like is. I3, I5 and I12 to I15 stay as they were. Written by hand, by someone who had
+  read the original changes of I4, I6, I7 and I8. The kill runs use the same texts.
 
 ## Not measured
 Effects over months against another setup; several machines; other systems of this kind; other people's projects.
