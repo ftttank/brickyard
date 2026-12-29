@@ -147,7 +147,9 @@ class ExecutorSteps:
         path = self.remote_path(inst)
         if self.dry:
             return path
-        extra = {'member': self.assignee, 'knowledge': knowledge or None}
+        rec = self.reg.instances.get(inst) or {}
+        # R20445: the start's measurements (core_starts: pull_s, agent_t) go to the remote `ab done` on every rewrite
+        extra = dict(rec.get('member_timing') or {}, member=self.assignee, knowledge=knowledge or None)
         if predecessor:
             extra.update(predecessor=wire(predecessor),
                          handoff=(self.reg.instances.get(predecessor) or {}).get('handoff_id'))

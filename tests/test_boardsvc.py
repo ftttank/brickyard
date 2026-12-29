@@ -468,6 +468,9 @@ class OwnerMemberAcceptanceTest(ServerBase):
         self.assertIn('member.txt', files)
         it = self.items()
         self.assertEqual(it[m]['delivery']['member'], 'alice')
+        self.assertEqual(list(it[m]['timing']), list(memberwork.TIMING))      # R10241-4: every segment, in order
+        self.assertTrue(all(v >= 0 for v in it[m]['timing'].values()), it[m]['timing'])
+        self.assertLess(it[m]['timing']['agent_s'], 600)
         self.assertEqual(((it[o].get('merge') or {}).get('state'), (it[m].get('merge') or {}).get('state')),
                          ('merged', 'merged'))
 

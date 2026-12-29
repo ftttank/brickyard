@@ -2,6 +2,7 @@
 model and effort, worktree and authorization of a start, preclaim, brief, send. A mixin of core.Tick sharing
 its state; helpers and constants from core_lib, never from core."""
 import os
+import time
 
 from ..board import AUTO, is_discuss, join_modify, may_modify
 from ..board_base import host_member
@@ -843,6 +844,7 @@ class StartSteps:
             if not pre and pred is None:   # R7216: every claim lost its race (or failed): no instance, the worktree goes back
                 self.unstart(wl, inst, name, reason, wt, src)
                 return None
+        pull0 = time.monotonic()    # R10241-4: a member card's `pull_s`: its code and knowledge worktrees, fetches included
         if per_card and pre and not ro and not self.dry:
             try:
                 wt = self.card_worktree(wl, pre['id'])
@@ -868,6 +870,7 @@ class StartSteps:
                     kinfo = {'path': kh, 'branch': MEMBER_BRANCH + kcard,
                              'base': member_base(kn.knowledge_repo(plan_dir))}
                     env['AB_REMOTE'] = self.remote_file(inst, wt, kh, predecessor)   # R14555: + knowledge worktree
+        pull_s = round(time.monotonic() - pull0, 1)
         wt_brief = dict(info=wt, merge_queue=bool(self.pol.get('merge_queue')),
                         fix=(fix or fork)[0]['id'] if fix or fork else None) if wt else None
         # R2049: the start skills, once the item and the worktree are known
@@ -962,6 +965,11 @@ class StartSteps:
         self.record_runs(rec, [pre['id']] if pre else ())   # R14213: its card names the model / effort
         st['step'] = '写开工说明文件'
         self.write_brief(inst, 1, brief)         # the whole brief, as the instance reads it (rules + first)
+        if self.member_exec:    # R10241-4: what the remote `ab done` hands in as pull_s / agent_s (remote.done)
+            rec['member_timing'] = {'agent_t': time.time()}
+            if per_card and pre:    # a rotation successor takes the worktrees over: no pull of its own
+                rec['member_timing']['pull_s'] = pull_s
+            env['AB_REMOTE'] = self.remote_file(inst, wt, env.get(kn.CARD_HOME_ENV), predecessor)
         st['launched'] = True    # R11986: from here a failure is the launch's own (below) or after it ran
         try:
             handle = self.rt.start(inst, wl, first, workdir, env, name, lim)

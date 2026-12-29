@@ -5,8 +5,8 @@ A member's runner (R9045-3) starts each worker with AB_REMOTE = the path of a JS
     {"url": "https://<host>", "family": "<family>", "token": "<member token>", "instance": "<runner instance>",
      "clone": "<the member's clone of the family's Code repo>", "worktree": "<the card's git worktree>"?,
      "knowledge": "<the member's clone of the family's knowledge repo>"?,
-     "pull_s": <seconds the runner spent pulling the clone + making the worktree>?,
-     "agent_t": <epoch seconds the runner started the agent>?}
+     "pull_s": <seconds the executor spent fetching for the card + making its worktrees>?,
+     "agent_t": <epoch seconds the executor started the agent>?}
 
 `instance` is the runner's name for the claim (memberwork.INST_RE; the board records `m.<member>.<instance>`);
 `worktree` only on a code card. The token sits in that file, not in the environment, so it does not reach every
@@ -173,8 +173,8 @@ def guard_facts(cfg, clock=time.monotonic):
 def instance_file(path, settings, instance, **extra):
     """R14520: write the AB_REMOTE file for one instance an executor starts: the executor's host settings (`url`,
     `family`, `token`, optional `member`, `headers`) + `instance` (the host-side name, memberwork.INST_RE) + extra
-    keys (`worktree`, `knowledge`, `knowledge_base`, `base`, `clone`, `agent_t`) -> path. Holds the token: the
-    executor removes it when the instance ends."""
+    keys (`worktree`, `knowledge`, `knowledge_base`, `base`, `clone`, `pull_s`, `agent_t`) -> path. Holds
+    the token: the executor removes it when the instance ends."""
     cfg = {k: settings[k] for k in ('url', 'family', 'token', 'member', 'headers', 'timeout') if settings.get(k)}
     cfg.update({k: v for k, v in extra.items() if v is not None}, instance=instance)
     missing = [k for k in NEEDS if not cfg.get(k)]
@@ -472,7 +472,7 @@ def done(cfg, item_id, path, js=False):
     t1 = time.time()
     branch, sha = delivery(cfg, item_id)
     ksha = knowledge_delivery(cfg, item_id)
-    # R10241-4: the member card's segments (the runner put pull_s and agent_t in the AB_REMOTE file)
+    # R10241-4: the member card's segments (the executor put pull_s and agent_t in the AB_REMOTE file)
     timing = {'checks_s': round(t1 - t0, 1), 'push_s': round(time.time() - t1, 1)}
     if isinstance(cfg.get('pull_s'), (int, float)):
         timing['pull_s'] = cfg['pull_s']

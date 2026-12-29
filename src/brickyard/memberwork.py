@@ -80,7 +80,7 @@ LEASE_MIN, LEASE_MAX = 60, DEFAULT_LEASE_S
 BRANCH_RE = re.compile(r'ab/[A-Z]\d+(?:[-/][\w.-]+)?')
 SHA_RE = re.compile(r'[0-9a-f]{40}')
 # R10241-4: a member card's segments, seconds, in the order they happen. claim_wait_s is the host's (queued ->
-# claimed); the rest the remote `ab done` sends: pull_s (clone pull + worktree, by the runner), agent_s (agent start
+# claimed); the rest the remote `ab done` sends: pull_s (fetch + worktrees, by the executor), agent_s (agent start
 # -> its `ab done`, cold start included), checks_s (the done checks), push_s (git push of ab/<id>)
 TIMING = ('claim_wait_s', 'pull_s', 'agent_s', 'checks_s', 'push_s')
 
