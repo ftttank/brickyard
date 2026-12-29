@@ -270,7 +270,7 @@ board: none
 class: interface
 watch: [#show_main]
 
-board: {counts} (`ab inbox --all`; live state in dashboard.md)
+board: {counts} (`ab list` names each)
 
 @@ show.nothing-open
 class: interface
@@ -661,7 +661,7 @@ replay hook (after group; whole-file anchors always, symbol anchors and watches 
 class: interface
 watch: [#knowledge_main, brickyard:src/brickyard/knowaudit.py#replay_hook]
 
-min {lo}: listed {listed} ({instances} items), opened/edited {used} = precision {precision}; recall {hit}/{touched} = {recall}
+min {lo}: listed {listed} ({instances} instances), opened/edited {used} = precision {precision}; recall {hit}/{touched} = {recall}
 
 @@ replay.head
 class: interface
@@ -673,7 +673,7 @@ replay (today's matcher on the before group's items; weak = the weaker-match lis
 class: interface
 watch: [#knowledge_main, brickyard:src/brickyard/knowaudit.py#replay]
 
-min {min} head {head}: weak {weak}/instance, precision {precision}; recall strong {strong} -> with weak {both} ({instances} items, {touched} touched); read-only {read_only}: {ro_strong} -> {ro_both}
+min {min} head {head}: weak {weak}/instance, precision {precision}; recall strong {strong} -> with weak {both} ({instances} instances, {touched} touched); read-only {read_only}: {ro_strong} -> {ro_both}
 
 @@ list.entry
 class: interface
