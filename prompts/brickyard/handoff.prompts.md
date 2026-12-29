@@ -69,9 +69,9 @@ Hand-off records for rolling replacement.
 
 @@ help.write
 class: interface
-watch: [#_parser, #write_handoff]
+watch: [#_parser, #write_handoff, #remote_main]
 
-release my claims and post a hand-off for my successor
+post a hand-off for my successor and release my claims for it (on a member's machine they are kept, and move to it when this turn ends)
 
 @@ help.keep-claims
 class: interface
