@@ -79,7 +79,7 @@ git tag failed, nothing pushed: {err}
 class: interface
 watch: [#publish_tag]
 
-git push of tag {tag} failed (not forced; nothing changed on {remote}; the local tag stays and is reused): {err}
+git push of tag {tag} failed (not forced; after a timeout the tag may be on {remote} all the same: `git ls-remote --tags {remote} {tag}` tells; the local tag stays and is reused while the branch tip is the same): {err}
 
 @@ tag.name
 class: interface
