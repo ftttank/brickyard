@@ -4,7 +4,7 @@ The words inbox.py gives an instance at its checkpoints. How this file is writte
 class:
   - wish: handle it
   - interface: the rest
-watch: [#compute, brickyard:src/brickyard/cli.py#main]
+watch: [#compute, brickyard:src/brickyard/cli.py#main, brickyard:src/brickyard/board_text.py#late_user_notes]
 
   !! user note {seq} on {id} (added after it was claimed): {text} -> handle it; ab done/wait need "note {seq}: …" in explain
 
@@ -18,7 +18,7 @@ watch: [#compute]
 class: interface
 watch: [#compute]
 
- (waits on {after})
+{if after} (waits on {after}){end}{if no after} (a member's card: not yours to claim){end}
 
 @@ summary.open
 class: interface
@@ -36,7 +36,7 @@ you hold {ids}
 class: interface
 watch: [#compute]
 
-{n} decision(s) not marked read: {ids}
+{n} decision(s) not marked read (`ab read <id>` marks one): {ids}
 
 @@ head
 class: interface
@@ -54,4 +54,4 @@ nothing open
 class: interface
 watch: [#compute]
 
-  … {hidden} more: ab inbox --all
+  … {hidden} more, cut here: `ab list --mine` has every card to you that is still open or claimed
