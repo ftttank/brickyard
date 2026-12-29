@@ -82,9 +82,9 @@ watch: [#MergeSteps._knowledge_cards]
 
 @@ return.missing
 class: interface
-watch: [#delivery_return_text]
+watch: [#delivery_return_text, "brickyard:src/brickyard/remote.py#delivery"]
 
-主机上没有你推的分支 {br}：交卡前先把它推到主机（runner 的 origin，只推 {br}，不推 {base}）；runner 还在推 GitHub 的话先更新 runner
+主机上没有你推的分支 {br}：在这张卡的工作树里确认改动已提交，再 `ab done`（它会把 {br} 推到主机）
 
 @@ return.other-commit
 class: interface
@@ -100,9 +100,9 @@ git 没列出文件
 
 @@ return.conflict
 class: interface
-watch: [#delivery_return_text]
+watch: [#delivery_return_text, "brickyard:src/brickyard/remote.py#delivery"]
 
-{br} 变基到 {base} 时冲突（{files}）：在你的 clone 里 pull {base}、把 {br} rebase 上去解决冲突，推上去后再交卡
+{br} 变基到 {base} 时冲突（{files}）：在这张卡的工作树里 `git rebase origin/{base}`，解决冲突，再 `ab done`（它会把 {br} 推到主机）
 
 @@ return.exit-code
 class: interface
