@@ -102,15 +102,15 @@ precheck: ok
 class:
   - wish: no forbidden word in a commit's message, author or content
   - interface: the rest
-watch: [#check, #gate]
+watch: [#check, #gate, brickyard:src/brickyard/daemon/mergequeue.py#push_scan]
 
-FAILED commit privacy: rewrite those commits (message, author, content) without the word: the merge queue suite and the push refuse them too (knowledge: commit-privacy-test-failure)
+FAILED commit privacy: rewrite those commits themselves (message, author, content) without the word; a fix commit on top does not help, every commit not pushed yet is scanned (knowledge: commit-privacy-test-failure)
 
 @@ privacy.no-plan
 class: interface
 watch: [#privacy_scan]
 
-skipped (no plan folder with push_guard.json here)
+skipped (no plan folder here)
 
 @@ privacy.broken
 class: interface
