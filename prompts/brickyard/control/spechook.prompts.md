@@ -6,7 +6,7 @@ class:
   - interface: the rest
 watch: [#check, #USER_KEYS, #user_decided]
 
-{plan}: this commit changes {what}, which only changes on the user's call (R1129). Cite in the message an item the user answered or wrote (cited: {cited}{if known}; none of them is a user decision{end}).
+{plan}: this commit changes {what}, which only changes on the user's call (R1129). Cite in the message the item in which the user decided this, one they answered or wrote (cited: {cited}{if known}; none of them is a user decision{end}).
 
 @@ check.none-cited
 class: interface
