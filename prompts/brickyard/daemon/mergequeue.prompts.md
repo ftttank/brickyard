@@ -64,7 +64,7 @@ watch: [#_side_text]
 class: interface
 watch: [#base_item_text]
 
-[merge] {base} 本身测试不过（合并队列暂停）：{if names}{some}{if more} …{end}{end}{if no names}退出码 {code}{end}
+[merge] {base} 本身测试不过（受影响的分支在队列里等）：{if names}{some}{if more} …{end}{end}{if no names}退出码 {code}{end}
 
 @@ base.no-names
 class: interface
@@ -76,12 +76,12 @@ watch: [#base_item_text]
 class:
   - wish: 把要装什么交给用户
   - interface: the rest
-watch: [#base_item_text]
+watch: [#base_item_text, #base_probe, brickyard:src/brickyard/daemon/core_merges.py#MergeSteps.base_still_broken]
 
-合并队列给 {branch} 等分支跑测试失败后，把失败的测试单独在 {base}（{sha}，不带任何分支）上又跑了一次，还是失败：坏的是 {base} 本身或跑测试的环境（解释器、依赖），不是这些分支。所以分支都没有退回、也不会各发一张卡，它们留在队列里：{base} 有新提交、或这张卡关掉后自动重试（R8890）。
+合并队列给 {branch} 等分支跑测试没过，再单独在 {base}（{sha}，不带任何分支）上核对，也没过：坏的是 {base} 本身或跑测试的环境（解释器、依赖），不是这些分支。所以没有为此退回分支或各发一张卡，它们留在队列里：{base} 有新提交、或这张卡关掉后自动重试（R8890）。
 
 在 {base} 上也失败的测试：
-{names}{output}怎么处理：在你自己的 worktree 里查原因。代码问题：修好、提交、ab done，修复分支合入后其余分支自动重排；环境问题（如解释器缺包，实例里 pip install 会被拒）：用 ab post --to user --type unblock --parent <本卡> 把要装什么交给用户，再 ab wait <本卡> --on children；环境修好后 ab done 这张卡，队列就重试。仓库：{repo}，基线：{base}。
+{names}{output}怎么处理：在你自己的 worktree 里查原因。代码问题：修好、提交、ab done；环境问题（如解释器缺包，实例里 pip install 会被拒）：用 ab post --to user --type unblock --parent <本卡> 把要装什么交给用户，再 ab wait <本卡> --on children；环境修好后 ab done 这张卡（这时没有新提交，队列只靠它重试）。仓库：{repo}。
 
 @@ item.conflict.title
 class: interface
@@ -112,7 +112,7 @@ watch: [#item_text]
 
 @@ item.conflict.sides
 class: interface
-watch: [#item_text, #_side_text]
+watch: [#item_text, #_side_text, #sides]
 
 {nl}{nl}对方（分叉点之后已先落在 {base} 上、改过这些文件的提交）：
 {theirs}
