@@ -194,7 +194,7 @@ no file changes
 class: interface
 watch: [#publish]
 
-{name} {base} {ltip} -> {remote}/{branch} (was {rtip}), its new commits; {stat}; privacy scan clean
+{name} {base} {ltip} -> {remote}/{branch} (was {rtip}); {stat}; privacy scan clean
 
 @@ what.changelog
 class: interface

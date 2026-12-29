@@ -68,7 +68,7 @@ read {id}
 
 @@ cause.ok
 class: interface
-watch: [#_run]
+watch: [#_run, "brickyard:src/brickyard/causegate.py#refusal"]
 
 {id}: cause recorded (shown on the card with its time); its code edits are open now
 
