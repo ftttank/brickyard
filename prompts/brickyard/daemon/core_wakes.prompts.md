@@ -17,13 +17,15 @@ watch: [#WakeSteps.wakes, brickyard:src/brickyard/daemon/core_lib.py#_looks_like
 class: interface
 watch: [#WakeSteps.wakes]
 
-user note {seq} on your question {id} ({title}): {text}
+user note {seq} on your question {id} ({title}; first 300 characters, `ab show {id}` has the whole): {text}
 
 @@ wake.note-on-held
-class: interface
-watch: [#WakeSteps.wakes]
+class:
+  - wish: handle it, and answer it in explain
+  - interface: the rest
+watch: [#WakeSteps.wakes, brickyard:src/brickyard/board_text.py#late_user_notes]
 
-user note {seq} on {id} you hold ({title}): {text} -- handle it; ab done/wait need "note {seq}: <what you did>" in explain
+user note {seq} on {id} you hold ({title}; first 300 characters, `ab show {id}` has the whole): {text} -- handle it; ab done/wait need "note {seq}: <what you did>" in explain
 
 @@ answer.none
 class: interface
