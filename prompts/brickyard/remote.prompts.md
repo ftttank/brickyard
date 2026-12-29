@@ -10,7 +10,7 @@ watch: [#_read]
 class: interface
 watch: [#_read]
 
-{env}={path}: not a JSON object ({e})
+{env}={path}: cannot be read as JSON ({e})
 
 @@ file.no-object
 class: interface
@@ -40,7 +40,7 @@ cannot reach the host board at {url} ({why}): the owner's machine may be off or 
 class: interface
 watch: [#main, #COMMANDS, #LOCAL]
 
-`ab {what}` is not available on a member's machine: the board is on the owner's machine; here `ab {commands}` reach it over its API, `ab {local}` run on this machine and `ab plan knowledge` reads your clone. To hand on part of the work, `ab post --parent <id>`; to wait for something, `ab wait <id> --on ...`
+`ab {what}` is not available on a member's machine: the board is on the owner's machine; here `ab {commands}` reach it over its API, `ab {local}` run on this machine and `ab plan knowledge` reads your clone. To hand on part of the work, `ab post --to <family> --parent <id> ...`; to wait for something, `ab wait <id> --on ...`
 
 @@ main.error
 class: interface
