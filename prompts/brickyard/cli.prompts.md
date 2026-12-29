@@ -530,7 +530,7 @@ watch: [#cross_family_origin]
 class: interface
 watch: [#main, brickyard:src/brickyard/identity.py#resolve]
 
-ab: no board (pass --board, set AB_BOARD, or arm a plan)
+ab: no board (pass --board, or set AB_BOARD or AB_PLAN_DIR)
 
 @@ needs-workload
 class: interface
