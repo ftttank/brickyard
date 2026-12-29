@@ -21,9 +21,9 @@ watch: [#main, #MARK]
 
 @@ refused
 class: interface
-watch: [#main, #MARK, brickyard:src/brickyard/daemon/knowtrees.py#land]
+watch: [#main, #MARK, brickyard:src/brickyard/daemon/knowtrees.py#land, brickyard:src/brickyard/actionrules/__init__.py#load]
 
-{mark}: {hook} refused: fix these and commit again (R11968-3; the rules: `ab plan knowledge rules <plan folder>`, a skill file is read like the ones under the brickyard package's actionrules/)
+{mark}: {hook} refused: fix these and commit again (a knowledge entry: `ab plan knowledge rules <plan folder>`; a skill file: its front matter is described at the top of src/brickyard/actionrules/__init__.py in the brickyard repository)
 
 @@ hook-script
 class: interface
