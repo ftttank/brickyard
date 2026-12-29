@@ -123,7 +123,7 @@ end the `{name}` instance(s) at turn end; cards they hold go back to the queue
 
 @@ unblock.action
 class: interface
-watch: [#candidates, brickyard:src/brickyard/control/dashboard.py#render]
+watch: [#candidates, brickyard:src/brickyard/control/dashboard.py#render, brickyard:src/brickyard/control/dashboard.py#monitor_rows]
 
 see its row under Monitors: why no session has started for it
 
