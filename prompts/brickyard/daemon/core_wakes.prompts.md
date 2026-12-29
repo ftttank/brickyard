@@ -203,4 +203,4 @@ class:
   - interface: the rest
 watch: [#WakeSteps.kept_scan]
 
-{if user}Decide whether it should run again; if so, start it and register it again with `ab proc add --keep`.{end}{if no user}Find out why it stopped (its log, the command), start it again if it is still needed and re-register it with `ab proc add --keep` (the same --on-exit / --log); if it needs the user (e.g. it stopped on purpose), ask them.{end}
+{if user}Decide whether it should run again. If so, start it yourself, or post a new task that names this card and asks for it: an answer on this card reaches no worker.{end}{if no user}Find out why it stopped (its log, the command), start it again if it is still needed and re-register it with `ab proc add --keep` (the same --on-exit / --log); if it needs the user (e.g. it stopped on purpose), ask them.{end}
