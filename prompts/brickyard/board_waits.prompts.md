@@ -53,7 +53,7 @@ merged 0/{need} (waiting for own branch {branch} to merge)
 class: interface
 watch: [#wait_gate]
 
-{need} more merges
+merges needed: {need} (not counted here)
 
 @@ gate.count
 class: interface
