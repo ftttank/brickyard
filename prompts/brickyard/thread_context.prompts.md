@@ -94,9 +94,9 @@ note {seq} ({by}): {text}
 
 @@ thread.added-notes
 class: interface
-watch: [#thread_lines, #added_notes, brickyard:prompts/brickyard/actionrules/playbooks/autoresearch/RULE.md]
+watch: [#thread_lines, #added_notes, brickyard:prompts/brickyard/actionrules/playbooks/autoresearch/RULE.md, brickyard:src/brickyard/causegate.py#planned_files]
 
-=== Notes added to {i} after its result was handed in (R19383-3), oldest first. They are newer than its result and its to-dos: where a note replaces or changes a to-do, the card you post for it (same id) says what the note says, not the old words; a later note overrides an earlier one. ===
+=== Notes added to {i} after its result was handed in (R19383-3), oldest first. They are newer than its result and its to-dos: where a note replaces or changes a to-do, the card you post or the checklist you hand in for it (same id) says what the note says, not the old words; such a card takes `--touches <files it changes>`, else the board gives it the old to-do's files. A later note overrides an earlier one. ===
 {rows}
 
 @@ thread.note
