@@ -161,7 +161,7 @@ on: a list of wait conditions (child:<id>, after:<id>, children, user, ...)
 class: interface
 watch: [#wait, "brickyard:src/brickyard/remote.py#wait"]
 
-on: {restarts} waits for your change to be live, so the wait hands the change in: delivery {branch: ab/{id} pushed to the host, commit: its full sha} (the member `ab wait` sends it when the worktree has a commit past master; nothing committed: no restart to wait for)
+on: {restarts} waits for your change to be live, so the wait hands the change in: delivery {branch: ab/{id} pushed to the host, commit: its full sha} (the member `ab wait` sends it itself)
 
 @@ wait.no-question
 class:
