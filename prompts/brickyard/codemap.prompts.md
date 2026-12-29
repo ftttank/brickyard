@@ -16,7 +16,7 @@ watch: [#_split_target]
 class: interface
 watch: [#render, #repo_map, #resolve_plan_dir, brickyard:src/brickyard/knowledge.py#repos]
 
-ab code map: no code repos (policy.json `code_repos`/`worktrees`, or AB_WORKTREE); pass --plan-dir or run inside a plan family.
+ab code map: no code repos (policy.json `code_repos`/`worktrees`, or AB_WORKTREE with AB_WORKTREE_REPO); pass --plan-dir <plan folder> or set AB_PLAN_DIR (the current folder is not looked at).
 
 @@ name-a-repo
 class: interface
