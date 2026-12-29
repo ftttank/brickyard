@@ -433,19 +433,19 @@ every entry: file name and title (R3403)
 class: interface
 watch: [#knowledge_main]
 
-did instances open the entries their brief / the file hook listed? (R3433; reads instance transcripts, writes nothing)
+did instances open the entries their brief / the file hook listed? (R3433; reads instance transcripts and changes no entry)
 
 @@ help.audit-transcripts
 class: interface
-watch: [#knowledge_main]
+watch: [#knowledge_main, brickyard:src/brickyard/knowaudit.py#transcripts_dir]
 
 dir of *.jsonl (default: the default adapter's memory_snapshot_root()/<slug of the plan's parent dir>)
 
 @@ help.audit-since
 class: interface
-watch: [#knowledge_main]
+watch: [#knowledge_main, brickyard:src/brickyard/knowaudit.py#split]
 
-split before/after at this ISO time (default: brief format)
+split the instances into before/after at this ISO time (no offset: UTC; default: after = the brief has the "best first" heading of R3403)
 
 @@ help.audit-per-instance
 class: interface
@@ -455,21 +455,21 @@ one line per instance of the after group
 
 @@ help.audit-replay
 class: interface
-watch: [#knowledge_main]
+watch: [#knowledge_main, brickyard:src/brickyard/knowaudit.py#replay, brickyard:src/brickyard/knowaudit.py#replay_strong, brickyard:src/brickyard/knowaudit.py#replay_hook]
 
-rerun today's matcher on the before group's items at a few RELATED_MIN / RELATED_HEAD settings (preliminary: uses today's entries)
+also rerun today's matcher on the same items: the strong list for both groups, the file hook at a few bars for the after group, the weaker matches at a few RELATED_MIN / RELATED_HEAD settings for the before group (preliminary: uses today's entries)
 
 @@ help.audit-hook-cost
 class: interface
-watch: [#knowledge_main]
+watch: [#knowledge_main, brickyard:src/brickyard/knowaudit.py#hook_cost]
 
 after group: entries opened unlisted that the file hook's relevance bar hid, and what a lower bar would add (R5548; instance score files)
 
 @@ help.audit-unused
 class: interface
-watch: [#knowledge_main]
+watch: [#knowledge_main, brickyard:src/brickyard/control/knowstale.py#entry_use, brickyard:src/brickyard/control/knowstale.py#unused_candidates]
 
-only the delete candidates a knowledge review would list now: listed on several items in the last DAYS days (default 30), opened or edited by none (R6642; fills the transcript cache in _runtime/)
+instead of the report: the delete candidates a knowledge review would list now (listed on many items in the last DAYS days, default 30, opened or edited by none), then the least opened of the other entries (R6642; fills the transcript cache in _runtime/)
 
 @@ help.pairs
 class: interface
