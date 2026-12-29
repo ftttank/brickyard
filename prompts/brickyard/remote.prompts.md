@@ -74,9 +74,9 @@ watch: [#_run, "brickyard:src/brickyard/causegate.py#refusal"]
 
 @@ wait.rewrite
 class: interface
-watch: [#wait]
+watch: [#wait, "brickyard:src/brickyard/board_text.py#compose_result"]
 
-wait --rewrite is not on the member API: hand in the whole round without it
+not waiting: --rewrite is not on the member API. Run it again without --rewrite: the board keeps what earlier rounds of this card gave in front, so the fields file holds only what is new; say in `explain` which earlier part no longer holds
 
 @@ wait.bad-duration
 class: interface
@@ -98,9 +98,9 @@ watch: [#wait]
 
 @@ wait.met
 class: interface
-watch: [#wait]
+watch: [#wait, "brickyard:src/brickyard/memberwork.py#wait"]
 
-{item_id} met already: back to open for the next step
+{item_id} met already: back to open, no longer yours; a fresh instance takes the next step, so do not go on with it: end your turn
 
 @@ wait.settled
 class: interface
