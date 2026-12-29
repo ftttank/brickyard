@@ -276,9 +276,9 @@ watch: [#Board._close_delivered, #plan_rechecks]
 
 @@ delivered.no-recheck
 class: interface
-watch: [#Board._close_delivered]
+watch: [#Board._close_delivered, brickyard:src/brickyard/board_text.py#recheck_set]
 
-（卡已关闭：已交付，结果里没有“复查:”行，不设复查。）
+（卡已关闭：已交付。结果的 recheck 字段没有写复查，所以不设复查。）
 
 @@ after-merge.title
 class: interface
