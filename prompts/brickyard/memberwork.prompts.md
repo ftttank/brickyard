@@ -93,7 +93,7 @@ commit: the full 40-character sha at the tip of that branch
 
 @@ no-code
 class: interface
-watch: [#no_code, #delivery_of, "brickyard:src/brickyard/gitserve.py"]
+watch: [#no_code, #delivery_of, "brickyard:src/brickyard/gitserve.py#serve"]
 
 the owner of this board has not turned on "may contribute code" for you: questions, opinions and knowledge are welcome, code is not taken.
 
@@ -117,9 +117,9 @@ type: one of {types} (or none)
 
 @@ post.no-card
 class: interface
-watch: [#post]
+watch: [#post, "brickyard:src/brickyard/remote.py#COMMANDS"]
 
-{instance} holds no card: claim one before posting
+{instance} holds no card (handed in, waiting, or its lease ran out), and only an instance that holds one posts: post before `ab done` / `ab wait`. The executor gives out the cards; there is no claiming one here
 
 @@ post.kind
 class: interface
