@@ -245,7 +245,7 @@ watch: [#render, #monitor_rows]
 class: interface
 watch: [#render, #monitor_rows]
 
-_What each card waits for, the same rows as the console's Monitors: one per condition of a paused (`ab wait`) card, of a card posted with --after, of a closed card's recheck, and one per ready card nobody claimed. Judged from the board file (no live merge count)._
+_What each card waits for: one row per open condition of a paused (`ab wait`) card, of a card posted with --after and of a closed card's recheck, and one per ready card nobody claimed (at most 30). A wait for the user has no row here. Judged from the board file (no live merge count)._
 
 @@ monitors.none
 class: interface
