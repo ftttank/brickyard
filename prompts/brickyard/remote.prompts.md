@@ -112,19 +112,19 @@ watch: [#wait]
 class: interface
 watch: [#_checks, "brickyard:src/brickyard/result_schema.py#read"]
 
-not done: --fields-file: {e}
+refused: --fields-file: {e}
 
 @@ checks.field
 class: interface
 watch: [#_checks, "brickyard:src/brickyard/result_schema.py#validate"]
 
-not done: {field} {why} (R9109-2)
+refused: {field} {why} (R9109-2)
 
 @@ checks.conclusion
 class: interface
 watch: [#_checks, "brickyard:src/brickyard/board_text.py#conclusion_problem"]
 
-not done: conclusion {why} (R6927)
+refused: conclusion {why} (R6927)
 
 @@ checks.labels
 class:
@@ -132,7 +132,7 @@ class:
   - interface: the rest
 watch: [#_checks, "brickyard:src/brickyard/board_text.py#records_in_answer"]
 
-not done: conclusion / explain has a line labelled {labels}: put that text in its own field, without the label (R6802)
+refused: conclusion / explain has a line labelled {labels}: put that text in its own field, without the label (sources go in basis[].from; a [details] line is just left out) (R6802)
 
 @@ checks.names
 class:
@@ -140,25 +140,25 @@ class:
   - interface: the rest
 watch: [#_checks, "brickyard:src/brickyard/board_text.py#records_in_answer"]
 
-not done: conclusion / explain name {n} thing(s) that only someone who has read the code can place: {names} (R6802): they go in basis[].from or changes
+refused: conclusion / explain name {n} thing(s) that only someone who has read the code can place: {names} (R6802): they go in basis[].from or changes
 
 @@ checks.repeats
 class: interface
 watch: [#_checks, "brickyard:src/brickyard/board_text.py#body_repeats_problem"]
 
-not done: explain {why} (R8590)
+refused: explain {why} (R8590)
 
 @@ checks.knowledge
 class: interface
 watch: [#_checks, "brickyard:src/brickyard/board_text.py#knowledge_missing"]
 
-not done: knowledge names no entry under {folder} (your clone); "none" when the item taught nothing new (R1025)
+refused: knowledge names no entry under {folder} (your clone); "none" when the item taught nothing new (R1025)
 
 @@ delivery.uncommitted
 class: interface
 watch: [#delivery]
 
-not done: {wt} has uncommitted changes: commit them (`R{n}: ...`) first
+refused: {wt} has uncommitted changes: commit them (`R{n}: ...`) first
 
 @@ delivery.bad-id
 class: interface
