@@ -25,7 +25,7 @@ class:
   - interface: the rest
 watch: [#body_repeats_problem]
 
-opens with a paragraph that has {percent}% of its words in the conclusion ("{start}"): the user reads the conclusion right above it; write only what it does not say
+opens with a paragraph that says the conclusion again ("{start}"; {percent}% of the word pairs of the shorter of the two are in the other): the user reads the conclusion right above it; write only what it does not say
 
 @@ repeats.verdict
 class:
