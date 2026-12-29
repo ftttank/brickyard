@@ -126,9 +126,9 @@ watch: [#warnings]
 
 @@ budget.findings
 class: interface
-watch: [#warnings, #FINDINGS_BUDGET]
+watch: [#warnings, #FINDINGS_BUDGET, #archive_main]
 
-findings.md live {live}KB > {max}KB: archive superseded or expired entries
+findings.md live {live}KB > {max}KB: move superseded or expired entries out with `ab plan archive <plan dir> --invalidate "<### heading>||<reason>"`
 
 @@ budget.progress
 class: interface
