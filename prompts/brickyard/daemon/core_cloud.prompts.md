@@ -29,7 +29,7 @@ watch: [#CloudSteps.merge_sync_done]
 class: interface
 watch: [#CloudSteps.merge_sync_done]
 
-合并队列在合并前把 GitHub 上的 {remote}/{name} 拉下来并入本地主分支时冲突了（别人推上去的改动和这边的改动改了同一处）：{files}。已撤销这次并入；解决前不合并，排队的分支都留在队列里。请在 {repo} 里手动 `git merge {remote}/{name}`、解决冲突并提交；下一轮合并就照常合并并推送。
+合并队列把 GitHub 上的 {remote}/{name} 并入本地主分支时冲突了（别人推上去的改动和这边的改动改了同一处）：{files}。已撤销这次并入；解决前不合并，排队的分支都留在队列里。请在 {repo} 里手动 `git merge {remote}/{name}`、解决冲突并提交；之后合并队列照常合并，推送线程照常推送。
 
 @@ sync.no-upstream.title
 class: interface
@@ -51,14 +51,14 @@ watch: [#CloudSteps.push_guard_notice]
 
 @@ push-guard.body
 class: interface
-watch: [#CloudSteps.push_guard_notice]
+watch: [#CloudSteps.push_guard_notice, brickyard:src/brickyard/daemon/mergequeue.py#push_scan, brickyard:src/brickyard/daemon/mergequeue.py#guard_check]
 
-推送线程要把 {repo} 的主分支推到 {remote}/{name}，推送前扫描了云端还没有的那些提交（改动的内容、路径、提交说明、作者），找到了禁用词或私人信息（家目录路径、邮箱），这次没推，本地合并照常进行：
+推送线程要把 {repo} 的主分支推到 {remote}/{name}，推送前扫描了云端还没有的那些提交（改动的内容、路径、提交说明、作者），找到了禁用词或私人信息（家目录路径、邮箱），这次没推。仓库自己的测试里也有这项扫描时（brickyard 就有），处理好之前排队的分支也合不进主分支。命中的地方（最多列 20 处）：
 {listing}
 
 每行是：提交号 在哪（文件、路径、提交说明或作者）: 命中的词 | 那一行。处理办法：
 1. 真不该公开：改写这些还没推的本地提交把它去掉（只删在新提交里没用：旧提交照样会被推上去）。
-2. 这个词其实可以公开：从计划文件夹的 {guard} 的 forbid 里删掉它，或把那个文件加进 allow。
+2. 命中的是禁用词，而它其实可以公开：从计划文件夹的 {guard} 的 forbid 里删掉它，或把那个文件加进 allow（只放过文件内容，不放过路径、提交说明和作者）。家目录路径和邮箱不能这样放行，只能改写提交。
 改完后推送线程会自己重扫并推送；同样的命中不会再发卡。
 
 @@ knowledge-conflict.title
