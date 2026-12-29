@@ -886,7 +886,7 @@ the user already answered it: "{answer}"
 
 @@ repeat-question.act
 class: interface
-watch: [#_repeat_question_gate]
+watch: [#_repeat_question_gate, brickyard:src/brickyard/daemon/core_starts.py#StartSteps.regranted]
 
 act on that answer (if the user ticked Allow changes with it, the card is authorized and the daemon hands it to an instance with a worktree)
 
@@ -910,9 +910,9 @@ watch: [#_precheck_gate]
 
 @@ restart-check.broken
 class: interface
-watch: [#_restart_waits_now]
+watch: [#_restart_waits_now, brickyard:src/brickyard/daemon/loaded.py#check_now]
 
-(could not check running processes: {err})
+(the wait is recorded; whether the commit is already running could not be checked now, the daemon checks it itself: {err})
 
 @@ cancel.held
 class: interface
