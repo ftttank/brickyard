@@ -3,7 +3,7 @@ written: prompttext.py. `help.<command>.<option>` is the help of one option.
 
 @@ help.rewrite
 class: interface
-watch: [#_parser, brickyard:src/brickyard/board.py#Board._owner_op]
+watch: [#_parser, brickyard:src/brickyard/board_text.py#full_answer, brickyard:src/brickyard/board_text.py#compose_result]
 
 R6617: a card that waited and came back shows its earlier results as `given` (the user has read them); the fields file then holds only what is new and the board puts the given text in front. Pass --rewrite when the conclusion itself changed: the file is then the whole result and replaces the given text
 
@@ -196,9 +196,9 @@ R8198: a step that can run only once your branch is merged (rebuild and replace 
 
 @@ help.wait
 class: interface
-watch: [#_parser, #main]
+watch: [#_parser, #main, #dependency_waits, brickyard:src/brickyard/board.py#Board.settle]
 
-keep a claimed item in Active: handed on, half done, or merged but waiting for a restart; the board marks it done when nothing it waits on is pending
+hand in a claimed item that something still holds up (a restart, another card, the user, a process): it stays in Active until nothing it waits on is pending. After a restart it is then done (with --resume: back to open); after a card, the user's answer or a process it goes back to open for a fresh instance
 
 @@ help.wait.on
 class: interface
@@ -208,15 +208,15 @@ restart:daemon | restart:console | child:<id> | after:<id> | merges:<n> | count:
 
 @@ help.wait.count-pattern
 class: interface
-watch: [#_parser, #main, brickyard:src/brickyard/board_waits.py]
+watch: [#_parser, #main, brickyard:src/brickyard/board_waits.py, brickyard:src/brickyard/board.py#plan_rechecks]
 
-with --on count:<board|actions>:<n> (R2323): the regex a record must match to count. board = title/body/result of board events after the wait; actions = each _runtime/actions.jsonl line (as JSON) after the wait. Needs --deadline. The card closes (done) as soon as nothing else is pending; once n match (or at the deadline) the daemon posts a new card for a fresh instance to judge the data (R2388)
+with --on count:<board|actions>:<n> (R2323): the regex a record must match to count. board = each board event: its `op=<op>` and `on=<wait conditions>` lines, then title/body/result/text/reason; actions = each _runtime/actions.jsonl line (as JSON). Counted over every family, from the wait on, or from your own branch's merge when it has one still to land. Needs --deadline. The card closes (done) as soon as nothing else is pending; once n match, or at the deadline when at least one did, the daemon posts a new card for a fresh instance to judge the data (R2388); none by the deadline: only a note on the card (R12172)
 
 @@ help.wait.commit
 class: interface
-watch: [#_parser, #main]
+watch: [#_parser, #main, brickyard:src/brickyard/daemon/loaded.py#restart_target]
 
-the merged commit(s) that take effect at the restart
+with --on restart:<proc>: the sha(s) of the change the restarted process must load. Once the merge queue has landed your branch, the commit it landed as is checked instead
 
 @@ help.wait.deadline
 class: interface
@@ -232,7 +232,7 @@ work is left to do once the conditions are met (e.g. re-measure after the restar
 
 @@ help.wait-deadline
 class: interface
-watch: [#_parser]
+watch: [#_parser, brickyard:src/brickyard/board.py#Board.wait_deadline]
 
 set the deadline of a card already waiting (R2353), counted from when its wait began, e.g. 3d: past it, still unmet, the card goes back to open
 
@@ -306,7 +306,7 @@ R12148-3: the plan item's repro does not fail now: what it shows; with the five 
 
 @@ help.recheck
 class: interface
-watch: [#_parser]
+watch: [#_parser, brickyard:src/brickyard/board.py#Board.cancel_recheck]
 
 R4612: `ab recheck cancel <id> --reason TEXT`: withdraw a closed card's pending recheck (what it counts can no longer move); notes why and who on the card, wakes no worker, posts no recheck card
 
@@ -326,7 +326,7 @@ the card that redid or replaced this change
 class: interface
 watch: [#_parser]
 
-mark a decision/notice as read by my workload
+mark an item as read by my workload: the user's answer to a question once you act on it, or an FYI item (decision, notice, …)
 
 @@ help.inbox.peek
 class: interface
