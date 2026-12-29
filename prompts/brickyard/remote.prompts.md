@@ -128,11 +128,11 @@ not done: conclusion {why} (R6927)
 
 @@ checks.labels
 class:
-  - wish: each kind of text is in its own field, not in explain
+  - wish: each kind of text is in its own field, not in conclusion or explain
   - interface: the rest
 watch: [#_checks, "brickyard:src/brickyard/board_text.py#records_in_answer"]
 
-not done: explain has a line labelled {labels}: put that text in its own field, without the label (R6802)
+not done: conclusion / explain has a line labelled {labels}: put that text in its own field, without the label (R6802)
 
 @@ checks.names
 class:

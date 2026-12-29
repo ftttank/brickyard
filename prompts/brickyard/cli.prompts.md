@@ -588,11 +588,11 @@ is missing: a Plan card hands in what the user has settled, or `[]` when nothing
 
 @@ explain.labelled
 class:
-  - wish: no line labelled like another field in explain
+  - wish: no line labelled like another field in conclusion or explain
   - interface: the rest
 watch: [#main, brickyard:src/brickyard/board_text.py#records_in_answer]
 
-explain has a line labelled {labels}: {if own}pass that text in {fields} instead, without the label{end}{if no own}the details block is written by the board from the other fields{end} (R6802).
+conclusion / explain has a line labelled {labels}: {if own}pass that text in {fields} instead, without the label{end}{if no own}the details block is written by the board from the other fields{end} (R6802).
 
 @@ explain.names
 class: wish
