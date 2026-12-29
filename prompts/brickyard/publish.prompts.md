@@ -21,7 +21,7 @@ privacy scan ({guard} words, home path, email) found {n} hit(s), nothing pushed:
 
 @@ changelog.mark
 class: interface
-watch: [#changelog_mark, #changelog_text, #publish]
+watch: [#changelog_mark, #changelog_text, #daily_changelog]
 
 <!-- ab publish adds the newest section below this line -->
 
@@ -181,7 +181,7 @@ class:
   - interface: the rest
 watch: [#publish]
 
-{remote}/{branch} ({rtip}) is not an ancestor of {base} ({ltip}): the histories have diverged; publish never forces: join them first (the push thread / Cooperate do), nothing pushed
+{remote}/{branch} ({rtip}) is not an ancestor of {base} ({ltip}): the histories have diverged; publish never forces, nothing pushed. Cooperate on: the merge queue joins them and the push thread then pushes {base}. Off: nothing joins them, and a merge on your own branch does not either (the queue rebases it): ask the user, and say that turning Cooperate on replaces the remote's extra commits with {base}
 
 @@ no-changes
 class: interface
