@@ -297,9 +297,9 @@ instances live / ending / stale status
 
 @@ health.cost
 class: interface
-watch: [#render]
+watch: [#render, brickyard:src/brickyard/daemon/core_lifecycle.py#LifecycleSteps.turn_ended]
 
-tokens / $ reported by live instances (cumulative)
+live instances, ended turns only: tokens of each one's last turn / $ so far
 
 @@ health.cost-none
 class: interface
