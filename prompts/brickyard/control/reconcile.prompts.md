@@ -125,7 +125,7 @@ end the `{name}` instance(s) at turn end; cards they hold go back to the queue
 class: interface
 watch: [#candidates, brickyard:src/brickyard/control/dashboard.py#render]
 
-a fresh `{who}` instance takes it (backlog scale); still unclaimed: a cap, the budget or the plan limit holds starts, or reassign it
+see its row under Monitors: why no session has started for it
 
 @@ unblock.summary
 class: interface
@@ -155,7 +155,7 @@ addressed to `{to}`, which is not in the Workloads spec
 class: interface
 watch: [#candidates, brickyard:src/brickyard/control/dashboard.py#render]
 
-reassign it to a workload of this family, add the workload, or forward it yourself (meant for another plan family: post it again with `--board <plans>/{to}/_board`, then cancel this one; R1218)
+post it again to a workload of this family, then cancel this one (meant for plan family `{to}`: post it with `--board <plans>/{to}/_board`); or add `{to}` to the Workloads spec
 
 @@ unclaimed.summary
 class: interface
