@@ -584,7 +584,7 @@ released {id}
 class: interface
 watch: [#main, brickyard:src/brickyard/board_base.py#is_discuss]
 
-is missing: a Plan card hands in what the user has settled, or `[]` when nothing is yet
+is missing: a Plan card always hands one in, `[]` when there is nothing to list yet
 
 @@ explain.labelled
 class:
@@ -704,9 +704,9 @@ watch: [#main]
 
 @@ after-merge.live-already
 class: interface
-watch: [#main, #_hands_over]
+watch: [#main, #_hands_over, brickyard:src/brickyard/gittrack.py#merge_record, brickyard:src/brickyard/gittrack.py#task_commits]
 
---after-merge: nothing of this item waits for the merge queue (no commit of it on your worktree branch), so the change is live already: do that step now, then `ab done` (R8198)
+--after-merge: nothing of this item waits for the merge queue: you do not hold it (check the id), or your worktree branch has no commit of its own for it (one whose subject names only other cards does not count). You hold it and no change of it is left to land: do that step now, then `ab done` without --after-merge (R8198)
 
 @@ done.unnamed-entries
 class:
@@ -920,4 +920,4 @@ watch: [#cancel_hint, brickyard:src/brickyard/board_waits.py#waiting_on]
 
 {nl}{n} open card(s) wait on {id} (--after) and will not start now that it is cancelled:
 {rows}
-If they are still wanted, post a card that does the work of {id} and repost them after it, or cancel them too.
+Cancel each of them too. One that is still wanted: first post it again, --after a new card that does the work of {id} (without --after when it does not need that work).
