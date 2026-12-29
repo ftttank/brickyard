@@ -380,25 +380,25 @@ what it is, e.g. "dev server on :5173"
 class: interface
 watch: [#_parser, #_proc]
 
-the command line, for the record
+its command line
 
 @@ help.proc.keep
 class: interface
-watch: [#_parser, #_proc, #_proc_wait]
+watch: [#_parser, #_proc, #_proc_wait, brickyard:src/brickyard/daemon/core_wakes.py#WakeSteps.kept_scan]
 
-R1688: long-running on purpose (a guard, a monitor): listed as long-running, never orphaned. Without --on-exit, the one card you hold waits on it (proc:<pid>, R11199) and goes back to open when it is gone; holding none, the daemon posts a card then
+long-running on purpose (a guard, a monitor): listed as long-running, never orphaned. Without --on-exit, the one card you hold waits on it (proc:<pid>, R11199) and goes back to open when it is gone; holding none or several, the daemon posts a new card to your workload then
 
 @@ help.proc.on-exit
 class: interface
-watch: [#_parser, #_proc, brickyard:src/brickyard/procs.py]
+watch: [#_parser, #_proc, brickyard:src/brickyard/procs.py#RESTART_MAX, brickyard:src/brickyard/daemon/core_wakes.py#WakeSteps.kept_scan]
 
-with --keep: who gets that card, a workload or "user" (default: your workload); "restart" (R1709, needs --cmd): the daemon runs --cmd again in this directory, at most 3 times an hour, then posts the card to your workload
+with --keep, instead of your card waiting on it: a workload or "user", who gets a new card when it is gone; or "restart" (needs --cmd): the daemon runs --cmd again in this directory, at most 3 times an hour, then posts the card to your workload
 
 @@ help.proc.log
 class: interface
-watch: [#_parser, #_proc]
+watch: [#_parser, #_proc, brickyard:src/brickyard/daemon/core_wakes.py#WakeSteps.kept_scan]
 
-with --keep: a log/status file it writes; its last lines go on the card
+with --keep: a log/status file it writes; its last lines go on the card, and "--on-exit restart" appends the new run's output to it
 
 @@ help.proc.rm
 class: interface
