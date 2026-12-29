@@ -25,7 +25,7 @@ the user authorized {{id}} (`modify: yes`): you have a worktree, your predecesso
 class: interface
 watch: [#HandoverSteps.deliver, #HandoverSteps.authorizations, #HandoverSteps.hand_on]
 
-{id} was authorized to modify and this instance has no worktree
+{id} was authorized to modify and the instance that held it has no worktree
 
 @@ granted.not-woken
 class: interface
@@ -43,10 +43,10 @@ its item was authorized after it started without a worktree
 class: interface
 watch: [#HandoverSteps.hand_on]
 
-(written by the daemon: {note}){if held} it held {ids}{end}
+(written by the daemon: {note})
 
 @@ hand-on.next
 class: interface
-watch: [#HandoverSteps.hand_on]
+watch: [#HandoverSteps.hand_on, brickyard:src/brickyard/handoff.py#reclaim, brickyard:src/brickyard/handoff.py#format_handoff]
 
-{if held}continue the released item(s): `ab show <id>` (its notes and thread carry the state), then handle the open threads{end}{if no held}handle the open threads: the wake your predecessor would have got{end}
+{if held}continue the card(s) `handoff reclaim` prints (their notes and thread carry the state) as the open threads say{end}{if no held}handle the open threads: the wake your predecessor would have got{end}
