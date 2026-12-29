@@ -124,6 +124,14 @@ with 76 before a run once finished runs plus the estimate of the rest pass that 
   always the bench's own file, not the one of the pinned version. Two runs were hit, and are void (`bench`) and made anew:
   board8-r1 (2 bounces) and board4-r2 (1). Their numbers are still shown beside the new ones, because runs of one arm
   only are made again. The other runs of `parallel` and all of `chains` had no such bounce. `bench.py void` is new.
+- **R21502, after the first `scale16` run (void, `bench`): the user's side of a `board` run now tells the board that the
+  restart happened** for a card that is merged and waits for one (`user_side.py restarted`). A run restarts nothing, so
+  such a card never closed; the bench only counted it as landed (R20016), and a card the board had put after it never
+  started: 15 of 16 tasks were on the trunk, and the run would have waited out its 5 hours. Now the card closes by the
+  board's own rules, and so do the ones that wait for it; the two special cases in `is_landed` (R20016, R20257) are gone.
+  Only merged cards are let go. A card that asked to be resumed after the restart (3 of the 4 cards of chains-board4-L1b-r2,
+  none in the other runs) now gets that last round, as on a real board, and lands after it: its cost and time count, which
+  they did not in the runs made before. No metric or verdict changed.
 
 ## Not measured
 Effects over months against another setup; several machines; other systems of this kind; other people's projects.

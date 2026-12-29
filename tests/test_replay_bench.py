@@ -165,16 +165,64 @@ def test_a_card_is_landed_only_with_its_children_and_merges():
     assert not ok({'R1': it('R1', merge={'state': 'pending'})}, 'R1')
     assert not ok({'R1': it('R1'), 'R2': it('R2', parent='R1', state='claimed')}, 'R1')
     assert ok({'R1': it('R1'), 'R2': it('R2', parent='R1', state='open', to='user')}, 'R1')
-    parked = dict(state='claimed', waiting={'pending': ['restart:daemon']})
-    assert ok({'R1': it('R1', merge={'state': 'merged'}, **parked)}, 'R1')
-    assert not ok({'R1': it('R1', merge={'state': 'pending'}, **parked)}, 'R1')
-    taken = it('R1', state='claimed', waiting={'pending': ['after:R2 (claimed)']})     # R2's worker did R1 as well
-    assert ok({'R1': taken, 'R2': it('R2', merge={'state': 'merged'}, **parked)}, 'R1')
-    assert not ok({'R1': taken, 'R2': it('R2', merge={'state': 'pending'}, **parked)}, 'R1')
-    assert not ok({'R1': taken, 'R2': it('R2', state='claimed')}, 'R1')
-    assert not ok({'R1': taken}, 'R1')
-    assert not ok({'R1': it('R1', state='claimed', waiting={'pending': ['restart:daemon', 'child:R2']},
-                            merge={'state': 'merged'})}, 'R1')
+    assert not ok({'R1': it('R1', state='claimed', merge={'state': 'merged'})}, 'R1')
+
+
+def test_landed_work_that_only_waits_for_a_restart_closes_and_lets_the_next_card_start(tmp_path, monkeypatch, capsys):
+    """On a real board: R2 is posted `--after R1`, R3's work went into R1; R4 (branch not landed) and R5 (no branch) wait
+    for a restart too and must stay."""
+    import user_side
+    from brickyard.board import Board
+    fam = str(tmp_path / 'rb')
+    b = Board(os.path.join(fam, '_board'))
+    for i, after in enumerate([(), ['R1'], (), (), ()], 1):
+        assert b.post('request', 'rb', 'user', f'task {i}', after=after)['id'] == f'R{i}'
+
+    def wait(i, on, **kw):
+        b.claim(i, 'rb', f'w{i}')
+        b.wait(i, f'w{i}', on, 'done', **kw)
+    rec = {'repo': str(tmp_path), 'base': 'master', 'branch': 'rb/x', 'shas': ['c' * 40]}
+    wait('R1', ['restart:daemon', 'restart:console'], commit='c' * 7, extra={'merge': rec})
+    wait('R3', ['after:R1'])
+    wait('R4', ['restart:daemon'], commit='c' * 7, extra={'merge': dict(rec, branch='rb/y')})
+    wait('R5', ['restart:daemon'])
+    b.mark_merge('R1', 'merged', landed='d' * 40)
+
+    def user(*args):
+        capsys.readouterr()
+        assert user_side.main([fam, *args]) == 0
+        return json.loads(capsys.readouterr().out.splitlines()[-1])
+    monkeypatch.setattr(sys.stdout, 'reconfigure', lambda **kw: None, raising=False)
+    arm = arms.Board.__new__(arms.Board)
+    items = {it['id']: it for it in user('state')}
+    assert arm.only_restart_left(items) == ['R1']
+    user('restarted', 'R1', 'R4', 'R5')                       # it lets go only what is on the trunk, whatever it is told
+    items = {it['id']: it for it in user('state')}
+    assert {i: it['state'] for i, it in items.items()} == {
+        'R1': 'done', 'R2': 'open', 'R3': 'done', 'R4': 'claimed', 'R5': 'claimed'}
+    assert [arm.is_landed(items, i) for i in ('R1', 'R2', 'R3', 'R4', 'R5')] == [True, False, True, False, False]
+    from brickyard.board_waits import deps_done
+    assert deps_done(b.fold()['R2'], b.fold())
+
+    # hand() itself does it: the card posted after the first one lands as well
+    did = []
+
+    def side(cmd, *args):
+        did.append(cmd)
+        if cmd == 'submit':
+            return {'id': f'R{did.count("submit")}'}
+        if cmd == 'restarted':
+            first.update(state='done', waiting=None)
+            second.update(state='done')
+        return [dict(first), dict(second)]
+    base = {'to': 'rb', 'kind': 'request', 'parent': None}
+    first = dict(base, id='R1', state='claimed', merge={'state': 'merged'}, waiting={'pending': ['restart:daemon']})
+    second = dict(base, id='R2', state='open', merge=None, waiting=None)
+    arm.dir = arm.fam = str(tmp_path)
+    arm.card, arm.last, arm.POLL_S, arm.stats = {}, None, 0.01, {'max_parallel': 0, 'kills': 0, 'questions': 0}
+    arm.user, arm.limit_check, arm.instances = side, lambda: None, lambda: []
+    assert sorted(arm.hand([('I2', 'a'), ('I13', 'b')], time.time() + 5)) == ['I13', 'I2']
+    assert did.count('restarted') == 1
 
 
 def test_a_run_that_was_cut_off_ends_its_own_processes_only(tmp_path):

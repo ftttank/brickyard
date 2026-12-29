@@ -10,7 +10,6 @@
 The gate is part of hand(): `board` has its merge queue run it, the others get a red gate back (at most MAX_BOUNCES)."""
 import json
 import os
-import re
 import subprocess
 import sys
 import time
@@ -305,6 +304,10 @@ class Board(Arm):
                 for r in sorted(live, key=lambda r: r['id'])[:(len(live) + 1) // 2]:
                     self.stats['kills'] += int(any([common.end_tree(m) for m in worker_marks(r)]))
             items = {it['id']: it for it in self.user('state')}
+            merged = self.only_restart_left(items)
+            if merged:
+                self.user('restarted', *merged)
+                items = {it['id']: it for it in self.user('state')}
             for it in items.values():
                 if it['to'] == 'user' and it['kind'] in ('request', 'incident') and it['state'] == 'open':
                     self.user('answer', it['id'], common.NO_ANSWER)
@@ -320,11 +323,17 @@ class Board(Arm):
         return landed
 
     @staticmethod
+    def only_restart_left(items):
+        """The merged cards that wait for a restart. A run restarts nothing (policy auto_restart False), so the user's
+        side tells the board it happened: the card closes, and with it what waits for it (a card posted `--after` it,
+        one whose work it took along), by the board's own rules (R21502)."""
+        return [i for i, it in items.items() if it['state'] == 'claimed'
+                and (it.get('merge') or {}).get('state') == 'merged'
+                and any(p.startswith('restart:') for p in (it.get('waiting') or {}).get('pending') or ())]
+
+    @staticmethod
     def is_landed(items, card):
-        """The card and every card under it is closed, and no branch of theirs waits for the merge queue. A merged card
-        that waits only for a restart of the daemon or the console counts as closed: its work is on the trunk, and a
-        run restarts nothing (policy auto_restart False), so it would wait until the time limit. So does a card whose
-        work another card took along and that waits only for that one (`after:R2`), once that one counts (R20257)."""
+        """The card and every card under it is closed, and no branch of theirs waits for the merge queue."""
         todo, seen = [card], set()
         while todo:
             c = todo.pop()
@@ -332,13 +341,7 @@ class Board(Arm):
                 continue
             seen.add(c)
             it = items[c]
-            on = (it.get('waiting') or {}).get('pending') or []
-            others = [m.group(1) for m in (re.match(r'after:(\w+)', p) for p in on) if m]
-            live_wait = (it['state'] == 'claimed' and on and all(p.startswith(('restart:', 'after:')) for p in on)
-                         and (others or (it.get('merge') or {}).get('state') == 'merged')
-                         and all(o in items for o in others))
-            todo += others if live_wait else []
-            if it['state'] not in ('done', 'cancelled') and not live_wait:
+            if it['state'] not in ('done', 'cancelled'):
                 return False
             if (it.get('merge') or {}).get('state') in ('pending', 'failed'):
                 return False
