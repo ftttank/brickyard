@@ -28,7 +28,7 @@ watch: [#card_text, #judge]
 class: interface
 watch: [#card_text]
 
-其余指标在平时范围内：{rest}
+其余指标没有判为越出：{rest}
 
 @@ card.rest-one
 class: interface
