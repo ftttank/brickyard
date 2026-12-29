@@ -70,7 +70,7 @@ Show the full description and input schema of one or more gateway tools, by full
 class: interface
 watch: [#Gateway._meta_tools, #Gateway._describe]
 
-full tool name, e.g. playwright__browser_navigate
+full tool name
 
 @@ describe_tool.tools
 class: interface
