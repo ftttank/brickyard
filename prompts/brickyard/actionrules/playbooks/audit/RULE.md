@@ -13,7 +13,7 @@ when: The body of the card the Audit button (or `ab plan run <plan> audit`) post
 trigger:
   - button
 ---
-Audit asked for by the user (the console's Audit button / `ab plan run {plan} audit`, R13016) for the plan `{plan}`. It audits only this family's own project (R13195): the object is this family's code repository and this plan, and what is checked is the claims the project itself has written down (README, docs, results, knowledge notes), which the command's first AI task takes from it; there is no topic to write. Answer in the language of the user's typed text, else of the family's knowledge.
+Audit asked for by the user (the console's Audit button / `ab plan run {plan} audit`, R13016) for the plan `{plan}`. It audits only this family's own project (R13195): the object is this family's code repository and this plan, and what is checked is the claims the project itself has written down (README, docs, results, knowledge notes, a paper draft), which the command's first AI task takes from it; there is no topic to write. Answer in the language of the user's typed text, else of the family's knowledge.
 
 Step 1, the object: this family's code repository (`ab code map` lists it) and this plan folder `{plan}`. Text the user typed at the end of this card only narrows it: for one sub-module, give that folder as `--project`. If it names a paper or an unrelated topic instead, say in the result that the button audits only this family's project and give expert's direct command for the rest (or a card to the expert family). Ask the user (`ab post --to user --kind request`, the repositories as options) only when the family has several code repositories and the Goal in `{plan}/task_plan.md` does not say which one this is about; then `ab wait` on it.
 
