@@ -134,7 +134,7 @@ findings.md live {live}KB > {max}KB: move superseded or expired entries out with
 class: interface
 watch: [#warnings, #PROGRESS_BUDGET]
 
-progress.md live {live}KB > {max}KB: run `ab plan archive`
+progress.md live {live}KB > {max}KB: `ab plan archive` moves the older dated blocks out (only those: it never moves the newest or an undated one)
 
 @@ budget.undated
 class: interface
@@ -395,9 +395,9 @@ not under the knowledge home {home}: {files}
 
 @@ commit.lock-held
 class: interface
-watch: [#knowledge_commit, brickyard:src/brickyard/knowledge.py#commit_lock]
+watch: [#knowledge_commit, #knowledge_stamp, brickyard:src/brickyard/knowledge.py#commit_lock]
 
-the merge train held the base lock of {repo} too long; nothing committed: run the same command again
+another process held the lock on the knowledge repository of {repo} too long; nothing committed: run the same command again
 
 @@ help.hints-scores
 class: interface
