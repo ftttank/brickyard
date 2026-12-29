@@ -3,13 +3,13 @@ The words thread_context.py gives an instance. How this file is written: promptt
 
 @@ header
 class: interface
-watch: [#thread_lines]
+watch: [#thread_lines, brickyard:src/brickyard/knowhints.py#split_item_text]
 
 === Thread so far
 
 @@ link-note
 class: interface
-watch: [#link_note, #old_quote, brickyard:src/brickyard/ui/actions.py#quote]
+watch: [#link_note, #old_quote, brickyard:src/brickyard/ui/actions.py#quote, brickyard:src/brickyard/knowhints.py#split_item_text]
 
 are under "Thread so far" in the brief
 
@@ -183,7 +183,7 @@ has new to-dos ({new}) while {asks} still has an open question: the frame (accep
 class: interface
 watch: [#files_missing]
 
-does not say in `files` which files {lost} will change (`[]`: none)
+does not say in `files` which files {lost} will change
 
 @@ checklist.too-many-todos
 class:
