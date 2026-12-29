@@ -76,9 +76,9 @@ watch: [#_anchor_problems]
 
 @@ entry.no-as-of
 class: interface
-watch: [#knowledge_warnings]
+watch: [#knowledge_warnings, #knowledge_stamp]
 
-{n}: never checked against what it is about: run `ab plan knowledge stamp <plan_dir> knowledge/{n}`
+{n}: no check recorded: compare it with what its anchor names, fix what is wrong, then `ab plan knowledge stamp <plan_dir> knowledge/{n}`
 
 @@ entry.old-header
 class: interface
@@ -106,7 +106,7 @@ anchors name repo "{name}", which no worktree or code_repos row maps (never chec
 
 @@ entry.history
 class: habit
-watch: [#_shape_warnings]
+watch: [#_shape_warnings, brickyard:src/brickyard/knowledge.py#history_lines]
 
 {n}: {hist} lines start with an R id or a date: it reads as a history; rewrite it to what holds now (drop what was replaced and the R ids: git log has both)
 
