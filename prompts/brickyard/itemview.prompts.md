@@ -26,7 +26,7 @@ watch: [#_context_lines]
 
 @@ modify.discuss
 class: wish
-watch: [#item_lines, brickyard:src/brickyard/board_base.py#may_modify, brickyard:src/brickyard/promptscope.py]
+watch: [#item_lines, brickyard:src/brickyard/board_base.py#is_discuss]
 
 modify: discuss (the user set this card to Plan: change nothing this family maintains)
 
@@ -34,19 +34,19 @@ modify: discuss (the user set this card to Plan: change nothing this family main
 class:
   - wish: no other code, not the goal, direction, preferences, guardrails.json or approval.json
   - interface: the rest
-watch: [#item_lines, brickyard:src/brickyard/board_base.py#may_modify, brickyard:src/brickyard/promptscope.py]
+watch: [#item_lines, brickyard:src/brickyard/promptscope.py, brickyard:src/brickyard/modifyguard.py#prompt_refusal]
 
 modify: prompts (you may change the prompts instances read, their triggers and the tests about them, with no tick of the user's: this plan's skills/, and in the brickyard code {files}; no other code, not the goal, direction, preferences, guardrails.json or approval.json)
 
 @@ modify.yes
 class: interface
-watch: [#item_lines, brickyard:src/brickyard/board_base.py#may_modify, brickyard:src/brickyard/promptscope.py]
+watch: [#item_lines, brickyard:src/brickyard/board_base.py#may_modify]
 
 modify: yes (the user authorized changing what this family maintains)
 
 @@ modify.no
 class: wish
-watch: [#item_lines, brickyard:src/brickyard/board_base.py#may_modify, brickyard:src/brickyard/promptscope.py]
+watch: [#item_lines, brickyard:src/brickyard/board_base.py#may_modify]
 
 modify: no (not authorized to change what this family maintains: its code, runbooks, skills)
 
