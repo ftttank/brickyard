@@ -52,9 +52,9 @@ class:
   - interface: the rest
 watch: [#pairs_section, #new_pairs]
 
-Cross-check (R1491): entries anchored on user:/env:/tool: are never marked stale by a commit, so a later decision written in a code-anchored entry can contradict them unseen. Each is listed with the code-anchored entries on the same topic (word overlap, new pairings only; `ab plan knowledge pairs "{fam}"` lists all):
+Cross-check (R1491): entries anchored on user:/env:/tool: are marked stale by a code commit only through their `watch:`, so a later decision written in a code-anchored entry can contradict them unseen. Each is listed with the code-anchored entries on the same topic (word overlap, new pairings only; `ab plan knowledge pairs "{fam}"` lists all):
 {rows}
-For each pair read both: they agree or are about different things -> nothing to change; they contradict -> the newer decision holds unless the user said otherwise: delete the outdated entry (`git rm`) or merge what still holds into one entry; a code-anchored entry contradicting the user's own words -> fix that one (or ask the user when unclear). In the result name every pair: agree / unrelated / deleted / merged, with the reason.
+For each pair read both: they agree or are about different things -> nothing to change; they contradict -> the newer decision holds unless the user said otherwise: delete the outdated entry (`git -C <the folder that holds knowledge/> rm -q knowledge/<file>`) or merge what still holds into one entry; a code-anchored entry contradicting the user's own words -> fix that one (or ask the user when unclear). In the result name every pair: agree / unrelated / deleted / merged, with the reason.
 
 @@ written
 class: interface
