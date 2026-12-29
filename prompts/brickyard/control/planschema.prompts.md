@@ -8,24 +8,24 @@ retired under the daemon: live state is `## Board state` in dashboard.md (`ab in
 
 @@ check.version
 class: interface
-watch: [#check, #VERSION, brickyard:src/brickyard/plan.py#lint_main]
+watch: [#check, #VERSION, brickyard:src/brickyard/plan.py#goal_problems]
 
 plan format: task_plan.md declares {declared}; this brickyard knows only {version}, so the plan format is not checked
 
 @@ check.twice
 class: interface
-watch: [#check, #KNOWN, brickyard:src/brickyard/plan.py#lint_main]
+watch: [#check, #KNOWN, brickyard:src/brickyard/plan.py#goal_problems]
 
 `## {name}` appears {n} times (only the first is read)
 
 @@ check.missing
 class: interface
-watch: [#check, #REQUIRED, brickyard:src/brickyard/plan.py#lint_main]
+watch: [#check, #REQUIRED, brickyard:src/brickyard/plan.py#goal_problems]
 
 no `## {name}` section
 
 @@ check.empty-goal
 class: interface
-watch: [#check, brickyard:src/brickyard/plan.py#lint_main]
+watch: [#check, brickyard:src/brickyard/plan.py#goal_problems]
 
 `## Goal` is empty

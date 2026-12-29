@@ -48,7 +48,7 @@ its code changed too: {moved}
 class: interface
 watch: [#rows]
 
-; it has no `watch:` line: add one that names the code it depends on
+; it has no `watch:` line: add one that names the code it depends on, or `watch: none (<why>)`
 
 @@ why.class
 class: interface
@@ -60,7 +60,7 @@ watch: [#rows, brickyard:src/brickyard/promptclass.py#words]
 class: interface
 watch: [#rows]
 
-; it has no `class:` line: add one
+; it has no valid `class:` line: add or correct it
 
 @@ why.stale-if
 class: interface
