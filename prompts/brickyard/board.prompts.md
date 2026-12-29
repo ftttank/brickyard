@@ -174,7 +174,7 @@ watch: [#Board.wait]
 class: interface
 watch: [#Board.wait, #plan_rechecks]
 
---on count:… needs --deadline <dur> (e.g. 3d): if the data never adds up, a new card for a fresh instance concludes from what was counted
+--on count:… needs --deadline <dur> (e.g. 3d): if the count is not reached by then, a new card for a fresh instance concludes from what was counted (nothing counted at all: the recheck ends with no card)
 
 @@ wait.merges-deadline
 class: interface
@@ -236,9 +236,9 @@ watch: [#Board.resolve_expired_waits]
 class:
   - habit: 先查主分支上是否已有别的提交做了同样的事
   - interface: the rest
-watch: [#Board.release_dropped_waits]
+watch: [#Board.release_dropped_waits, #Board.fold]
 
-这张卡的分支 {branch} 已放弃合并（{why}），所以 {pending} 永远等不到，已放回 open。接手的实例：先查主分支上是否已有别的提交做了同样的事（git log --grep、看代码），有就 done 并写明是哪个提交；没有就重做。原等待结果：{note}
+这张卡的分支 {branch} 已放弃合并（{why}），所以 {pending} 永远等不到，已放回 open。接手的实例：先查主分支上是否已有别的提交做了同样的事（git log --grep、看代码），有就 done 并写明是哪个提交；没有就重做（上次 wait 的结论见 given）。
 
 @@ settle.unfolded
 class: interface
