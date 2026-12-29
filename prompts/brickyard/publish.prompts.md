@@ -14,10 +14,11 @@ privacy scan failed, nothing pushed: {err}
 
 @@ privacy.hits
 class: interface
-watch: [#privacy_scan]
+watch: [#privacy_scan, brickyard:src/brickyard/daemon/mergequeue.py#push_scan, brickyard:src/brickyard/daemon/mergequeue.py#guard_patterns]
 
-privacy scan ({guard} words, home path, email) found {n} hit(s), nothing pushed:
+privacy scan ({guard} words, home path, email) found {n} hit(s) (20 at most are listed), nothing pushed:
   {hits}
+A new commit that removes them does not clear it: every commit the remote lacks is scanned, and these are already on the base branch. Ask the user: rewrite those commits, or, for a {guard} word that may be public, take it out of `forbid` or add the file to `allow` (that lets through file content only)
 
 @@ changelog.mark
 class: interface
@@ -221,9 +222,9 @@ watch: [#publish]
 
 @@ push-failed
 class: interface
-watch: [#publish]
+watch: [#publish, #git]
 
-git push failed (not forced; nothing changed on {remote}): {err}
+git push failed (not forced; if it timed out, {remote} may have it all the same: run ab publish again, it says so then): {err}
 
 @@ help
 class:
