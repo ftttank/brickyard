@@ -6,7 +6,7 @@ prompttext.py.
 class: interface
 watch: [#parse_cond, #FACTS]
 
-start skill condition not understood: {word} (facts: {facts})
+skill condition not understood: {word} (`<fact>`, `no <fact>` or `<fact> a|b`; facts: {facts})
 
 @@ trigger.unknown
 class: interface

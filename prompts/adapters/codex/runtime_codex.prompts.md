@@ -10,4 +10,4 @@ Nobody can approve a command: one that needs approval is refused. Run each board
 class: interface
 watch: [#CodexRuntime.setup_steps]
 
-The user's standing preferences (values from {path} [user]): {prefs}
+The user's preferences: {prefs}
