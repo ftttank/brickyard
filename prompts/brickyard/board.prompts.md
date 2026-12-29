@@ -184,9 +184,9 @@ watch: [#Board.wait, #plan_rechecks]
 
 @@ wait.recheck-mixed
 class: interface
-watch: [#Board.wait, #Board._close_delivered]
+watch: [#Board.wait, #Board._close_delivered, brickyard:src/brickyard/board_waits.py#_holds_card]
 
---on merges:/count: (a recheck: the card closes at once and the daemon posts a new card when the data is in) cannot sit next to children / child: / after: / user: wait on those first; when the card comes back, `ab wait` it on the recheck gate (R2388)
+--on merges:/count: (a recheck: the card closes at once and the daemon posts a new card when the data is in) cannot sit next to children / child: / after: / proc: / user: wait on those first; when the card comes back, `ab wait` it on the recheck gate (R2388)
 
 @@ wait.resume-merges
 class: interface
