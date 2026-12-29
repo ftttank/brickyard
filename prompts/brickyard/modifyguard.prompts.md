@@ -88,3 +88,21 @@ class: interface
 watch: [#git_refusal]
 
 [brickyard modify guard] this command changes a git repo, and whether you may do that cannot be read now ({error}). Nothing of it has run; run it again in a moment.
+
+@@ outside.file
+class:
+  - wish: a worker changes code only in its own worktree (R20551)
+  - habit: Do not get around it with a shell command or a script
+  - interface: the rest
+watch: [#outside_refusal]
+
+[brickyard modify guard] this write to {path} is refused: it is in {if main}the main checkout {root}{end}{if no main}another worker's worktree {root}{end}, and you change code only in your own worktree {worktree}. Make the change there; code of another repo goes to its family as a card. Do not get around it with a shell command or a script. If it can only be done in that place, post it to the user (`ab post --to user --type unblock`: what, why).
+
+@@ outside.git
+class:
+  - wish: a worker changes code only in its own worktree (R20551)
+  - habit: Do not get around it with another spelling or a script
+  - interface: the rest
+watch: [#outside_git_refusal, "brickyard:src/brickyard/gitcmd.py"]
+
+[brickyard modify guard] this `git {verb}` is refused: it changes {if main}the main checkout {root}{end}{if no main}another worker's worktree {root}{end}, and you change code only in your own worktree {worktree} (`git -C {worktree} …`). Nothing of this command line has run. Do not get around it with another spelling or a script. If it can only be done in that place, post it to the user (`ab post --to user --type unblock`: what, why).

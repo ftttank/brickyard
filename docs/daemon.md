@@ -251,6 +251,10 @@ Every start gets a self-contained brief (written to `_runtime/briefs/<instance>-
   (fails closed). The adapter also drops the allow rules for such git (`unauthorized_rules`). There is no deny rule
   per repo: Claude Code copies `--disallowedTools` into each instance's context. Other shell writes (a redirect, a
   script) are not seen; under permission mode `auto` they are up to the classifier.
+  An instance with its own worktree changes code only there, whatever its `modify` (R20551): a file write or a git
+  change in a Code repo's main checkout or in another instance's worktree is refused. Open: a file git ignores in the
+  main checkout, the plan / family folder and knowledge, `git merge` into the main checkout when `merge_queue` is off,
+  and a git command whose folder cannot be told. Only the Claude adapter has these hooks.
   `modify: prompts` (R16901; `brickyard/promptscope.py`): a knowledge review reconcile posts, and every card it sets
   off, may correct prompts without the user's tick. The hook lets it write the plan's own `skills/` and, in the repo
   that holds `prompts/brickyard/actionrules`, the files of `PROMPT_FILES` (the shared rules, the

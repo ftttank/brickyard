@@ -209,7 +209,7 @@ class ModifyGuard(unittest.TestCase):
                     for at in ('', f' -C {repo}', f' -C {wt}', f' -C {src}'):
                         cmd = f'git{at} {v}{tail}'
                         self.assertIn(i, self.git(cmd, tool, worktrees=(wt, src)) or '', cmd)
-                        self.assertIsNone(self.git(cmd, tool, inst='auth', worktrees=(wt, src)), cmd)
+                        self.assertIsNone(self.git(cmd, tool, inst='auth'), cmd)       # with a worktree: R20551
                     for inst in (INST, 'auth', 'holds-nothing'):
                         self.assertIn('Reference', self.git(f'git -C {ref} {v}{tail}', tool, inst=inst) or '')
 
@@ -247,6 +247,54 @@ class ModifyGuard(unittest.TestCase):
         with mock.patch('brickyard.daemon.policy.read_policy_raw', side_effect=ValueError('broken')):
             self.assertIn('run it again', self.git(f'git -C {data} commit'))
             self.assertIsNone(self.git('ls'))
+
+    # ---- R20551: a worker with its own worktree changes code only there
+    def outside(self, own=None):
+        subprocess.run(['git', 'init', '-q', self.repo], check=True)
+        with open(os.path.join(self.repo, '.gitignore'), 'w', encoding='utf-8') as fh:
+            fh.write('local/\n')
+        self.item(True)
+        return own or os.path.join(self.tmp.name, 'proj-wt-aaaa1111'), self.repo
+
+    def test_a_worker_with_a_worktree_writes_code_only_there(self):
+        wts = self.outside()
+
+        def call(path, worktrees=wts, cwd=None):
+            out = g.decide({'tool_name': 'Edit', 'tool_input': {'file_path': path}, 'cwd': cwd}, self.b.root, INST,
+                           self.fam, self.fam, None, worktrees)
+            return out and out['hookSpecificOutput']['permissionDecisionReason']
+        other = os.path.join(self.tmp.name, 'proj-wt-bbbb2222', 'a.py')
+        self.assertIn('the main checkout', call(self.code()))
+        self.assertIn('own worktree', call('a.py', cwd=self.repo))
+        self.assertIn("another worker's worktree", call(other))
+        for ok in (os.path.join(wts[0], 'a.py'), os.path.join(self.repo, 'local', 'cfg.json'),
+                   os.path.join(self.fam, 'knowledge', 'k.md'), os.path.join(self.data, 'a.md'),
+                   os.path.join(self.tmp.name, 'x.txt')):
+            self.assertIsNone(call(ok), ok)
+        for none in ((), (None, None)):         # it has no worktree of its own
+            self.assertIsNone(call(self.code(), none))
+        self.assertIn('Reference', call(os.path.join(self.ref, 'a.py')))
+        inner = (os.path.join(self.repo, 'wt', 'mine'), self.repo)     # its worktree is inside the main checkout
+        self.assertIsNone(call(os.path.join(inner[0], 'a.py'), inner))
+
+    def test_a_worker_with_a_worktree_runs_git_changes_only_there(self):
+        wts = self.outside()
+        repo, data, fam, own = (p.replace(chr(92), '/') for p in (self.repo, self.data, self.fam, wts[0]))
+        for cmd in (f'git -C {repo} commit -m x', f'git -C {repo} merge --ff-only w/x', f'cd {repo} && git add a',
+                    f'cd {self.tmp.name.replace(chr(92), "/")}; cd proj; git commit -m "x"',
+                    f'git -C {own[:-8]}bbbb2222 commit', f'git -C {own} add a && git -C {repo} checkout x'):
+            self.assertIn('own worktree', self.git(cmd, worktrees=wts) or '', cmd)
+            self.assertIsNone(self.git(cmd), cmd)       # no worktree of its own
+        self.assertIn('own worktree', self.git('git commit', cwd=repo, worktrees=wts))
+        self.assertIn('own worktree', self.git(f'Set-Location {repo}; git commit', 'PowerShell', worktrees=wts))
+        for cmd in (f'git -C {own} commit -m x', f'git -C {repo} merge-base a b', f'git -C {repo} log',
+                    f'git -C {fam} commit -- knowledge/k.md', f'git -C {data} commit', f'cd {own} && git commit',
+                    f'cd {repo} && git -C {own} commit', f'(cd {repo}; ls); git add a', 'cd "$X" && git commit',
+                    'git -C "$X" commit'):
+            self.assertIsNone(self.git(cmd, worktrees=wts), cmd)
+        write_policy(self.fam, {'worktrees': {'w': {'repo': repo}}, 'merge_queue': False})
+        self.assertIsNone(self.git(f'git -C {repo} merge --ff-only w/x', worktrees=wts))   # it lands its own branch
+        self.assertIsNotNone(self.git(f'git -C {repo} commit', worktrees=wts))
 
     def test_letting_go_of_the_item_does_not_lift_it_but_the_users_grant_does(self):
         i = self.item(False)

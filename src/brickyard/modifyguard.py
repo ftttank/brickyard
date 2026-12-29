@@ -32,6 +32,11 @@ instance, in the code repos for an unauthorized one. Before, the adapter spelled
 verb and shell, and the agent CLI began to copy that list into every instance's context. Unlike a file write, a git
 write whose answer cannot be had (the board does not answer, the policy cannot be read) is refused: the list it
 replaces did not depend on either at the call.
+
+R20551 (user answer A): a worker that has its own git worktree changes code only there, whatever its item's `modify`
+says: a file write or a git change in a Code repo's main checkout or another instance's worktree is refused
+(outside_refusal, outside_git_refusal). Only what is certain: no worktree, or a folder that cannot be told, lets it
+through.
 """
 import os
 import re
@@ -39,7 +44,7 @@ import re
 from . import promptscope
 from .board import Board
 from .board_base import may_modify
-from .gitcmd import git_writes
+from .gitcmd import GIT_WRITE, commands, git_call, git_writes
 from .prompttext import texts
 
 TEXT = texts(__file__)
@@ -385,6 +390,94 @@ def git_refusal(command, powershell, board_dir, instance, family_dir=None, plan_
     except Exception as e:
         return TEXT('git.unknown', error=f'{type(e).__name__}: {e}'[:200])
     return ids and TEXT('git.refusal', ids=", ".join(ids), verb=closed[0], where=closed[1]) or ''
+
+
+def _shown(p):
+    return p.replace(chr(92), "/")
+
+
+def _elsewhere(full, family_dir, plan_dir, worktree):
+    """R20551: -> (root, main) of the checkout `full` (`_norm`ed) is in that is not this worker's to change: a Code
+    repo's main checkout (main True) or another instance's worktree (False), of any family; None when it is in
+    neither, in the worker's own worktree, or in its plan / family folder or knowledge repository."""
+    if any(inside(full, _norm(d)) for d in [worktree] + _homes([plan_dir, family_dir])):
+        return None
+    other = worktree_checkout(full, family_dir)
+    if other:
+        return other, False
+    refs = {_norm(r) for r in reference_repos(family_dir)}
+    root = next((r for r in all_code_repos(family_dir) if _norm(r) not in refs and inside(full, _norm(r))), None)
+    return (root, True) if root else None
+
+
+def outside_refusal(path, family_dir=None, plan_dir=None, cwd=None, worktrees=()):
+    """R20551 (user answer A): -> why a file write to `path` by a worker that has its own worktree (`worktrees`: it
+    and the repo it came from) is refused, or ''. Whatever its item's `modify` says. A file git ignores in a main
+    checkout stays open: it is no code change and no worktree has it (a game's installed files, local config)."""
+    worktree = next(iter(worktrees or ()), None)
+    if not path or not worktree or not family_dir:
+        return ''
+    full = _norm(path if os.path.isabs(path) else os.path.join(cwd or os.getcwd(), path))
+    hit = _elsewhere(full, family_dir, plan_dir, worktree)
+    if not hit:
+        return ''
+    root, main = hit
+    if main:
+        from .daemon.worktrees import git
+        rc, _ = git(['-C', root, 'check-ignore', '-q', '--', full], timeout=10)
+        if rc != 1:         # 0: ignored; else git cannot tell: let it through, as the file guard does
+            return ''
+    return TEXT('outside.file', path=path, root=_shown(root), main=main, worktree=_shown(worktree))
+
+
+_CD = {'cd', 'chdir', 'pushd', 'sl', 'set-location', 'push-location'}
+_CD_BACK = {'popd', 'pop-location'}
+
+
+def _git_places(command, powershell, cwd):
+    """-> [(verb, folder)] of the git calls in `command` that change a repo, the folder `_norm`ed. Follows a plain
+    `cd <dir>`; a call whose folder cannot be told for certain (a variable, a relative path after a `cd` that cannot
+    be followed) is left out. The verb must match whole: `merge-base` changes nothing."""
+    out, here = [], cwd or os.getcwd()
+    plain = '(' not in command      # a subshell's `cd` ends with it, and commands() does not say where that is
+    for w in commands(command, powershell):
+        prog = w[0].lower()
+        if prog in _CD or prog in _CD_BACK:
+            ok = plain and prog in _CD and len(w) == 2 and w[1] != '-' and '$' not in w[1]
+            here = _git_dir([w[1]], here) if ok and (here or _rooted(w[1])) else None
+            continue
+        call = git_call(w)
+        if not call or call[0] not in GIT_WRITE:
+            continue
+        for d in call[1] or [[]]:
+            if not any('$' in p for p in d) and (here or (d and _rooted(d[0]))):
+                out.append((call[0], _git_dir(d, here)))
+    return out
+
+
+def _rooted(p):
+    return bool(re.match(r'[/\\~]|[A-Za-z]:', p))
+
+
+def outside_git_refusal(command, powershell, family_dir=None, plan_dir=None, cwd=None, worktrees=()):
+    """R20551: outside_refusal for the git calls of a shell command. Open: `git merge` in the main checkout the
+    worktree came from, in a family without a merge queue (there the worker lands its own branch)."""
+    worktree, repo = (tuple(worktrees or ()) + (None, None))[:2]
+    if not worktree or not family_dir or 'git' not in (command or '').lower():
+        return ''
+    for verb, folder in _git_places(command, powershell, cwd):
+        hit = _elsewhere(folder, family_dir, plan_dir, worktree)
+        if not hit:
+            continue
+        if verb == 'merge' and repo and hit[1] and inside(folder, _norm(repo)) and not _merge_queue(family_dir):
+            continue
+        return TEXT('outside.git', verb=verb, root=_shown(hit[0]), main=hit[1], worktree=_shown(worktree))
+    return ''
+
+
+def _merge_queue(family_dir):
+    from .daemon.policy import DEFAULT_POLICY, read_policy_raw
+    return bool(read_policy_raw(family_dir).get('merge_queue', DEFAULT_POLICY['merge_queue']))
 
 
 def same_repo_warnings(family_dir, plan_dir=None):

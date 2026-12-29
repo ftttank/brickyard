@@ -8,6 +8,7 @@ except R4096 (user answer R4099=A): a Reference checkout (policy `code_repos`) i
 authorized or not.
 R17510: a Bash / PowerShell call whose git commands change such a repo is refused too (modifyguard.git_refusal), by
 the folder each one acts on; it was one deny rule per repo, verb and shell in the adapter's arguments.
+R20551: an instance with its own worktree (--worktree) may change code only there, authorized or not.
 
 Why a hook: a PreToolUse `permissionDecision: deny` holds in every permission mode and before allow rules
 (code.claude.com/docs/en/hooks-guide "Hooks and permission modes", read 2026-11-25); permission rules cannot
@@ -51,10 +52,13 @@ def decide(data, board, instance, family_dir=None, plan_dir=None, remote=None, w
     ti = data.get('tool_input') or {}
     if tool in SHELLS:
         reason = _core().git_refusal(ti.get('command') or '', tool == 'PowerShell', board, instance, family_dir,
-                                     plan_dir, data.get('cwd'), remote, worktrees)
+                                     plan_dir, data.get('cwd'), remote, worktrees) \
+            or _core().outside_git_refusal(ti.get('command') or '', tool == 'PowerShell', family_dir, plan_dir,
+                                           data.get('cwd'), worktrees)
     elif tool in TOOLS:
         path = ti.get('file_path') or ti.get('notebook_path') or ''
-        reason = _core().refusal(path, board, instance, family_dir, plan_dir, data.get('cwd'), remote)
+        reason = _core().refusal(path, board, instance, family_dir, plan_dir, data.get('cwd'), remote) \
+            or _core().outside_refusal(path, family_dir, plan_dir, data.get('cwd'), worktrees)
     else:
         return None
     if not reason:
