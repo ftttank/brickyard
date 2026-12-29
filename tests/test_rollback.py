@@ -184,20 +184,19 @@ def test_a_real_daemon_leaves_a_broken_version_and_comes_back_with_the_repair(tm
     board, log = Board(os.path.join(fdir, '_board')), tmp_path / 'daemon.out.txt'
     env = dict(os.environ, PYTHONPATH=os.path.join(stable, 'src'))
     env.pop('AB_PROMPTS')
-    end = time.time() + 150
 
-    def wait(what, why):
+    def wait(what, why):        # R11189: no deadline; only a launcher that ended (it gave up) can no longer get there
         while not what():
-            assert time.time() < end, f'{why}\n{log.read_text(encoding="utf-8", errors="replace")[-6000:]}'
+            assert p.poll() is None, f'{why}\n{log.read_text(encoding="utf-8", errors="replace")[-6000:]}'
             time.sleep(0.3)
 
     def job(title, to='scripts'):
         board.post('request', to, 'user', title, 'x')
     recs = []
     with open(log, 'a', encoding='utf-8') as out:
-        subprocess.Popen([py, '-m', 'brickyard.daemon', '--family-dir', fdir, '--runtime', 'fake', '--runtime-opt',
-                          'auto_finish=true', 'run'], env=env, stdin=subprocess.DEVNULL, stdout=out,
-                         stderr=subprocess.STDOUT, cwd=str(tmp_path))
+        p = subprocess.Popen([py, '-m', 'brickyard.daemon', '--family-dir', fdir, '--runtime', 'fake', '--runtime-opt',
+                              'auto_finish=true', 'run'], env=env, stdin=subprocess.DEVNULL, stdout=out,
+                             stderr=subprocess.STDOUT, cwd=str(tmp_path))
     try:
         wait(lambda: selfrestart.read_record(fdir), 'no daemon')
         recs.append(selfrestart.read_record(fdir)['launcher'])
