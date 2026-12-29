@@ -2,6 +2,7 @@
 
     python tools/replay_bench/select_tasks.py count            # the cheap checks only, no test runs
     python tools/replay_bench/select_tasks.py run --rules-commit <sha>    # everything -> <family>/outputs/replay-bench/tasks.json
+    python tools/replay_bench/select_tasks.py measure --tasks-file <file>    # tasks picked elsewhere (tools/memory_bench)
 
 THE RULES, committed before the program was run on the real cards. Nothing here looks at how a task went, what it
 cost or how long it took; every check is mechanical (no model is called).
@@ -832,9 +833,24 @@ def write(path, data):
     os.replace(path + '.tmp', path)
 
 
+def measure(ref, board, family, path):
+    """Adds to the `knowledge` tasks of `path` what a run needs and tools/memory_bench does not give: `suite` of each
+    start code, what the card once cost, and the reference repository. Written after each task: can be started again."""
+    with open(path, encoding='utf-8') as f:
+        data = json.load(f)
+    data.update(ref_repo=ref.dir, python=python_of(ref.scratch))
+    for t in data['knowledge']:
+        ref.git('update-ref', f'refs/heads/{t["id"]}', t['ref'])
+        t['hist_usd'] = hist_usd(board, family, t['id'])
+        t['suite'] = suite(ref, t['start'])
+        write(path, data)
+        log('suite', t['id'], t['suite']['seconds'], len(t['suite']['base_fail']), 'cost then', t['hist_usd'])
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    ap.add_argument('what', choices=['count', 'run'])
+    ap.add_argument('what', choices=['count', 'run', 'measure'])
+    ap.add_argument('--tasks-file', help='measure: the task file to complete')
     ap.add_argument('--family', default=os.environ.get('AB_FAMILY_DIR'), help='the plan family folder')
     ap.add_argument('--repo', default=os.path.dirname(os.path.dirname(HERE)), help='the code repository (read only)')
     ap.add_argument('--rules-commit', default='')
@@ -844,6 +860,8 @@ def main():
     scratch = f'{family}/_scratch/rb'
     os.makedirs(f'{scratch}/wt', exist_ok=True)
     ref, board = Ref(scratch, a.repo), Board(family)
+    if a.what == 'measure':
+        return measure(ref, board, family, a.tasks_file)
     with ProcessPoolExecutor(8, initializer=_open, initargs=(family, scratch)) as ex:      # parsing is CPU work
         cheap = dict(zip(ref.commits, ex.map(_cheap, list(ref.commits), chunksize=8)))
     log('cards with commits', len(cheap), dict(Counter(v or 'ok' for v in cheap.values())))

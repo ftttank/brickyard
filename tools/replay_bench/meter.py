@@ -107,6 +107,19 @@ def total(dirs):
     return out
 
 
+KNOW = re.compile(r'knowledge[\\/]+([\w.-]+\.md)')
+
+
+def entries_opened(dirs):
+    """-> {folder of the session: names of the knowledge entries it opened} (a write alone is no opening)."""
+    out = {}
+    for d in dirs:
+        for name, inp in tool_inputs([d]):
+            if name in ('Read', 'Bash', 'PowerShell', 'Grep'):
+                out.setdefault(d, set()).update(KNOW.findall(inp))
+    return {d: s for d, s in out.items() if s}
+
+
 def tool_inputs(dirs):
     for d in dirs:
         for f in turn_files(d):

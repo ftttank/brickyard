@@ -68,10 +68,11 @@ def experiment(name, tasks):
         for arm in ('board', 'lead'):
             out.append(job(name, arm, 8, 1, ind['tasks'][:8], ind, 'batch', 'I8', kill=True))
     elif name == 'knowledge':
-        for rep in (1, 2):
-            for t in tasks['knowledge']:
-                for kc in (t['knowledge_commit'], None) if rep == 1 else (None, t['knowledge_commit']):
-                    out.append(job(name, 'board', 1, rep, [t], t, 'chain', t['id'], knowledge_commit=kc))
+        for on in (True, False):         # those with the entries first: the exam of a new version waits for them
+            for rep in (1, 2):
+                for t in tasks['knowledge']:
+                    out.append(job(name, 'board', 1, rep, [t], t, 'chain', t['id'],
+                                   knowledge_commit=t['knowledge_commit'] if on else None))
     else:
         raise SystemExit(f'unknown experiment {name}')
     return out
@@ -196,6 +197,7 @@ def execute(j, ref_repo, dry=False, kill_at=None, pin_sha=None):
     finally:
         arm.stop()
     rec['cost'] = meter.total(arm.dirs())
+    rec['entries_opened'] = sorted(set().union(*meter.entries_opened(arm.dirs()).values()))
     if rec['cost']['limit']:
         raise common.Void('limit', '', rec['cost']['limit'].get('resets_t'))
     bad = meter.leaks(arm.dirs(), *forbidden(folder, pin))
@@ -363,7 +365,9 @@ def report(exp, recs):
     for k in keys:
         out.append(f'{k}: {sum(map(len, groups[k].values()))} runs, first pass {first[k]:.0%}, '
                    f'cost per run ${st.mean(usd(r) for rs in groups[k].values() for r in rs):.2f}, '
-                   f'wall {st.mean(r["wall_s"] for rs in groups[k].values() for r in rs) / 60:.1f} min')
+                   f'wall {st.mean(r["wall_s"] for rs in groups[k].values() for r in rs) / 60:.1f} min'
+                   + (f', opened an entry in {sum(bool(r.get("entries_opened")) for rs in groups[k].values() for r in rs)}'
+                      if exp == 'knowledge' else ''))
     for n, a in enumerate(keys):
         for b in keys[n + 1:]:
             for what, f in (('cost', usd), ('wall', lambda r: r['wall_s'])):

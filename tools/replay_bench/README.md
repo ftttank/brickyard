@@ -132,6 +132,15 @@ with 76 before a run once finished runs plus the estimate of the rest pass that 
   Only merged cards are let go. A card that asked to be resumed after the restart (3 of the 4 cards of chains-board4-L1b-r2,
   none in the other runs) now gets that last round, as on a real board, and lands after it: its cost and time count, which
   they did not in the runs made before. No metric or verdict changed.
+- **R19914, before any `knowledge` run: `interface` written for 4 of the 8 knowledge tasks** (R13379, R15349, R16636,
+  R16676), by the same rule as R19912 and the same for runs with and without the entries; the other 4 texts say what their
+  tests ask. In R16636 the text leaves open which cards count as the member's own, and the tests check one answer to it.
+  Written by hand, by someone who had read the original changes; no cause and no way to fix it is given. The first task
+  data is kept as `tasks-first-text.json`.
+- **R19914, before any `knowledge` run: the 16 runs with the entries are made before the 16 without**, not in turns: the
+  user wants the exam of a new version early, and it needs the first ones only. So the two halves are hours apart; a
+  difference in wall time between them may be the machine's, and is reported with that remark. Each run record now also
+  names the entries its workers opened (`entries_opened`).
 
 ## Not measured
 Effects over months against another setup; several machines; other systems of this kind; other people's projects.

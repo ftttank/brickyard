@@ -249,6 +249,7 @@ def test_experiments_give_every_run_its_own_name_and_every_arm_the_same_steps():
     n = {e: bench.experiment(e, tasks) for e in ('chains', 'parallel', 'scale16', 'kill', 'knowledge')}
     assert {e: len(js) for e, js in n.items()} == {'chains': 36, 'parallel': 8, 'scale16': 1, 'kill': 2,
                                                    'knowledge': 32}
+    assert [bool(j['knowledge_commit']) for j in n['knowledge']] == [True] * 16 + [False] * 16
     ids = [j['id'] for js in n.values() for j in js]
     lines = dict(tasks, chains=[], lines=tasks['chains'][:3])
     assert len(bench.experiment('chains', lines)) == 18
