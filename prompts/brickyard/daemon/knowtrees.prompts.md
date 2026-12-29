@@ -23,20 +23,20 @@ the host has ab/{iid} of your knowledge clone at {got}, not {sha}: push it again
 class: interface
 watch: [#take_member, brickyard:src/brickyard/memberwork.py#done]
 
-git branch {br}: {out}
+the host could not make the branch {br} in its knowledge repository: {out}
 
 @@ take.commit-failed
 class: interface
 watch: [#take_member, brickyard:src/brickyard/memberwork.py#done]
 
-commit in {path}: {out}
+the host could not commit what an earlier run of this card left in its knowledge folder on the host: {out}
 
 @@ conflict
 class:
   - habit: 按两边的意思合好这些条目
   - wish: 只改知识，不碰代码
   - interface: the rest
-watch: [#conflict_body, #land]
+watch: [#conflict_body, #land, brickyard:adapters/claude_code/runtime_claude.py#builtin_rules]
 
 卡 {iid} 的知识分支 {br} 合进知识仓库 {repo} 时冲突（两张卡改了同一条知识）：{files}。已撤销这次合并，{iid} 的知识暂时没进主干。
 
@@ -47,7 +47,7 @@ class:
   - habit: 按两边的意思合好冲突的条目
   - wish: 只改知识，不碰代码
   - interface: the rest
-watch: [#member_conflict_body, #take_member, #land]
+watch: [#member_conflict_body, #take_member, #land, brickyard:adapters/claude_code/runtime_claude.py#builtin_rules]
 
 成员交卡 {iid} 时推来的知识（知识仓库里的 {ref}）和主机上这张卡原有的知识分支 {br} 冲突，已撤销合并，成员的那份暂时没进 {br}。
 
@@ -62,9 +62,9 @@ watch: [#member_conflict_body, #take_member, #land]
 class:
   - wish: 只改知识，不碰代码
   - interface: the rest
-watch: [#rejected_body, #land]
+watch: [#rejected_body, #land, brickyard:src/brickyard/knowcheck.py#check_index, brickyard:adapters/claude_code/runtime_claude.py#builtin_rules]
 
-卡 {iid} 的知识分支 {br} 合进知识仓库 {repo} 时，仓库的提交检查拒收了它（技能文件的文件头读不出来，或知识条目不合规；R11968-3）。已撤销这次合并，{iid} 的知识暂时没进主干。检查报的问题：
+卡 {iid} 的知识分支 {br} 合进知识仓库 {repo} 时，仓库的提交检查拒收了它（技能文件的文件头读不出来，或知识条目不合规）。已撤销这次合并，{iid} 的知识暂时没进主干。检查报的问题：
 {lines}
 
-在你自己的知识工作目录里（brief 里写的 knowledge/ 所在的文件夹）运行 `git -C <那个文件夹> merge {br}`（同一个检查会再报一遍），改好这些文件再提交。你的卡 done 后 daemon 把你的分支合进主干，{br} 随之合入并删除。只改知识，不碰代码。
+在你自己的知识工作目录里（brief 里写的 knowledge/ 所在的文件夹）运行 `git -C <那个文件夹> merge {br}`。同一个检查可能再报一遍，合并就停在未提交的状态，这是正常的；没再报也一样要改。改好上面列的文件再提交。你的卡 done 后 daemon 把你的分支合进主干，{br} 随之合入并删除。只改知识，不碰代码。
