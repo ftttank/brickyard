@@ -384,7 +384,7 @@ watch: [#plan_rechecks]
 
 @@ recheck.how.no-figures
 class: interface
-watch: [#plan_rechecks, brickyard:src/brickyard/famcount.py]
+watch: [#plan_rechecks, brickyard:src/brickyard/daemon/core_waits.py#WaitSteps._gate_waits]
 
 {measured}{nl}
 
@@ -394,14 +394,14 @@ class:
   - interface: the rest
 watch: [#plan_rechecks, brickyard:src/brickyard/famcount.py]
 
-改前改后的数 daemon 已按原结果的计数正则、同样长的时间窗，从所有族的看板和运行记录里数好（见下），直接拿它对照原结果“复查:”/“recheck:”那一行的预期下结论，不要再手数；只有你认为这个正则数错了东西时，才写明错在哪、再另数。
+改前改后的数 daemon 已按原结果的计数正则、同样长的时间窗，从所有族的看板或运行记录里数好（见下），直接拿它对照原结果“复查:”/“recheck:”那一行的预期下结论，不要再手数；只有你认为这个正则数错了东西时，才写明错在哪、再另数。
 {measured}{nl}
 
 @@ recheck.how.by-hand
 class:
   - habit: 从一手记录数改前和改后各一次，两段时间一样长
   - interface: the rest
-watch: [#plan_rechecks, #Board.compact, brickyard:src/brickyard/daemon/registry.py#Registry.roll_actions]
+watch: [#plan_rechecks, #Board.compact, brickyard:src/brickyard/daemon/registry.py#Registry.roll_actions, brickyard:src/brickyard/daemon/core_waits.py#WaitSteps._gate_waits]
 
 daemon 没数出改前改后的数（这条复查是 merges: 门、没有计数正则，或记录读不到）：按下面原结果里“复查:”/“recheck:”那一行，从一手记录（所有族的 _board/board.jsonl 和 _runtime/actions.jsonl，加上旧记录移去的 _board/archive/*.jsonl 和 _runtime/actions/*.jsonl；git log）数改前和改后各一次，两段时间一样长。{nl}
 
