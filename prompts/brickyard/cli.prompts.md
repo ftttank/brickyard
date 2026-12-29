@@ -72,7 +72,7 @@ my workload name (default: $AB_WORKLOAD or plan dir)
 class: interface
 watch: [#_parser, brickyard:src/brickyard/identity.py#resolve]
 
-my instance id (default: $AB_INSTANCE or config instance_env)
+my instance id (default: $AB_INSTANCE or config instance_cmd, instance_env)
 
 @@ help.json
 class: interface
@@ -312,9 +312,9 @@ R4612: `ab recheck cancel <id> --reason TEXT`: withdraw a closed card's pending 
 
 @@ help.merge
 class: interface
-watch: [#_parser]
+watch: [#_parser, brickyard:src/brickyard/board.py#Board.drop_merge, brickyard:src/brickyard/board.py#Board.release_dropped_waits]
 
-R8746: `ab merge drop <id> --reason TEXT [--by <item>]`: a done card whose branch will never land as recorded (merge failed and another card redid the change) stops awaiting the merge; notes why, who and the superseding card on it; posts no --after-merge card
+R8746: `ab merge drop <id> --reason TEXT [--by <item>]`: a done or waiting card whose branch will never land as recorded (merge failed and another card redid the change, or the branch was given up) stops awaiting the merge; notes why, who and the superseding card on it; posts no --after-merge card; one waiting on a restart goes back to open
 
 @@ help.merge.by
 class: interface
