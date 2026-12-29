@@ -40,7 +40,7 @@ watch: [#card_text, #judge]
 class: interface
 watch: [#card_text, #daily]
 
-读不到的族（按没有记录算）：{names}
+有记录没读到的族（只有没读到的那部分按没有记录算，相关的数可能偏低）：{names}
 
 @@ card.ask
 class: wish
