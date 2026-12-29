@@ -164,10 +164,12 @@ watch: [#wait, "brickyard:src/brickyard/remote.py#wait"]
 on: {restarts} waits for your change to be live, so the wait hands the change in: delivery {branch: ab/{id} pushed to the host, commit: its full sha} (the member `ab wait` sends it when the worktree has a commit past master; nothing committed: no restart to wait for)
 
 @@ wait.no-question
-class: interface
+class:
+  - habit: a `user` wait without a question; post it first, then wait on it
+  - interface: the rest
 watch: [#wait, "brickyard:src/brickyard/board_waits.py#claim_questions"]
 
-not waiting: {id} posted no card to the user in this claim, so a `user` wait has nothing the user can answer: post the question first, then wait on after:<its id>
+not waiting: no card to the user posted in this claim names {id}, so a `user` wait has nothing the user can answer: post the question first (`ab post --to user --ref {id} …`), then wait on after:<its id>
 
 @@ wait.deadline
 class: interface
