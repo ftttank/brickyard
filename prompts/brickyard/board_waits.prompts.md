@@ -29,13 +29,13 @@ children {met}/{total} done
 class: interface
 watch: [#wait_gate, #answers_not_acted_on]
 
-; your answer to {questions} not acted on yet (`ab read <id>` once handled)
+; the user's answer to {questions} not acted on yet
 
 @@ gate.card.unacted
 class: interface
 watch: [#wait_gate, #answers_not_acted_on]
 
-{kind} {ref} answered, not acted on yet (`ab read {ref}` once handled)
+{kind} {ref} answered, not acted on yet
 
 @@ gate.merges
 class: interface
