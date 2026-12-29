@@ -41,7 +41,7 @@ the question this item waited on
 class: interface
 watch: [#WakeSteps._orphan_replies]
 
-a question asked after this item was closed
+a question about this item, answered after the item was closed
 
 @@ answer.note
 class:

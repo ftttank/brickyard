@@ -88,9 +88,9 @@ watch: [#delivery_return_text]
 
 @@ return.other-commit
 class: interface
-watch: [#delivery_return_text]
+watch: [#delivery_return_text, brickyard:src/brickyard/remote.py#delivery]
 
-你推到主机的 {br} 最新提交是 {got}，不是交卡时写的 {sha}：推完再交，交卡时填推上去的那个提交号
+主机上 {br} 的最新提交是 {got}，不是交卡时写的 {sha}：交卡后分支又被推过。把要交的改动都提交在这张卡的工作树里，再 ab done 一次（它自己推分支、写提交号），之后不要再推 {br}
 
 @@ return.no-files
 class: interface
@@ -112,9 +112,9 @@ watch: [#delivery_return_text]
 
 @@ return.tests-failed
 class: interface
-watch: [#delivery_return_text]
+watch: [#delivery_return_text, brickyard:src/brickyard/remote.py#delivery]
 
-{br} 变基到 {base} 后全量测试没过（{names}）：修好、推上去后再交卡
+{br} 变基到 {base} 后测试没过（{names}）：修好、提交，再 ab done（它自己推分支）
 
 @@ return.member
 class: interface
