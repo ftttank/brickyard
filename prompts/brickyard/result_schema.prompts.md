@@ -191,7 +191,7 @@ for the user to read: each thing the item asked, the answer itself in plain word
 
 @@ field.explain.refused
 class: interface
-watch: [#brief_lines, brickyard:src/brickyard/board_text.py#body_repeats_problem]
+watch: [#brief_lines, brickyard:src/brickyard/board_text.py#records_in_answer]
 
 A record is a line labelled sources / recheck / knowledge / commits / tests, or the name of a file, a function or a commit that the card's own words do not use: say what the thing is or does, and put its name in `changes` (you changed it) or a basis item's `from` (you read it).
 
@@ -289,7 +289,7 @@ a recheck you set
 
 @@ field.recheck.brief
 class: interface
-watch: [#brief_lines, brickyard:src/brickyard/board_text.py#recheck_set, brickyard:src/brickyard/board_base.py#RECHECK_LINE_RE]
+watch: [#brief_lines, brickyard:src/brickyard/board_text.py#recheck_no_number, brickyard:src/brickyard/board_base.py#RECHECK_NONE_RE]
 
 `<what is counted, where> | now <n> | expected <n> | when <merges or days>`, or `none (<why>)`.
 
