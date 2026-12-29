@@ -22,9 +22,9 @@ watch: [#_rule_files]
 
 @@ load.no-kind
 class: interface
-watch: [#load, #KINDS]
+watch: [#_packed, #KINDS]
 
-{path}: a skill of the brickyard package sits in {kinds}/ (R4844)
+{path}: a skill of the brickyard package is at <kind>/<topic>/RULE.md, <kind> one of: {kinds} (R4844)
 
 @@ load.no-front-matter
 class: interface
@@ -36,7 +36,7 @@ watch: [#load]
 class: interface
 watch: [#load, #FAMILY_SKILLS]
 
-{path}: `families:` is gone (R3438): a skill for one plan family goes in that family's folder, <family dir>/{skills}/<topic>/RULE.md, without the key; one in the brickyard package is for every family
+{path}: `families:` is gone (R3438): a skill for one plan family goes in that family's folder, <family dir>/{skills}/<kind>/<topic>/RULE.md (<kind>: jit, principle or playbooks), without the key; one in the brickyard package is for every family
 
 @@ load.unknown-key
 class: interface
@@ -90,7 +90,7 @@ watch: [#load]
 class: interface
 watch: [#load]
 
-{path}: `default:` is on or off, and only a skill of the brickyard package has it (a family's own manual skill is on for that family)
+{path}: `default:` is on or off, and off only in the brickyard package (a family's own manual skill is always on for that family)
 
 @@ load.each
 class: interface
