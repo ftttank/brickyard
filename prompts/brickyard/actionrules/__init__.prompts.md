@@ -82,7 +82,7 @@ watch: [#load]
 
 @@ load.playbook
 class: interface
-watch: [#load]
+watch: [#load, #applies]
 
 {path}: `playbook:` names the Playbook a Just-in-time skill of the brickyard package belongs to (given only where that Playbook is on); not for a start, sent or button skill, nor a family's own skill (its folder is its scope)
 
@@ -108,7 +108,7 @@ watch: [#load, #KINDS]
 class: interface
 watch: [#load, #VALUES]
 
-{path}: not a value a start skill can name: {bad} (values: {values}; `{if <condition>}…{{end}}` does not nest)
+{path}: not a value the body of a skill can name: {bad} (values: {values}; each `{if <condition>}` needs its `{{end}}`, and they do not nest)
 
 @@ rules-of.clash
 class: interface
