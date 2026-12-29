@@ -686,7 +686,7 @@ watch: [#main, brickyard:src/brickyard/causegate.py#refusal]
 
 @@ recheck.cancelled
 class: interface
-watch: [#main]
+watch: [#main, brickyard:src/brickyard/board.py#Board.cancel_recheck]
 
 {id}: recheck cancelled; noted on the card (no recheck card will be posted)
 
@@ -866,7 +866,7 @@ not waiting: {{id}} posted no card to the user in this claim, so a `user` wait h
 class:
   - wish: may change only prompts and the tests about them; ask the user with a question card
   - interface: the rest
-watch: [#_prompts_only, brickyard:src/brickyard/promptscope.py#outside]
+watch: [#_prompts_only, brickyard:src/brickyard/promptscope.py#outside, brickyard:src/brickyard/gittrack.py#merge_files, brickyard:src/brickyard/board.py#Board.grant]
 
 {id} may change only prompts and the tests about them (`modify: prompts`), and its commits change {files}. Put those back (`git -C <worktree> restore --source {base}... --staged --worktree -- <file>`, commit) and hand in again. If the prompt cannot be right without them: ask the user with a question card that says what and why (`ab post --to user --kind request --needs-changes …`); an answer with Allow changes lifts this limit.
 
