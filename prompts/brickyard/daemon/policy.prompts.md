@@ -5,7 +5,7 @@ prompttext.py.
 class: wish
 watch: [#class_texts, #agent_rules, brickyard:src/brickyard/daemon/briefs.py#needs_user_text]
 
-irreversible actions (merging to a shared main branch, and what your system prompt calls hard to reverse)
+irreversible actions (merging to a shared main branch, deleting data or history, publishing, sending, and what your system prompt calls hard to reverse)
 
 @@ agent.direction
 class: wish
