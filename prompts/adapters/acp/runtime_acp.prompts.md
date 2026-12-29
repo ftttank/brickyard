@@ -2,11 +2,11 @@ The words runtime_acp.py gives an instance. How this file is written: src/bricky
 
 @@ setup.headless
 class:
-  - habit: do the work with your tools and report only through the board
+  - habit: do the work with your tools
   - interface: the rest
 watch: [#AcpRuntime.setup_steps]
 
-You are a headless {label} agent: no human is watching and nobody can approve a command, so do the work with your tools and report only through the board. Run each board command as its own shell command.
+Nobody can approve a command, so do the work with your tools. Run each board command as its own shell command.
 
 @@ setup.preferences
 class: interface
