@@ -14,7 +14,7 @@ class:
   - interface: the rest
 watch: [#Watch.repair, #Watch.settle, #Watch._values, brickyard:src/brickyard/rollback.py#failed, brickyard:src/brickyard/precheck.py#always_tests]
 
-电脑 {name} 上的 {proc} 在 brickyard 新版 {bad} 上一直出错，已自动退回上一个好版本 {good}，正用旧版干活。这张卡的修复合并之后，它才会再试新版。
+电脑 {name} 上的 {proc} 在 brickyard 新版 {bad} 上一直出错，已自动退回上一个好版本 {good}。这张卡的修复合并或这张卡关闭之后，它才会再试新版。
 
 报的错（末尾部分）：
 
@@ -42,11 +42,11 @@ watch: [#Watch.report]
 
 @@ notice.body
 class: interface
-watch: [#Watch.report]
+watch: [#Watch.report, #Watch.settle]
 
 {proc} 在新版 {bad} 上一直出错，这台电脑已换回 {good}，继续干活。只有这台电脑换回，别的电脑各自判断。
 
-已自动发出修复卡 {item}。修复合并之前，这台电脑一直用旧版，这段时间合并的其他改动在它上面也不会生效；合并后它会自己再试新版。
+已自动发出修复卡 {item}。修复合并或这张卡关闭之前，这台电脑一直用旧版，这段时间合并的其他改动在它上面也不会生效；之后它会自己再试最新版。
 
 报的错（末尾部分）：
 
