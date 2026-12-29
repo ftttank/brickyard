@@ -45,9 +45,9 @@ watch: [#check]
 
 @@ check.failed-last
 class: interface
-watch: [#check, #merge_failed]
+watch: [#check, #plan, #merge_failed]
 
-  failed in the merge queue last time: {tests}
+  of these, picked only because they failed in the merge queue last time: {tests}
 
 @@ check.node
 class: interface

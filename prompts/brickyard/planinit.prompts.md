@@ -2,7 +2,7 @@ The words planinit.py (`ab plan init` / `ab plan adopt`) writes into a new plan,
 
 @@ manual-note
 class: interface
-watch: [#manual_note, #workloads_row, #setup]
+watch: [#manual_note, #workloads_row, #setup, brickyard:src/brickyard/daemon/power.py#_drop_manual_note]
 
 manual mode (ab plan adopt, R1536): no daemon; sessions run ab inbox/claim/done as this workload
 
