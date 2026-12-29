@@ -219,9 +219,9 @@ watch: [#candidates, brickyard:src/brickyard/control/dashboard.py#render]
 
 @@ stale.action
 class: interface
-watch: [#candidates, brickyard:src/brickyard/control/dashboard.py#render]
+watch: [#candidates, brickyard:src/brickyard/control/dashboard.py#render, brickyard:src/brickyard/daemon/core_starts.py#StartSteps.do_stale]
 
-holder releases it (`ab release {id}`), or approve: the daemon puts it back in the queue for a fresh instance (a live daemon holder is stopped first)
+approve: back in the queue for a fresh instance (a live daemon holder is stopped first); or the holder runs `ab release {id}`
 
 @@ unread.summary
 class: interface
