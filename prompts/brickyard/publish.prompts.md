@@ -242,9 +242,9 @@ folder name of one of the family's Code repos (e.g. brickyard)
 
 @@ help.item
 class: interface
-watch: [#add_parser]
+watch: [#add_parser, #publish, #asked_by_user]
 
-the item (posted by the user) that asks for the push
+the card you hold now: the user's own that asks for the push, or one under it (an --after-merge card: its own id, not the closed card's)
 
 @@ help.remote
 class: interface
