@@ -136,7 +136,7 @@ not done: precheck failed in {repo} (commit privacy scan):
 class: interface
 watch: [#gate, #check]
 
-not done: precheck failed in {repo} (R2222/R240: `ab done` runs it for you; fix these, commit, and run `ab done` again):
+not done: precheck failed in {repo}; fix these, commit, and run the same command (`ab done` or `ab wait`) again:
 {lines}
 
 @@ help.repo
