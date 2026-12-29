@@ -650,21 +650,21 @@ watch: [#main, #dependency_waits]
 
 @@ wait.said
 class: interface
-watch: [#main, #dependency_waits]
+watch: [#main, #dependency_waits, brickyard:src/brickyard/board.py#Board._close_delivered]
 
-{id} waits on {left}{if resumes}; once met it goes back to open and a fresh instance reads the results and writes the user the final answer (R601){end}{if recheck}; once met it closes as done, and its recheck ({recheck}) starts{end}
+{id} waits on {left}{if resumes}; once met it goes back to open and a fresh instance reads the results, does what is left and writes the user the final answer (R601){end}{if recheck}; once met it closes as done, and its recheck ({recheck}) starts if the wait's `recheck` field sets one{end}
 
 @@ wait.met
 class: interface
-watch: [#main]
+watch: [#main, #_restart_waits_now]
 
-{id} met already: back to open for the next step
+{id} met already: back to open, no longer yours; a fresh instance takes the next step, so do not go on with it: end your turn
 
 @@ wait.recheck
 class: interface
-watch: [#main]
+watch: [#main, brickyard:src/brickyard/board.py#plan_rechecks]
 
-{id} closed: done. Its recheck ({on}) runs on as a daemon monitor (console: Monitors); once the count is reached, or at the deadline, the daemon posts a new card for a fresh worker to conclude
+{id} closed: done. Its recheck ({on}) runs on as a daemon monitor (console: Monitors); once the count is reached, or at the deadline, the daemon posts a new card for a fresh worker to conclude (no card if a count: is still 0 at the deadline)
 
 @@ wait.settled
 class: interface
@@ -858,7 +858,7 @@ watch: [#_proc]
 class:
   - habit: a `user` wait without a card; post the card first, then wait on it
   - interface: the rest
-watch: [#main]
+watch: [#main, brickyard:src/brickyard/board_waits.py#claim_questions]
 
 not waiting: {{id}} posted no card to the user in this claim, so a `user` wait has nothing the user can see, answer or end (R14066-1). Post the card first, then wait on it: a question (`ab post --to user --kind request --ref {{id}} --title "<one question>" --option …`, then `ab wait {{id}} --on after:<its id>`), or a step only the user can run (`ab post --to user --type unblock --parent {{id}} …`, then `ab wait {{id}} --on children`); then end your turn.
 
