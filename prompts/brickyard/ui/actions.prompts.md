@@ -5,7 +5,7 @@ prompttext.py.
 class: interface
 watch: [#_image_ref]
 
-Attached images (view each with the Read tool at its absolute path below):
+Attached images (open and look at each, with the Read tool or the image viewer you have; absolute paths):
 {paths}
 
 @@ grant

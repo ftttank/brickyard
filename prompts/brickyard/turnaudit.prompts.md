@@ -42,13 +42,13 @@ only turn files written in the last N hours
 
 @@ main.since
 class: interface
-watch: [#main]
+watch: [#main, #parallel_report]
 
 only turn files written at or after this time (epoch or ISO)
 
 @@ main.until
 class: interface
-watch: [#main]
+watch: [#main, #parallel_report]
 
 only turn files written before this time (epoch or ISO)
 
