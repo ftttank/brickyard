@@ -51,7 +51,7 @@ released claims (reclaim them): {items}
 
 @@ shown.moved
 class: interface
-watch: [#format_handoff, #remote_main]
+watch: [#format_handoff, #remote_main, brickyard:src/brickyard/daemon/core_handover.py#HandoverSteps.successor]
 
 cards handed to the successor (reclaim prints them): {ids}
 
@@ -111,13 +111,13 @@ handoff: need a workload (--as or AB_WORKLOAD)
 
 @@ remote.posted
 class: interface
-watch: [#remote_main]
+watch: [#remote_main, brickyard:src/brickyard/daemon/core_handover.py#HandoverSteps.successor]
 
 {id} hand-off posted; your cards go to your successor when this turn ends: {kept}
 
 @@ remote.no-hand-off
 class: interface
-watch: [#remote_main]
+watch: [#remote_main, brickyard:src/brickyard/daemon/core_executor.py#ExecutorSteps.remote_file]
 
 handoff: no hand-off for {whose} (the executor names one only for a rotation successor)
 
