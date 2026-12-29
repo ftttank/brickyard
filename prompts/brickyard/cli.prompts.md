@@ -506,7 +506,7 @@ none
 class: interface
 watch: [#foreign_to_check, #cross_family_origin]
 
-`{to}` is another plan family, not a workload of this one ({names}): an item posted here is never claimed (no cross-family forwarding). Post it on that family's board: `ab --board "{other}" --as {wl} post --to <a workload of {to}, usually {to}> ...` (same ab command, only --board changed; no --parent/--after there, that board has none of your ids). Then write "handed to <family> R<id>" in your item's explain and close it normally; when that card closes, its result is noted back on the item you hold here (R3350; --origin <id> picks another).
+Not posted: `{to}` is another plan family, not a workload of this one ({names}), and nobody claims an item for it here. Post it on that family's board: `ab --board "{other}" --as {wl} post --to <a workload of {to}, usually {to}> ...` (same ab command, only --board changed; no --parent/--after there, that board has none of your ids). Then name it in your item's explain as `{to}:<its id>` and close your item normally; when that card closes, its result is noted back on the item you hold here (R3350; --origin <id> picks another).
 
 @@ post.unknown-workload
 class: interface
