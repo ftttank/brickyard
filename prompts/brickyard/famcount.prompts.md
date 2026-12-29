@@ -4,7 +4,7 @@ The words famcount.py puts in a recheck card. How this file is written: promptte
 class: interface
 watch: [#before_after_text, #before_after]
 
-daemon 已从所有族的记录里数好（{if board}看板{end}{if no board}运行记录 actions{end}，正则 `{pattern}`，改前改后各 {span}，按族分列）：
+数的是{if board}看板{end}{if no board}运行记录 actions{end}，正则 `{pattern}`，改前改后各 {span}，按族分列：
 
 @@ before
 class: interface
