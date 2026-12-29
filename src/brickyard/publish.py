@@ -32,6 +32,7 @@ import re
 import subprocess
 import sys
 
+from . import release
 from .board import HUMAN, Board
 from .prompttext import texts
 from .winproc import quiet_kw
@@ -299,9 +300,9 @@ def publish(plan_dir, items, wl, inst, name, item_id, remote=None, branch=None, 
         rc, head, _ = run(repo, 'symbolic-ref', '--short', 'HEAD')
         if head.strip() != base:
             raise Refused(TEXT('not-on-base', repo=repo, base=base, changelog=CHANGELOG))
-        rc, _, err = run(repo, 'merge', '--ff-only', '-q', sha)   # local base first: never ahead remotely
-        if rc != 0:
-            raise Refused(TEXT('changelog-not-taken', base=base, changelog=CHANGELOG, err=err.strip()[-300:]))
+        why = release.fast_forward(repo, ltip, sha)[1]   # local base first: never ahead remotely (R21439: or taken back)
+        if why:
+            raise Refused(TEXT('changelog-not-taken', base=base, changelog=CHANGELOG, err=why))
         what += TEXT('what.commit', sha=sha[:7], base=base)
     if dry_run:
         return TEXT('dry-run', what=what)

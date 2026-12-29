@@ -207,6 +207,43 @@ class MergeBranchTest(unittest.TestCase):
         self.assertEqual(res['status'], 'merge_failed', res)
         self.assertEqual(git('-C', self.repo, 'rev-parse', 'master'), git('-C', self.repo, 'rev-parse', 'other'))
 
+    def test_a_landing_that_fails_half_way_is_taken_back_and_the_next_one_lands(self):
+        """R21439: git changes the files before it finds the branch held; what the user changed or staged in the main
+        checkout stays as it was, also when git refuses because of it."""
+        for name in ('mine.txt', 'staged.txt', 'back.txt', 'gone.txt'):
+            commit(self.repo, name, 'x\n')
+        git('-C', self.wt, 'reset', '-q', '--hard', 'master')
+        write(os.path.join(self.repo, 'mine.txt'), 'mine\n')
+        for name in ('staged.txt', 'back.txt', 'new.txt'):
+            write(os.path.join(self.repo, name), 'mine\n')
+            git('-C', self.repo, 'add', name)
+        write(os.path.join(self.repo, 'back.txt'), 'x\n')       # staged, then changed back in the folder only
+        git('-C', self.repo, 'rm', '-q', 'gone.txt')
+
+        def state():
+            return git('-C', self.repo, 'status', '--porcelain'), git('-C', self.repo, 'write-tree'), [
+                _read(os.path.join(self.repo, n)) for n in ('a.txt', 'mine.txt', 'staged.txt', 'back.txt', 'new.txt')]
+        before, base = state(), self.master()
+        commit(self.wt, 'b.txt', 'b\n')
+        commit(self.wt, 'a.txt', 'two\n')
+        lock = os.path.join(self.repo, '.git', 'refs', 'heads', 'master.lock')
+        write(lock, '')
+        res = mergequeue.merge_branch(self.info)
+        os.remove(lock)
+        self.assertEqual((res['status'], self.master()), ('merge_failed', base), res)
+        self.assertNotIn('taken back', res['output'])
+        self.assertEqual(state(), before)
+        self.assertFalse(os.path.exists(os.path.join(self.repo, 'b.txt')))
+        commit(self.wt, 'a.txt', 'three\n')
+        res = mergequeue.merge_branch(self.info)
+        self.assertEqual(res['status'], 'merged', res)
+        self.assertEqual(_read(os.path.join(self.repo, 'a.txt')), 'three')
+        after = state()
+        self.assertEqual((after[0], after[2][1:]), (before[0], before[2][1:]))
+        commit(self.wt, 'staged.txt', 'theirs\n')
+        self.assertEqual(mergequeue.merge_branch(self.info)['status'], 'merge_failed')
+        self.assertEqual(state(), after)
+
     def test_plan_branch_lands_by_update_ref_and_master_stays(self):
         """R16244 (R16179-1): a branch whose base is a plan's branch lands there, checked out nowhere (update-ref);
         master, what is live, does not move; base moved on while the suite ran: requeued, no ref moved."""

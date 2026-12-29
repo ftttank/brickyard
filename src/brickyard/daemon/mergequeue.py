@@ -29,7 +29,8 @@ takes every branch that is ready (of one repo and base) and lands them as one tr
      (R532's way; no second round here). Branches not merged are reset to their own commits.
      A plan's branch is not live: a card lands in it untested, in a lane of its own (core_merges.plan_merges);
   4. `git merge --ff-only <tested sha>` in the main checkout (the sha the suite ran on, not whatever the branch
-     points at by then). Refused (main checkout not on base, local changes in the way): a request item too.
+     points at by then). Refused (main checkout not on base, local changes in the way): a request item too. One that
+     fails half way is taken back at once (R21439, release.fast_forward); the user's changes there stay.
      This step (and the join with the cloud) holds the repo's base lock (lock.base_lock), which the push thread
      takes too when it moves base; base moved on while the suite ran: `requeued` for the next round, no item
      (R9555). Knowledge is not in the code repository (R11095-1), so nothing else commits on base.
@@ -59,7 +60,7 @@ import sys
 import threading
 import time
 
-from .. import plans, wakeup
+from .. import plans, release, wakeup
 from ..lock import LockTimeout, base_lock
 from ..membertext import carried_by, inline, posted_by
 from ..prompttext import texts
@@ -469,8 +470,13 @@ def _ff(run, repo, base, tip):
     rc, head = run(['-C', repo, 'symbolic-ref', '--short', '-q', 'HEAD'])
     if rc != 0 or head.strip() != base:
         return f'the main checkout {repo} is on {head.strip() or "a detached HEAD"}, not {base}; nothing merged'
-    rc, out = run(['-C', repo, 'merge', '--ff-only', '-q', tip], timeout=120)
-    return None if rc == 0 else (out[-OUTPUT_TAIL:] or 'git merge --ff-only failed')
+    rc, old = run(['-C', repo, 'rev-parse', 'HEAD'])
+    if rc != 0:
+        return old[-OUTPUT_TAIL:] or f'{repo} has no HEAD'
+    if run(['-C', repo, 'merge-base', '--is-ancestor', tip, old.strip()])[0] == 0:
+        return None         # base has it already
+    # R21439: one that fails half way is taken back, else its own leftovers would refuse every later train
+    return release.fast_forward(repo, old.strip(), tip, run)[1]
 
 
 def _ff_ref(run, repo, base, tip):

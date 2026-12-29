@@ -178,18 +178,19 @@ def _names(path, args, run):
     return {n for n in out.split('\0') if n} if rc == 0 else None
 
 
-def undo_half(path, old, tip, there, run=_git):
+def undo_half(path, old, tip, index, there, run=_git):
     """R21429: `merge --ff-only` from `old` to `tip` failed and HEAD is still `old`: take back what it had already
     written (git changes the files and the index before the branch), else the next one takes that for the user's
     changes and is refused for good. Only a file that is exactly as `tip` has it, or is gone, is put back: anything
     else is somebody's edit and stays (the next follow() reports it). `there`: the files changed here before the
-    merge, and those new in `tip` that lay untracked; they stay too. -> what went wrong, or None."""
+    merge, and those new in `tip` that lay untracked; they stay too. `index`: the tree of the index before the merge
+    (R21439: what the user had staged stays staged). -> what went wrong, or None."""
     added, gone = (_names(path, [f'--diff-filter={k}', old, tip], run) for k in 'AD')
     if added is None or gone is None:
         return 'cannot compare the two versions'
     rc, msg = run(['-C', path, 'read-tree', tip])       # the index only: which files are not as `tip` has them
     others = _names(path, [], run) if rc == 0 else None
-    rc2, msg2 = run(['-C', path, 'read-tree', old])
+    rc2, msg2 = run(['-C', path, 'read-tree', index])
     changed = _names(path, [], run) if rc2 == 0 else None
     if others is None or changed is None:
         return (msg if rc else msg2)[-300:] or 'cannot compare the files'
@@ -217,17 +218,21 @@ def undo_half(path, old, tip, there, run=_git):
 def fast_forward(path, old, tip, run=_git, command=('merge', '--ff-only', '-q'), timeout=FOLLOW_TIMEOUT):
     """git `command` `tip` in the checkout at `path`, whose HEAD is `old`. -> (HEAD afterwards, None when it is `tip`,
     else what went wrong). A half-done one is taken back (undo_half). R21434: a member's clones move with it too
-    (memberhome.move)."""
-    new_files, edited = _names(path, ['--diff-filter=A', old, tip], run), _names(path, [old], run)
-    there = [f for f in new_files or () if os.path.lexists(os.path.join(path, f))] + sorted(edited or ())
+    (memberhome.move). R21439: and the main checkout (mergequeue._ff, publish), where the user may have staged changes."""
+    rc, index = run(['-C', path, 'write-tree'])
+    if rc != 0:             # e.g. a conflict still open there: git would refuse too, and it could not be put back
+        return old, f'fast-forward to {tip[:7]} failed: {index[:400]}'
+    new_files, edited, staged = (_names(path, a, run) for a in (['--diff-filter=A', old, tip], [old], ['--cached', old]))
+    there = [f for f in new_files or () if os.path.lexists(os.path.join(path, f))]
+    there += (edited or set()) | (staged or set())
     rc, msg = run(['-C', path, *command, tip], timeout=timeout)
     new = run(['-C', path, 'rev-parse', 'HEAD'])[1].strip()
     if rc == 0 and new == tip:
         return new, None
     why, left = f'fast-forward to {tip[:7]} failed: {msg[:400]}', None
     if new == old:
-        left = ('cannot tell what was changed here before' if new_files is None or edited is None else
-                undo_half(path, old, tip, there, run))
+        left = ('cannot tell what was changed here before' if None in (new_files, edited, staged) else
+                undo_half(path, old, tip, index.strip(), there, run))
     return new, why + (f'\nits half-done changes could not be taken back: {left}' if left else '')
 
 
