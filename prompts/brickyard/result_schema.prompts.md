@@ -206,7 +206,7 @@ class:
   - wish: the user's acceptance and limits checked one by one, all of them, before the user judges them; `evidence` in plain words, with its numbers
   - habit: check each yourself on the real thing; a to-do card that says done is no evidence; what you could check now is never `unverified`
   - interface: the rest
-watch: [#brief_lines, brickyard:src/brickyard/thread_context.py#acceptance_problem, brickyard:src/brickyard/thread_context.py#thread_lines]
+watch: [#brief_lines, #_check, brickyard:src/brickyard/result_schema.json, brickyard:src/brickyard/thread_context.py#acceptance_problem, brickyard:src/brickyard/thread_context.py#thread_lines]
 
 the user's acceptance and limits checked one by one (R16517), before the user judges them: one `{"id", "state", "evidence"}` for each acceptance and each limit of the plan's checklist, all of them. Check each yourself against its `decided` words, on the real thing (run it, open it, count it); a to-do card that says done is no evidence. `state`: `met`; `unmet`; `unverified`: it cannot be checked yet, or the user's words on this card left its to-dos for later. `evidence` (at most 300 chars, plain words, the user reads it): what you did and saw, with its numbers; for `unverified` why not yet and what will show it. What you could check now is never `unverified`.
 
@@ -214,7 +214,7 @@ the user's acceptance and limits checked one by one (R16517), before the user ju
 class:
   - wish: only when the acceptance itself would have to change, ask the user
   - interface: the rest
-watch: [#brief_lines, brickyard:src/brickyard/thread_context.py#acceptance_problem]
+watch: [#brief_lines, brickyard:src/brickyard/thread_context.py#acceptance_problem, brickyard:src/brickyard/causegate.py#frame_text]
 
 An `unmet` one means the plan is not finished: post what is still to do under it as a card (`ab post --parent <this card>`, the body starting `<acceptance id> | <what to do>`; the board adds the acceptance and the limits), `ab wait <id> --on children`, and check again when it comes back. Only when the acceptance itself cannot be met as it stands, so the user would have to change it: ask the user (`ab post --to user`) and `ab wait <id> --on after:<its id>`.
 
@@ -223,13 +223,13 @@ class:
   - wish: what this round adds to or overturns in the cards it builds on, with their ids; an overturned conclusion's other copies in knowledge and plan files fixed too (R18357-4: namo-physical-layer:R1234 left an old findings line standing)
   - habit: a premise, not what you did; a design question: look first and name it; the current state: what you read now, not an old conclusion; never "given 1"
   - interface: the rest
-watch: [#brief_lines, brickyard:src/brickyard/board_text.py#basis_problem]
+watch: [#brief_lines, #_check, brickyard:src/brickyard/result_schema.json]
 
-the facts the conclusion rests on, each `{"fact", "from"}` (at most 6 of 250 chars). `fact`: a premise, number or assumption (not what you did), as what this round adds to or overturns in the cards it builds on, with their ids (`"overturns": "<id>"` for one it overturns: fix its other copies in the plan's notes, named in `changes`); a first round too. `from`: a card id, file:line, commit, log, link or tool name (a design question: look first and name it; the current state: what you read now, not an old conclusion); never "given 1". No fact (e.g. relaying the user): `[{"fact": "none (<why>)", "from": "none"}]`.
+the facts the conclusion rests on, each `{"fact", "from"}` (at most 6 of 250 chars). `fact`: a premise, number or assumption (not what you did), as what this round adds to or overturns in the cards it builds on, with their ids (`"overturns": "<id>"` for one it overturns, another family's id in `fact` only: fix its other copies in the plan's notes, named in `changes`). `from`: a card id, file:line, commit, log, link or tool name (a design question: look first and name it; the current state: what you read now, not an old conclusion); never "given 1". No fact (e.g. relaying the user): `[{"fact": "none (<why>)", "from": "none"}]`.
 
 @@ field.basis.refused
 class: interface
-watch: [#brief_lines, brickyard:src/brickyard/board_text.py#basis_problem]
+watch: [#brief_lines, #_check, brickyard:src/brickyard/result_schema.json]
 
 Too many or too long: keep the facts the conclusion would not hold without, one per entry; what you did goes in `changes`.
 
@@ -277,7 +277,7 @@ a change
 
 @@ field.changes.brief
 class: interface
-watch: [#brief_lines, brickyard:src/brickyard/cli.py#main]
+watch: [#brief_lines, brickyard:src/brickyard/turnaudit.py#gate]
 
 the commit ids, the files and functions changed, the tests run and what they showed.
 
