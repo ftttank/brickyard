@@ -515,7 +515,7 @@ watch: [#knowledge_main]
 
 @@ stale.restamp
 class: interface
-watch: [#knowledge_main]
+watch: [#knowledge_main, brickyard:src/brickyard/control/knowstale.py#name_check]
 
 ok (re-stamp: none of its {names} names changed)
 
@@ -533,7 +533,7 @@ STALE {why}
 
 @@ stale.unknown
 class: interface
-watch: [#knowledge_main]
+watch: [#knowledge_main, brickyard:src/brickyard/control/knowstale.py#code_reason]
 
 unknown (git log failed)
 
@@ -689,13 +689,13 @@ no entry has an anchor or `watch:` on {target}
 
 @@ stamp.no-anchor
 class: interface
-watch: [#knowledge_main]
+watch: [#knowledge_stamp]
 
 knowledge/{n}: no anchor: add `anchor: <kind>:<object>` first
 
 @@ stamp.done
 class: interface
-watch: [#knowledge_main]
+watch: [#knowledge_stamp]
 
 knowledge/{n}: checked at {v}, committed{if was} (stale mark cleared){end}
 
