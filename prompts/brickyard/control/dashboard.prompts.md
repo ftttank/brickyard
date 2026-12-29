@@ -207,7 +207,7 @@ watch: [#render]
 
 @@ workloads.not-in-spec
 class: interface
-watch: [#render]
+watch: [#render, brickyard:src/brickyard/control/reconcile.py#analyze]
 
 {name} _(not in spec)_
 
@@ -225,9 +225,9 @@ watch: [#render]
 
 @@ workloads.none
 class: interface
-watch: [#render]
+watch: [#render, brickyard:src/brickyard/control/reconcile.py#analyze]
 
-No workloads yet (no spec rows, status files, or addressed requests).
+No workloads yet (no spec rows, reporting instances, or open requests).
 
 @@ cards
 class: interface
