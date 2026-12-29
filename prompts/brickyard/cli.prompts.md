@@ -202,9 +202,9 @@ keep a claimed item in Active: handed on, half done, or merged but waiting for a
 
 @@ help.wait.on
 class: interface
-watch: [#_parser, #main, brickyard:src/brickyard/board_waits.py]
+watch: [#_parser, brickyard:src/brickyard/board_base.py#WAIT_RE, brickyard:src/brickyard/board_waits.py#split_recheck, brickyard:src/brickyard/board_waits.py#own_merge_start]
 
-restart:daemon | restart:console | child:<id> | after:<id> | merges:<n> | count:board|actions:<n> | proc:<pid> | children | user (repeatable, or comma-separated). merges:<n> is a recheck: it counts from your own branch's merge when it has one still to land (R2577); a step after the merge is `ab done --after-merge` (R8198)
+restart:daemon | restart:console | child:<id> | after:<id> | merges:<n> | count:board|actions:<n> | proc:<pid> | children | user (repeatable, or comma-separated). merges:<n> and count: are a recheck: they count from your own branch's merge when it has one still to land (R2577); a step after the merge is `ab done --after-merge` (R8198)
 
 @@ help.wait.count-pattern
 class: interface
@@ -220,15 +220,15 @@ the merged commit(s) that take effect at the restart
 
 @@ help.wait.deadline
 class: interface
-watch: [#_parser, #main]
+watch: [#_parser, brickyard:src/brickyard/board.py#Board.wait, brickyard:src/brickyard/board.py#Board.resolve_expired_waits, brickyard:src/brickyard/board.py#plan_rechecks]
 
-how long to wait at most, e.g. 24h, 30m, 90m: if the conditions are still unmet by then the daemon releases the card back to open so a fresh instance concludes from what it has. Required with merges:<n> and count: (R2353); other waits have none by default
+how long to wait at most, counted from now, e.g. 30m, 24h, 3d: if what the card waits for is still unmet by then, it goes back to open and a fresh instance concludes from what it has. Required with merges:<n> and count: (R2353), where it ends the recheck of the closed card; other waits have none by default
 
 @@ help.wait.resume
 class: interface
-watch: [#_parser, #main, #dependency_waits]
+watch: [#_parser, #dependency_waits, brickyard:src/brickyard/board.py#Board.wait]
 
-work is left to do once the conditions are met (e.g. re-measure after the restart): put the item back to open with the result as the next step, instead of settling it done. With restart:<proc> it needs --commit. A children / child: / after: wait always resumes (R601)
+work is left to do once the conditions are met (e.g. re-measure after the restart): put the item back to open with the result as the next step, instead of settling it done. With restart:<proc> it needs --commit. A children / child: / after: / proc: wait always resumes (R601, R11199)
 
 @@ help.wait-deadline
 class: interface
