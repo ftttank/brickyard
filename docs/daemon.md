@@ -510,7 +510,8 @@ repository's head moves. Logged as `knowledge_card` (`landed` / `dropped` / `con
 Commit check (`src/brickyard/knowcheck.py`, R11968-3): the same step writes the repository's `pre-commit` and
 `pre-merge-commit` hooks (and its local `core.hooksPath`) whenever they differ, logged `knowcheck_installed`, so
 every commit in the repository (a card's worktree, the main checkout, the card merges, the cloud join) refuses a
-`skills/**/RULE.md` the skill loader cannot read and a `knowledge/*.md` with an entry-lint problem; only the files
+`skills/**/RULE.md` the skill loader cannot read or whose topic is in a second folder, and a
+`knowledge/*.md` with an entry-lint problem; only the files
 the commit adds or changes, read from the index. No train: per file, under a second. The card merge is `--no-ff` so
 the hook always runs; what the daemon commits for a card at done goes in `--no-verify` and is checked by that
 merge. A refused merge is undone and goes to the family as ONE knowledge-only card, like a conflict (`rejected`). A

@@ -298,11 +298,12 @@ def parse_trigger(line):
     raise ValueError(TEXT('trigger.unknown', line=f'{line!r}'))
 
 
-def _rule_files(root):
+def rule_places(root):
     """R4844: [(kind folder or None, topic, path)] of every RULE.md under `root`: `<kind>/<topic>/RULE.md`, and
     (kind None) a `<topic>/RULE.md` straight under it, the layout before the three folders. A topic in two places
-    is an error (which one a caller is given would depend on the order)."""
-    out, seen = [], {}
+    is listed twice: `_rule_files` refuses it for who reads the skills, the commit check (knowcheck) names both
+    places (R21005)."""
+    out = []
     for name in sorted(os.listdir(root)):
         d = os.path.join(root, name)
         if (name in KINDS or name in OLD_KIND_DIRS) and not os.path.isfile(os.path.join(d, RULE_FILE)):
@@ -312,6 +313,12 @@ def _rule_files(root):
                     out.append((OLD_KIND_DIRS.get(name, name), topic, p))
         elif os.path.isfile(os.path.join(d, RULE_FILE)):
             out.append((None, name, os.path.join(d, RULE_FILE)))
+    return out
+
+
+def _rule_files(root):
+    """`rule_places`; a topic in two places is an error (which one a caller is given would depend on the order)."""
+    out, seen = rule_places(root), {}
     for _k, topic, p in out:
         if topic in seen:
             raise ValueError(TEXT('files.twice', path=p, topic=topic, other=seen[topic]))

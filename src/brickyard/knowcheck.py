@@ -73,12 +73,9 @@ def _skill_problems(root, skills):
     from . import actionrules as ar
     out = []
     sroot = os.path.join(root, 'skills')
-    try:
-        topics = {}
-        for _k, topic, p in ar._rule_files(sroot):
-            topics.setdefault(topic, []).append(os.path.relpath(p, root).replace('\\', '/'))
-    except (OSError, ValueError):
-        topics = {}
+    topics = {}
+    for _k, topic, p in ar.rule_places(sroot):
+        topics.setdefault(topic, []).append(os.path.relpath(p, root).replace('\\', '/'))
     for rel in skills:
         sub = rel.split('/')[1:]        # <kind>/<topic>/RULE.md, or <topic>/RULE.md (the layout before R4844)
         topic = sub[-2] if len(sub) >= 2 else ''
