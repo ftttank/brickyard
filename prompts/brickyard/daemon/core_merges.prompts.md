@@ -18,7 +18,7 @@ watch: [#MergeSteps.release_follow_done]
 class: interface
 watch: [#MergeSteps.release_follow_done]
 
-运行版不在跟踪的分支上；在运行版目录里切回跟踪的分支（git status）后，下一趟合并会自动快进
+运行版不在跟踪的分支上；在运行版目录里切回跟踪的分支（git switch，分支名见下面的输出）后，下一趟合并会自动快进
 
 @@ release.why.fetch-failed
 class: interface
@@ -48,7 +48,7 @@ watch: [#MergeSteps.release_follow_done]
 class: interface
 watch: [#MergeSteps.release_follow_done]
 
-合并列车落地后运行版 {path} 已快进到 {new}，pyproject.toml 变了，但重新安装失败（代码照样生效，新依赖/入口没装上）。请手动运行：
+合并列车落地后运行版 {path} 已快进到 {new}，pyproject.toml 变了，但重新安装失败（代码已换成新版，新依赖/入口没装上）。请手动运行（运行版 python 的路径是 ~/.config/brickyard/config.toml 里 [release] 的 python）：
 
 "<运行版 python>" -m pip install -e "{path}[test]"
 
@@ -64,7 +64,7 @@ watch: [#MergeSteps.release_follow_done]
 class: interface
 watch: [#MergeSteps.release_follow_done]
 
-合并列车落地了 {branch}，但 {path} 没有前移或没有用上新的提示词：{why}。修好之前新合并的改动都不会生效。
+合并列车落地了 {branch}，但 {path} 没有前移或没有用上新的提示词：{why}。
 
 {output}
 
