@@ -464,7 +464,7 @@ path to an external adapter folder (with an adapter.json)
 class: interface
 watch: [#_parser, brickyard:src/brickyard/adapters.py#cli_adapter]
 
-folder name to register it under (default: the manifest name)
+folder name to register it under (default: the copied folder's own name)
 
 @@ help.adapter.add.repo
 class: interface
