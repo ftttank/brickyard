@@ -17,7 +17,7 @@ bad duration {given} (use e.g. 5m, 40m, 2h)
 class: interface
 watch: [#_field_args, #_read_fields_file]
 
-R9109-2 (required): the result as one JSON object of fields (conclusion, explain, basis, checklist, dropped, changes, recheck, knowledge; the brief's "Handing in the result" and result_schema.json say what goes in each)
+R9109-2 (required): the result as one JSON object of fields (the brief's "Handing in the result" and result_schema.json say which, and what goes in each)
 
 @@ refused.field
 class: interface
@@ -190,9 +190,9 @@ leave uncommitted changes alone (they aren't this task's); its commits are still
 
 @@ help.done.after-merge
 class: interface
-watch: [#_parser, #main]
+watch: [#_parser, #main, brickyard:src/brickyard/board.py#Board._after_merge]
 
-R8198: a step that can run only once your branch is merged (rebuild and replace an exe, publish): the card shows "delivered, awaiting merge" and, when the merge queue lands the branch, the board posts STEP as a new card under it for a fresh instance
+R8198: a step that can run only once your branch is merged (rebuild and replace an exe, publish): when the merge queue has landed the branch (a card of a plan: when the plan goes live), the board posts STEP as a new card under this one for a fresh instance
 
 @@ help.wait
 class: interface
@@ -342,19 +342,19 @@ no line cap
 
 @@ help.compact
 class: interface
-watch: [#_parser, #main]
+watch: [#_parser, #main, brickyard:src/brickyard/board.py#Board.compact]
 
 R133: fold finished items into snapshot.json + archive/ now, the way the daemon does every board_compact_every (useful while the family daemon is stopped); nothing is deleted
 
 @@ help.compact.after
 class: interface
-watch: [#_parser, #main]
+watch: [#_parser, #main, brickyard:src/brickyard/board.py#Board.compact]
 
 fold only items finished longer ago than this (default: policy board_compact_after)
 
 @@ help.compact.keep
 class: interface
-watch: [#_parser, #main]
+watch: [#_parser, #main, brickyard:src/brickyard/board.py#Board.compact]
 
 most recently finished items kept in board.jsonl (default: policy board_compact_keep; only the ones the console shows stay)
 
