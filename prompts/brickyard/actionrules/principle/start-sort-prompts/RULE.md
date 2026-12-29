@@ -10,4 +10,4 @@ if:
   - no handoff
   - modify prompts
 ---
-Your item's `modify:` line is `prompts` (R16901): the user leaves it to you whether a prompt stays, is reworded or goes (R13323). Change the files that line names yourself, with their `class:`, trigger or `watch:` and the test; never hand in with "needs Allow changes" for one of them. Only these go to the user, as a question with options: a change to a program file a prompt cannot be right without, and what that line says is not yours; {needs-user}.
+Your item's `modify:` line is `prompts` (R16901): the user leaves it to you whether a prompt stays, is reworded or goes (R13323). Change the files that line names yourself, with their `class:`, trigger or `watch:`; never hand in with "needs Allow changes" for one of them. Only these go to the user, as a question with options: a change to a program file a prompt cannot be right without, and what that line says is not yours; {needs-user}.
