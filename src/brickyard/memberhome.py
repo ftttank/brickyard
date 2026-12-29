@@ -47,7 +47,7 @@ import subprocess
 import threading
 import time
 
-from . import gitserve, members, memberwork, promptpack, rollback
+from . import gitserve, members, memberwork, promptpack, release, rollback
 from .prompttext import shell_words, texts
 from .winproc import quiet_kw
 
@@ -201,6 +201,20 @@ def _has(repo, ref):
         return False
 
 
+def move(path, ref, switch=None):
+    """R21434: fast-forward the clone at `path` to `ref` (`switch`: check out that branch at `ref` instead). One that
+    fails half way is taken back, else every later one would be refused; what the member changed there stays."""
+    old, tip = git(['rev-parse', 'HEAD'], cwd=path), git(['rev-parse', ref + '^{commit}'], cwd=path)
+    if not switch and rollback.git(path, 'merge-base', '--is-ancestor', tip, old)[0] == 0:
+        return                  # nothing new there
+    command = ['checkout', '-q', '-B', switch] if switch else ['merge', '--ff-only', '-q']
+    _, why = release.fast_forward(path, old, tip, command=command, timeout=600)
+    if why:
+        raise MemberError(why)
+    if switch:
+        git(['branch', '-q', '--set-upstream-to', ref], cwd=path)
+
+
 class Repo:
     """The member's clone of the family's code repository (home/repo)."""
 
@@ -265,8 +279,9 @@ class Repo:
             if rollback.pinned(self.path):
                 return
             if git(['rev-parse', '--abbrev-ref', 'HEAD'], cwd=self.path) != self.base:
-                git(['checkout', '-q', '-B', self.base, '--track', f'origin/{self.base}'], cwd=self.path)
-            git(['merge', '--ff-only', f'origin/{self.base}'], cwd=self.path)
+                move(self.path, f'origin/{self.base}', switch=self.base)
+            else:
+                move(self.path, f'origin/{self.base}')
 
     def _fetch(self):
         self.ensure()
@@ -357,7 +372,7 @@ class KnowledgeRepo:
             if git(['remote', 'get-url', 'origin'], cwd=self.path) != self.url:
                 git(['remote', 'set-url', 'origin', self.url], cwd=self.path)
             git(['fetch', '--prune', 'origin'], cwd=self.path, timeout=1800, env=self.env)
-            git(['merge', '--ff-only', '@{u}'], cwd=self.path)
+            move(self.path, '@{u}')
 
     def base(self):
         """-> origin/<the branch the clone has checked out> (the host's knowledge branch)."""

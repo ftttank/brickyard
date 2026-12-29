@@ -305,3 +305,60 @@ def test_the_users_files_in_the_run_copy_are_kept(next_version):
 def test_a_half_done_update_that_cannot_be_taken_back_is_told(next_version, command):
     out = release.follow(next_version.dev, 'master', run=half(broken=command))
     assert out['status'] == 'error' and f'could not be taken back: {command} is broken' in out['output']
+
+
+# ---- R21434: the same in a member's clones (memberhome.Repo, memberhome.KnowledgeRepo)
+@pytest.fixture(params=['code', 'knowledge'])
+def member(request, copy, tmp_path):
+    """A member's clone on a version with CORE and OLD; the next one changes CORE, deletes OLD and adds NEW."""
+    commit(copy.dev, OLD, 'old\n')
+    home = str(tmp_path / 'home')
+    repo = memberhome.Repo(copy.dev, home) if request.param == 'code' else memberhome.KnowledgeRepo(copy.dev, home)
+    repo.pull()
+    git('-C', copy.dev, 'rm', '-q', OLD)
+    commit(copy.dev, NEW, 'new\n')
+    commit(copy.dev, CORE, 'v = 2\n')
+    copy.repo, copy.stable = repo, repo.path        # there() and local_changes() read it
+    return copy
+
+
+def held_pull(c):
+    """A pull while another program has the branch: git has changed the files by the time it finds out."""
+    lock = os.path.join(c.stable, '.git', 'refs', 'heads', 'master.lock')
+    write(lock, '')
+    try:
+        with pytest.raises(memberhome.MemberError) as e:
+            c.repo.pull()
+    finally:
+        os.remove(lock)
+    return str(e.value)
+
+
+def test_a_members_half_done_update_is_taken_back_and_the_next_one_taken(member):
+    """What the member changed there is kept all the way."""
+    c, other, gone = member, 'notes.md', 'gone.md'
+    commit(c.dev, other, 'theirs\n')
+    commit(c.dev, gone, 'x\n')
+    c.repo.pull()
+    write(os.path.join(c.stable, other), 'mine\n')
+    write(os.path.join(c.stable, 'untracked.md'), 'mine\n')
+    os.remove(os.path.join(c.stable, gone))
+    changes = local_changes(c)
+    git('-C', c.dev, 'rm', '-q', NEW)
+    commit(c.dev, OLD, 'back\n')
+    commit(c.dev, CORE, 'v = 3\n')
+    assert 'taken back' not in held_pull(c)
+    assert (there(c, CORE), local_changes(c), there(c, other)) == ('v = 2\n', changes, 'mine\n')
+    assert there(c, NEW) == 'new\n' and not os.path.exists(os.path.join(c.stable, OLD))
+    commit(c.dev, CORE, 'v = 4\n')
+    c.repo.pull()                   # the next one, which touches none of the member's files, is taken
+    assert (there(c, CORE), local_changes(c)) == ('v = 4\n', changes)
+    commit(c.dev, other, 'theirs 2\n')
+    with pytest.raises(memberhome.MemberError):
+        c.repo.pull()
+    assert (there(c, other), local_changes(c)) == ('mine\n', changes)
+    git('-C', c.stable, 'checkout', '-q', '--', other, gone)
+    c.repo.pull()
+    git('-C', c.stable, '-c', 'user.name=me', '-c', 'user.email=me@example.com', 'commit', '-q', '--allow-empty',
+        '-m', 'own')
+    c.repo.pull()                   # nothing new there: a commit of its own is no fault

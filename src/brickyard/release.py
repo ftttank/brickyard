@@ -179,11 +179,11 @@ def _names(path, args, run):
 
 
 def undo_half(path, old, tip, there, run=_git):
-    """R21429: `merge --ff-only` from `old` to `tip` failed in a copy that was clean before, and HEAD is still `old`:
-    take back what it had already written (git changes the files and the index before the branch), else the next
-    follow() takes that for the user's changes and refuses for good. Only a file that is exactly as `tip` has it, or
-    is gone, is put back: anything else is somebody's edit and stays (the next follow() reports it). `there`: the
-    files new in `tip` that lay untracked in the copy before; they stay too. -> what went wrong, or None."""
+    """R21429: `merge --ff-only` from `old` to `tip` failed and HEAD is still `old`: take back what it had already
+    written (git changes the files and the index before the branch), else the next one takes that for the user's
+    changes and is refused for good. Only a file that is exactly as `tip` has it, or is gone, is put back: anything
+    else is somebody's edit and stays (the next follow() reports it). `there`: the files changed here before the
+    merge, and those new in `tip` that lay untracked; they stay too. -> what went wrong, or None."""
     added, gone = (_names(path, [f'--diff-filter={k}', old, tip], run) for k in 'AD')
     if added is None or gone is None:
         return 'cannot compare the two versions'
@@ -205,7 +205,8 @@ def undo_half(path, old, tip, there, run=_git):
                 folder = os.path.dirname(folder)
         except OSError as e:
             bad.append(f'{f}: {e}')
-    back = sorted(f for f in changed if not os.path.lexists(os.path.join(path, f)) or f not in others | gone)
+    back = sorted(f for f in changed - set(there)
+                  if not os.path.lexists(os.path.join(path, f)) or f not in others | gone)
     for i in range(0, len(back), 100):      # a Windows command line has a length limit
         rc, msg = run(['-C', path, 'checkout-index', '-f', '-q', '--'] + back[i:i + 100])
         if rc != 0:
@@ -213,16 +214,20 @@ def undo_half(path, old, tip, there, run=_git):
     return '; '.join(bad)[:300] or None
 
 
-def _fast_forward(path, old, tip, run):
-    """-> (HEAD afterwards, None when it is `tip`, else what went wrong). A half-done one is taken back."""
-    new_files = _names(path, ['--diff-filter=A', old, tip], run) or ()
-    there = [f for f in new_files if os.path.lexists(os.path.join(path, f))]
-    rc, msg = run(['-C', path, 'merge', '--ff-only', '-q', tip], timeout=FOLLOW_TIMEOUT)
+def fast_forward(path, old, tip, run=_git, command=('merge', '--ff-only', '-q'), timeout=FOLLOW_TIMEOUT):
+    """git `command` `tip` in the checkout at `path`, whose HEAD is `old`. -> (HEAD afterwards, None when it is `tip`,
+    else what went wrong). A half-done one is taken back (undo_half). R21434: a member's clones move with it too
+    (memberhome.move)."""
+    new_files, edited = _names(path, ['--diff-filter=A', old, tip], run), _names(path, [old], run)
+    there = [f for f in new_files or () if os.path.lexists(os.path.join(path, f))] + sorted(edited or ())
+    rc, msg = run(['-C', path, *command, tip], timeout=timeout)
     new = run(['-C', path, 'rev-parse', 'HEAD'])[1].strip()
     if rc == 0 and new == tip:
         return new, None
-    why = f'fast-forward to {tip[:7]} failed: {msg[-300:]}'
-    left = undo_half(path, old, tip, there, run) if new == old else None
+    why, left = f'fast-forward to {tip[:7]} failed: {msg[:400]}', None
+    if new == old:
+        left = ('cannot tell what was changed here before' if new_files is None or edited is None else
+                undo_half(path, old, tip, there, run))
     return new, why + (f'\nits half-done changes could not be taken back: {left}' if left else '')
 
 
@@ -276,7 +281,7 @@ def follow(repo, base, run=_git, pip=pip_install, cfg_path=None, isfile=os.path.
         out['prompts'] = promptpack.before_program(path, tip)
     except promptpack.PackError as e:
         return dict(out, status='prompts_failed', output=str(e)[-400:])
-    new, why = _fast_forward(path, old, tip, run)
+    new, why = fast_forward(path, old, tip, run)
     if why:
         return dict(out, status='error', new=new, output=why)
     out.update(status='moved', files=len(files))
