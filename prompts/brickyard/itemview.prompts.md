@@ -178,30 +178,30 @@ watch: [#item_lines]
 
 @@ timing.claim
 class: interface
-watch: [#timing_labels, #timing_text]
+watch: [#timing_labels, #timing_text, brickyard:src/brickyard/memberwork.py#timing_of]
 
 waited to be claimed
 
 @@ timing.pull
 class: interface
-watch: [#timing_labels, #timing_text]
+watch: [#timing_labels, #timing_text, brickyard:src/brickyard/remote.py#done, brickyard:src/brickyard/daemon/core_executor.py#ExecutorSteps.remote_file]
 
 pull + worktree
 
 @@ timing.agent
 class: interface
-watch: [#timing_labels, #timing_text]
+watch: [#timing_labels, #timing_text, brickyard:src/brickyard/remote.py#done, brickyard:src/brickyard/daemon/core_executor.py#ExecutorSteps.remote_file]
 
 agent until its ab done
 
 @@ timing.checks
 class: interface
-watch: [#timing_labels, #timing_text]
+watch: [#timing_labels, #timing_text, brickyard:src/brickyard/remote.py#done]
 
 done checks
 
 @@ timing.push
 class: interface
-watch: [#timing_labels, #timing_text]
+watch: [#timing_labels, #timing_text, brickyard:src/brickyard/remote.py#done]
 
 push
