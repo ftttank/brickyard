@@ -118,9 +118,9 @@ its done is told to you if you still run then; to pause your card until it is do
 
 @@ help.post.type
 class: interface
-watch: [#_parser]
+watch: [#_parser, brickyard:src/brickyard/board_overlap.py#eligible]
 
-item type, used by the router to pick a handler script
+only for a card the program or a skill picks out by its type: to the user, `unblock` (a step refused to you, for the user to do), `restart-console`, `restart-daemon`. Leave it out on ordinary work: a card with a type is not compared with the others that change the same files (--touches)
 
 @@ help.post.option
 class: interface
@@ -148,9 +148,9 @@ R16744: on a member's card worked by this computer: the question is the owner's 
 
 @@ help.post.parent
 class: interface
-watch: [#_parser]
+watch: [#_parser, brickyard:src/brickyard/board_waits.py#live_parts]
 
-the item this one is handed on or split from: the parent stays in Active until this is done and shows its result
+the item this one is handed on or split from: `ab done` refuses the parent while this one is live (`ab wait <parent> --on children`), and the parent shows this one's result
 
 @@ help.post.origin
 class: interface
