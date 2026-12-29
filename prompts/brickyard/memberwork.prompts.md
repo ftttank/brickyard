@@ -213,9 +213,9 @@ watch: [#resolve_restart]
 
 @@ restart.not-yours
 class: interface
-watch: [#resolve_restart]
+watch: [#resolve_restart, "brickyard:src/brickyard/board_base.py#runs_for"]
 
-{id} waits for {instance}, not one of this executor's instances: its {key} is that daemon's
+{id} waits for {instance}, not one of this executor's instances: its {key} is met by the daemon or executor that runs {instance}
 
 @@ restart.pending
 class: interface
