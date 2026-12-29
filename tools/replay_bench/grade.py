@@ -51,7 +51,7 @@ def run_gate(cwd, suite, env, scratch, timeout=3600):
         if rc and 0 < len(red) <= RERUN_MAX:
             rc2, out2 = go([python, '-m', 'pytest', '-q', '-p', 'no:cacheprovider', *red])
             if not rc2:
-                rc, red, flaky = 0, [], red
+                rc, red, flaky, out = 0, [], red, out2      # the merge queue reads `out` too: no FAILED line in a green gate
             elif failed_names(out2):
                 still = failed_names(out2)
                 red, flaky, out = still, [n for n in red if n not in still], out2

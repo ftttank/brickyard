@@ -140,6 +140,7 @@ def test_the_gate_is_red_only_for_what_fails_twice(tmp_path, monkeypatch):
     suite = {'cmd': ['-q', '-p', 'no:cacheprovider', 'tests']}
     g = grade.run_gate(str(d), suite, {}, str(tmp_path))
     assert (g['ok'], g['failed'], g['flaky']) == (True, [], ['tests/test_a.py::test_flaky'])
+    assert 'FAILED' not in g['out'] and '1 passed' in g['out']       # the board's merge queue goes by this text as well
     (d / 'bad').write_text('')
     g = grade.run_gate(str(d), suite, {}, str(tmp_path))
     assert (g['ok'], g['failed'], g['flaky']) == (False, ['tests/test_a.py::test_bad'], [])

@@ -199,7 +199,8 @@ class Board(Arm):
                             'options': opts},
                 'families': {'rb': {'worktrees': {'rb': {
                     'repo': common.posix(self.repo), 'base': 'master', 'dir': common.posix(os.path.join(self.dir, 'wt')),
-                    'test': [sys.executable, common.posix(os.path.join(tools, 'gate_run.py')),
+                    # the gate is the bench's own, not a part of the pinned version under test
+                    'test': [sys.executable, common.posix(os.path.join(common.HERE, 'gate_run.py')),
                              common.posix(os.path.join(self.dir, 'suite.json'))]}}}}}
 
     def user(self, *args):

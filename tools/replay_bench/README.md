@@ -116,6 +116,14 @@ with 76 before a run once finished runs plus the estimate of the rest pass that 
   cost stands apart as `usd_wasted_rework` (it counts against the budget, not against the arm). In
   board4-r2 `bounces` went from 2 to 1: the other one was in the rework. `tokens`, `sessions` and `flaky` still hold the
   rework. The records as they were: `run-before-R21381.json` beside each. board1-r2 was stopped, is void, and is made anew.
+- **R19912, after all 8 `parallel` runs, before `scale16`: a test that fails once and passes when run again no longer
+  bounces a `board` branch.** That was the rule all along ("One run", 3). But `gate_run.py`, green after the second run,
+  still printed the `FAILED` lines of the first, and brickyard's merge queue goes by the text as well as by the exit code:
+  it sent the branch back and the arm spent a repair session on a test that had nothing to do with the task. `lead` and
+  `fresh` have no merge queue, so only `board` could lose by it. Now the output is that of the second run, and the gate is
+  always the bench's own file, not the one of the pinned version. Two runs were hit, and are void (`bench`) and made anew:
+  board8-r1 (2 bounces) and board4-r2 (1). Their numbers are still shown beside the new ones, because runs of one arm
+  only are made again. The other runs of `parallel` and all of `chains` had no such bounce. `bench.py void` is new.
 
 ## Not measured
 Effects over months against another setup; several machines; other systems of this kind; other people's projects.
@@ -128,6 +136,7 @@ python tools/replay_bench/bench.py plan  chains            # the runs of an expe
 python tools/replay_bench/bench.py run   chains [--max 1] [--wait] [--cap 230]  # makes the missing ones, one after another
 python tools/replay_bench/bench.py report chains
 python tools/replay_bench/bench.py one --arm board --tasks I1 --workers 1
+python tools/replay_bench/bench.py void parallel-board8-I8-r1 --why "..."  # the bench spoiled this run: made again by `run`
 python tools/replay_bench/bench.py clean                   # after a bench was cut off: ends what its run still runs
 ```
 `one` makes a dry run. Experiments: `chains`, `parallel`, `scale16`, `kill`, `knowledge` (`bench.experiment`). Task data

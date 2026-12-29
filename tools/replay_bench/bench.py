@@ -396,6 +396,10 @@ def main(argv=None):
             s.add_argument('--cap', type=float, help='USD: stop (76) before a run once the experiment is heading past it')
     s = sub.add_parser('clean', help='after a bench was cut off: end what its run still runs, set the run aside')
     s.add_argument('--tasks-file')
+    s = sub.add_parser('void', help='set a finished run aside that the bench itself spoiled; `run` makes it again')
+    s.add_argument('run_id')
+    s.add_argument('--why', required=True, help='the fault of the bench or the machine, never the score')
+    s.add_argument('--tasks-file')
     s = sub.add_parser('one', help='a dry run: not in any result')
     s.add_argument('--arm', choices=sorted(arms.ARMS), required=True)
     s.add_argument('--tasks', required=True, help='step ids of one chain or line, or independent tasks: L1.1,L1.2 | I1,I2')
@@ -413,6 +417,12 @@ def main(argv=None):
     os.environ.update(env)
     if a.cmd == 'clean':
         print('\n'.join(clean()) or 'nothing left over')
+        return 0
+    if a.cmd == 'void':
+        r = record(a.run_id)
+        if not r or r['state'] != 'done':
+            raise SystemExit(f'{a.run_id}: no finished run')
+        print(f'{a.run_id}: set aside as void-{set_aside(a.run_id, "bench", a.why)}')
         return 0
     tasks = load_tasks()
     if a.cmd == 'report':
