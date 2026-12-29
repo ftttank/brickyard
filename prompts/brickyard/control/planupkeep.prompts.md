@@ -14,12 +14,12 @@ watch: [#request_budget, #_section_sizes]
 
 @@ budget
 class:
-  - wish: "append, never delete"; "Do not edit the `(board log)` blocks or the Goal/Direction/Workloads"
-  - habit: "if the archive command failed, fix the cause"; "or say what has to stay and why"
+  - wish: "append, never delete"; "Do not edit progress.md (its `(board log)` blocks included) or the Goal/Direction/Workloads"
+  - habit: "If the command failed, fix the cause"; "or say what has to stay and why"
   - interface: the rest
-watch: [#request_budget, #run_archive]
+watch: [#request_budget, #run_archive, brickyard:src/brickyard/plan.py#archive_main, brickyard:adapters/claude_code/runtime_claude.py#builtin_rules]
 
-{facts}. Budget {limit}KB. Reconcile already moved the old board-log lines out and ran the archive command (rc {rc}; log `{fam}/_runtime/plan_upkeep.log`), and the file is still over: what is left is hand-written or the archive script cannot move it (R1499). Shorten it: move stale hand-written sections to `{fam}/progress_archive.md` (append, never delete) or for task_plan.md run `ab plan archive "{fam}"` / shorten completed phases; if the archive command failed, fix the cause. Do not edit the `(board log)` blocks or the Goal/Direction/Workloads. Done when every file is within budget, or say what has to stay and why.
+{facts}. Budget {limit}KB. Reconcile already moved the old board-log lines out and ran the archive command (rc {rc}; log `{fam}/_runtime/plan_upkeep.log`), and that was not enough (R1499). If the command failed, fix the cause. If it ran, it kept the 3 newest completed phases and up to 3 of the newest dated sessions: `ab plan archive "{fam}" --keep 1` moves more of them out. Still over: in task_plan.md, shorten completed phases and move stale sections to `{fam}/task_plan_archive.md` (append, never delete). Do not edit progress.md (its `(board log)` blocks included) or the Goal/Direction/Workloads. Done when every file is within budget, or say what has to stay and why.
 
 @@ budget.title
 class: interface
