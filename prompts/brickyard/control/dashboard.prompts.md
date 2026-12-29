@@ -93,9 +93,9 @@ watch: [#render]
 
 @@ waiting.answer
 class: interface
-watch: [#render, brickyard:src/brickyard/control/reconcile.py#decide]
+watch: [#render, brickyard:src/brickyard/control/reconcile.py#decide, brickyard:src/brickyard/daemon/core_lib.py#ACTUATED_KINDS]
 
-Answer from this folder: `{cmd} approve <id>` or `{cmd} reject <id> [--note …]`. Approval is only recorded; whoever acts on it starts or stops the instance.
+Answer from this folder: `{cmd} approve <id>` or `{cmd} reject <id> [--note …]`. The command only records the answer: a running daemon acts on an approved start, scale, pause or stale proposal at its next tick; for any other kind, or with no daemon, do the suggested action yourself.
 
 @@ waiting.none
 class: interface
