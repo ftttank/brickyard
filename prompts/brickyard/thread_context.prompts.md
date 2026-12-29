@@ -43,7 +43,7 @@ watch: [#cut_tokens]
 class: interface
 watch: [#thread_lines]
 
-(not finished: it waits for this card and its other children)
+(not done, so no result is shown; this card is one of its children)
 
 @@ thread.child-results
 class: interface
@@ -103,7 +103,7 @@ watch: [#thread_lines, #added_notes, brickyard:prompts/brickyard/actionrules/pla
 class: interface
 watch: [#thread_lines, #rounds]
 
-{header} ({n} earlier round(s) this card builds on along its Quote chain{if parent}, and its parent{end}, oldest first: each one's ask; the quoted round's full result, the others' conclusion + basis (read in order, the bases are how it got here). Other refs: their one line above) ===
+{header} ({n} earlier round(s) this card builds on along its Quote chain{if parent}, its parent counted in{end}, oldest first: each one's ask; the quoted round's full result, the others' conclusion + basis (read in order, the bases are how it got here). Other refs: their one line above) ===
 
 @@ split
 class:
