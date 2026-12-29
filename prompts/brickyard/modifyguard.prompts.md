@@ -46,7 +46,7 @@ it is {kept}, which a family maintains (skills, policy)
 
 @@ refusal.where-code
 class: interface
-watch: [#refusal, #all_code_repos, #worktree_checkout]
+watch: [#refusal, #git_refusal, #all_code_repos, #worktree_checkout]
 
 it is inside the code repo {repo}
 
@@ -57,7 +57,7 @@ class:
   - interface: the rest
 watch: [#refusal, "brickyard:src/brickyard/promptscope.py", "brickyard:src/brickyard/board.py#Board.grant"]
 
-[brickyard modify guard] {ids} is not authorized to modify what this family maintains (its code, runbooks, skills, policy), so this write to {path} is refused: {where}. Outside the families' code repos, skills and policy files you may write. Do not get around it with a shell command or a script. Propose the change only as your result's `checklist`, each to-do with its root cause (`ab rules checklist` prints the form); the user has it made by Quoting the result with Allow changes ticked.
+[brickyard modify guard] {ids} is not authorized to modify what this family maintains, so this write to {path} is refused: {where}. Outside the families' code repos, skills and policy files you may write. Do not get around it with a shell command or a script. Propose the change only as your result's `checklist`, each to-do with its root cause (`ab rules checklist` prints the form); the user has it made by Quoting the result with Allow changes ticked.
 
 @@ git.reference
 class:
