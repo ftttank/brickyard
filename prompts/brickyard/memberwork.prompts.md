@@ -15,9 +15,9 @@ watch: [#free_gone]
 
 @@ held.not
 class: interface
-watch: [#_held]
+watch: [#_held, "brickyard:src/brickyard/remote.py#COMMANDS"]
 
-{id} is not claimed by {instance} ({state}, {holder}): claim it again (a lease that ran out folds back to open)
+{id} is not claimed by {instance} ({state}, {holder}): nothing was recorded. A claim whose lease ran out goes back to open; the executor claims the card again, `ab` on a member's machine cannot
 
 @@ fields.no-object
 class: interface
