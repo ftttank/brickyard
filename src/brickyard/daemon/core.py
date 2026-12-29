@@ -46,6 +46,7 @@ landings in core_merges.py; cooperation and cloud sync in core_cloud.py; R14519:
 the working half, the board over the host's API: boardport.RemoteBoard) in core_executor.py. Module-level helpers and constants
 shared by them are in core_lib.py (re-exported here).
 """
+import functools
 import os
 import time
 
@@ -55,7 +56,7 @@ from ..control.common import iso, now as _now, paths, read_json
 from ..control.reconcile import load_policy as load_control_policy, read_decisions, reconcile
 from ..lock import FileLock, LockTimeout
 from ..procs import pid_alive  # noqa: F401  (re-exported)
-from . import clocks, console, headclock, mergequeue, plnclean, procwatch, progress, proposer, worktrees
+from . import clocks, console, headclock, mergequeue, plnclean, procwatch, progress, proposer, treedrop, worktrees
 from ..resident import TURN_POKE_FILE, read_turn_poke, write_turn_poke
 from .policy import load_policy, read_policy_raw
 from .registry import (Registry, action, day_of, others_running, others_spent_on, plan_limit_current, plan_usage_of,
@@ -339,6 +340,33 @@ class Tick(WaitSteps, LifecycleSteps, StartSteps, HandoverSteps, WakeSteps, Cons
         rec['release_retry'] = {'n': 0, 't': self.now}
         return True
 
+    def release_tree(self, rec, dirty_ok=False, kept_tip=None):
+        """Remove the worktree of an ended instance whose branch has nothing left to land (worktrees.release): in the
+        run loop in treedrop's thread (R20694), its result written by a later tick (trees_apply); else here.
+        `kept_tip`: the branch's commit, recorded when the worktree is kept so the same one is not tried again."""
+        rec['releasing'] = {'t': self.now, 'dirty_ok': dirty_ok, 'kept_tip': kept_tip}
+        job = functools.partial(worktrees.release, dict(rec['worktree']), run=self.git, dirty_ok=dirty_ok,
+                                patch_dir=self.patch_dir() if dirty_ok else None)
+        if self.gated:
+            treedrop.queue(self.family_dir, rec['id'], job)
+        else:
+            self.tree_released(rec, *job())
+
+    def tree_released(self, rec, removed, msg):
+        kept_tip = (rec.pop('releasing', None) or {}).get('kept_tip')
+        rec['worktree_released'] = removed
+        self.retry_later(rec, removed, msg)
+        if not removed and kept_tip:
+            rec['merge'] = dict(rec.get('merge') or {}, kept_tip=kept_tip)
+        self.log('worktree', workload=rec['workload'], instance=rec['id'], ok=removed, reason=msg)
+
+    def trees_apply(self):
+        """R20694: write what treedrop's thread removed since the last tick."""
+        for inst, res in treedrop.take(self.family_dir):
+            rec = self.reg.instances.get(inst)
+            if rec:
+                self.tree_released(rec, *res)
+
     def kept_running(self, rec):
         """R18386-2: -> how many `ab proc add --keep` processes this instance still has registered (kept_procs
         forgets each one when it ends)."""
@@ -550,6 +578,8 @@ class Tick(WaitSteps, LifecycleSteps, StartSteps, HandoverSteps, WakeSteps, Cons
             # R10626: at this process's start (and after a share switch, cooperate_switch_done); R16743: "My devices"
             self.funnel_checks()
         self.host_upkeep()       # R16744
+        if self.gated and not self.dry:
+            self.timed('trees_apply', self.trees_apply)
         self.head_steps.clear()
         for name, _trig in clocks.STEPS:
             if self.split and name in clocks.EXECUTOR_STEPS:

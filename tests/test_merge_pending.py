@@ -6,6 +6,7 @@ Run: python -m pytest tests/test_merge_pending.py   (from the repo root)
 import os
 import sys
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -16,6 +17,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), 'src'))
 from brickyard import gittrack  # noqa: E402
 from brickyard.board import (Board, Conflict, awaiting_merge, card_waits, deps_done,  # noqa: E402
                              unmet_deps)
+from brickyard.daemon import clocks, headclock, treedrop, worktrees  # noqa: E402
+from brickyard.daemon.core import tick  # noqa: E402
 from test_board import Clock  # noqa: E402
 from test_daemon import Base  # noqa: E402
 import test_mergequeue  # noqa: E402
@@ -73,6 +76,26 @@ class BoardMergeTest(unittest.TestCase):
         items = self.b.fold()
         self.assertTrue(deps_done(items[nxt], items))
         self.assertEqual(card_waits(items, items[nxt]), [])
+
+    def test_a_train_of_cards_is_marked_in_one_write(self):
+        # R20694 (R21316 A): 22 cards marked one by one took 104 s, each write replaying and rendering the board
+        a, b, step, bad = (self.done_on_branch(x) for x in (None, None, 'restart it', None))
+        gone = self.done_on_branch()
+        self.b.mark_merge(gone, 'merged')
+        with mock.patch('brickyard.view.render_md') as render:
+            got = self.b.mark_merges([[a, 'merged', 'c1'], [b, 'merged', None], [bad, 'failed', 'R99'],
+                                      [gone, 'merged', 'c1'], [a, 'merged', 'c2']])
+            self.assertEqual(render.call_count, 1)
+        self.assertEqual(got, {a: None, b: None, bad: None})        # not the one marked before, `a` once
+        got = self.b.mark_merges([[step, 'merged', 'c1'], [bad, 'failed', 'R98']])
+        items = self.b.fold()
+        self.assertEqual(list(got), [step])                         # a failed one is not marked failed again
+        self.assertEqual((items[got[step]]['parent'], items[step]['merge']['followup']), (step, got[step]))
+        self.assertEqual([(items[i]['merge']['state'], items[i]['merge'].get('landed')) for i in (a, b, step, bad)],
+                         [('merged', 'c1'), ('merged', None), ('merged', 'c1'), ('failed', None)])
+        self.assertEqual(items[bad]['merge']['fix'], 'R99')
+        seqs = [e['seq'] for e in self.b.events()]
+        self.assertEqual(seqs, sorted(set(seqs)))
 
 
 class DaemonMergeLandingTest(Base):
@@ -188,6 +211,68 @@ class DaemonMergeLandingTest(Base):
         self.acts(4)
         head = self.both_landed(rid, fix)
         self.assertEqual(restart_target(self.board.fold()[rid]), ('landed', [head]))
+
+    # ---- R20694 (R21316 A): in the run loop merged worktrees are removed in a thread, not in the tick
+    def gated(self):
+        self.now += 60
+        return tick(self.fam, self.rt, now=self.now, gated=True)
+
+    cut_off = False
+
+    def merged_behind(self):
+        """-> (instance, worktree, the event that lets its removal go on) after the gated tick that applied its
+        merge, the removal still running."""
+        a, wt = self.started()
+        rid = self.done_on_branch(a, wt)
+        self.rt.finish(a)
+        self.assertIn('merge_start', self.kinds(self.tick()))
+        go, real = threading.Event(), worktrees.release
+        self.addCleanup(go.set)
+
+        def slow(*args, **kw):
+            self.assertTrue(go.wait(30))
+            return (False, 'cut off') if self.cut_off else real(*args, **kw)
+        patch = mock.patch.object(worktrees, 'release', slow)
+        patch.start()
+        self.addCleanup(patch.stop)
+        acts = self.gated()                     # would hang 30 s with the removal in the tick
+        self.assertIn('merged', self.kinds(acts))
+        self.assertNotIn('worktree', self.kinds(acts))
+        self.assertTrue(headclock.join(self.fam))
+        self.assertIn('merge_landed', self.kinds(self.gated()))     # the card does not wait for the removal
+        self.assertEqual(self.board.fold()[rid]['merge']['state'], 'merged')
+        self.assertTrue(os.path.isdir(wt))
+        self.assertIsNot(self.inst(a).get('worktree_released'), True)
+        self.assertIn('releasing', self.inst(a))
+        return a, wt, go
+
+    def test_a_merged_worktree_is_removed_beside_the_tick(self):
+        a, wt, go = self.merged_behind()
+        base = clocks.wake_base(self.fam, clocks.head_token(self.fam))
+        go.set()
+        self.assertTrue(treedrop.join(self.fam))
+        self.assertNotEqual(clocks.wake_token(self.fam), base)       # its end wakes the run loop
+        acts = [e for e in self.gated() if e['action'] == 'worktree']
+        self.assertEqual([(e['instance'], e['ok']) for e in acts], [(a, True)])
+        rec = self.inst(a)
+        self.assertIs(rec['worktree_released'], True)
+        self.assertNotIn('releasing', rec)
+        self.assertFalse(os.path.exists(wt))
+        self.assertEqual(git('-C', self.repo, 'branch', '--list', rec['worktree']['branch']), '')
+
+    def test_a_removal_the_daemon_stopped_before_is_taken_up_again(self):
+        a, wt, go = self.merged_behind()
+        self.cut_off = True                     # the process ends before the removal did anything ...
+        go.set()
+        self.assertTrue(treedrop.join(self.fam))
+        treedrop._JOBS.clear()                  # ... and the next one knows only the record
+        clocks.STATE.clear()
+        self.cut_off = False
+        self.gated()
+        self.assertTrue(treedrop.join(self.fam))
+        self.gated()
+        self.assertIs(self.inst(a)['worktree_released'], True)
+        self.assertFalse(os.path.exists(wt))
 
     # ---- R12496: a worktree the daemon made but whose instance record a failed tick never saved
     def orphan(self, short, name=None):

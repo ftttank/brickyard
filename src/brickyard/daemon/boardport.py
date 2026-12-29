@@ -436,6 +436,9 @@ class RemoteBoard:
     def mark_merge(self, item_id, state, fix=None, landed=None):
         return self._global('mark_merge', item_id, state, fix=fix, landed=landed)
 
+    def mark_merges(self, marks):
+        return self._global('mark_merges', marks)
+
     def land_plan(self, item_id, base, landed=None, reason=None):
         return self._global('land_plan', item_id, base, landed=landed, reason=reason)
 

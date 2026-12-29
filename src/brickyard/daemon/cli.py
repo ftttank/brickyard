@@ -19,7 +19,7 @@ from ..lock import FileLock, LockTimeout
 from ..resident import TURN_POKE_FILE, read_turn_poke
 from ..runtime import RuntimeError_, load_runtime
 from .. import wakeup
-from . import clocks, progress, selfrestart
+from . import clocks, progress, selfrestart, treedrop
 from .boardport import owner_port
 from .core import LAST_PHASES, Busy, slowest, summary, tick
 from .policy import load_policy, read_policy_raw, write_template
@@ -321,6 +321,7 @@ def cmd_run(a, fdir):
         progress.disable(fdir)
         proposer.stop(fdir)
         boardwatch.stop(fdir)
+        treedrop.stop(fdir)
         if 'lock' in held:
             release()
 

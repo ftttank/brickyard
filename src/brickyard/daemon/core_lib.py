@@ -83,13 +83,13 @@ RELEASE_RETRY_LONG_SECS = 600  # R18386-2: past those, and while its kept proces
 
 def release_due(rec):
     """R18386-2: -> when core.release_retries next tries this ended instance's kept worktree (a record it tracks
-    in `release_retry`), None when it does not (released, handed on, merging, a cancelled task's branch the user
-    decides, or a keep that is not a folder in use: `final`). In use: RELEASE_RETRIES tries RELEASE_RETRY_SECS
-    apart, then RELEASE_RETRY_LONG_SECS apart until it goes; while the instance's kept processes run (`held`)
+    in `release_retry`), None when it does not (released, handed on, merging, being removed by treedrop (half-way its
+    folder looks like a shell), a cancelled task's branch the user decides, or a keep that is not a folder in use:
+    `final`). In use: RELEASE_RETRIES tries RELEASE_RETRY_SECS apart, then RELEASE_RETRY_LONG_SECS apart until it goes; while the instance's kept processes run (`held`)
     RELEASE_RETRY_LONG_SECS too (kept_procs makes it due at once when the last one ends)."""
     r = rec.get('release_retry')
     if (not rec.get('worktree') or rec.get('worktree_released') is not False or rec.get('worktree_to')
-            or rec.get('merging') or rec.get('state') not in ('stopped', 'failed')
+            or rec.get('merging') or rec.get('releasing') or rec.get('state') not in ('stopped', 'failed')
             or (rec.get('cancelled') or {}).get('hold') or not isinstance(r, dict) or r.get('final')):
         return None
     long = r.get('held') or r.get('n', 0) >= RELEASE_RETRIES

@@ -298,7 +298,7 @@ class StartSteps:
     def take_worktree(self, wl, inst, pred):
         """-> the instance's worktree info (a rotation successor inherits its predecessor's), or None when the
         workload has none configured. Raises RuntimeError when git can't make one."""
-        if pred and pred.get('worktree') and not pred.get('worktree_released'):
+        if pred and pred.get('worktree') and not pred.get('worktree_released') and not pred.get('releasing'):
             pred['worktree_to'] = inst
             return pred['worktree']
         return self.new_worktree(wl, inst, plan=self.start_plan(wl))

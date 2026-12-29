@@ -1164,7 +1164,8 @@ OWNER_CALLS = ('post', 'claim', 'renew', 'release', 'done', 'wait', 'wait_deadli
                # wakes and user waits, gate / deadline / restart waits (judged on the daemon's side, written here:
                # apply_rechecks), merge records, board upkeep (R14986: `ab compact` too)
                'grant', 'reopen', 'release_user_wait', 'settle', 'apply_rechecks',
-               'resolve_expired_waits', 'release_dropped_waits', 'mark_merge', 'land_plan', 'compact', 'resolve_proc',
+               'resolve_expired_waits', 'release_dropped_waits', 'mark_merge', 'mark_merges', 'land_plan', 'compact',
+               'resolve_proc',
                'retire_alive')
 
 

@@ -20,7 +20,7 @@ import threading
 
 from .. import wakeup
 from .. import board_repair
-from ..board import Conflict, merge_tracked
+from ..board import merge_tracked
 from . import mergequeue
 
 STEPS = ('merge_landings', 'wait_commits', 'restart_waits')     # in Tick.run's order (clocks.STEPS)
@@ -328,18 +328,17 @@ def plan_merge_landings(t):
 
 
 def apply_merge_landings(t, p):
+    if not p['marks']:
+        return
+    # R20694: in one board write; the board re-checks each card still awaits its merge and leaves out one that does not
+    got = t.board.mark_merges([[iid, kind, fix] for kind, iid, _branch, fix in p['marks']])
     for kind, iid, branch, fix in p['marks']:
-        try:    # the board re-checks the card still awaits its merge (Conflict: someone marked it meanwhile)
-            if kind == 'merged':
-                new = t.board.mark_merge(iid, 'merged', landed=fix)     # the 4th field: the landed commit
-                t.log('merge_landed', item=iid, branch=branch, followup=new, commit=fix)
-            elif kind == 'failed':
-                if ((t.board.fold().get(iid) or {}).get('merge') or {}).get('state') != 'pending':
-                    continue
-                t.board.mark_merge(iid, 'failed', fix=fix)
-                t.log('merge_landing_failed', item=iid, branch=branch, fix=fix)
-        except Conflict:
+        if iid not in got:
             continue
+        if kind == 'merged':        # the 4th field: the landed commit
+            t.log('merge_landed', item=iid, branch=branch, followup=got[iid], commit=fix)
+        else:
+            t.log('merge_landing_failed', item=iid, branch=branch, fix=fix)
 
 
 PLANS = {'merge_landings': plan_merge_landings, 'wait_commits': plan_wait_commits,

@@ -251,16 +251,16 @@ def head_token(fdir):
 def wake_token(fdir):
     """What the run loop watches between ticks besides the board and turn pokes (R10651): a change from
     wake_base ends the wait. R10866: so does a plan the head thread finished since the last
-    tick applied its plans (headclock seq vs taken)."""
-    from . import headclock
-    return control_token(fdir), head_token(fdir), headclock.seq(fdir)
+    tick applied its plans (headclock seq vs taken), and the removals of merged worktrees that ended (treedrop)."""
+    from . import headclock, treedrop
+    return control_token(fdir), head_token(fdir), headclock.seq(fdir), treedrop.seq(fdir)
 
 
 def wake_base(fdir, heads):
     """Called after the tick; `heads` = head_token as read before it, so a HEAD that moved during it wakes the loop
     (R19594). The control files are read now: the tick writes some of them itself."""
-    from . import headclock
-    return control_token(fdir), heads, headclock.taken(fdir)
+    from . import headclock, treedrop
+    return control_token(fdir), heads, headclock.taken(fdir), treedrop.taken(fdir)
 
 
 def wait_token(items):

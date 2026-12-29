@@ -634,18 +634,32 @@ class Board:
     # ---------- writes ----------
     def append(self, event, check=None):
         """Append under the lock. `check(items)` may raise to reject (CAS). Returns the stored event."""
+        def make(items):
+            check(items)
+            return [event]
+        return self.append_all(make if check is not None else [event])[0]
+
+    def append_all(self, events):
+        """Append several events in one write under the lock (R20694): the board is replayed and rendered once for all
+        of them. `events`: a list, or a function that makes it from the cards as they stand under the lock (it may
+        raise to reject, or leave events out). -> the stored events."""
         self.ensure()
         with FileLock(self.lockfile):
             evs = self.events()
             now = self.clock()
-            if check is not None:
-                check(self.fold(evs, now))
-            seq = self.last_seq(evs) + 1
-            ev = {'seq': seq, 't': now, 'ts': datetime.fromtimestamp(now).astimezone().isoformat(timespec='seconds')}
-            ev.update(event)
-            if ev['op'] == 'post':
-                ev['id'] = KINDS[ev['kind']] + str(seq)
-            line = json.dumps(ev, ensure_ascii=False) + '\n'
+            if callable(events):
+                events = events(self.fold(evs, now))
+            if not events:
+                return []
+            ts, seq, new = datetime.fromtimestamp(now).astimezone().isoformat(timespec='seconds'), self.last_seq(evs), []
+            for event in events:
+                seq += 1
+                ev = {'seq': seq, 't': now, 'ts': ts}
+                ev.update(event)
+                if ev['op'] == 'post':
+                    ev['id'] = KINDS[ev['kind']] + str(seq)
+                new.append(ev)
+            line = ''.join(json.dumps(ev, ensure_ascii=False) + '\n' for ev in new)
             if not _ends_line(self.log):
                 # R13890 (R13868-4): a write cut off mid-line left a half line at the end; the new event starts
                 # its own line (the half line stays, skipped by events()) instead of being glued onto it and lost
@@ -658,10 +672,10 @@ class Board:
                 from .view import render_md
                 # shared: the log's own list with this event read back, so this replay also serves the next caller
                 with _spent('render'):
-                    render_md(self, self.events() if self.shared else evs + [ev], now)
+                    render_md(self, self.events() if self.shared else evs + new, now)
             except Exception:
                 pass  # the view is a convenience; never fail a write over it
-            if ev['op'] in POKE_OPS:
+            if any(ev['op'] in POKE_OPS for ev in new):
                 # R2424: wake a sleeping daemon early for a new item (the poke channel); the daemon
                 # R2856: also for ops that end a claim or make an item ready again (done/wait/release/
                 # cancel/resolve): they free a slot a queued item waits for, or re-queue an item.
@@ -674,7 +688,7 @@ class Board:
                 except Exception:
                     pass
                 wakeup.ring(self.root)   # R14207: the daemon sleeps until rung, it no longer polls the file
-        return ev
+        return new
 
     def post(self, kind, to, frm, title, body='', after=(), refs=(), instance=None, urgent=False, type=None, wait=False,
              options=(), recommend=None, parent=None, route=None, model=None, trigger=None,
@@ -1485,6 +1499,41 @@ class Board:
             ev['landed'] = landed
         self.append(ev, check)
         return new
+
+    def mark_merges(self, marks):
+        """R20694: mark_merge for all cards of a train, in one board write. `marks`: [[card, 'merged', the landed
+        commit or None] or [card, 'failed', the repair card]]. A card that no longer awaits its merge is left out (a
+        failed one too: marked failed once). One with a step to post for after its merge is marked by itself.
+        -> {card marked: its follow-up card or None}."""
+        out, plain = {}, []
+        items = self.fold()
+        for iid, state, ref in marks:
+            it = items.get(iid) or {}
+            m = it.get('merge') or {}
+            if state == 'merged' and (it.get('after_merge') or '').strip() and not plan_id(m.get('base')):
+                try:
+                    out[iid] = self.mark_merge(iid, 'merged', landed=ref)
+                except Conflict:
+                    pass
+            else:
+                plain.append((iid, state, ref))
+
+        def make(items):
+            evs = {}
+            for iid, state, ref in plain:
+                it = items.get(iid) or {}
+                ok = ('pending', 'failed', 'dropped') if state == 'merged' else ('pending',)
+                if iid in evs or not merge_tracked(it) or it['merge'].get('state') not in ok:
+                    continue
+                evs[iid] = {'op': 'merge', 'id': iid, 'instance': AUTO, 'state': state}
+                if state == 'failed':
+                    evs[iid]['fix'] = ref
+                else:
+                    evs[iid].update({'followup': None, **({'landed': ref} if ref else {})})
+            return list(evs.values())
+        if plain:
+            out.update((e['id'], None) for e in self.append_all(make))
+        return out
 
     def _after_merge(self, it):
         """Post the step card `it` named for after its merge (`ab done --after-merge`), once. -> its id, or None."""

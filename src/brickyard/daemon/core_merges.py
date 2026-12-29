@@ -11,7 +11,7 @@ from ..board import AUTO, PROMPTS, Conflict, join_modify, merge_tracked
 from .. import board_repair, knowledge as kn, plans, release
 from ..procs import proc_ctime, proc_exe, same_process
 from ..prompttext import texts
-from . import console, headclock, mergequeue, worktrees
+from . import console, headclock, mergequeue, treedrop, worktrees
 from .policy import read_policy_raw
 from .registry import TERMINAL
 from .core_lib import plan_dir_for
@@ -389,7 +389,8 @@ class MergeSteps:
                 continue
             recs = self._on_branch(br)
             if any(r['state'] not in TERMINAL or r.get('merging') or (r.get('cancelled') or {}).get('hold')
-                   or self.kept_running(r) for r in recs):     # R18386-2: not while its kept processes run
+                   or self.kept_running(r) or treedrop.pending(self.family_dir, r['id'])
+                   for r in recs):     # R18386-2: not while its kept processes run; R20694: nor while it is removed
                 continue
             shas, all_merged = known[(repo, br)], merged[(repo, br)]
             landed = (all_merged and mergequeue.tip_recorded(repo, br, shas, run=self.git)) \
@@ -504,6 +505,10 @@ class MergeSteps:
         wt = rec.get('worktree')
         if not wt or rec.get('worktree_released') or rec.get('worktree_to') or rec.get('merging'):
             return None
+        if rec.get('releasing'):      # R20694: being removed; not by this process: the one that began it ended
+            if not treedrop.pending(self.family_dir, rec['id']):
+                self.release_tree(rec, rec['releasing'].get('dirty_ok'), rec['releasing'].get('kept_tip'))
+            return None
         if rec['state'] in ('starting', 'rotating', 'stopping') or (rec.get('turn') or {}).get('running'):
             return None
         if (rec.get('cancelled') or {}).get('hold'):
@@ -524,13 +529,7 @@ class MergeSteps:
         if state == 'nothing' and rec['state'] in ('stopped', 'failed') and m.get('kept_tip', '-') != tip:
             if self.hold_for_kept(rec):
                 return None    # R18386-2: its kept processes may run from it; release_retries removes it after
-            removed, msg = worktrees.release(wt, run=self.git, dirty_ok=dirty_ok,
-                                             patch_dir=self.patch_dir() if dirty_ok else None)
-            rec['worktree_released'] = removed
-            self.retry_later(rec, removed, msg)
-            if not removed:
-                rec['merge'] = dict(m, kept_tip=tip)
-            self.log('worktree', workload=rec['workload'], instance=rec['id'], ok=removed, reason=msg)
+            self.release_tree(rec, dirty_ok, tip)
             return None
         if state != 'ready':
             return None
@@ -619,10 +618,7 @@ class MergeSteps:
                      quick_runs=res.get('quick_runs'), full=res.get('full'),     # R19224: why the round was the full suite
                      regenerated=res.get('regenerated') or None, **kw)     # R7221
             if rec['state'] in ('stopped', 'failed') and info and not self.hold_for_kept(rec):     # R18386-2
-                removed, msg = worktrees.release(info, run=self.git)
-                rec['worktree_released'] = removed
-                self.retry_later(rec, removed, msg)
-                self.log('worktree', workload=rec['workload'], instance=inst, ok=removed, reason=msg)
+                self.release_tree(rec)
         elif st in mergequeue.FAILED_STATES:
             title, body = mergequeue.item_text(rec, info, res, items=self.items)
             to = 'user' if st == 'merge_failed' else rec['workload']   # the main checkout's state is the user's
