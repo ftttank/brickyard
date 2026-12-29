@@ -288,15 +288,12 @@ watch: [#Board._after_merge]
 
 @@ after-merge.body
 class: interface
-watch: [#Board._after_merge, #Board._deliver_result]
+watch: [#Board._after_merge, #Board._deliver_result, "brickyard:src/brickyard/thread_context.py#quoted_ref"]
 
 {card} 的分支已合进主分支。交卡时写明合并后要做的事：
 {step}
 
 照这件事做完再 done。本卡是 {card} 的子卡，结论会自动贴回 {card}。
-
-{card}（{title}）的结果：
-{result}
 
 @@ drop.reason
 class: interface
