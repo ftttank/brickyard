@@ -23,7 +23,7 @@ watch: [#run_tests]
 class: interface
 watch: [#failure_text]
 
-{nl}…（中间略，完整输出见文件）…{nl}
+{nl}…（中间略）…{nl}
 
 @@ output.tail
 class: interface
