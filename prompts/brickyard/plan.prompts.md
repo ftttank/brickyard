@@ -102,7 +102,7 @@ watch: [#knowledge_warnings]
 class: interface
 watch: [#_unmapped_warnings, #unmapped_anchor_repos]
 
-anchors name repo "{name}", which no worktree or code_repos row maps (never checked for staleness): fix the name or add the repo ({entries})
+anchors name repo "{name}", which no worktree or code_repos row maps (never checked for staleness): fix the name; another project's source: anchor it `tool:<cli>`; a repo this plan works with: ask the user to add it (console ⚙, Reference) ({entries})
 
 @@ entry.history
 class: habit
@@ -685,7 +685,7 @@ watch: [#knowledge_main]
 class: interface
 watch: [#knowledge_main, #find_entries]
 
-no entry is anchored on {target}: add a new one with `anchor:`
+no entry has an anchor or `watch:` on {target}
 
 @@ stamp.no-anchor
 class: interface
