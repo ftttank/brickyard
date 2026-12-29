@@ -23,7 +23,7 @@ watch: [#candidates, brickyard:src/brickyard/control/dashboard.py#render]
 class: interface
 watch: [#candidates, brickyard:src/brickyard/control/dashboard.py#render]
 
-start `{name}` with its brief; name it `{next}`
+start `{name}`; name the first `{next}`
 
 @@ start.spec-wants
 class: interface
