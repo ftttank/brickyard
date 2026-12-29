@@ -37,7 +37,7 @@ watch: [#WakeSteps._orphan_replies]
 class: interface
 watch: [#WakeSteps._orphan_replies]
 
-the question this item waited on
+a question about this item
 
 @@ answer.after-close
 class: interface
@@ -55,7 +55,7 @@ The user {verb} {id} ({title}), {which}, with:
 
 {ans}
 
-Continue this item from that answer{if no hint} (do not ask it again){end}; `ab read {id}` and name {id} in your explain.{if hint} Note (R2904/R2994): {hint}.{end}
+Continue this item from that answer{if no hint} (do not ask it again){end}.{if hint} Note (R2904/R2994): {hint}.{end}
 
 @@ answer.also
 class: interface
@@ -65,7 +65,7 @@ The user {if answered}answered{end}{if no answered}cancelled{end} {id} ({title})
 
 {ans}
 
-Act on it with the rest; `ab read {id}`.
+Act on it with the rest.
 
 @@ answer.card.title
 class: interface
@@ -90,7 +90,7 @@ The user {verb} {id} ({title}) with:
 
 {ans}
 
-Read {id} (`ab show {id}`) for what was asked. {if plan}It was a question reconcile asked about the whole plan. {end}{if no hint}Act on the answer (or, if it is a question/pushback, answer it and say what you changed).{end}{if hint}Act on it as the note below says.{end} Then `ab read {id}` and name {id} in your explain.{if hint}
+Read {id} (`ab show {id}`) for what was asked. {if plan}It was a question reconcile asked about the whole plan. {end}{if no hint}Act on the answer (or, if it is a question/pushback, answer it and say what you changed).{end}{if hint}Act on it as the note below says.
 
 Note (R2904/R2994): {hint}.{end}
 
