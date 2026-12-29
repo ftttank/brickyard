@@ -270,9 +270,9 @@ watch: [#Board._close_delivered]
 
 @@ delivered.recheck
 class: interface
-watch: [#Board._close_delivered, #Board.fire_rechecks]
+watch: [#Board._close_delivered, #plan_rechecks]
 
-（卡已关闭。复查 {gates} 由 daemon 接着数，控制台 Monitors 可见；够数{deadline}时自动开一张新卡给新 worker 下结论。）
+（卡已关闭。复查 {gates} 由 daemon 接着数，控制台 Monitors 可见；够数{deadline}时自动开一张新卡给新 worker 下结论；count: 到期时一次也没数到，就直接结项、不开卡。）
 
 @@ delivered.no-recheck
 class: interface
