@@ -125,3 +125,33 @@ def test_old_tests_import_the_old_code_not_the_sessions(tmp_path, monkeypatch):
         'def test_no_session():\n    assert "AB_ANYTHING" not in os.environ\n', encoding='utf-8')
     assert pools.run_tests(str(tmp_path / 'old'), ['tests/test_probe.py']) == {
         'tests/test_probe.py::test_old': 'passed', 'tests/test_probe.py::test_no_session': 'passed'}
+
+
+def test_an_answering_session_may_read_its_folder_and_nothing_else():
+    import readonly_hook as g
+    root = 'C:/x/mbq/w1'
+    for ok in ('ls; cd repo && git log --oneline -i --grep="a|b" | head -5 2>/dev/null', 'cat repo/a.py 2>&1 | wc -l',
+               "grep -niE 'quote|/api/x|\\.\\.' PROGRESS.md | cut -c1-90", 'cd repo && cat ../PROGRESS.md',
+               'ab show R1183 | sed -n 1,20p', 'for f in a b; do cat $f; done', 'git -C repo show abc:docs/x.md',
+               'cat C:\\\\x\\\\mbq\\\\w1\\\\repo\\\\a', 'grep -n x /c/x/mbq/w1/knowledge/a.md'):
+        assert g.refused(ok, root, root) is None, ok
+    for no in ('cat ../w2/PROGRESS.md', 'ls ~', 'ls $HOME/.claude', 'cd .. && ls', 'cat C:/plans/_board/board.jsonl',
+               'git -C C:/code/brickyard log', 'echo x > repo/a', 'python -c "print(1)"', 'curl http://x', 'sed -i s/a/b/ f',
+               'find . -delete', 'echo $(cat x)', 'git commit -m x', 'cat /c/plans/x', 'grep -r x /c/plans',
+               'git log --output=x', 'cd repo && cat ../../w3/a'):
+        assert g.refused(no, root, root), no
+
+
+def test_a_session_that_read_outside_its_folder_is_found_and_a_refused_try_is_told_apart(tmp_path):
+    import run_questions as rq
+    def use(i, name, **inp):
+        return {'type': 'assistant', 'message': {'content': [{'type': 'tool_use', 'id': i, 'name': name, 'input': inp}]}}
+    def res(i, err):
+        return {'type': 'user', 'message': {'content': [{'type': 'tool_result', 'tool_use_id': i, 'is_error': err}]}}
+    log = [{'type': 'system', 'message': 'text, not a message'},
+           use('a', 'Bash', command='cd repo'), res('a', False), use('b', 'Bash', command='cat ../PROGRESS.md'), res('b', False),
+           use('c', 'Bash', command='cat ../../w2/PROGRESS.md'), res('c', False),
+           use('d', 'Read', file_path='C:/plans/_board/board.jsonl'), res('d', True),
+           use('e', 'Grep', pattern='../..', path='C:\\x\\mbq\\w1\\repo'), res('e', False)]
+    (tmp_path / 'turn-1.jsonl').write_text('\n'.join(map(json.dumps, log)), encoding='utf-8')
+    assert [(c['tool'], c['read']) for c in rq.outside(str(tmp_path), 'C:/x/mbq/w1')] == [('Bash', True), ('Read', False)]
