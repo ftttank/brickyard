@@ -146,15 +146,15 @@ cancelled by {by}: {reason}
 
 @@ recheck.fired
 class: interface
-watch: [#item_lines]
+watch: [#item_lines, brickyard:src/brickyard/board.py#Board.apply_rechecks]
 
-{why}: see {card}
+{why}: {if card}see {card}{end}{if no card}no card was posted{end}
 
 @@ recheck.counting
 class: interface
-watch: [#item_lines]
+watch: [#item_lines, brickyard:src/brickyard/board.py#plan_rechecks]
 
-the daemon is counting; it posts a new card when met or at the deadline
+the daemon is counting; it posts a new card when met or at the deadline (none if nothing it counts has happened by then)
 
 @@ child-result
 class: interface
