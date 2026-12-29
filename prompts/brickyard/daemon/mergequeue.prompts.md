@@ -148,7 +148,7 @@ watch: [#item_text]
 class: interface
 watch: [#item_text]
 
-合并队列把 {br}（{name} 的工作）rebase 到 {base} 后跑了{if full}全量测试{end}{if no full}相关测试（守卫测试、改动文件对应的测试、上次失败的测试）{end}，没有通过（失败不复跑，R11189），所以没合并；分支已恢复成原来的提交。{if stack}
+合并队列把 {br}（{name} 的工作）rebase 到 {base} 后跑了{if full}全量测试{end}{if no full}相关测试（标了 always 的测试、改动文件对应的测试、上次失败的测试）{end}，没有通过（失败不复跑，R11189），所以没合并；分支已恢复成原来的提交。{if stack}
 这一批里它叠在 {under} 之上，二分查到是它让下面的测试失败，不是那些分支。{end}
 
 失败的测试：
@@ -170,15 +170,17 @@ watch: [#item_text]
 
 @@ item.refused.what
 class: interface
-watch: [#item_text]
+watch: [#item_text, #_ff, brickyard:src/brickyard/daemon/core_merges.py#MergeSteps.merge_done]
 
-合并队列把 {br}（{name} 的工作）rebase 并测试通过后，ff-only 合并进 {base} 被拒。
+合并队列把 {br}（{name} 的工作）rebase 好后，ff-only 合并进 {base} 被 git 拒了：没合并，分支已恢复成原来的提交。被拒不是测试没过，原因看下面的输出，多半在主检出：它不在 {base} 上，或有没提交的改动挡着。
+
+这张卡归用户：先按输出把主检出理好（切回 {base}，或把挡路的改动提交、移走）。之后，plan 的分支在这张卡关掉后自动再合；别的分支要有新提交才会再合，所以发一张卡让实例把 {br} 重新合上。下面的“怎么处理”是写给实例的，用户不用照做。
 
 @@ item.how
 class: interface
 watch: [#item_text]
 
-怎么处理：简报里给你的工作树（下面写作 <wt>）已经带着这个分支的全部提交，不用再复制。在里面 `git -C <wt> rebase {base}`，冲突就改文件、`git -C <wt> add <文件>`、`git -C <wt> rebase --continue`；测试没过就修好再 commit；跑相关测试文件后 ab done，合并队列会再合并，合进去后工作树自动删掉。
+怎么处理：简报里给你的工作树（下面写作 <wt>）已经带着这个分支的全部提交，不用再复制。在里面 `git -C <wt> rebase {base}`，冲突就改文件、`git -C <wt> add <文件>`、`git -C <wt> rebase --continue`；测试没过就修好再 commit；跑相关测试文件后 ab done，合并队列会再合并。
 本卡和原卡共用一份合并记录（R16438）：你的分支合进去，原卡就同时记成已合并；取消本卡，原卡的改动就不合了。
 分支：{br}，worktree：{path}，实例：{name}（{id}）。
 
