@@ -4,7 +4,7 @@ The words itemview.py gives an instance (`ab show`, `ab claim`, the brief). How 
 class: interface
 watch: [#_context_lines, brickyard:src/brickyard/thread_context.py#thread_lines]
 
- -> asked + result: under "Thread so far" below
+ -> under "Thread so far" below
 
 @@ context.quoted
 class: interface
@@ -128,7 +128,7 @@ waiting result: {result}
 class:
   - wish: your explain writes only what is new or changed since
   - interface: the rest
-watch: [#item_lines, brickyard:src/brickyard/cli.py#_parser]
+watch: [#item_lines, brickyard:src/brickyard/cli.py#_parser, brickyard:src/brickyard/board_text.py#full_answer, brickyard:src/brickyard/board_text.py#compose_result]
 
 given ({n} earlier result(s) of this card the user has already read, oldest first; your `ab done` / `ab wait` explain writes only what is new or changed since: the board puts this in front of it, everywhere the result is read. The conclusion itself changed: pass --rewrite and write the whole result):
 
@@ -166,7 +166,7 @@ child result: {result}
 class:
   - wish: Handle them
   - interface: the rest
-watch: [#item_lines, brickyard:src/brickyard/cli.py#main]
+watch: [#item_lines, brickyard:src/brickyard/cli.py#main, brickyard:src/brickyard/board_text.py#late_user_notes]
 
 !! {n} user note(s) added after this item was claimed, not answered yet: {notes}. Handle them; `ab done` / `ab wait` need a line "note <n>: <what you did>" in explain for each.
 
