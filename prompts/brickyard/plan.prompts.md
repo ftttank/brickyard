@@ -349,13 +349,13 @@ watch: [#archive_main]
 class: interface
 watch: [#archive_main]
 
-findings.md: plan uses knowledge/, nothing archived: delete the expired knowledge/<slug>.md and commit it instead (findings_archive.md is frozen)
+findings.md: this plan keeps its findings in knowledge/, nothing archived: delete the expired entry there and commit that with `ab plan knowledge commit`
 
 @@ archive.findings-skipped
 class: interface
 watch: [#archive_main]
 
-findings.md: plan uses knowledge/, skipped (below, only the format of the knowledge/ entries is checked; they have no size limit)
+findings.md: plan uses knowledge/, skipped
 
 @@ archive.invalidate-shape
 class: interface
@@ -373,7 +373,7 @@ findings.md: heading not found, skipped: {h}
 class: interface
 watch: [#archive_main]
 
-findings.md: {size}B > threshold -- check each entry's Keep-while; rerun with --invalidate "<### heading>||<reason>"
+findings.md: {size}B > threshold: for each entry whose `Keep while:` no longer holds, or that another entry supersedes, rerun with --invalidate "<exact ### heading line>||<reason>"
 
 @@ archive.budget
 class: interface
