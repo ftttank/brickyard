@@ -17,7 +17,7 @@ its context is large
 class:
   - wish: make the change {id} asks for or proposed
   - interface: the rest
-watch: [#HandoverSteps.deliver, #HandoverSteps.authorizations, #HandoverSteps.hand_on, brickyard:src/brickyard/daemon/core_starts.py#StartSteps.regranted]
+watch: [#HandoverSteps.granted_line, #HandoverSteps.deliver, #HandoverSteps.authorizations, #HandoverSteps.hand_on, brickyard:src/brickyard/daemon/core_starts.py#StartSteps.regranted]
 
 the user authorized {{id}} (`modify: yes`): you have a worktree, your predecessor had none and changed nothing; make the change {{id}} asks for or proposed
 

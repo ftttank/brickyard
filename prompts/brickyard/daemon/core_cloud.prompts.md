@@ -39,9 +39,9 @@ watch: [#CloudSteps.merge_sync_done]
 
 @@ sync.no-upstream.body
 class: interface
-watch: [#CloudSteps.merge_sync_done]
+watch: [#CloudSteps.merge_sync_done, brickyard:src/brickyard/daemon/mergequeue.py#upstream]
 
-协作开着，但 {repo} 找不到要同步的远程（origin 被删了，或没有跟踪配置）：合并队列停了，排队的分支都留在队列里。把 origin 加回来（`git -C {repo} remote add origin <云端仓库地址>`）后下一轮自动恢复。关协作也要先和云端同步一次，所以没有 origin 时关不掉。
+协作开着，但 {repo} 找不到要同步的远程（origin 被删了）：这个仓库的合并停了，排队的分支都留在队列里。把 origin 加回来（`git -C {repo} remote add origin <云端仓库地址>`）后下一轮自动恢复合并。删 origin 时 git 会把主分支的跟踪配置一起删掉，所以云端分支和本地主分支不同名时（如云端 main、本地 master），还要运行 `git -C {repo} fetch origin` 和 `git -C {repo} branch -u origin/<云端分支> <本地主分支>`，不然会去同步云端的同名分支。关协作也要先和云端同步一次，所以没有 origin 时关不掉。
 
 @@ push-guard.title
 class: interface
