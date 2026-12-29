@@ -3,9 +3,9 @@ the cap held back. How this file is written: prompttext.py.
 
 @@ held-back
 class: interface
-watch: [#candidates, brickyard:src/brickyard/control/dashboard.py#render]
+watch: [#candidates, brickyard:src/brickyard/control/dashboard.py#render, brickyard:src/brickyard/ui/views_sessions.py#alerts]
 
-{name}: +{n} held back, family at cap {cap}
+{name}: +{n} would exceed the family cap {cap}
 
 @@ start.summary
 class: interface
@@ -93,9 +93,9 @@ spec says paused but {live} instance(s) live
 
 @@ pause.spec-action
 class: interface
-watch: [#candidates, brickyard:src/brickyard/control/dashboard.py#render]
+watch: [#candidates, brickyard:src/brickyard/control/dashboard.py#render, brickyard:src/brickyard/daemon/core_lifecycle.py#LifecycleSteps.stop_paused]
 
-end the live `{name}` instance(s) after they flush
+end the live `{name}` instance(s)
 
 @@ pause.idle
 class: interface
@@ -107,19 +107,19 @@ idle {age}, no backlog, no claims
 class: interface
 watch: [#candidates, brickyard:src/brickyard/control/dashboard.py#render]
 
-end the idle `{name}` instance(s){if desired} and set Desired to paused in the spec (else start is proposed again){end}
+end the idle `{name}` instance(s){if desired}; to keep it stopped, set Desired to paused in the spec{end}
 
 @@ pause.cap
 class: interface
-watch: [#candidates, brickyard:src/brickyard/control/dashboard.py#render]
+watch: [#candidates, brickyard:src/brickyard/control/dashboard.py#render, brickyard:src/brickyard/daemon/core_starts.py#StartSteps.do_pause]
 
 family has {live} live AI instances, cap {cap}; lowest priority first
 
 @@ pause.cap-action
 class: interface
-watch: [#candidates, brickyard:src/brickyard/control/dashboard.py#render]
+watch: [#candidates, brickyard:src/brickyard/control/dashboard.py#render, brickyard:src/brickyard/daemon/core_lifecycle.py#LifecycleSteps.stop_paused]
 
-end the `{name}` instance(s) after they flush
+end the `{name}` instance(s) at turn end; cards they hold go back to the queue
 
 @@ unblock.action
 class: interface
