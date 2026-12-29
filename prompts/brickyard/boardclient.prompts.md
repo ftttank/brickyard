@@ -2,9 +2,9 @@ The words boardclient.py gives an instance. How this file is written: prompttext
 
 @@ service.start
 class: interface
-watch: [#_start_hint]
+watch: [#_start_hint, brickyard:src/brickyard/daemon/core_console.py#ConsoleSteps.board_service]
 
-start it: `python -m brickyard.boardsvc --family-dir <the family whose console serves this one>` (the daemon's tick and watchdog start it while the console runs)
+its launcher, the daemon or the watchdog starts it again by itself: make the same call again after a minute, for up to 5 minutes. Still nothing: `python -m brickyard.boardsvc --family-dir <the family whose console serves this one; no console: this family>` in the background (it keeps running)
 
 @@ service.none
 class: interface

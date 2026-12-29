@@ -16,4 +16,4 @@ this token answers only `ab` calls
 class: interface
 watch: [#who, brickyard:src/brickyard/memberwork.py#EXECUTOR_CALLS]
 
-not open to an executor: it only takes and hands in its member's cards
+not open to an executor: its token is only for work on its member's cards

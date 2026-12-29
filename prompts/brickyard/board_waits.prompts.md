@@ -261,6 +261,6 @@ watch: [#settled_result, brickyard:src/brickyard/control/planupkeep.py#result_li
 
 @@ settled.read
 class: interface
-watch: [#settled_result, #user_has_read]
+watch: [#settled_result, #user_has_read, brickyard:src/brickyard/membertext.py#result_marked]
 
 {card} 已读: {title}
