@@ -22,7 +22,7 @@ the user picked none of the options and wrote their own reply: another round of 
 class: habit
 watch: [#_reply_hint, #_looks_like_question]
 
-this reply reads like a question/pushback, not a decision: answer it (continue the thread / post a follow-up), do not treat the line as settled
+this reply reads like a question/pushback. If it picks one of the options, that is their decision: act on it, and answer what their note asks. Otherwise it is not a decision: answer it (continue the thread / post a follow-up), do not treat the line as settled
 
 @@ ended-with-host
 class: interface
