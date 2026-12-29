@@ -474,6 +474,39 @@ class OwnerMemberAcceptanceTest(ServerBase):
         self.assertEqual(((it[o].get('merge') or {}).get('state'), (it[m].get('merge') or {}).get('state')),
                          ('merged', 'merged'))
 
+    @pytest.mark.always
+    def test_the_knowledge_a_member_card_writes_reaches_the_host(self):
+        """R20445: the AB_REMOTE file names what the card's knowledge is compared with (knowledge_base), at the
+        start and after a later turn's rewrite: without it the remote `ab done` pushed no knowledge at all."""
+        from test_gitserve import commit_file, git
+        from brickyard import gitserve
+        host = os.path.join(self.fdir, '.brickyard')
+        git(self.tmp.name, 'init', '-q', '-b', 'master', host)
+        commit_file(host, 'knowledge/a.md', 'a\n', 'init')
+        pd = self.mfam + '--scripts'
+        self.assertTrue(os.path.isdir(pd))
+        git(self.tmp.name, 'clone', '-q', gitserve.remote_url(self.c.base, 'fam', 'knowledge'),
+            os.path.join(pd, '.brickyard'), env=gitserve.auth_env(self.c.base, self.tok))
+        o, m, os_, ms = self.start_both()
+        path = ms['env']['AB_REMOTE']
+
+        def remote_file():
+            with open(path, encoding='utf-8') as fh:
+                return json.load(fh)
+        first = remote_file()
+        self.assertEqual(first['knowledge_base'], 'origin/master')
+        self.mrt.finish(ms['instance'], context_tokens=160000)      # its next turn (write the hand-off) rewrites the file
+        self.rounds()
+        self.assertTrue(self.sends(self.mrt, ms['instance']))
+        later = remote_file()
+        for k in ('knowledge', 'knowledge_base', 'pull_s', 'agent_t'):
+            self.assertEqual(later[k], first[k], k)
+        tip = commit_file(later['knowledge'], 'knowledge/b.md', 'b\n', f'{m}: learned')
+        self.ab(ms['env'], 'cause', m, '--not-a-fix', 'a new feature')
+        self.ab(ms['env'], 'done', m, '--fields-file', self.fields())
+        self.assertEqual(self.items()[m]['state'], 'done')
+        self.assertIn(tip, git(host, 'rev-list', '--all').split())
+
 
 if __name__ == '__main__':
     unittest.main()

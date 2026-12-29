@@ -150,6 +150,8 @@ class ExecutorSteps:
         rec = self.reg.instances.get(inst) or {}
         # R20445: the start's measurements (core_starts: pull_s, agent_t) go to the remote `ab done` on every rewrite
         extra = dict(rec.get('member_timing') or {}, member=self.assignee, knowledge=knowledge or None)
+        if knowledge:       # what its `ab done` compares the card's knowledge with; without it nothing is pushed
+            extra['knowledge_base'] = (rec.get('kworktree') or {}).get('base')
         if predecessor:
             extra.update(predecessor=wire(predecessor),
                          handoff=(self.reg.instances.get(predecessor) or {}).get('handoff_id'))
