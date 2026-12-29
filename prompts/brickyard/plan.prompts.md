@@ -34,7 +34,7 @@ watch: [#knowledge_lint, brickyard:src/brickyard/knowcheck.py#check_tree]
 class: interface
 watch: [#_anchor_problems]
 
-{n}: no anchor: add `anchor: <kind>:<object>` (the one object it is about; see `ab plan knowledge find`)
+{n}: no anchor: add `anchor: <kind>:<object>` (the one object it is about)
 
 @@ anchor.shape
 class: interface
