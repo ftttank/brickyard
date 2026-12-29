@@ -26,9 +26,9 @@ spends money
 
 @@ ask.nothing
 class: wish
-watch: [#ask_user_text]
+watch: [#ask_user_text, brickyard:src/brickyard/daemon/briefs.py#needs_user_text]
 
-nothing: decide everything yourself and write the reason
+nothing on the user's own list: decide everything yourself and write the reason, except what a family policy named right after this keeps for the user
 
 @@ language.item
 class: wish

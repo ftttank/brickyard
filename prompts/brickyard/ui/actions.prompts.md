@@ -30,7 +30,7 @@ Go with your recommendation: settle each open question in the quoted result as i
 class: interface
 watch: [#quote]
 
-{_}(its result is not live yet: waiting on {on})
+{_}(when this was written its result was not live: waiting on {on})
 
 @@ quote.member-card
 class: interface
