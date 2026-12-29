@@ -172,15 +172,15 @@ only items of this type (e.g. unblock)
 
 @@ help.claim.lease
 class: interface
-watch: [#_parser]
+watch: [#_parser, #_dur, brickyard:src/brickyard/board_base.py#DEFAULT_LEASE_S, brickyard:src/brickyard/board.py#Board.fold]
 
-e.g. 30m, 4h (default 4h)
+how long the claim lasts after your last sign of activity; then the card is open again. e.g. 30m, 4h (default 4h)
 
 @@ help.claim.steal
 class: interface
-watch: [#_parser]
+watch: [#_parser, brickyard:src/brickyard/board.py#Board.claim, brickyard:src/brickyard/board.py#Board.fold]
 
-CAS against claimed instead of open (lease-expired takeover is automatic)
+take over a card another instance holds now; refused when the card is open (one whose lease ran out is): claim that without --steal
 
 @@ help.done.no-autocommit
 class: interface
@@ -290,7 +290,7 @@ a test or command that fails now, and its failing output
 class: interface
 watch: [#_parser, brickyard:src/brickyard/causegate.py#clean]
 
-this card fixes nothing wrong (a new feature, a change the user asked for): why; instead of the five fields
+why this card fixes no wrong result (a new feature, a rename, a wording change the user asked for); instead of the five fields. An error the user asked you to fix is a fix
 
 @@ help.cause.confirm
 class: interface
