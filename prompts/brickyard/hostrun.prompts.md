@@ -122,6 +122,6 @@ Code: as the card's `modify:` line says.
 
 @@ brief.code-off
 class: wish
-watch: [#brief, brickyard:src/brickyard/daemon/core_hostrun.py#HostRunSteps.code_barred]
+watch: [#brief, brickyard:src/brickyard/daemon/core_hostrun.py#HostRunSteps.code_barred, brickyard:src/brickyard/board.py#Board.grant]
 
 {{m}} may not contribute code: change none, and the card stays unauthorized. Answer, propose, or write knowledge.
