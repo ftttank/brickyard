@@ -10,6 +10,16 @@ commits behind a section.
 
 <!-- ab publish adds the newest section below this line -->
 
+### 2026-12-28 (GitHub `a108788` → `086253a`; 8 commits, 162 files, +1348 / −42967 lines)
+- each machine goes back by itself to its last good version when a new one crashes, hangs or cannot dispatch, tells the user, posts a repair card and tries again once that has merged (`7d20cef8`)
+- a launcher hands its child the log's handles, so a crash under pythonw.exe leaves its error text; a child without output replaces an old launcher too; the board service adopts its log (`46720542`)
+- the tests are the complete flows and the contracts of five parts (board, starts and quota, merging, the guard on code changes, the privacy check before a push); the flows, marked always, run at every merge; the rest goes, with what only it used (`31580bcb`)
+- a failing suite on what comes back from the cloud lands nothing, and a member's card is not claimed by this machine: the kept tests report both when broken (R19888-4) (`6f75e2df`)
+- a new version that cannot start instances goes back after 3 tries, whatever step of the start fails (a crash while preparing or no worktree was never counted, and a failed launch was tried only once) (`dfe26c04`)
+- the repair card says to mark the kept test always (the merge queue runs those), that at most 40 commits are listed; the failing-ticks notice also fits a version it could not leave (`332e027d`)
+- the question after a second rollback no longer claims a repair that may never have been made; the rollback notice says each machine judges for itself (`4da5ee9f`)
+- file hook prompts: the stale note names every cause of the mark and the stamp command; the recheck note covers several cards (`086253a2`)
+
 ### 2026-12-27 (GitHub `1b77635` → `6bce3f5`; 3 commits, 8 files, +32 / −14 lines)
 - a start that finds no agent executable anywhere pauses the workload's starts (missing_exe knows 'executable not found') (`e0532f82`)
 - tests that assert a cached state hold its max age open, so a loaded machine cannot expire it between two polls (`40f16e58`)
