@@ -172,6 +172,60 @@ def pip_install(python, path):
     return p.returncode == 0, (p.stdout + p.stderr).strip()[-600:]
 
 
+def _names(path, args, run):
+    """-> the set of file names `git diff <args>` lists, or None when it fails."""
+    rc, out = run(['-C', path, 'diff', '--name-only', '--no-renames', '-z'] + args)
+    return {n for n in out.split('\0') if n} if rc == 0 else None
+
+
+def undo_half(path, old, tip, there, run=_git):
+    """R21429: `merge --ff-only` from `old` to `tip` failed in a copy that was clean before, and HEAD is still `old`:
+    take back what it had already written (git changes the files and the index before the branch), else the next
+    follow() takes that for the user's changes and refuses for good. Only a file that is exactly as `tip` has it, or
+    is gone, is put back: anything else is somebody's edit and stays (the next follow() reports it). `there`: the
+    files new in `tip` that lay untracked in the copy before; they stay too. -> what went wrong, or None."""
+    added, gone = (_names(path, [f'--diff-filter={k}', old, tip], run) for k in 'AD')
+    if added is None or gone is None:
+        return 'cannot compare the two versions'
+    rc, msg = run(['-C', path, 'read-tree', tip])       # the index only: which files are not as `tip` has them
+    others = _names(path, [], run) if rc == 0 else None
+    rc2, msg2 = run(['-C', path, 'read-tree', old])
+    changed = _names(path, [], run) if rc2 == 0 else None
+    if others is None or changed is None:
+        return (msg if rc else msg2)[-300:] or 'cannot compare the files'
+    bad = []
+    for f in sorted(added - others - set(there)):
+        full = os.path.join(path, f)
+        try:
+            if os.path.lexists(full):
+                os.remove(full)
+            folder = os.path.dirname(full)
+            while not _same_dir(folder, path) and os.path.isdir(folder) and not os.listdir(folder):
+                os.rmdir(folder)
+                folder = os.path.dirname(folder)
+        except OSError as e:
+            bad.append(f'{f}: {e}')
+    back = sorted(f for f in changed if not os.path.lexists(os.path.join(path, f)) or f not in others | gone)
+    for i in range(0, len(back), 100):      # a Windows command line has a length limit
+        rc, msg = run(['-C', path, 'checkout-index', '-f', '-q', '--'] + back[i:i + 100])
+        if rc != 0:
+            bad.append(msg[-200:])
+    return '; '.join(bad)[:300] or None
+
+
+def _fast_forward(path, old, tip, run):
+    """-> (HEAD afterwards, None when it is `tip`, else what went wrong). A half-done one is taken back."""
+    new_files = _names(path, ['--diff-filter=A', old, tip], run) or ()
+    there = [f for f in new_files if os.path.lexists(os.path.join(path, f))]
+    rc, msg = run(['-C', path, 'merge', '--ff-only', '-q', tip], timeout=FOLLOW_TIMEOUT)
+    new = run(['-C', path, 'rev-parse', 'HEAD'])[1].strip()
+    if rc == 0 and new == tip:
+        return new, None
+    why = f'fast-forward to {tip[:7]} failed: {msg[-300:]}'
+    left = undo_half(path, old, tip, there, run) if new == old else None
+    return new, why + (f'\nits half-done changes could not be taken back: {left}' if left else '')
+
+
 def follow(repo, base, run=_git, pip=pip_install, cfg_path=None, isfile=os.path.isfile):
     """A merge train just landed `base` of `repo`: move the run copy there when it follows that repo and branch.
     -> None when there is no run copy or it follows something else; else {'status', 'path', 'old', 'new', 'files',
@@ -222,10 +276,9 @@ def follow(repo, base, run=_git, pip=pip_install, cfg_path=None, isfile=os.path.
         out['prompts'] = promptpack.before_program(path, tip)
     except promptpack.PackError as e:
         return dict(out, status='prompts_failed', output=str(e)[-400:])
-    rc, msg = run(['-C', path, 'merge', '--ff-only', '-q', tip], timeout=FOLLOW_TIMEOUT)
-    new = run(['-C', path, 'rev-parse', 'HEAD'])[1].strip()
-    if rc != 0 or new != tip:
-        return dict(out, status='error', new=new, output=f'fast-forward to {tip[:7]} failed: {msg[-300:]}')
+    new, why = _fast_forward(path, old, tip, run)
+    if why:
+        return dict(out, status='error', new=new, output=why)
     out.update(status='moved', files=len(files))
     if 'pyproject.toml' in files:
         ok, log = pip(t['python'], path)

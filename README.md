@@ -171,7 +171,7 @@ hands over to it after its first tick. Each time the merge queue lands branches 
 daemon fast-forwards the run copy to it in the same train (no network: it fetches from the local path) and
 reinstalls only when `pyproject.toml` changed; the daemon and console notice their loaded files changed and
 restart themselves. A change of `prompts/` alone is live at once, with no restart. **Merged is live.** A run copy with local changes or commits of its own is not moved: the
-daemon posts a notice instead. The old daemon has already ended when the new code starts: if that fails, the
+daemon posts a notice instead. A fast-forward that fails half way is taken back, and the next merge tries again. The old daemon has already ended when the new code starts: if that fails, the
 watchdog (when installed) tries again; without
 `[release]` everything runs from the checkout that started it.
 

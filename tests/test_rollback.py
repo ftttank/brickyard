@@ -225,3 +225,83 @@ def test_a_real_daemon_leaves_a_broken_version_and_comes_back_with_the_repair(tm
         rec = selfrestart.read_record(fdir)
         end_recorded(recs)
         end_recorded([rec] if rec else [])
+
+
+# ---- R21429: a fast-forward of the run copy that fails half way (release.undo_half)
+OLD, NEW = 'src/brickyard/old.py', 'src/brickyard/more/new.py'
+
+
+def there(copy, name):
+    with open(os.path.join(copy.stable, name), encoding='utf-8') as fh:
+        return fh.read()
+
+
+def local_changes(copy):
+    return release._git(['-C', copy.stable, 'status', '--porcelain'])[1]
+
+
+def half(on_fail=lambda: None, broken=None):
+    """A git whose `merge --ff-only` stops after the files and the index, as when it cannot write the branch.
+    `on_fail` runs right after it; the command `broken` fails."""
+    def run(args, cwd=None, timeout=60):
+        if args[2] == 'merge':
+            rc, out = release._git(args[:2] + ['read-tree', '-m', '-u', 'HEAD', args[-1]])
+            assert rc == 0, out
+            on_fail()
+            return 128, "fatal: update_ref failed for ref 'HEAD'"
+        if args[2] == broken:
+            return 1, f'{broken} is broken'
+        return release._git(args, cwd=cwd, timeout=timeout)
+    return run
+
+
+@pytest.fixture
+def next_version(copy):
+    """The run copy has CORE and OLD; the version to take changes CORE, deletes OLD and adds NEW."""
+    commit(copy.dev, OLD, 'old\n')
+    assert release.follow(copy.dev, 'master')['status'] == 'moved'
+    git('-C', copy.dev, 'rm', '-q', OLD)
+    commit(copy.dev, NEW, 'new\n')
+    commit(copy.dev, CORE, 'v = 2\n')
+    return copy
+
+
+@pytest.mark.parametrize('real', [False, pytest.param(True, marks=pytest.mark.skipif(
+    os.name != 'nt', reason='only Windows refuses to replace a file that is open'))])
+def test_a_half_done_update_is_taken_back_and_the_next_merge_followed(next_version, real):
+    c = next_version
+    if real:        # any program that has the branch file open is enough
+        with open(os.path.join(c.stable, '.git', 'refs', 'heads', 'master'), encoding='utf-8'):
+            first = release.follow(c.dev, 'master')
+    else:
+        first = release.follow(c.dev, 'master', run=half())
+    assert (first['status'], first['new']) == ('error', first['old'])
+    assert 'update_ref' in first['output'] and 'taken back' not in first['output']
+    assert local_changes(c) == '' and (there(c, CORE), there(c, OLD)) == ('v = 1\n', 'old\n')
+    assert not os.path.exists(os.path.join(c.stable, os.path.dirname(NEW)))
+    commit(c.dev, CORE, 'v = 3\n')
+    assert release.follow(c.dev, 'master')['status'] == 'moved'
+    assert (there(c, CORE), there(c, NEW), local_changes(c)) == ('v = 3\n', 'new\n', '')
+
+
+def test_the_users_files_in_the_run_copy_are_kept(next_version):
+    c = next_version
+    write(os.path.join(c.stable, NEW), 'new\n')         # untracked, in the way: git refuses before it changes anything
+    assert release.follow(c.dev, 'master', run=lambda a, **kw: (1, 'refused') if a[2] == 'merge' else
+                          release._git(a, **kw))['status'] == 'error'
+    assert there(c, NEW) == 'new\n'
+    os.remove(os.path.join(c.stable, NEW))
+
+    def edit():
+        for name in (CORE, OLD, NEW):
+            write(os.path.join(c.stable, name), 'mine\n')
+    assert release.follow(c.dev, 'master', run=half(edit))['status'] == 'error'     # edited while the update ran
+    for _ in range(2):
+        assert release.follow(c.dev, 'master')['status'] == 'dirty'
+        assert [there(c, n) for n in (CORE, OLD, NEW)] == ['mine\n'] * 3
+
+
+@pytest.mark.parametrize('command', ['read-tree', 'checkout-index'])
+def test_a_half_done_update_that_cannot_be_taken_back_is_told(next_version, command):
+    out = release.follow(next_version.dev, 'master', run=half(broken=command))
+    assert out['status'] == 'error' and f'could not be taken back: {command} is broken' in out['output']
