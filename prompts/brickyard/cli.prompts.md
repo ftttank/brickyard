@@ -90,7 +90,7 @@ create the board directory
 class: interface
 watch: [#_parser]
 
-post an item to a workload (or * for all)
+post an item to a workload, to `user` (a question or a note to the user) or to `*` (all workloads)
 
 @@ help.post.kind
 class: interface
@@ -100,9 +100,9 @@ request / incident = work someone does (the daemon starts a worker); changed = F
 
 @@ help.post.after
 class: interface
-watch: [#_parser]
+watch: [#_parser, brickyard:src/brickyard/board_waits.py#dep_met]
 
-comma-separated ids this depends on
+comma-separated ids this depends on: it is not started until each is done and its changes are merged (a cancelled question to the user no longer holds it, a cancelled task still does)
 
 @@ help.post.touches
 class: interface
@@ -136,9 +136,9 @@ the recommended option key
 
 @@ help.post.needs-changes
 class: interface
-watch: [#_parser]
+watch: [#_parser, brickyard:src/brickyard/board.py#Board.post]
 
-R14079: a question to the user whose every answer means changing code: the console marks its answer box "tick Allow changes" (an answer without the tick authorizes nothing)
+R14079: a question to the user whose every answer means changing code: the console marks its answer box "Needs Allow changes" (an answer without the tick authorizes nothing)
 
 @@ help.post.ask-owner
 class: interface
