@@ -587,15 +587,15 @@ head {head}, {shared} shared: {terms}
 
 @@ unused.no-transcripts
 class: interface
-watch: [#knowledge_main]
+watch: [#knowledge_main, brickyard:src/brickyard/control/knowstale.py#entry_use]
 
-no transcripts found
+no result: no transcript folder of this plan (name one with --transcripts), no knowledge/ folder, or reading them failed
 
 @@ unused.head
 class: interface
-watch: [#knowledge_main]
+watch: [#knowledge_main, brickyard:src/brickyard/control/knowstale.py#unused_candidates]
 
-{n} delete candidates (listed on >= {min} items in {days} days, opened by none):
+{n} delete candidates (listed on >= {min} items in {days} days, opened or edited on none):
 
 @@ unused.listed-on
 class: interface
@@ -605,15 +605,15 @@ listed on {k} items
 
 @@ unused.rest
 class: interface
-watch: [#knowledge_main]
+watch: [#knowledge_main, brickyard:src/brickyard/control/knowstale.py#entry_use]
 
-{n} entries; never listed {never}; the others by items listed on / opened on, least opened first:
+{n} entries in all, {never} never listed; the others, smallest share opened first (at most 20 shown):
 
 @@ unused.listed-opened
 class: interface
-watch: [#knowledge_main]
+watch: [#knowledge_main, brickyard:src/brickyard/control/knowstale.py#entry_use]
 
-listed {k}, opened {u}
+listed on {k} items, opened or edited on {u}
 
 @@ cost.head
 class: interface
@@ -733,4 +733,4 @@ watch: [#prompts_main]
 class: interface
 watch: [#main]
 
-usage: ab plan {cmds} <plan_dir> ... (ab plan <cmd> --help)
+usage: ab plan {cmds} <plan_dir> ... (knowledge takes its own command first: ab plan knowledge <command> <plan_dir>; arguments: ab plan <cmd> --help)
