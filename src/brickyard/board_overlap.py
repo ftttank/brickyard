@@ -205,6 +205,7 @@ def fold_into(items, owned, snap, e):
         items[tid] = dict(json.loads(json.dumps(snap[tid])), children=items[tid].get('children') or [])
         owned.add(tid)
     t = items[tid]
+    t['updated'] = e['seq']      # R21363: see Board._replay own
     t['body'] = (t.get('body') or '') + fold_body(e.get('title'), e.get('body'), e['id'], files)
     t['folded'] = list(t.get('folded') or []) + [e['id']]
     t['touches'] = list(dict.fromkeys(touches_of(t) + list(e.get('touches') or [])))

@@ -351,6 +351,76 @@ class OwnerRoutes(HostRoutes):
         self.patch.start()
 
 
+class CrossCardChangeTests(unittest.TestCase):
+    """R21363: an event that changes another card than its own (a repair card handed in, landed or cancelled; an
+    answer handed over; a card merged into another) sends that one again too, so a port that asks for what changed
+    since its last look has the board as it is now, not an hour later at the next whole read."""
+
+    def setUp(self):
+        from brickyard import members
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.now = 1.7e9
+        self.b = Board(os.path.join(self.tmp.name, '_board'), clock=lambda: self.now)
+        self.b.ensure()
+        api = OwnerRoutes(self.tmp.name, lambda: self.now)
+        self.addCleanup(api.patch.stop)
+        self.port = RemoteBoard({'url': 'http://127.0.0.1:1', 'family': 'fam', 'token': 't',
+                                 'member': members.OWNER}, clock=lambda: self.now, call=api)
+
+    def same(self):
+        """The port's look after a write -> its cards, the same as a fresh read of the board."""
+        self.now += 1
+        got, want = self.port.load()[1], self.b.fold()
+        self.assertEqual(got, want)
+        return got
+
+    def deliver(self, rid, inst, branch):
+        self.b.claim(rid, 'w', inst)
+        self.b.done(rid, inst, 'changed it', extra={'merge': {
+            'repo': 'r', 'base': 'master', 'branch': branch, 'path': 'wt', 'shas': [branch]}})
+
+    def failed(self):
+        """-> (a card whose merge failed, its repair card), the port up to date."""
+        rid = self.b.post('request', 'w', 'user', 'change b', modify=True)['id']
+        self.deliver(rid, 'i1', 'one')
+        fix = self.b.post('request', 'w', 'daemon', 'repair it', modify=True, repairs=[rid])['id']
+        self.b.mark_merge(rid, 'failed', fix=fix)
+        self.assertEqual(self.same()[rid]['merge']['state'], 'failed')
+        return rid, fix
+
+    def test_repair_handed_in_and_landed(self):
+        rid, fix = self.failed()
+        self.deliver(fix, 'i2', 'two')
+        m = self.same()[rid]['merge']
+        self.assertEqual((m['state'], m['branch']), ('pending', 'two'))
+        self.b.mark_merge(rid, 'merged')            # seen in base by its content: no commit named
+        self.same()
+        self.b.mark_merge(fix, 'merged', landed='abc')
+        self.assertEqual(self.same()[rid]['merge']['landed'], 'abc')
+
+    def test_repair_cancelled(self):
+        rid, fix = self.failed()
+        self.b.cancel(fix, 'not needed')
+        self.assertEqual(self.same()[rid]['merge']['state'], 'dropped')
+
+    def test_answer_handed_over_by_another_cards_event(self):
+        q = self.b.post('request', 'user', 'w', 'which one?')['id']
+        self.b.claim(q, 'user', 'console')
+        self.b.done(q, 'console', 'the first')
+        self.same()
+        self.b.append({'op': 'post', 'kind': 'request', 'to': 'w', 'from': 'daemon', 'title': 'the answer',
+                       'hands_over': q})
+        self.assertTrue(self.same()[q]['delivered_to'])
+
+    def test_card_merged_into_another(self):
+        a = self.b.post('request', 'w', 'user', 'first')['id']
+        self.same()
+        self.b.append({'op': 'post', 'kind': 'request', 'to': 'w', 'from': 'user', 'title': 'second',
+                       'body': 'also this', 'touches': ['x.py'], 'folded_into': a, 'fold_files': ['x.py']})
+        self.assertIn('also this', self.same()[a]['body'])
+
+
 class OwnerExecutorTests(ExecutorBase):
     """R14783 (R14508-3): the owner's executor is the same executor over the owner's own family folder: the board
     service's routes with the owner token, the instances under their own names, the unassigned cards its work; while

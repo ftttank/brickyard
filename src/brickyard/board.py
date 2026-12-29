@@ -399,11 +399,14 @@ class Board:
         items = {k: dict(v, children=[]) for k, v in snap.items()}   # shallow; deep-copied on first event
         owned = set()
 
-        def own(iid):                        # R16438: another item than the event's, about to be written
+        def own(iid):                        # R16438: another item than the event's, about to be written by `e`
             if iid in snap and iid not in owned:
                 items[iid] = dict(json.loads(json.dumps(snap[iid])), children=[])
                 _new_words(items[iid])
                 owned.add(iid)
+            # R21363: changed by this event too, so whoever reads what changed since a seq (memberwork.items_view)
+            # gets it again; without it the daemon kept a repaired card's old merge record for up to an hour
+            items[iid]['updated'] = e['seq']
             return items[iid]
         for e in events:
             inst = e.get('instance')
@@ -448,7 +451,7 @@ class Board:
                 if e.get('needs_changes'):          # R14079: the answer box asks for Allow changes
                     items[e['id']]['needs_changes'] = True
                 if e.get('hands_over') in items:    # R3056: a forward item takes the answer to that question
-                    _mark_delivered(items, owned, snap, e['hands_over'], e['id'], 'post', e['t'])
+                    _mark_delivered(items, owned, snap, e['hands_over'], e['id'], 'post', e)
                 if 'touches' in e:                  # R13205: where it will change (board_overlap)
                     items[e['id']]['touches'] = list(e['touches'])
                 if e.get('folded_into'):            # R13205: merged into an open card that changes the same files
@@ -499,7 +502,7 @@ class Board:
                 if e.get('answers'):          # R2988: the answered questions that woke it (see ack_answers)
                     it['resumed_answers'] = list(e['answers'])
                     for q in e['answers']:    # R3056: ...and that item now holds each of those answers
-                        _mark_delivered(items, owned, snap, q, it['id'], 'resume', e['t'])
+                        _mark_delivered(items, owned, snap, q, it['id'], 'resume', e)
             elif op == 'reopen':             # R3865: a done card the user's answer comes back to (Board.reopen)
                 it['reopened'] = {'t': e['t'], 'result': it.get('result'), 'answers': list(e.get('answers') or [])}
                 it.update(state='open', by=None, instance=None, claim_t=None, result=None, closed_t=None,
@@ -507,7 +510,7 @@ class Board:
                 if e.get('answers'):
                     it['resumed_answers'] = list(e['answers'])
                     for q in e['answers']:
-                        _mark_delivered(items, owned, snap, q, it['id'], 'reopen', e['t'])
+                        _mark_delivered(items, owned, snap, q, it['id'], 'reopen', e)
             elif op == 'reask':              # R5293: old logs only (Clarify, removed R7652): a Q&A card asked again
                 it['rounds'] = list(it.get('rounds') or []) + [
                     {'body': it.get('body') or '', 'result': it.get('result'), 'picked': it.get('picked'),

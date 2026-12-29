@@ -621,14 +621,14 @@ class _Already(Exception):
     """hand_over: the answer is already handed to that same taker (nothing to write)."""
 
 
-def _mark_delivered(items, owned, snap, qid, to, via, t):
-    """Fold helper (R3056): record on question `qid` that its answer was handed to `to`."""
+def _mark_delivered(items, owned, snap, qid, to, via, e):
+    """Fold helper (R3056): record on question `qid` that event `e` of another card handed its answer to `to`."""
     if qid not in items:
         return
     if qid in snap and qid not in owned:     # own a copy before writing (as fold does for its own events)
         items[qid] = dict(json.loads(json.dumps(snap[qid])), children=items[qid].get('children') or [])
         owned.add(qid)
-    items[qid]['delivered_to'] = {'to': to, 'via': via, 't': t}
+    items[qid].update(delivered_to={'to': to, 'via': via, 't': e['t']}, updated=e['seq'])   # R21363: see Board._replay own
 
 
 def check_undelivered(items, qids, to, retake=False):
