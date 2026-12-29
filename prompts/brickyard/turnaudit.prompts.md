@@ -2,11 +2,11 @@ The words turnaudit.py gives an instance. How this file is written: prompttext.p
 
 @@ gate.no-names
 class:
-  - habit: rerun it without cutting its output and fix or explain each failure
+  - habit: rerun the same tests without cutting the output, then fix each failure
   - interface: the rest
 watch: [#gate]
 
-the full test run ({failed} failed) printed no test names; rerun it without cutting its output and fix or explain each failure
+the largest pytest run of this turn ({failed} failed) printed no test names; rerun the same tests without cutting the output, then fix each failure
 
 @@ gate.no-rerun
 class: interface
@@ -22,11 +22,11 @@ not named in the result: {tests}
 
 @@ gate.refusal
 class:
-  - habit: Fix them, or rerun each by itself, name it in `changes` and say why
+  - habit: Fix them and rerun the same tests, or rerun it by itself, name it in `changes` and say why
   - interface: the rest
 watch: [#gate]
 
-the full test run had {n} failing test(s); {why}. Fix them, or (if one is really environmental) rerun each by itself, name it in `changes` and say why.
+the largest pytest run of this turn had {n} failing test(s); {why}. Fix them and rerun the same tests, or (if one is really environmental) rerun it by itself (it must pass), name it in `changes` and say why.
 
 @@ main.parallel
 class: interface
