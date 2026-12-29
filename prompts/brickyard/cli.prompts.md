@@ -432,9 +432,9 @@ the brickyard repo whose adapters/ to scan (default: this install)
 
 @@ help.adapter.use
 class: interface
-watch: [#_parser, brickyard:src/brickyard/adapters.py#cli_adapter]
+watch: [#_parser, brickyard:src/brickyard/adapters.py#cli_adapter, brickyard:src/brickyard/adapters.py#set_runtime]
 
-point policy.json runtime at an adapter (keeps the rest of policy.json)
+point this plan's runtime (policy.json families.<name>.runtime) at an adapter; the rest of policy.json stays; it loads at the next daemon restart
 
 @@ help.adapter.use.name
 class: interface
