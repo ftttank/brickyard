@@ -106,6 +106,16 @@ with 76 before a run once finished runs plus the estimate of the rest pass that 
   it. These three tasks are therefore more specified than they once were. No cause and no way to fix it is given, but in I8
   what the unseen card R4438 looked like is. I3, I5 and I12 to I15 stay as they were. Written by hand, by someone who had
   read the original changes of I4, I6, I7 and I8. The kill runs use the same texts.
+- **R20257, after `parallel` board runs had been made:** a card whose work another card took along, and that waits only
+  for that one, counts as landed with it. Before, such a run waited out its 5 hours and gave two tasks a round of rework
+  for nothing.
+- **R21381, the five finished `parallel` board runs of before that fix, mended from their own boards** (board1-r1,
+  board4-r1, board4-r2, board8-r1, board8-r2). In each, the worker of I2 did I4 and I7 as well. `landed_s` of these two is
+  now the moment I2 landed; `first.pass` is true (every hidden test had passed, they were marked down only as not landed);
+  `rework` is 0; `wall_s` is the first round's, not 5 hours. `usd` holds the first round only, and what the needless rework
+  cost stands apart as `usd_wasted_rework` (it counts against the budget, not against the arm). In
+  board4-r2 `bounces` went from 2 to 1: the other one was in the rework. `tokens`, `sessions` and `flaky` still hold the
+  rework. The records as they were: `run-before-R21381.json` beside each. board1-r2 was stopped, is void, and is made anew.
 
 ## Not measured
 Effects over months against another setup; several machines; other systems of this kind; other people's projects.
