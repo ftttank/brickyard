@@ -56,18 +56,18 @@ print a generated map of the code
 
 @@ help.target
 class: interface
-watch: [#main, #_split_target]
+watch: [#main, #render, #_split_target, #_default_repo]
 
-<repo>:<path|dir>, a repo name, or a path (default: the repo overview)
+<repo>:<path|dir>, a repo name, or a path in the default repo (your worktree's, else the only one). No target or a bare repo name: its src/ only, when it has one; <repo>:. is the whole repo
 
 @@ help.grep
 class: interface
 watch: [#main, #_render_file]
 
-keep only files/symbols matching this word (shows symbols)
+keep only files whose path or description, and top-level symbols whose name or description, contain this word (not the code text); shows those symbols
 
 @@ help.plan-dir
 class: interface
 watch: [#main, #resolve_plan_dir]
 
-the plan family dir (default: AB_PLAN_DIR / AB_FAMILY_DIR)
+the plan family dir (default: AB_PLAN_DIR, else AB_FAMILY_DIR, else the folder the AB_BOARD board is in)
