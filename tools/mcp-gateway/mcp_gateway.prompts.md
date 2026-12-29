@@ -82,7 +82,7 @@ several full tool names at once
 class: interface
 watch: [#Gateway._meta_tools, #Gateway._handle_meta]
 
-Call a gateway tool by full name <backend>__<tool> with its arguments (see describe_tool). The backend starts on first use.
+Call a gateway tool by full name <backend>__<tool> with its arguments (see describe_tool).
 
 @@ call_tool.tool
 class: interface
