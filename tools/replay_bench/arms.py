@@ -10,6 +10,7 @@
 The gate is part of hand(): `board` has its merge queue run it, the others get a red gate back (at most MAX_BOUNCES)."""
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -202,7 +203,7 @@ class Board(Arm):
                              common.posix(os.path.join(self.dir, 'suite.json'))]}}}}}
 
     def user(self, *args):
-        p = common.run([sys.executable, os.path.join(self.pin, 'tools', 'replay_bench', 'user_side.py'), self.fam,
+        p = common.run([sys.executable, os.path.join(common.HERE, 'user_side.py'), self.fam,
                         *args], cwd=self.pin, env=self.trial_env(), timeout=180)
         return json.loads(p.stdout.strip().splitlines()[-1])
 
@@ -321,7 +322,8 @@ class Board(Arm):
     def is_landed(items, card):
         """The card and every card under it is closed, and no branch of theirs waits for the merge queue. A merged card
         that waits only for a restart of the daemon or the console counts as closed: its work is on the trunk, and a
-        run restarts nothing (policy auto_restart False), so it would wait until the time limit."""
+        run restarts nothing (policy auto_restart False), so it would wait until the time limit. So does a card whose
+        work another card took along and that waits only for that one (`after:R2`), once that one counts (R20257)."""
         todo, seen = [card], set()
         while todo:
             c = todo.pop()
@@ -330,8 +332,11 @@ class Board(Arm):
             seen.add(c)
             it = items[c]
             on = (it.get('waiting') or {}).get('pending') or []
-            live_wait = (it['state'] == 'claimed' and on and all(p.startswith('restart:') for p in on)
-                         and (it.get('merge') or {}).get('state') == 'merged')
+            others = [m.group(1) for m in (re.match(r'after:(\w+)', p) for p in on) if m]
+            live_wait = (it['state'] == 'claimed' and on and all(p.startswith(('restart:', 'after:')) for p in on)
+                         and (others or (it.get('merge') or {}).get('state') == 'merged')
+                         and all(o in items for o in others))
+            todo += others if live_wait else []
             if it['state'] not in ('done', 'cancelled') and not live_wait:
                 return False
             if (it.get('merge') or {}).get('state') in ('pending', 'failed'):

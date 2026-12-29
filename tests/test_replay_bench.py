@@ -167,6 +167,11 @@ def test_a_card_is_landed_only_with_its_children_and_merges():
     parked = dict(state='claimed', waiting={'pending': ['restart:daemon']})
     assert ok({'R1': it('R1', merge={'state': 'merged'}, **parked)}, 'R1')
     assert not ok({'R1': it('R1', merge={'state': 'pending'}, **parked)}, 'R1')
+    taken = it('R1', state='claimed', waiting={'pending': ['after:R2 (claimed)']})     # R2's worker did R1 as well
+    assert ok({'R1': taken, 'R2': it('R2', merge={'state': 'merged'}, **parked)}, 'R1')
+    assert not ok({'R1': taken, 'R2': it('R2', merge={'state': 'pending'}, **parked)}, 'R1')
+    assert not ok({'R1': taken, 'R2': it('R2', state='claimed')}, 'R1')
+    assert not ok({'R1': taken}, 'R1')
     assert not ok({'R1': it('R1', state='claimed', waiting={'pending': ['restart:daemon', 'child:R2']},
                             merge={'state': 'merged'})}, 'R1')
 
