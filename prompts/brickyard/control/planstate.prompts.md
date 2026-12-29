@@ -27,9 +27,9 @@ watch: [#_section]
 
 @@ block.head
 class: interface
-watch: [#render_block]
+watch: [#render_block, brickyard:src/brickyard/memberwork.py#select_items]
 
-**Board state** (generated from `_board` by reconcile; same items as `ab inbox --all`)
+**Board state** (as of reconcile's last run; the live cards now: `ab list --kind request`)
 
 @@ block.waiting
 class: interface
