@@ -207,9 +207,10 @@ def builtin_rules(env):
         allow += [f'Bash(git -C {_posix(kh)} {t})' for t in PLAN_GIT + ('mv *', 'rm *')]
         allow.append(f'Edit({_rule_abs(kh)}/knowledge/**)')
     kh = env.get('AB_KNOWLEDGE_HOME')
-    if kh:      # R11131-1: its card's knowledge worktree; `merge card/*` settles a knowledge conflict card
+    if kh:      # R11131-1: its card's knowledge worktree; `merge card/*` settles a knowledge conflict card,
+        # `merge origin/*` a conflict with the cloud (user answer R20869=A)
         allow += [f'Bash(git -C {_posix(kh)} {t})' for t in PLAN_GIT + ('show*', 'mv *', 'rm *', 'merge card/*',
-                                                                        'merge --abort')]
+                                                                        'merge origin/*', 'merge --abort')]
         allow.append(f'Edit({_rule_abs(kh)}/knowledge/**)')
     repo = env.get('AB_WORKTREE_REPO')
     if repo:

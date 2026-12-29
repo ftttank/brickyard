@@ -32,7 +32,7 @@ class:
   - interface: the rest
 watch: [#known, #text_of, brickyard:src/brickyard/turnaudit.py#denial_key, brickyard:src/brickyard/daemon/worktrees.py#tools, brickyard:adapters/claude_code/runtime_claude.py#builtin_rules]
 
-`git … merge` 在代码 worktree 里会被权限拒绝：合并归 daemon 的 merge queue 管，别自己合。把改动提交在自己的分支上，然后 `ab done`（合并后才能做的事用 `--after-merge` 写上）；要用别的分支的改动，等它先合进你分支的基线（brief 里 from 后面那个），merge queue 会把你的分支 rebase 上去。知识冲突卡让你在自己的知识工作目录里运行的 `merge card/<id>` 是放行的，照卡做。
+`git … merge` 在代码 worktree 里会被权限拒绝：合并归 daemon 的 merge queue 管，别自己合。把改动提交在自己的分支上，然后 `ab done`（合并后才能做的事用 `--after-merge` 写上）；要用别的分支的改动，等它先合进你分支的基线（brief 里 from 后面那个），merge queue 会把你的分支 rebase 上去。知识冲突卡让你在自己的知识工作目录里运行的 `merge card/<id>` 或 `merge origin/<分支>` 是放行的，照卡做。
 
 @@ known.git-checkout
 class:

@@ -1067,6 +1067,16 @@ class ClaudeAdapterTests(unittest.TestCase):
         self.assertNotIn('--board', json.dumps(hooks))
         self.assertNotIn('NotebookEdit', hooks['PreToolUse'][0]['matcher'])
 
+    def test_merges_granted_only_in_the_cards_knowledge_worktree(self):   # R20869
+        from runtime_claude import builtin_rules
+        kh, repo = 'C:/p/fam/_runtime/kwt/R1', 'C:/code/proj'
+        env = {'AB_PLAN_DIR': 'C:/p/fam', 'AB_FAMILY_DIR': 'C:/p/fam', 'AB_WORKTREE_REPO': repo,
+               'AB_WORKTREE_BRANCH': 'w/x', 'AB_KNOWLEDGE_HOME': kh}
+        merges = [t for t in builtin_rules(env)[0] if ' merge ' in t]
+        self.assertEqual(sorted(merges), sorted([
+            f'Bash(git -C {kh} merge card/*)', f'Bash(git -C {kh} merge origin/*)', f'Bash(git -C {kh} merge --abort)',
+            f'Bash(git -C {repo} merge --ff-only w/*)']))
+
     def test_unauthorized_instance_loses_the_git_rules_that_change_a_repo(self):   # R3580
         from brickyard.board import Board
         root = self.tmp.name.replace('\\', '/')
