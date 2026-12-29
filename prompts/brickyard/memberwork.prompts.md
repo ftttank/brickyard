@@ -77,7 +77,7 @@ watch: [#delivery_of, #no_code]
 class: interface
 watch: [#delivery_of, #BRANCH_RE]
 
-branch: the card branch you pushed, ab/R<id> (ab/R<id>-<suffix> allowed)
+branch: the card branch you pushed, ab/<card id> (ab/<card id>-<suffix> allowed)
 
 @@ delivery.other-card
 class: interface
@@ -245,4 +245,4 @@ watch: [#resolve_restart]
 class: interface
 watch: [#check_api, brickyard:src/brickyard/memberhome.py#API_REFUSED_RE]
 
-client api {got}, this host speaks api {api}: update brickyard on the machine that calls it (server version {version})
+client api {got}, this host speaks api {api} (server version {version}): update brickyard on the side with the lower number
