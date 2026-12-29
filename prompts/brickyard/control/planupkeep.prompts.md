@@ -2,7 +2,7 @@ The words planupkeep.py gives an instance. How this file is written: prompttext.
 
 @@ index-note
 class: interface
-watch: [#compact_index, brickyard:src/brickyard/control/planupkeep.py#run_archive]
+watch: [#compact_index, #trim_progress]
 
 Moved to `progress_archive.md` (not read on resume; grep it when you need this history). One line per month: first … last date archived.
 
@@ -32,9 +32,9 @@ class:
   - habit: "Merge entries on the same point instead of keeping both"; "say which entries you kept and why"
   - wish: "Do not touch task_plan.md"
   - interface: the rest
-watch: [#request_trim]
+watch: [#request_trim, brickyard:src/brickyard/plan.py#archive_main]
 
-findings.md is {kb}KB, over the {limit}KB budget (reconcile checks it every tick; R727). Read `{path}`; for each `###` entry whose `Keep while:` no longer holds, or that another entry supersedes, move it out with the plan archiver: `ab plan archive "{family}" --invalidate "<exact ### heading line>||<reason>"` (one --invalidate per entry; the script appends it to findings_archive.md with the reason, never deletes). Merge entries on the same point instead of keeping both. Do not touch task_plan.md. Done when findings.md is under the budget, or when nothing more can go: say which entries you kept and why.
+findings.md is {kb}KB, over the {limit}KB budget. Read `{path}`; for each `###` entry whose `Keep while:` no longer holds, or that another entry supersedes, move it out with the plan archiver: `ab plan archive "{family}" --invalidate "<exact ### heading line>||<reason>"` (one --invalidate per entry; the script appends it to findings_archive.md with the reason, never deletes). Merge entries on the same point instead of keeping both. Do not touch task_plan.md. Done when findings.md is under the budget, or when nothing more can go: say which entries you kept and why.
 
 @@ trim.title
 class: interface
