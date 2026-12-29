@@ -81,19 +81,19 @@ watch: [#Watch.report, #Watch.settle]
 
 @@ ask.repair
 class: interface
-watch: [#Watch.report]
+watch: [#Watch.report, #Watch.settle]
 
 派一张卡去修
 
 @@ ask.repair.why
 class: interface
-watch: [#Watch.report]
+watch: [#Watch.settle, #Watch.report]
 
 让实例查原因；修复合并后这台电脑再试新版
 
 @@ ask.retry
 class: interface
-watch: [#Watch.report]
+watch: [#Watch.report, #Watch.settle]
 
 不修，现在就再试最新版
 
