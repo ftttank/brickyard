@@ -403,7 +403,7 @@ the merge train held the base lock of {repo} too long; nothing committed: run th
 class: interface
 watch: [#knowledge_main]
 
-the 8 best entries with score and shared terms
+also the score of each "possibly related" entry, and the 6 best-scoring entries with their shared terms
 
 @@ help.near
 class: interface
@@ -493,13 +493,13 @@ pairs per entry (default knowhints.PAIR_TOP)
 class: interface
 watch: [#knowledge_main, #knowledge_commit]
 
-commit knowledge/ (or skills/) files of the knowledge home, in the knowledge repository's lock (waits while the push thread moves it)
+commit only the named knowledge/ (or skills/) files, in the knowledge home: the card's own knowledge worktree, else the knowledge repository (there it waits while the push thread moves it)
 
 @@ help.commit-files
 class: interface
 watch: [#knowledge_main, #knowledge_commit]
 
-knowledge/<file> (relative to the knowledge home) or an absolute path
+knowledge/<file> (relative to the knowledge home) or an absolute path; a new file: `git add` it there first
 
 @@ help.commit-message
 class: interface
