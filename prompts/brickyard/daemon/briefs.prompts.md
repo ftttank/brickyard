@@ -17,7 +17,7 @@ widens permissions, or installs or reconfigures tools, hooks or anything under t
 class: wish
 watch: [#_both, #needs_user_text, brickyard:src/brickyard/daemon/policy.py#class_texts]
 
-is irreversible (merging to a shared main branch, and what your system prompt calls hard to reverse)
+is irreversible (merging to a shared main branch, deleting data or history, publishing, sending, and what your system prompt calls hard to reverse)
 
 @@ both.money
 class: wish
@@ -33,7 +33,7 @@ watch: [#needs_user_text, brickyard:src/brickyard/daemon/policy.py#class_texts]
 
 @@ hints.weaker
 class: interface
-watch: [#_start, brickyard:src/brickyard/knowhints.py#related]
+watch: [#_start, brickyard:src/brickyard/knowhints.py#related, brickyard:src/brickyard/knowaudit.py#WEAK]
 
 Weaker matches, titles only:
 
