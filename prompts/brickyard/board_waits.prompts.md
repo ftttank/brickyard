@@ -11,7 +11,7 @@ watch: [#count_pattern_error]
 class: interface
 watch: [#count_pattern_error, brickyard:src/brickyard/board_base.py#COUNT_PATTERN_MAX]
 
---count-pattern is {size} chars; keep it under {most}
+--count-pattern is {size} chars; at most {most}
 
 @@ pattern.invalid
 class: interface
@@ -129,9 +129,9 @@ commit not on master
 
 @@ gate.restart.no-commit
 class: interface
-watch: [#wait_gate]
+watch: [#wait_gate, brickyard:src/brickyard/ui/views_tasks.py#merge_status, brickyard:src/brickyard/control/dashboard.py#monitor_rows]
 
-waiting for the commit to merge
+not known here whether its commit is merged
 
 @@ gate.proc
 class: interface
@@ -255,7 +255,7 @@ watch: [#_still_waiting]
 
 @@ settled.head
 class: interface
-watch: [#settled_result]
+watch: [#settled_result, brickyard:src/brickyard/control/planupkeep.py#result_line, brickyard:src/brickyard/membertext.py#result_marked]
 
 (settled by the board once {on} was met)
 
