@@ -606,7 +606,7 @@ class:
   - interface: the rest
 watch: [#main, brickyard:src/brickyard/board_text.py#late_user_notes]
 
-not done: the user added {n} note(s) to {id} after it was claimed that your explain does not answer (R532). Say how you handled each one in explain, one line per note starting "note <n>: " (done / not done and why):
+not handed in: the user added {n} note(s) to {id} after it was claimed that your result does not answer (R532). Say how you handled each one in explain, one line per note starting "note <n>: " (done / not done and why). Each is cut at 300 characters here; `ab show {id}` has the whole:
 {notes}
 
 @@ done.answer-in-note
@@ -615,7 +615,7 @@ class:
   - interface: the rest
 watch: [#main, brickyard:src/brickyard/board_text.py#answer_left_in_note]
 
-not {cmd}: explain points to a note instead of holding the answer (R2630). The parent's children list and a Quote show only the result, never the notes. Write the answer itself into explain (shorten it if you like) and drop the pointer. The note(s) it points to:
+not {cmd}: the result (any field, and the text given in earlier rounds) points to a note instead of holding the answer (R2630). The parent's children list and a Quote show only the result, never the notes. Write the answer itself into explain (shorten it if you like) and drop the pointer; one in the given text goes only with --rewrite. The note(s) it points to:
 {notes}
 
 @@ knowledge.no-entry
@@ -724,9 +724,9 @@ watch: [#main]
 
 @@ done.awaiting-merge
 class: interface
-watch: [#main]
+watch: [#main, brickyard:src/brickyard/board.py#Board.mark_merge]
 
-; delivered, awaiting merge: the board marks it merged when the merge queue lands your branch{if step}; then it posts your --after-merge step as a new card under it{end}
+; delivered, awaiting merge: the board marks it merged when the merge queue lands your branch{if step}, and posts your --after-merge step as a new card under it then (on a plan's branch: once the plan is live){end}
 
 @@ done.said
 class: interface
