@@ -262,9 +262,9 @@ watch: [#show_main]
 
 @@ show.no-board
 class: interface
-watch: [#show_main]
+watch: [#show_main, #_board_counts]
 
-board: none
+board: no counts (no _board/ here, or its board service did not answer)
 
 @@ show.board
 class: interface
