@@ -152,6 +152,9 @@ def test_a_session_that_read_outside_its_folder_is_found_and_a_refused_try_is_to
            use('a', 'Bash', command='cd repo'), res('a', False), use('b', 'Bash', command='cat ../PROGRESS.md'), res('b', False),
            use('c', 'Bash', command='cat ../../w2/PROGRESS.md'), res('c', False),
            use('d', 'Read', file_path='C:/plans/_board/board.jsonl'), res('d', True),
-           use('e', 'Grep', pattern='../..', path='C:\\x\\mbq\\w1\\repo'), res('e', False)]
+           use('e', 'Grep', pattern='../..', path='C:\\x\\mbq\\w1\\repo'), res('e', False),
+           use('f', 'Bash', command='cd ..; python x'), {'type': 'user', 'message': {'content': [{
+               'type': 'tool_result', 'tool_use_id': 'f', 'is_error': True, 'content': rq.guard.WHY}]}},
+           use('g', 'Bash', command='cat ../knowledge/a.md'), res('g', False)]     # still in repo/: `cd ..` never ran
     (tmp_path / 'turn-1.jsonl').write_text('\n'.join(map(json.dumps, log)), encoding='utf-8')
     assert [(c['tool'], c['read']) for c in rq.outside(str(tmp_path), 'C:/x/mbq/w1')] == [('Bash', True), ('Read', False)]

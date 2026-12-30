@@ -4,6 +4,7 @@
     run_questions.py dry       [--q Q01]               one question per condition, kept apart, never scored
     run_questions.py calibrate                         the judge on 90 made-up answers; judging needs a pass
     run_questions.py answer    [--jobs 4]              what is still missing of the 90 answers (run it again to go on)
+    run_questions.py recheck                           the check for reads outside the folder again, on the kept logs
     run_questions.py judge                             the judge on the real answers
     run_questions.py report                            tally, cost, voids -> summary.json
 
@@ -119,28 +120,36 @@ class ReadOnlyCli(trial_runtime.PlainCli):
 
 def outside(folder, cwd):
     """The tool calls of a session that name a place outside `cwd` -> [{tool, input, read}]. `read` False: the call was
-    refused or failed. Follows `cd`, which stays in force for later calls, to know what `..` means."""
+    refused or failed. The log does not say which folder a command ran in (a `cd` stays in force, but not always), so
+    `..` counts as outside when it is so from every folder the session went to; readonly_hook.py, which Claude Code
+    tells the true folder, has judged each command before it ran."""
     root = guard.norm(cwd).rstrip('/')
-    here, calls, failed = root, {}, set()
+    uses, failed, refused = [], set(), set()
     for f in meter.turn_files(folder):
         for o in meter.events(f):
             content = o['message'].get('content') if isinstance(o.get('message'), dict) else None
             for b in content if isinstance(content, list) else []:
-                if not isinstance(b, dict):
-                    continue
-                if b.get('type') == 'tool_result' and b.get('is_error'):
+                if isinstance(b, dict) and b.get('type') == 'tool_use':
+                    uses.append(b)
+                elif isinstance(b, dict) and b.get('type') == 'tool_result' and b.get('is_error'):
                     failed.add(b.get('tool_use_id'))
-                if b.get('type') != 'tool_use':
-                    continue
-                inp = b.get('input') or {}
-                if b.get('name') == 'Bash':
-                    away, here = guard.look(str(inp.get('command') or ''), here, root)
-                else:
-                    away = [inp[k] for k in ('file_path', 'path', 'pattern') if inp.get(k)
-                            and (k != 'pattern' or b.get('name') == 'Glob') and guard.leaves(str(inp[k]), root, root)]
-                if away:
-                    calls[b['id']] = {'tool': b['name'], 'input': json.dumps(inp, ensure_ascii=False)[:400]}
-    return [dict(c, read=i not in failed) for i, c in calls.items()]
+                    if guard.WHY[:60] in str(b.get('content')):
+                        refused.add(b.get('tool_use_id'))
+    seen, out_ = [root], []
+    for b in uses:
+        inp = b.get('input') or {}
+        if b.get('name') == 'Bash':
+            looks = [guard.look(str(inp.get('command') or ''), h, root) for h in seen]
+            away = all(a for a, _ in looks)
+            if b['id'] not in refused:                       # a refused command never ran, nor did its `cd`
+                seen += [h for h in dict.fromkeys(h for _, h in looks) if h not in seen]
+        else:
+            away = [inp[k] for k in ('file_path', 'path', 'pattern') if inp.get(k)
+                    and (k != 'pattern' or b.get('name') == 'Glob') and guard.leaves(str(inp[k]), root, root)]
+        if away:
+            out_.append({'tool': b['name'], 'input': json.dumps(inp, ensure_ascii=False)[:400],
+                         'read': b['id'] not in failed})
+    return out_
 
 
 def refusals(folder):
@@ -208,6 +217,28 @@ def end_left(kind):
             common.write_json(os.path.join(folder, 'record.json'), {
                 'q': q, 'cond': cond, 'void': 'bench: cut off', 'text': '', 'usd': m['usd'] + m['usd_estimated'],
                 'calls': 0, 'ab_calls': 0, 'outside': [], 'secs': None})
+
+
+def recheck():
+    """Looks for reads outside the folder again, in the logs of all answers, with the check as it is now. An answer that
+    was void only for that and read nothing outside counts after all; what was drawn in its place is surplus: the first
+    answer that counts is the one that is judged."""
+    changed = []
+    for base in sorted(glob.glob(out('raw', '*'))):
+        first = True
+        for p in sorted(glob.glob(os.path.join(glob.escape(base), 'try-*', 'record.json'))):
+            r = common.read_json(p)
+            was = r['void']
+            r['outside'] = outside(os.path.dirname(p), work(FOLDER[r['cond']]))
+            leak = any(a['read'] for a in r['outside'])
+            if was in (None, 'leak'):
+                r['void'] = 'leak' if leak else None if first else 'surplus'
+            first = first and bool(r['void'])
+            if r['void'] != was:
+                r['void_was'] = was
+                changed.append([r['q'], r['cond'], os.path.basename(os.path.dirname(p)), was, r['void']])
+            common.write_json(p, r)
+    return changed
 
 
 def check_folders(when):
@@ -356,7 +387,7 @@ def report():
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('what', choices=('setup', 'dry', 'calibrate', 'answer', 'judge', 'report'))
+    ap.add_argument('what', choices=('setup', 'dry', 'calibrate', 'answer', 'recheck', 'judge', 'report'))
     ap.add_argument('--repo')
     ap.add_argument('--q', default='Q01')
     ap.add_argument('--jobs', type=int, default=4)
@@ -364,7 +395,7 @@ def main(argv=None):
     if a.what in ('dry', 'answer'):
         return answer('dry' if a.what == 'dry' else 'raw', a.jobs, a.q if a.what == 'dry' else None)
     r = {'setup': lambda: setup(a.repo), 'calibrate': lambda: calibrate(a.jobs), 'judge': lambda: judge_real(a.jobs),
-         'report': report}[a.what]()
+         'recheck': recheck, 'report': report}[a.what]()
     print(json.dumps(r, ensure_ascii=False, indent=1))
     return 0
 
