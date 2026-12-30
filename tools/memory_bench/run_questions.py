@@ -159,6 +159,20 @@ def refusals(folder):
                for f in meter.turn_files(folder) for o in meter.events(f))
 
 
+def given(folder):
+    """The final answer in a session's log, when it gave one, else None. A shell command it left running in the
+    background keeps session.ask waiting to the time limit, though the answer is there."""
+    text = None
+    for f in meter.turn_files(folder):
+        for o in meter.events(f):
+            if o.get('type') == 'result':
+                ok = not o.get('is_error') and o.get('subtype') == 'success'
+                text = str(o.get('result') or '').strip() if ok else None
+            elif o.get('type') in ('assistant', 'user'):
+                text = None
+    return text or None
+
+
 def one(q, cond, prompt, folder):
     """One attempt in its own folder -> the record (void: why it does not count, else None)."""
     os.makedirs(folder)
@@ -172,8 +186,9 @@ def one(q, cond, prompt, folder):
         common.note_proc(folder, s.proc.pid)
         res = s.ask(prompt, t0 + LIMIT_S)
     except (TimeoutError, EOFError) as e:
-        void = f'bench: {e}'
         s.kill()
+        res = {'ok': bool(given(folder)), 'text': given(folder) or ''}
+        void = None if res['ok'] else f'bench: {e}'
     finally:
         s.close()
     m = meter.session(folder)
@@ -221,7 +236,8 @@ def end_left(kind):
 
 def recheck():
     """Looks for reads outside the folder again, in the logs of all answers, with the check as it is now. An answer that
-    was void only for that and read nothing outside counts after all; what was drawn in its place is surplus: the first
+    was void only for that and read nothing outside counts after all, and so does one the runner waited on too long
+    though it had been given (`given`); what was drawn in its place is surplus: the first
     answer that counts is the one that is judged."""
     changed = []
     for base in sorted(glob.glob(out('raw', '*'))):
@@ -231,7 +247,10 @@ def recheck():
             was = r['void']
             r['outside'] = outside(os.path.dirname(p), work(FOLDER[r['cond']]))
             leak = any(a['read'] for a in r['outside'])
-            if was in (None, 'leak'):
+            late = given(os.path.dirname(p)) if 'time limit' in str(was) else None
+            if late:
+                r['text'] = late
+            if was in (None, 'leak') or late:
                 r['void'] = 'leak' if leak else None if first else 'surplus'
             first = first and bool(r['void'])
             if r['void'] != was:
