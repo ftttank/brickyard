@@ -35,7 +35,8 @@ not a model. Where the analogy breaks we add patches; those are not the contribu
 
 ### What this design buys (PRELIMINARY)
 *Numbers: snapshot of 2026-12-17, covering 2026-11-21 to 2026-12-17, from our own run logs on one machine.
-They describe our use; no controlled comparison with another setup has been run.*
+They describe our use. The first same-task trials against other ways of working are under
+"Against other ways of working" below: so far brickyard is not cheaper or faster there.*
 
 - **Effectively unbounded context.** No single context has to hold the project. Long work is split into
   cards, each starting fresh with only what it needs; a card that outgrows its window is handed to a fresh
@@ -53,14 +54,31 @@ They describe our use; no controlled comparison with another setup has been run.
   anything ran, about 2.1 ran at once on average, and 6 or more only 6% of that time (this is overlap, not a
   speed-up). On this project the merge queue landed 823 commits and sent work back 166 times (105 conflicts,
   53 failed tests, 8 other).
-- **Lower spend (simulated, not a real comparison).** Each model call carries one card's context instead of a
+- **Spend: meant to be lower, not so in our trial.** Each model call carries one card's context instead of a
   whole long session (Fig. 4 shows the per-call gap); scheduling is plain code and costs no tokens; a
   worker with no card is stopped; an optional daily budget limits the total.
-  *Simulated:* replaying our logged model calls at list prices, the cards cost about 69% of the same work
+  *Measured on the same tasks:* short chains of steps cost about 1.6 times as much as in one long session (below).
+  *Simulated earlier:* replaying our logged model calls at list prices, the cards cost about 69% of the same work
   placed in one long session (95% interval 65% to 73%; 347 task threads with no parallel work, all projects).
-  No same-task comparison against a real long-session setup has been run. Cost per turn was higher when more
+  The simulation let the long session make as many model calls as the cards did; the trial did not bear that out.
+  Cost per turn was higher when more
   ran at once: a median of $0.43 with 1 to 2 turns running, $0.71 with 6 or more (task difficulty not
   controlled; turns a worker ran by itself, woken by its own background job, are not counted).
+
+**Against other ways of working (PRELIMINARY).** *Old tasks of this repository done again from their old starting
+point, 2026-12-27 to 12-31, same model and rules for every way, two runs each, graded by the tests that landed with the original
+change (the questions: asked once each, graded by a second model). Few tasks, one machine. Metrics and verdict rules were committed first; later changes to the
+bench are listed in [tools/replay_bench](tools/replay_bench/README.md) and [tools/memory_bench](tools/memory_bench/README.md).*
+
+| Trial | brickyard | Compared with | Reading |
+|---|---|---|---|
+| Steps that follow each other: 3 lines of 3 steps, 6 runs each | $46.1, 274 min, 13 of 18 steps right at first hand-in | One long session that may use sub-agents: $29.8, 159 min, 10 of 18. A new session per step with a progress file: $31.8, 197 min, 11 of 18 | Dearer on every line; slower than the long session. The quality difference is too small and uneven to count |
+| 8 independent tasks at once, mean of 2 runs | 1 worker 31.5 min, $6.73; 4 workers 14.5 min, $6.40; 8 workers 13.6 min, $5.99 | One session with 8 sub-agents: 10.5 min, $4.68 | 4 workers are 2.2 times as fast as 1 at no extra cost, 8 hardly faster (overlapping files left 6 pieces of work). The single session was faster and cheaper. All passed everywhere |
+| 30 questions on decisions at least 3 weeks old | 30 right, $0.30 each | A progress file generated from the same records: 30, $0.22 each. The code repository alone: 25, $0.19 each | Written records can be found again; the board is no better than a file. 30 against 25 is not significant (p = 0.06) |
+| 8 tasks whose worker once opened a knowledge entry, 16 runs each | With the entries: 15 of 16 right at first hand-in, $1.34 on the task ($3.01 with a new board's one-time check of its entries) | Without them: 16 of 16, $1.08 | No help visible; the tasks were clear enough to do without |
+
+*Not measured yet:* 16 workers, workers killed half way, work with long pauses between steps, a progress file kept by
+hand, effects over months.
 
 **How it does in daily use.** *Counted on 2026-12-27 from this project's own board, run logs and git. There is no
 comparison group: these numbers say how our use went, not that it went better than with another setup.*
