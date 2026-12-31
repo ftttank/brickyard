@@ -17,8 +17,8 @@ planes [3, 4, 5] schedule well but still keep one long session per large task.
 **One round = one card.** Every request, question and follow-up is a card on a shared board. A worker
 instance is started for one card and stopped once it holds no card: no LLM session outlives its card.
 A worker that needs sub-tasks posts child cards and waits on them; a follow-up from the user is a new
-card that quotes the old one; a worker whose context reaches a set size (150k tokens by default) writes a
-hand-off and a fresh instance continues the same card. Each worker gets only its card's context: the
+card that quotes the old one; a worker whose context reaches a set size (150k tokens by default) is
+reminded to finish or hand off, and a hand-off is continued by a fresh instance. Each worker gets only its card's context: the
 card, the thread it builds on, and the knowledge entries on the files it touches. All memory lives
 outside sessions (board, plan files, knowledge entries anchored to code, git). Two deterministic programs,
 neither an LLM, run the workers: the **daemon** decides which workers should start or stop and runs the merge
@@ -146,7 +146,7 @@ Running real agents (Claude Code) takes the steps in the Chinese section "试用
 
 ## Current limits
 - **Windows only in practice.** Developed and run on Windows 11. The core has POSIX branches (file locks,
-  process flags), but the daemon, watchdog and resident supervisor have never been run on Linux or macOS.
+  process flags), but no real agent has been run on Linux or macOS (on Linux only the demo was started).
 - **One owner host.** The board, the daemon and the merge queue stay on one machine; the board is a local
   file and the console binds to `127.0.0.1`. Others can join as members (`src/brickyard/members.py`): the
   owner turns on Cooperate, which publishes the console through Tailscale Funnel; each member uses a
@@ -157,7 +157,7 @@ Running real agents (Claude Code) takes the steps in the Chinese section "试用
   exercised; `adapters/codex` (Codex CLI) and `adapters/acp` (any agent CLI that speaks the Agent Client
   Protocol, Gemini CLI by default) drive other vendors' own CLIs; `adapters/deepseek` runs Claude Code itself
   on DeepSeek's Anthropic-compatible endpoint (not yet run with a real DeepSeek key). The
-  core contains no vendor names (a test enforces it), and
+  core contains no vendor names, and
   `docs/adapters.md` describes how to add a backend.
 - **The full agent loop has not been tried on a clean machine.** Nothing is installed into `~/.claude` or
   a project's settings: each Claude Code instance gets its hooks on its own process (`--settings`, from
@@ -171,7 +171,7 @@ Running real agents (Claude Code) takes the steps in the Chinese section "试用
 ## Layout
 | Path | What |
 |---|---|
-| `src/brickyard/` | **core** — board (event log, CAS claims, leases), inbox, identity, CLI, daemon, console, resident supervisor (`resident.py`). No vendor names (enforced by a test). |
+| `src/brickyard/` | **core** — board (event log, CAS claims, leases), inbox, identity, CLI, daemon, console, resident supervisor (`resident.py`). No vendor names. |
 | `prompts/` | every word an instance is given, apart from the program: the shared rules and the program's texts. A running copy reads them from a prompt pack made from here (`src/brickyard/promptpack.py`), so new wording needs no restart or reinstall |
 | `docs/rules.md` | neutral coordination rules loaded by every adapter |
 | `adapters/<vendor>/` | runtime/injection/telemetry glue for one vendor |

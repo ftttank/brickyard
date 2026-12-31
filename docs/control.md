@@ -143,7 +143,7 @@ python -m brickyard.control spec [--family-dir F] [--json]
 
 Reconcile is a pure function of (spec, status files, board log, handlers, previous
 `proposals.json`, decisions log, policy, now). `$AB_NOW` pins *now*. The same inputs give the
-same bytes in `proposals.json` and `dashboard.md`, and the tests check this.
+same bytes in `proposals.json` and `dashboard.md`.
 
 ## Dashboard (`dashboard.md`)
 
