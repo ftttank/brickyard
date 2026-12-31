@@ -277,6 +277,11 @@ def test_a_run_graded_again_loses_a_needless_rework_and_the_boards_own_card_is_n
     r = bench.regrade(rec, {'steps': [{'id': 'K1'}]}, 'ref')
     assert seen == ['one'] and r['steps'][0]['final']['pass'] and r['steps'][0]['rework'] == 0
     assert (bench.usd(r), bench.task_usd(r), r['usd_wasted_rework'], r['entries_opened']) == (3.0, 1.0, 4.0, ['e0.md'])
+    # only a name the run's own knowledge folder holds is an entry
+    assert bench.entries_read(r) == []
+    (base / '.brickyard' / 'knowledge').mkdir(parents=True)
+    (base / '.brickyard' / 'knowledge' / 'e0.md').write_text('x')
+    assert bench.entries_read(dict(r, entries_opened=['RULE.md', 'e0.md'])) == ['e0.md']
     assert common.read_json(str(d / 'run-before-regrade.json'))['steps'][0]['rework'] == 1
     # one without the entries has no such card: it is estimated from the task's own part
     j = {'arm': 'board', 'exp': 'knowledge', 'steps': [{'hist_usd': 2.0}]}

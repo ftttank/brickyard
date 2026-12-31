@@ -101,6 +101,12 @@ def task_usd(r):
     return usd(r) - r.get('upkeep_usd', 0.0)
 
 
+def entries_read(r):
+    """`entries_opened` less the names that are no entry of this run (a RULE.md of the code, a file that is not there)."""
+    d = os.path.join(runs_dir(), r['id'], 'plans', 'rb', '.brickyard', 'knowledge')
+    return sorted(set(r.get('entries_opened') or ()) & set(os.listdir(d) if os.path.isdir(d) else ()))
+
+
 def estimate(j, done):
     """What the arm's runs cost against the original cards, all of them together (`done`, dry runs too: they are the
     first real figures; a small task alone overstates the share of the fixed part), else FACTOR. Runs of the same
@@ -463,7 +469,7 @@ def report(exp, recs):
                    f'cost per run ${st.mean(usd(r) for rs in groups[k].values() for r in rs):.2f}, '
                    f'wall {st.mean(r["wall_s"] for rs in groups[k].values() for r in rs) / 60:.1f} min'
                    + (f', of the cost ${st.mean(task_usd(r) for rs in groups[k].values() for r in rs):.2f} on the task itself'
-                      f', opened an entry in {sum(bool(r.get("entries_opened")) for rs in groups[k].values() for r in rs)}'
+                      f', opened an entry in {sum(bool(entries_read(r)) for rs in groups[k].values() for r in rs)}'
                       if exp == 'knowledge' else ''))
     for n, a in enumerate(keys):
         for b in keys[n + 1:]:

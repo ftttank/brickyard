@@ -155,6 +155,9 @@ with 76 before a run once finished runs plus the estimate of the rest pass that 
   entries posts a card of its own to cross-check them, once per new board; that is about half of what a run with entries
   cost, and none of it is work on the task. `cost` stays the metric and holds everything; `cost on the task itself` stands
   beside it (`upkeep_usd` is the difference). `entries_opened` no longer holds what the cross-check opened.
+- **R19914, after all 32 `knowledge` runs: `report` counts an entry as opened only when the run's own knowledge folder
+  holds it.** By the path alone, runs without entries counted too (a RULE.md of the code, a
+  file that was not there). No metric or verdict changed.
 
 ## Not measured
 Effects over months against another setup; several machines; other systems of this kind; other people's projects.
