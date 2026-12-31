@@ -240,6 +240,50 @@ def test_a_run_that_was_cut_off_ends_its_own_processes_only(tmp_path):
             k.wait()
 
 
+
+def test_the_grading_env_has_the_copys_src_and_no_repository_around_its_temp_folder(tmp_path, monkeypatch):
+    monkeypatch.setattr(grade.select_tasks, 'python_of', lambda scratch: sys.executable)
+    monkeypatch.setattr(common, 'root', lambda: str(tmp_path))
+    _repo(str(tmp_path / 'plan'))                                   # the scratch folder lies in the plan's repository
+    d = tmp_path / 'plan' / 'co'
+    (d / 'src' / 'only_here').mkdir(parents=True)
+    (d / 'src' / 'only_here' / '__init__.py').write_text('')
+    (d / 'tests').mkdir()
+    (d / 'tests' / 'test_a.py').write_text(
+        'import subprocess\nimport only_here\ndef test_a(tmp_path):\n'
+        '    assert subprocess.run(["git", "-C", str(tmp_path), "rev-parse"]).returncode\n')
+    assert grade.run_nodes(str(d), ['tests/test_a.py::test_a']) == {'tests/test_a.py::test_a': True}
+
+
+def test_a_run_graded_again_loses_a_needless_rework_and_the_boards_own_card_is_no_work_on_the_task(tmp_path, monkeypatch):
+    monkeypatch.setattr(common, 'root', lambda: str(tmp_path))
+    d = tmp_path / 'r' / 'x'
+    base = d / 'plans' / 'rb'
+    title = '验收没过（任务 K1）。没过的验收测试：'
+    ev = [dict(op='post', id='R1', title='t', **{'from': 'user'}), dict(op='post', id='R4', title='k', **{'from': 'reconcile'}),
+          dict(op='claim', id='R1', instance='a'), dict(op='claim', id='R4', instance='b'),
+          dict(op='merge', id='R1', state='merged', landed='one'), dict(op='post', id='R5', title=title, **{'from': 'user'}),
+          dict(op='claim', id='R5', instance='c'), dict(op='merge', id='R5', state='merged', landed='two')]
+    (base / '_board').mkdir(parents=True)
+    (base / '_board' / 'board.jsonl').write_text(''.join(json.dumps(e) + '\n' for e in ev), encoding='utf-8')
+    for n, (s, usd) in enumerate((('a', 1.0), ('b', 2.0), ('c', 4.0))):
+        log(str(base / '_runtime' / 'claude' / s), 1, said('m', Read={'file_path': f'x/knowledge/e{n}.md'}), result(usd))
+    bad = {'pass': False, 'failed': ['t'], 'broke': [], 'n': [1, 0]}
+    rec = {'id': 'x', 'arm': 'board', 'steps': [{'id': 'K1', 'landed_s': 5.0, 'first': bad, 'rework': 1, 'final': bad}]}
+    common.write_json(str(d / 'run.json'), rec)
+    seen = []
+    monkeypatch.setattr(bench.grade, 'grade', lambda repo, rev, *a: seen.append(rev) or {'pass': True})
+    monkeypatch.setattr(common, 'git', lambda *a, **kw: 'sha')
+    r = bench.regrade(rec, {'steps': [{'id': 'K1'}]}, 'ref')
+    assert seen == ['one'] and r['steps'][0]['final']['pass'] and r['steps'][0]['rework'] == 0
+    assert (bench.usd(r), bench.task_usd(r), r['usd_wasted_rework'], r['entries_opened']) == (3.0, 1.0, 4.0, ['e0.md'])
+    assert common.read_json(str(d / 'run-before-regrade.json'))['steps'][0]['rework'] == 1
+    # one without the entries has no such card: it is estimated from the task's own part
+    j = {'arm': 'board', 'exp': 'knowledge', 'steps': [{'hist_usd': 2.0}]}
+    r.update(exp='knowledge', knowledge_commit='k', hist_usd=1.0)
+    assert (bench.estimate(j, [r]), bench.estimate(dict(j, knowledge_commit='k'), [r])) == (2.0, 6.0)
+
+
 def test_experiments_give_every_run_its_own_name_and_every_arm_the_same_steps():
     step = {'id': 'x', 'title': 't', 'text': 'do', 'hist_usd': 1.0}
     base = {'start': 's', 'suite': {}}

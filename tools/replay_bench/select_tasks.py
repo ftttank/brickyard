@@ -368,14 +368,16 @@ def clean_env(scratch, home):
            for k, v in (('NAME', 'ab-test'), ('EMAIL', 'ab@test.invalid'))}
     env.update(who, PATH=os.pathsep.join(dict.fromkeys(p for p in path if p)), HOME=home, USERPROFILE=home,
                APPDATA=f'{home}/AppData/Roaming', LOCALAPPDATA=f'{home}/AppData/Local', TEMP=f'{home}/tmp',
-               TMP=f'{home}/tmp', TMPDIR=f'{home}/tmp', PYTHONDONTWRITEBYTECODE='1', PYTHONUTF8='1')
+               TMP=f'{home}/tmp', TMPDIR=f'{home}/tmp', PYTHONDONTWRITEBYTECODE='1', PYTHONUTF8='1',
+               # the scratch folder lies in the plan's own repository: a test's temp folder must not be found in it
+               GIT_CEILING_DIRECTORIES=home)
     return env
 
 
 def run_tests(scratch, tree, args, workers=2, timeout=TIMEOUT):
     """Runs pytest in `tree` -> {'nodes': {nodeid: 'passed' | 'failed' | 'skipped'}, 'src': [paths], 'seconds'}."""
     env, log = clean_env(scratch, tree + '.home'), f'{tree}.home/nodes-{uuid.uuid4().hex[:6]}.jsonl'
-    env.update(PYTHONPATH=HERE, RB_NODELOG=log)
+    env.update(PYTHONPATH=os.pathsep.join([f'{tree}/src', HERE]), RB_NODELOG=log)
     cmd = [python_of(scratch), '-m', 'pytest', '-q', '-p', 'nodelog', '-p', 'no:cacheprovider', '-n', str(workers),
            '--dist', 'loadgroup', *args]
     flags = getattr(subprocess, 'BELOW_NORMAL_PRIORITY_CLASS', 0) | getattr(subprocess, 'CREATE_NO_WINDOW', 0)

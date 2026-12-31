@@ -141,6 +141,20 @@ with 76 before a run once finished runs plus the estimate of the rest pass that 
   user wants the exam of a new version early, and it needs the first ones only. So the two halves are hours apart; a
   difference in wall time between them may be the machine's, and is reported with that remark. Each run record now also
   names the entries its workers opened (`entries_opened`).
+- **R19914, after the 16 `knowledge` runs with the entries, before any without: two faults of the grading mended, and those
+  runs graded again** (`bench.py regrade`). The knowledge tasks were picked by `tools/memory_bench` in one environment and
+  graded here in another, and nobody had put the original changes through this grading. (a) The temp folder of the hidden
+  tests lies in the plan's own git repository, so a test that needs a folder outside any repository failed (R13379): git
+  now stops at the copy's home. (b) `src` of the copy was not on the path, so a test file that does not set it itself could
+  not even be imported (R14001). `bench.py check` now grades every original change; run it before an experiment. The other
+  experiments are not touched: their tasks were picked with this very grading. When a first hand-in now passes, its rework
+  was needless and is taken out as in R21381 (`rework` 0, `usd_wasted_rework`); records as they were: `run-before-regrade.json`.
+  `knowledge-board1-know-R16261-r1` slept with the machine through its time limit (9 hours); what it handed in is graded as
+  handed in in time (`--slept`), its wall time says nothing.
+- **R19914, at the same moment, so with the 16 results known: the cost is also shown split.** A trial board that starts with
+  entries posts a card of its own to cross-check them, once per new board; that is about half of what a run with entries
+  cost, and none of it is work on the task. `cost` stays the metric and holds everything; `cost on the task itself` stands
+  beside it (`upkeep_usd` is the difference). `entries_opened` no longer holds what the cross-check opened.
 
 ## Not measured
 Effects over months against another setup; several machines; other systems of this kind; other people's projects.
@@ -149,6 +163,7 @@ change, so names they rely on are handed to every arm as `interface`.
 
 ## Use
 ```
+python tools/replay_bench/bench.py check chains [--only L1.1]  # does the grading pass the original changes?
 python tools/replay_bench/bench.py plan  chains            # the runs of an experiment, done or not, with estimates
 python tools/replay_bench/bench.py run   chains [--max 1] [--wait] [--cap 230]  # makes the missing ones, one after another
 python tools/replay_bench/bench.py report chains

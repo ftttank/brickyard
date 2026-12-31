@@ -1,4 +1,4 @@
-"""Runs the experiments of README.md: `plan` | `run` | `report` <experiment>, `one` for a dry run.
+"""Runs the experiments of README.md: `check` | `plan` | `run` | `regrade` | `report` <experiment>, `one` for a dry run.
 
 Exit codes: 0 done, 75 waiting for the 5-hour window or for room on the machine (nothing is running), 76 the experiment would cost more than `--cap`, 1 a run stayed void three
 times."""
@@ -96,12 +96,23 @@ def usd(r):
     return r['cost']['usd'] + r['cost']['usd_estimated']
 
 
+def task_usd(r):
+    """Without the sessions the trial board gave to a card of its own (`upkeep_usd`)."""
+    return usd(r) - r.get('upkeep_usd', 0.0)
+
+
 def estimate(j, done):
     """What the arm's runs cost against the original cards, all of them together (`done`, dry runs too: they are the
-    first real figures; a small task alone overstates the share of the fixed part), else FACTOR."""
+    first real figures; a small task alone overstates the share of the fixed part), else FACTOR. Runs of the same
+    experiment come first; those with the entries say what one without costs, less the upkeep only they have."""
     hist = sum(s.get('hist_usd') or 1.0 for s in j['steps'])
-    own = [r for r in done if r['arm'] == j['arm'] and r.get('hist_usd')]
-    return hist * (sum(map(usd, own)) / sum(r['hist_usd'] for r in own) if own else FACTOR[j['arm']])
+    own, cost = [r for r in done if r['arm'] == j['arm'] and r.get('hist_usd')], usd
+    near = [r for r in own if r.get('exp') == j.get('exp')]
+    same = [r for r in near if bool(r.get('knowledge_commit')) == bool(j.get('knowledge_commit'))]
+    if near and not same and not j.get('knowledge_commit'):
+        cost = task_usd
+    own = same or near or own
+    return hist * (sum(map(cost, own)) / sum(r['hist_usd'] for r in own) if own else FACTOR[j['arm']])
 
 
 # ---------------------------------------------------------------- one run
@@ -139,6 +150,28 @@ def forbidden(folder, pin):
     if pin:
         ok.append(os.path.join(pin, 'adapters', 'claude_code', 'abx.py'))
     return bad, ok
+
+
+def board_events(folder):
+    return list(meter.events(os.path.join(folder, 'plans', 'rb', '_board', 'board.jsonl')))
+
+
+def sessions_of(events, cards):
+    return {e.get('instance') for e in events if e['op'] == 'claim' and e['id'] in cards}
+
+
+def account(rec, folder, dirs, skip=()):
+    """Writes the cost of the sessions `dirs` into the record: all of them (`cost`), and of that the ones that did a
+    card the trial board posted by itself (`upkeep_usd`: the cross-check of the entries), which is no work on the task;
+    and the entries the task's own sessions opened. `skip`: sessions left out (needless rework)."""
+    ev = board_events(folder)
+    own = sessions_of(ev, {e['id'] for e in ev if e['op'] == 'post' and e.get('from') == 'reconcile'})
+    dirs = [d for d in dirs if os.path.basename(d) not in skip]
+    upkeep = [d for d in dirs if os.path.basename(d) in own]
+    rec['cost'] = meter.total(dirs)
+    rec['upkeep_usd'] = usd({'cost': meter.total(upkeep)})
+    opened = meter.entries_opened([d for d in dirs if d not in upkeep])
+    rec['entries_opened'] = sorted(set().union(*opened.values()))
 
 
 def execute(j, ref_repo, dry=False, kill_at=None, pin_sha=None):
@@ -196,8 +229,7 @@ def execute(j, ref_repo, dry=False, kill_at=None, pin_sha=None):
         raise common.Void('bench', repr(e)[:500]) from e
     finally:
         arm.stop()
-    rec['cost'] = meter.total(arm.dirs())
-    rec['entries_opened'] = sorted(set().union(*meter.entries_opened(arm.dirs()).values()))
+    account(rec, folder, arm.dirs())
     if rec['cost']['limit']:
         raise common.Void('limit', '', rec['cost']['limit'].get('resets_t'))
     bad = meter.leaks(arm.dirs(), *forbidden(folder, pin))
@@ -261,7 +293,8 @@ def half_wall(j, done):
 def projected(todo, recs):
     """What the experiment costs in the end: its finished runs, and the estimate of the others."""
     done = {r['id']: r for r in recs if r['state'] == 'done'}
-    return sum(usd(done[j['id']]) if j['id'] in done else estimate(j, list(done.values())) for j in todo)
+    return sum(usd(done[j['id']]) + done[j['id']].get('usd_wasted_rework', 0.0) if j['id'] in done
+               else estimate(j, list(done.values())) for j in todo)
 
 
 def make_waiting(j, *a, **kw):
@@ -317,6 +350,69 @@ def make(j, ref_repo, dry=False, kill_at=None, pin_sha=None):
                 return 1
 
 
+# ---------------------------------------------------------------- is the grading itself right?
+def check(exp, tasks, only=()):
+    """The original change of every step through the bench's own grading -> the steps where it does not pass: there the
+    grading is at fault, or the task, and no arm's result counts."""
+    bad, seen = [], set()
+    for j in experiment(exp, tasks):
+        for s in j['steps']:
+            if s['id'] in seen or (only and s['id'] not in only):
+                continue
+            seen.add(s['id'])
+            g = grade.grade(tasks['ref_repo'], s['ref'], tasks['ref_repo'], s, os.path.join(common.root(), 'check', s['id']))
+            print(f'{s["id"]}: ' + ('ok' if g['pass'] else f'FAILS {(g["failed"] + g["broke"])[:3]}'), flush=True)
+            if not g['pass']:
+                bad.append(s['id'])
+    return bad
+
+
+def first_handed_in(folder, step_id):
+    """-> (the last commit that landed before the step's rework landed anything, the rework card)."""
+    ev = board_events(folder)
+    card = next(e['id'] for e in ev if e['op'] == 'post' and e.get('from') == 'user'
+                and e['title'].startswith(f'验收没过（任务 {step_id}）'))
+    rev = None
+    for e in ev:
+        if e['op'] == 'merge' and e.get('state') == 'merged' and e.get('landed'):
+            if e['id'] == card:
+                break
+            rev = e['landed']
+    return rev, card
+
+
+def regrade(rec, j, ref_repo, slept=False):
+    """Grade a finished `board` run of one step again after a fault of the grading was mended (README, R19914). When the
+    first hand-in passes, its rework was needless: it leaves the cost and stands apart. The record as it was is kept.
+    `slept`: the machine slept through the time limit, so what the first round landed counts as handed in."""
+    folder = os.path.join(runs_dir(), rec['id'])
+    row, s = rec['steps'][0], j['steps'][0]
+    if len(rec['steps']) > 1 or rec['arm'] != 'board' or row['first']['pass']:
+        return rec
+    keep = os.path.join(folder, 'run-before-regrade.json')
+    if not os.path.exists(keep):
+        shutil.copyfile(os.path.join(folder, 'run.json'), keep)
+    repo, work = os.path.join(folder, 'repo'), os.path.join(folder, 'grade')
+    rev, card = first_handed_in(folder, s['id'])
+    row['first'] = grade.grade(repo, rev or 'start', ref_repo, s, work)
+    if row['landed_s'] is None and not slept:
+        row['first']['pass'] = False
+    skip = ()
+    if row['first']['pass']:
+        row.update(rework=0, final=row['first'])
+        skip = sessions_of(board_events(folder), {card})
+    else:
+        row['final'] = grade.grade(repo, common.git(repo, 'rev-parse', 'master'), ref_repo, s, work)
+    base = os.path.join(folder, 'plans', 'rb', '_runtime', 'claude')
+    dirs = [os.path.join(base, n) for n in sorted(os.listdir(base))]
+    whole = usd({'cost': meter.total(dirs)})
+    account(rec, folder, dirs, skip)
+    rec.update(usd_wasted_rework=round(whole - usd(rec), 6), slept=slept,
+               regraded=common.git(common.REPO, 'log', '-1', '--format=%H', '--', 'tools/replay_bench'))
+    common.write_json(os.path.join(folder, 'run.json'), rec)
+    return rec
+
+
 # ---------------------------------------------------------------- results
 def line(r):
     s = r['steps']
@@ -366,11 +462,13 @@ def report(exp, recs):
         out.append(f'{k}: {sum(map(len, groups[k].values()))} runs, first pass {first[k]:.0%}, '
                    f'cost per run ${st.mean(usd(r) for rs in groups[k].values() for r in rs):.2f}, '
                    f'wall {st.mean(r["wall_s"] for rs in groups[k].values() for r in rs) / 60:.1f} min'
-                   + (f', opened an entry in {sum(bool(r.get("entries_opened")) for rs in groups[k].values() for r in rs)}'
+                   + (f', of the cost ${st.mean(task_usd(r) for rs in groups[k].values() for r in rs):.2f} on the task itself'
+                      f', opened an entry in {sum(bool(r.get("entries_opened")) for rs in groups[k].values() for r in rs)}'
                       if exp == 'knowledge' else ''))
     for n, a in enumerate(keys):
         for b in keys[n + 1:]:
-            for what, f in (('cost', usd), ('wall', lambda r: r['wall_s'])):
+            for what, f in ((('cost', usd), ('wall', lambda r: r['wall_s']))
+                            + ((('cost on the task itself', task_usd),) if exp == 'knowledge' else ())):
                 pa, pb = per_task(groups[a], f), per_task(groups[b], f)
                 both = sorted(set(pa) & set(pb))
                 g, who = verdict([(pa[t], pb[t]) for t in both])
@@ -389,10 +487,16 @@ def report(exp, recs):
 def main(argv=None):
     p = argparse.ArgumentParser(prog='bench.py')
     sub = p.add_subparsers(dest='cmd', required=True)
-    for c in ('plan', 'run', 'report'):
+    for c in ('check', 'plan', 'run', 'regrade', 'report'):
         s = sub.add_parser(c)
         s.add_argument('experiment')
         s.add_argument('--tasks-file')
+        if c in ('check', 'regrade'):
+            s.add_argument('--only', action='append', default=[], metavar='STEP', help='this step only: parts of the work '
+                           'can run side by side')
+        if c == 'regrade':
+            s.add_argument('--slept', action='append', default=[], metavar='RUN',
+                           help='the machine slept through this run\'s time limit: what it landed counts as handed in')
         if c == 'run':
             s.add_argument('--max', type=int, help='make at most this many runs now')
             s.add_argument('--pin', help='the brickyard commit the board arm runs (keep it for a whole experiment)')
@@ -444,7 +548,24 @@ def main(argv=None):
                 re.sub(r'[^A-Za-z0-9.]+', '_', a.tasks), kill=bool(a.kill_at))
         r = make(j, tasks['ref_repo'], True, a.kill_at, a.pin)
         return r if isinstance(r, int) else 0
+    if a.cmd == 'check':
+        bad = check(a.experiment, tasks, a.only)
+        print(f'the grading fails the original change of {bad}' if bad else 'the grading passes every original change')
+        return 1 if bad else 0
     todo = experiment(a.experiment, tasks)
+    if a.cmd == 'regrade':
+        for j in todo:
+            r = record(j['id'])
+            if a.only and not {s['id'] for s in j['steps']} & set(a.only):
+                continue
+            if r and r['state'] == 'done':
+                if r['steps'][0]['first']['pass'] and 'upkeep_usd' not in r and r['arm'] == 'board':
+                    folder = os.path.join(runs_dir(), r['id'])     # only its cost is split
+                    base = os.path.join(folder, 'plans', 'rb', '_runtime', 'claude')
+                    account(r, folder, [os.path.join(base, n) for n in sorted(os.listdir(base))])
+                    common.write_json(os.path.join(folder, 'run.json'), r)
+                print(line(regrade(r, j, tasks['ref_repo'], r['id'] in a.slept)), flush=True)
+        return 0
     if a.cmd == 'plan':
         done = [r for r in records() if r['state'] == 'done']
         rest = 0.0
