@@ -1131,17 +1131,20 @@ def written_entries(st, sigs, stale=(), seen_key='seen', reviewing_key='reviewin
     (they are in the review anyway). Called only when a review may be posted (no review open or cooling down): the
     entries the last review listed (state 'reviewing') are taken as seen first, at their text now. No 'seen' yet:
     every entry is taken as seen, none listed. R13573: the other memory keeps its own keys ('mem_seen',
-    'mem_reviewing'; memreview.units)."""
+    'mem_reviewing'; memreview.units). R21687: one that is not in `sigs` keeps its place in both: not read in this
+    pass is not gone (the settings lost the repository for a day, and all prompts came back as new: 165 cards)."""
     seen = st.get(seen_key)
     if not isinstance(seen, dict):
         st[seen_key] = dict(sigs)
         st.pop(reviewing_key, None)
         return []
-    for n in st.pop(reviewing_key, None) or ():
+    listed = st.pop(reviewing_key, None) or ()
+    for n in listed:
         if n in sigs:
             seen[n] = sigs[n]
-    for n in [x for x in seen if x not in sigs]:
-        seen.pop(n)
+    unread = [n for n in listed if n not in sigs]
+    if unread:
+        st[reviewing_key] = unread
     names = {n for n, _ in stale}
     return sorted(n for n, s in sigs.items() if seen.get(n) != s and n not in names)
 
